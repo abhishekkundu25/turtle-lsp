@@ -819,10 +819,10 @@ test("query export: each format gives the bytes turtle-lsp query --format prints
         const r = spawnSync(serverPath, ["query", "--root", ws, "--format", format, "q.rq", "data.ttl"], { cwd: ws, env: serverEnv(), encoding: "utf8" })
         assert.equal(r.error, undefined)
         assert.equal(r.stderr, "", `${format}: ${text}`)
-        const answer = exportOf(text, { export: format })
-        assert.equal(answer.export, r.stdout, `${format}: ${text}`)
+        const answer = exportOf(text, { export: [format] })
+        assert.equal(answer.exports[format], r.stdout, `${format}: ${text}`)
         // The display answer is the one without an export.
-        const { export: _, elapsedMs: __, ...display } = answer
+        const { exports: _, elapsedMs: __, ...display } = answer
         const { elapsedMs: ___, ...plain } = exportOf(text)
         assert.deepEqual(display, plain)
       }
@@ -834,23 +834,67 @@ test("query export: each format gives the bytes turtle-lsp query --format prints
 
 test("query export: the rows are cut at the query's row limit", () => {
   const select = "SELECT ?s ?o WHERE { ?s ?p ?o } ORDER BY ?s STR(?o)"
-  assert.equal(exportOf(select, { export: "csv", maxRows: 2 }).export.split("\r\n").length, 4)
-  assert.equal(exportOf(select, { export: "tsv", maxRows: 2 }).export.split("\n").length, 4)
-  assert.equal(JSON.parse(exportOf(select, { export: "json", maxRows: 2 }).export).results.bindings.length, 2)
-  const graph = exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: "turtle", maxRows: 1 })
+  const { exports } = exportOf(select, { export: ["csv", "tsv", "json"], maxRows: 2 })
+  assert.equal(exports.csv.split("\r\n").length, 4)
+  assert.equal(exports.tsv.split("\n").length, 4)
+  assert.equal(JSON.parse(exports.json).results.bindings.length, 2)
+  const graph = exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: ["turtle"], maxRows: 1 })
   assert.equal(graph.shown, 1)
-  assert.equal(graph.export, graph.turtle)
+  assert.equal(graph.exports.turtle, graph.turtle)
 })
 
-test("query export: a format that does not fit the answer, or an unknown one, is an error naming it; without one the answer has no export", () => {
-  assert.throws(() => exportOf("ASK { ?s ?p ?o }", { export: "csv" }), /export csv does not fit an ASK query; use json/)
-  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: "turtle" }), /export turtle does not fit a SELECT query; use csv, tsv or json/)
-  assert.throws(() => exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: "json" }), /export json does not fit a CONSTRUCT or DESCRIBE query; use turtle/)
-  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: "xml" }), /export must be "csv", "tsv", "json" or "turtle", not "xml"/)
-  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: 1 }), /export must be .*, not 1/)
-  assert.equal("export" in exportOf("SELECT * { ?s ?p ?o }"), false)
+const ALL = ["csv", "tsv", "json", "turtle"]
+
+test("query export: of the formats asked for, the answer has those that fit it; an unknown one is an error naming it; without any, no exports", () => {
+  assert.deepEqual(Object.keys(exportOf("SELECT * { ?s ?p ?o }", { export: ALL }).exports).sort(), ["csv", "json", "tsv"])
+  assert.deepEqual(Object.keys(exportOf("ASK { ?s ?p ?o }", { export: ALL }).exports), ["json"])
+  assert.deepEqual(Object.keys(exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: ALL }).exports), ["turtle"])
+  assert.deepEqual(exportOf("ASK { ?s ?p ?o }", { export: ["csv"] }).exports, {})
+  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: ["xml"] }), /export formats are "csv", "tsv", "json" and "turtle", not "xml"/)
+  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: "csv" }), /export must be a list of formats, not "csv"/)
+  assert.equal("exports" in exportOf("SELECT * { ?s ?p ?o }"), false)
   // A query that fails answers its error, with nothing to export.
-  const e = exportOf("SELECT ?s WHERE { ?s a }", { export: "csv" })
+  const e = exportOf("SELECT ?s WHERE { ?s a }", { export: ALL })
   assert.equal(e.kind, "error")
-  assert.equal("export" in e, false)
+  assert.equal("exports" in e, false)
+})
+
+test("query export: the exports are of the answer shown, from the same run", () => {
+  const a = exportOf("SELECT ?u ?t WHERE { BIND (STRUUID() AS ?u) BIND (NOW() AS ?t) }", { export: ALL })
+  const [u] = a.rows[0]
+  assert.match(u, /^"[0-9a-f-]{36}"$/)
+  const uuid = u.slice(1, -1)
+  assert.equal(a.exports.csv.split("\r\n")[1].split(",")[0], uuid)
+  assert.equal(a.exports.tsv.split("\n")[1].split("\t")[0], u)
+  assert.equal(JSON.parse(a.exports.json).results.bindings[0].u.value, uuid)
+})
+
+// --- turtle-lsp.json among the files -----------------------------------------------
+
+const TRIPLE = "<http://example.org/a> <http://example.org/p> 1 .\n"
+
+test("a turtle-lsp.json at any depth is settings, not data: a query does not see it, analyse and fix_all leave it out", () => {
+  const files = [{ name: "sub/turtle-lsp.json", text: TRIPLE }, { name: "q.rq", text: "ASK { ?s ?p ?o }" }]
+  assert.equal(engine.call("query", { files, query: "q.rq" }).boolean, false)
+  const names = (r) => r.files.map((f) => f.name)
+  assert.deepEqual(names(engine.call("analyse", { files: [files[0], { name: "a.ttl", text: TRIPLE }] })), ["a.ttl"])
+  assert.deepEqual(names(engine.call("fix_all", { files: [{ name: "turtle-lsp.json", text: "{}" }, { name: "a.ttl", text: TRIPLE }] })), ["a.ttl"])
+})
+
+test("the top turtle-lsp.json is a settings layer under the request's settings, as in the editor", () => {
+  const file = (json) => ({ name: "turtle-lsp.json", text: JSON.stringify(json) })
+  const q = { name: "q.rq", text: "SELECT ?x { VALUES ?x { 1 2 3 } }" }
+  const rows = (files, extra = {}) => engine.call("query", { files: [...files, q], query: "q.rq", ...extra }).rows.length
+  assert.equal(rows([file({ query: { maxRows: 1 } })]), 1)
+  assert.equal(rows([file({ query: { maxRows: 1 } })], { settings: { "query.maxRows": 2 } }), 2)
+  assert.equal(rows([{ ...file({ query: { maxRows: 1 } }), name: "sub/turtle-lsp.json" }]), 3)
+  assert.equal(rows([{ name: "turtle-lsp.json", text: "{ not json" }]), 3)
+  // Fix All keeps what the file's lint.ignore hides.
+  const ttl = { name: "a.ttl", text: "@prefix ex: <http://example.org/> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\nex:a ex:p 1 .\n" }
+  const fixed = (files) => engine.call("fix_all", { files: [...files, ttl], settings: {} }).files.find((f) => f.name === "a.ttl").text
+  assert.doesNotMatch(fixed([]), /skos/)
+  assert.equal(fixed([file({ lint: { ignore: ["unused-prefix"] } })]), ttl.text)
+  const codes = (files) => engine.call("analyse", { files: [...files, ttl] }).files.at(-1).diagnostics.map((d) => d.code)
+  assert.ok(codes([]).includes("unused-prefix"))
+  assert.ok(!codes([file({ lint: { ignore: ["unused-prefix"] } })]).includes("unused-prefix"))
 })

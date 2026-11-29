@@ -58,10 +58,9 @@ const S = {
   undo: [],
   queryShown: null, // the name of the query the SPARQL tab shows
   // The last run of each query, by its name: { query, files, reasoning,
-  // running, answer, exports, exporting, flash }. `files` and `reasoning` are
-  // what it ran over (an export asks again over the same); `answer` is the
-  // engine's (or why there is none), kept while a new run goes; `exports`
-  // holds the exported texts by format. One query runs at a time: running
+  // running, answer, flash }. `files` and `reasoning` are what it ran over;
+  // `answer` is the engine's (or why there is none), with its `exports` by
+  // format, kept while a new run goes. One query runs at a time: running
   // another cancels it.
   runs: {},
 }
@@ -759,12 +758,12 @@ function renderRun() {
   button.title = running ? "Stop the query" : `Run ${name} (${RUN_KEY})`
   const a = run?.answer
   const formats = !running && a && EXPORTS[a.kind]
-  for (const id of ["run-copy", "run-download"]) $(id).disabled = !formats || Boolean(run.exporting)
+  for (const id of ["run-copy", "run-download"]) $(id).disabled = !formats
   if (formats) $("run-copy").title = `Copy the answer as ${formats[0].label}`
   if (!formats) closeMenu()
   const view = a ? viewOf(a, run.query) : { status: "", html: `<p class="empty">Run the query to see its answer here (${RUN_KEY} runs it too).</p>` }
   const ms = a?.elapsedMs == null ? "" : ` · ${Math.round(a.elapsedMs).toLocaleString("en")} ms`
-  $("run-status").textContent = running ? "Running…" : run?.exporting ? `Preparing ${run.exporting}…` : (run?.flash ?? view.status + ms)
+  $("run-status").textContent = running ? "Running…" : (run?.flash ?? view.status + ms)
   const note = inferredNote(a?.inferred)
   $("run-note").textContent = note
   $("run-note").hidden = !note || running
@@ -817,12 +816,12 @@ async function runQuery() {
   closeMenu()
   const reasoning = $("inferred").value
   const files = S.files.map(({ name, text }) => ({ name, text }))
-  const run = { query: name, files, reasoning, running: true, answer: S.runs[name]?.answer ?? null, exports: {}, exporting: null, flash: null }
+  const run = { query: name, files, reasoning, running: true, answer: S.runs[name]?.answer ?? null, flash: null }
   S.runs[name] = run
   renderRun()
   let answer
   try {
-    answer = await runner.run({ op: "query", files, query: name, reasoning, timeout: TIME_LIMIT_S })
+    answer = await runner.run({ op: "query", files, query: name, reasoning, timeout: TIME_LIMIT_S, export: EXPORT_FORMATS })
   } catch (e) {
     // A crash or a run past the limit with inferred triples: likely theirs.
     const hint = reasoning === "off" ? "" : " Inferred triples can take more time or memory than this tab has: try Inferred off."
@@ -840,45 +839,40 @@ async function runQuery() {
   }
 }
 
-// The answer of `run` in `fmt` (an EXPORTS entry): the engine runs the query
-// again over what the answer is about, so a stale answer exports what it shows.
-async function exported(run, fmt) {
-  if (run.exports[fmt.format] !== undefined) return run.exports[fmt.format]
-  run.exporting = fmt.label
-  renderRun()
-  try {
-    const a = await runner.run({ op: "query", files: run.files, query: run.query, reasoning: run.reasoning, timeout: TIME_LIMIT_S, export: fmt.format })
-    if (typeof a.export !== "string") throw new Error(a.message ?? "the engine gave no export")
-    return (run.exports[fmt.format] = a.export)
-  } finally {
-    run.exporting = null
-    renderRun()
-  }
+// The engine's formats, asked for with every run: what Copy and Download
+// give is the answer shown, from the same run.
+const EXPORT_FORMATS = [...new Set(Object.values(EXPORTS).flatMap((list) => list.map((f) => f.format)))]
+// The answer of `run` in `fmt` (an EXPORTS entry).
+function exported(run, fmt) {
+  const text = run.answer?.exports?.[fmt.format]
+  if (typeof text !== "string") throw new Error(`the answer has no ${fmt.label}`)
+  return text
 }
 const stemOf = (name) => name.replace(/^.*\//, "").replace(/\.[^.]*$/, "")
-async function downloadAnswer(fmt) {
+function downloadAnswer(fmt) {
   const run = S.runs[S.queryShown]
   try {
-    save(await exported(run, fmt), `${stemOf(run.query)}.${fmt.ext}`, fmt.type)
+    save(exported(run, fmt), `${stemOf(run.query)}.${fmt.ext}`, fmt.type)
   } catch (e) {
-    if (!(e instanceof Stopped)) notify(`The answer was not exported: ${e.message}`)
+    notify(`The answer was not exported: ${e.message}`)
   }
 }
 async function copyAnswer() {
   const run = S.runs[S.queryShown]
   const fmt = EXPORTS[run.answer.kind][0]
-  const text = exported(run, fmt)
+  let text
   try {
-    // Given the text to come, the clipboard keeps the click's permission
-    // while the engine runs (Safari asks for that).
-    if (navigator.clipboard?.write && window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })])
-    else await navigator.clipboard.writeText(await text)
+    text = exported(run, fmt)
+  } catch (e) {
+    return notify(`The answer was not copied: ${e.message}`)
+  }
+  try {
+    await navigator.clipboard.writeText(text)
     run.flash = `Copied as ${fmt.label}`
     renderRun()
     setTimeout(() => ((run.flash = null), renderRun()), 2500)
-  } catch (e) {
-    const why = await text.then(() => e, (x) => x)
-    if (!(why instanceof Stopped)) notify(why === e ? "Copying is not allowed here; use Download instead." : `The answer was not copied: ${why.message}`)
+  } catch {
+    notify("Copying is not allowed here; use Download instead.")
   }
 }
 

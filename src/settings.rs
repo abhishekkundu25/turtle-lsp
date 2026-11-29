@@ -70,7 +70,7 @@ pub fn seconds(n: f64) -> Option<Duration> {
 
 /// Where a settings layer comes from, which decides how far it is trusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer {
+pub(crate) enum Layer {
     /// `turtle-lsp.json`: any repository can ship one, so it cannot turn on
     /// `imports.network` or set `query.timeoutSeconds`, `query.maxRows`,
     /// `query.maxBufferedRows` or `shacl.maxTriples` beyond their defaults
@@ -263,7 +263,9 @@ impl Settings {
     /// Defaults, overridden by each layer in turn (the settings file, then
     /// initializationOptions, then the configuration section; the server
     /// drops initializationOptions once a configuration section arrives).
-    pub fn from_layers<'a>(layers: impl IntoIterator<Item = (Layer, &'a Value)>) -> Settings {
+    pub(crate) fn from_layers<'a>(
+        layers: impl IntoIterator<Item = (Layer, &'a Value)>,
+    ) -> Settings {
         Settings::layered(layers).0
     }
 

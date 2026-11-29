@@ -141,7 +141,9 @@ pub(crate) fn is_sparql_name(path: &str) -> bool {
 
 /// Whether a path or URI names a settings file, `turtle-lsp.json` as
 /// written, at any depth: settings, never a document the server analyses.
-/// The one at the workspace top is a settings layer; the others are inert.
+/// The one at the workspace top is a settings layer (for the browser's
+/// server, also the one at the top of the one folder every document is in:
+/// `server::layers::Documents`); the others are inert.
 pub(crate) fn is_settings_name(path: &str) -> bool {
     path.rsplit(['/', '\\']).next() == Some(SETTINGS_FILE)
 }

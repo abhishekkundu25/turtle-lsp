@@ -22,6 +22,10 @@ export function languageOf(path) {
   return { ttl: "turtle", turtle: "turtle", trig: "trig", nt: "ntriples", nq: "nquads", rq: "sparql", sparql: "sparql", ru: "sparql", jsonld: "json", owl: "xml", rdf: "xml", ofn: "ofn", owx: "xml" }[ext] ?? "turtle"
 }
 
+// A query file (.rq, .sparql), which Run runs; an update file (.ru) is
+// checked, not run, whatever its text.
+export const isQuery = (path) => /\.(rq|sparql)$/i.test(path ?? "")
+
 // The languages whose documents the server writes only by completion and
 // rename.
 export const READ_ONLY = ["xml", "ofn"]
@@ -380,7 +384,9 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
     monaco.languages.registerCodeLensProvider(lang, {
       async provideCodeLenses(model, token) {
         const r = await client.request("textDocument/codeLens", doc(model), token)
-        const lenses = (r ?? []).map((l) => ({
+        // "▶ Run query" only where Run runs it.
+        const runs = (l) => l.command?.command !== "turtle.runQuery" || isQuery(model.uri.path)
+        const lenses = (r ?? []).filter(runs).map((l) => ({
           range: toRange(monaco, l.range),
           lsp: l,
           command: l.command && { id: l.command.command, title: l.command.title, arguments: l.command.arguments },

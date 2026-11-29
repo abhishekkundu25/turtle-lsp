@@ -334,8 +334,29 @@ test("the suggestion list shows its rows in full (page styles stay out of Monaco
   }
 })
 
-test("the \"▶ Run query\" lens runs the query as Run does; an update has none, and subjects keep their reference counts", async () => {
-  const { page, errors, close } = await open()
+test("the \"▶ Run query\" lens runs the query as Run does; an update file has none, even with a query's text, and subjects keep their reference counts", async () => {
+  // The code lenses the server answered, by document.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  await context.addInitScript(() => {
+    window.lensAnswers = []
+    const asked = new Map()
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.kind === "request" && m.method === "textDocument/codeLens") asked.set(m.id, m.params.textDocument.uri)
+      return post.call(this, m, ...rest)
+    }
+    const d = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")
+    Object.defineProperty(Worker.prototype, "onmessage", {
+      ...d,
+      set(f) {
+        d.set.call(this, (e) => {
+          if (e.data?.type === "response" && asked.has(e.data.id)) window.lensAnswers.push({ uri: asked.get(e.data.id), lenses: e.data.result ?? [] })
+          return f(e)
+        })
+      },
+    })
+  })
+  const { page, errors, close } = await open({ context })
   try {
     const lens = (name) => page.locator(".codelens-decoration a", { hasText: name })
     const cells = () => pane(page).locator("table td").allTextContents()
@@ -349,13 +370,15 @@ test("the \"▶ Run query\" lens runs the query as Run does; an update has none,
     await lens("▶ Run query").click()
     await pane(page).locator("table").waitFor()
     assert.deepEqual(await cells(), byButton)
-    // The update's text as a query gets the lens; as the update it has none.
+    // An update file is checked, not run (it has no Run button): the lens
+    // the server offers for a query's text in it is not shown.
     await openFile(page, "queries/move-to-acme.ru")
-    const update = await page.evaluate(() => window.monaco.editor.getEditors()[0].getModel().getValue())
     await setText(page, "SELECT * WHERE { ?s ?p ?o }")
-    await lens("▶ Run query").waitFor({ timeout: 10_000 })
-    await setText(page, update)
-    await lens("▶ Run query").waitFor({ state: "detached", timeout: 10_000 })
+    await page.waitForFunction(() =>
+      window.lensAnswers.some((a) => a.uri.endsWith("/move-to-acme.ru") && a.lenses.some((l) => l.command?.command === "turtle.runQuery"))
+    )
+    await page.waitForTimeout(500)
+    assert.equal(await lens("▶ Run query").count(), 0)
     await openFile(page, "data/people.ttl")
     await lens(/^\d+ references?$/).first().waitFor({ timeout: 10_000 })
     assert.deepEqual(errors, [])
@@ -371,9 +394,9 @@ test("the \"▶ Run query\" lens runs the query as Run does; an update has none,
 // checks the engine against `turtle-lsp query --format`). Every page records
 // its query messages in `window.posted`.
 let engine
-const exportOf = async ({ id, op, announce, ...payload }) => {
+const exportOf = async ({ id, op, announce, ...payload }, format) => {
   engine ??= await (await import("../app/engine.js")).createEngine(fs.readFileSync(path.join(app, "engine.wasm")))
-  return engine.call(op, payload).export
+  return engine.call(op, payload).exports[format]
 }
 const recording = async (options = {}) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })
@@ -387,12 +410,15 @@ const recording = async (options = {}) => {
   })
   return open({ context })
 }
-// The last message that asked for `format`, and the run whose answer it exports.
-async function sent(page, format) {
-  const posted = await page.evaluate(() => window.posted)
-  const at = posted.findLastIndex((m) => m.export === format)
-  assert.ok(at > 0, `no export ${format} was sent`)
-  return { message: posted[at], run: posted.slice(0, at).findLast((m) => !("export" in m)) }
+// The messages of the runs: one each, with every export format; Copy and
+// Download send none.
+const posted = (page) => page.evaluate(() => window.posted)
+const ALL_FORMATS = ["csv", "tsv", "json", "turtle"]
+async function sent(page) {
+  const all = await posted(page)
+  assert.ok(all.length > 0, "no query was sent")
+  assert.deepEqual(all.at(-1).export, ALL_FORMATS)
+  return all.at(-1)
 }
 const menuButton = (page, name) => pane(page).getByRole("button", { name: `${name} Results` })
 const menuItems = (page, name) => pane(page).getByRole("menu", { name: `${name} Results` }).getByRole("menuitem")
@@ -409,13 +435,7 @@ test("Download offers the formats the answer has, and each file has the CLI's by
       await said(page).getByText(`Downloaded ${file.suggestedFilename()}`).waitFor()
       return { name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path()) }
     }
-    const expect = async (format) => {
-      const { message, run } = await sent(page, format)
-      const { export: _, id: __, ...asked } = message
-      const { id: ___, ...shown } = run
-      assert.deepEqual(asked, shown)
-      return Buffer.from(await exportOf(message))
-    }
+    const expect = async (format) => Buffer.from(await exportOf(await sent(page), format))
     await runButton(page).click()
     await body.locator("table").waitFor()
     await menuButton(page, "Download").click()
@@ -444,6 +464,7 @@ test("Download offers the formats the answer has, and each file has the CLI's by
     assert.equal(ask.name, "people.json")
     assert.deepEqual(ask.bytes, await expect("json"))
     assert.equal(JSON.parse(ask.bytes).boolean, true)
+    assert.equal((await posted(page)).length, 2, "one message a run, none an export")
 
     await setText(page, "CONSTRUCT { ?p ex:employer ?o } WHERE { ?p ex:worksFor ?o }")
     await page.keyboard.press("ControlOrMeta+Enter")
@@ -496,7 +517,7 @@ test("Copy, by keyboard, puts the chosen format of the shown answer on the clipb
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Copy Results")
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
     const tsv = await clipboard()
-    assert.equal(tsv, await exportOf((await sent(page, "tsv")).message))
+    assert.equal(tsv, await exportOf(await sent(page), "tsv"))
     assert.match(tsv, /^\?name\n/)
     // An edit after the run: the copy is still the shown answer's.
     await setText(page, "ASK { ?s ?p ?o }")
@@ -506,11 +527,51 @@ test("Copy, by keyboard, puts the chosen format of the shown answer on the clipb
     assert.equal(await focused(), "SPARQL JSON")
     await page.keyboard.press("Enter")
     await said(page).getByText("Copied as SPARQL JSON").waitFor()
-    const { message } = await sent(page, "json")
+    const message = await sent(page)
     assert.equal(message.files.find((f) => f.name === message.query).text, shown)
     const json = await clipboard()
-    assert.equal(json, await exportOf(message))
+    assert.equal(json, await exportOf(message, "json"))
     assert.deepEqual(JSON.parse(json).head.vars, ["name"])
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("Copy and Download give the answer shown, from its own run: a query with a new value each run exports the value shown", async () => {
+  const { page, errors, close } = await recording({ permissions: ["clipboard-read", "clipboard-write"] })
+  try {
+    await openFile(page, "queries/people.rq")
+    await setText(page, "SELECT ?u WHERE { BIND (STRUUID() AS ?u) }")
+    await runButton(page).click()
+    const cell = (await pane(page).locator("table td").first().textContent()).slice(1, -1)
+    await menuButton(page, "Download").click()
+    const [file] = await Promise.all([page.waitForEvent("download"), menuItems(page, "Download").getByText("CSV", { exact: true }).click()])
+    assert.equal(fs.readFileSync(await file.path(), "utf8"), `u\r\n${cell}\r\n`)
+    await menuButton(page, "Copy").click()
+    await menuItems(page, "Copy").getByText("SPARQL JSON", { exact: true }).click()
+    await said(page).getByText("Copied as SPARQL JSON").waitFor()
+    const json = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))
+    assert.equal(json.results.bindings[0].u.value, cell)
+    assert.equal((await posted(page)).length, 1)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("a query runs under the project's turtle-lsp.json, as the editor's server reads it: its query.maxRows cuts the rows", async () => {
+  const { page, errors, close } = await open()
+  try {
+    await openFile(page, "turtle-lsp.json")
+    await setText(page, JSON.stringify({ query: { maxRows: 1 } }))
+    await page.keyboard.press("ControlOrMeta+s")
+    await openFile(page, "queries/people.rq")
+    await setText(page, "SELECT ?x WHERE { VALUES ?x { 1 2 } }")
+    await runButton(page).click()
+    await pane(page).locator("table").waitFor()
+    assert.deepEqual(await pane(page).locator("table td").allTextContents(), ["1"])
+    assert.match(await pane(page).getByRole("status").textContent(), /^showing 1 of 2 rows/)
     assert.deepEqual(errors, [])
   } finally {
     await close()

@@ -12,13 +12,19 @@
 - **Export query results in the browser.** The Toolbox and the RDF Editor
   copy and download results as CSV, TSV or SPARQL JSON (SELECT), JSON
   (ASK) or Turtle (CONSTRUCT, DESCRIBE), with the bytes `turtle-lsp query
-  --format` prints. The browser engine's `query` operation takes `export`.
+  --format` prints, for the answer shown. The browser engine's `query`
+  operation takes `export`, a list of formats, and answers each one that
+  fits from the same run.
 - **"▶ Run query" in the RDF Editor**, above each query, as in VS Code.
 - **`turtle-lsp.json` in the RDF Editor.** The one at the top of the
-  workspace is a settings layer, as in VS Code and Neovim (the Settings
-  page wins over it); it applies when it is opened, imported or saved, and
-  a bad one shows its warning. A `turtle-lsp.json` anywhere else is not
-  analysed as Turtle, in the browser or in the native server.
+  workspace is a settings layer, as in VS Code and Neovim (a value set on
+  the Settings page wins over it; the page sends only the values set); it
+  applies when it is opened, imported or saved, and a bad one shows its
+  warning. When every file is in one folder (a project imported or opened
+  as a folder), the one at that folder's top is the settings. Run Query
+  and Fix All follow it too. A `turtle-lsp.json` anywhere else is not
+  analysed as Turtle, in the browser, the browser engine or the native
+  server.
 - **One sample workspace** in `samples/workspace/`: a guided tour
   (`start-here.ttl`) over one domain with a file in every format turtle-lsp
   reads, `owl:imports` between files, SHACL core and SHACL-SPARQL shapes,

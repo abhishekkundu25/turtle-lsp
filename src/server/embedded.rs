@@ -14,8 +14,8 @@ use serde_json::Value;
 /// the host calls [`Embedded::tick`] when [`Embedded::due_in_ms`] says a timer
 /// is due. The workspace has no folders: it is the documents the host opens,
 /// indexed from the start, and its settings file is the open document
-/// `turtle-lsp.json` at the first workspace folder the host names (see
-/// `layers::FileSource::Document`). SHACL validation and imports run
+/// `turtle-lsp.json` at the first workspace folder the host names, or at the
+/// top of the one folder every open document is in (see `layers::Documents`). SHACL validation and imports run
 /// inline, and no import is loaded.
 pub struct Embedded {
     pub(super) server: Server,

@@ -9,7 +9,7 @@ export const KNOWN = /\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|ofn|o
 /**
  * Whether the Editor's workspace takes the file named `name`: the KNOWN
  * files and the settings file by its name (the server reads the one at the
- * top). The walks, `admit` and the sample workspace use it; other `.json`
+ * top, or the one at the top of the one folder every file is in). The walks, `admit` and the sample workspace use it; other `.json`
  * files are skipped. The Toolbox has no settings file: it takes only the
  * KNOWN files from a folder.
  */

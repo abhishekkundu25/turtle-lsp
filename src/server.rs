@@ -1026,13 +1026,16 @@ impl Server {
                     let doc = p.text_document;
                     // A `turtle-lsp.json` is settings, never a document of
                     // the workspace: the settings layer reads the one it
-                    // takes (`Layers::document`), and the others are inert.
+                    // takes (`layers::Documents`), and the others are inert.
+                    // Which one it takes can change with any document.
                     if is_settings_name(&uri) {
-                        if let Some(text) = self.layers.document(&uri) {
-                            *text = Some(doc.text);
+                        if self.layers.document_opened(&uri, Some(doc.text)) {
                             self.reload_settings_file();
                         }
                         return;
+                    }
+                    if self.layers.document_opened(&uri, None) {
+                        self.reload_settings_file();
                     }
                     if doc.uri.as_str() == uri {
                         self.spelling.remove(&uri);
@@ -1056,7 +1059,7 @@ impl Server {
                 if let Some(p) = parse::<DidChangeTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     if is_settings_name(&uri) {
-                        if let Some(Some(text)) = self.layers.document(&uri) {
+                        if let Some(text) = self.layers.document_text(&uri) {
                             layers::apply_changes(text, p.content_changes, self.enc);
                         }
                         return;
@@ -1086,7 +1089,7 @@ impl Server {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     if !is_settings_name(&uri) {
                         self.on_save(&uri);
-                    } else if self.layers.document(&uri).is_some() {
+                    } else if self.layers.is_document(&uri) {
                         self.reload_settings_file();
                     }
                 }
@@ -1094,11 +1097,10 @@ impl Server {
             DidCloseTextDocument::METHOD => {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
+                    if self.layers.document_closed(&uri) {
+                        self.reload_settings_file();
+                    }
                     if is_settings_name(&uri) {
-                        if let Some(text) = self.layers.document(&uri) {
-                            *text = None;
-                            self.reload_settings_file();
-                        }
                         return;
                     }
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));

@@ -14,7 +14,7 @@ use turtle_lsp::batch::{self, BatchFile, Columns, FormatOutcome};
 use turtle_lsp::clock::Instant;
 use turtle_lsp::query::{Answer, Inferred, Limits, QueryError, render};
 use turtle_lsp::server::Embedded;
-use turtle_lsp::settings::{self, Layer, Reasoning, Settings};
+use turtle_lsp::settings::{self, Reasoning, Settings};
 
 pub fn handle(request: &str) -> String {
     let req: Value = match serde_json::from_str(request) {
@@ -36,9 +36,9 @@ pub fn handle(request: &str) -> String {
     };
     let answer = match req["op"].as_str().unwrap_or("") {
         "version" => Ok(json!({ "version": turtle_lsp::VERSION })),
-        "analyse" => settings_of(&req).and_then(|s| files().map(|f| analyse(&f, &s))),
-        "fix_all" => settings_of(&req).and_then(|s| files().map(|f| fix_all(f, &s))),
-        "query" => query_settings(&req).and_then(|s| files().and_then(|f| query(&f, &req, &s))),
+        "analyse" => files().and_then(|f| settings_of(&req, &f).map(|s| analyse(&f, &s))),
+        "fix_all" => files().and_then(|f| settings_of(&req, &f).map(|s| fix_all(f, &s))),
+        "query" => files().and_then(|f| query_settings(&req, &f).and_then(|s| query(&f, &req, &s))),
         "lsp_start" => lsp_start(req["params"].clone()),
         "lsp" => lsp(&req["messages"]),
         "lsp_tick" => lsp_tick(),
@@ -94,33 +94,36 @@ pub fn error(message: &str) -> String {
 /// The user's settings: `req.settings`, an object read as the language server
 /// reads `turtle.*` (nested or dotted keys, a leading `turtle` optional), so
 /// the browser's operations behave as the editor does: a value out of range
-/// is ignored there too. Without it, the defaults.
-fn settings_of(req: &Value) -> Result<Settings, String> {
-    let given = &req["settings"];
-    match given {
-        Value::Null => return Ok(Settings::default()),
-        Value::Object(_) => {}
-        _ => return Err("settings must be an object".into()),
-    }
-    Ok(Settings::from_layers([(Layer::Client, given)]))
+/// is ignored there too. They go over the `turtle-lsp.json` at the top of
+/// `files`, as the editor's go over the project's ([`batch::settings`]).
+fn settings_of(req: &Value, files: &[BatchFile]) -> Result<Settings, String> {
+    Ok(batch::settings(files, &client_settings(req)?))
 }
 
-/// The request's settings, with its `reasoning` as their `query.reasoning`
-/// when it has one: one more layer, as the editor's configuration is.
-fn query_settings(req: &Value) -> Result<Settings, String> {
-    let settings = settings_of(req)?;
-    let reasoning = match &req["reasoning"] {
-        Value::Null => return Ok(settings),
+/// `req.settings` as a layer, if it has one.
+fn client_settings(req: &Value) -> Result<Vec<Value>, String> {
+    match &req["settings"] {
+        Value::Null => Ok(Vec::new()),
+        v @ Value::Object(_) => Ok(vec![v.clone()]),
+        _ => Err("settings must be an object".into()),
+    }
+}
+
+/// [`settings_of`], with the request's `reasoning` as their
+/// `query.reasoning` when it has one: one more layer, as the editor's
+/// configuration is.
+fn query_settings(req: &Value, files: &[BatchFile]) -> Result<Settings, String> {
+    let mut layers = client_settings(req)?;
+    match &req["reasoning"] {
+        Value::Null => {}
         v => match v.as_str() {
-            Some(r @ ("off" | "default" | "complete")) => r,
+            Some(r @ ("off" | "default" | "complete")) => {
+                layers.push(json!({ "query": { "reasoning": r } }))
+            }
             _ => return Err(r#"reasoning must be "off", "default" or "complete""#.into()),
         },
-    };
-    let chosen = json!({ "query": { "reasoning": reasoning } });
-    Ok(Settings::from_layers([
-        (Layer::Client, &req["settings"]),
-        (Layer::Client, &chosen),
-    ]))
+    }
+    Ok(batch::settings(files, &layers))
 }
 
 /// Positions in UTF-16 units, as JavaScript strings count them.
@@ -218,12 +221,15 @@ fn fix_all(files: Vec<BatchFile>, settings: &Settings) -> Value {
 /// `{kind: "construct", turtle, shown, total}` (the first `shown` triples) or
 /// `{kind: "error", message, line, column}` (line and column 1-based, for a
 /// syntax error only, else null); each with `elapsedMs`, and with `inferred`
-/// when reasoning was on (see [`inferred`]). With `export` (see [`Export`]),
-/// an answer that is not an error also has `export`: the answer as
-/// `turtle-lsp query --format` prints it, its rows cut at the row limit.
+/// when reasoning was on (see [`inferred`]). With `export`, a list of
+/// formats (see [`Export`]), an answer that is not an error also has
+/// `exports`: `{format: text}` for each format that fits it, the answer as
+/// `turtle-lsp query --format` prints it, its rows cut at the row limit. The
+/// exports are of the run shown, so a query that gives another answer each
+/// run (`NOW()`) exports what it shows.
 fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value, String> {
     let name = req["query"].as_str().ok_or("the request has no query")?;
-    let format = Export::parse(&req["export"])?;
+    let formats = Export::parse_list(&req["export"])?;
     let q = files
         .iter()
         .find(|f| f.name == name)
@@ -280,13 +286,17 @@ fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value,
             json!({ "kind": "error", "message": e.to_string(), "line": null, "column": null })
         }
     };
-    if let (Some(format), Ok(answer)) = (format, &outcome.answer) {
-        out["export"] = json!(export(answer, format, p)?);
-    }
     let ms = Instant::now()
         .saturating_duration_since(start)
         .as_secs_f64()
         * 1000.0;
+    if let (false, Ok(answer)) = (formats.is_empty(), &outcome.answer) {
+        let exports: serde_json::Map<String, Value> = formats
+            .iter()
+            .filter_map(|&f| Some((f.name().to_string(), json!(export(answer, f, p)?))))
+            .collect();
+        out["exports"] = Value::Object(exports);
+    }
     if let Some(inferred) = inferred(&outcome.inferred) {
         out["inferred"] = inferred;
     }
@@ -294,8 +304,8 @@ fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value,
     Ok(out)
 }
 
-/// A request's `export`: a format of `turtle-lsp query --format` other than
-/// its table.
+/// A format of a request's `export`: one of `turtle-lsp query --format`
+/// other than its table.
 #[derive(Clone, Copy)]
 enum Export {
     Csv,
@@ -305,23 +315,27 @@ enum Export {
 }
 
 impl Export {
-    /// None when the request has no `export`; any value but the four names is
-    /// a request error.
-    fn parse(v: &Value) -> Result<Option<Export>, String> {
-        if v.is_null() {
-            return Ok(None);
-        }
-        Ok(Some(match v.as_str() {
-            Some("csv") => Export::Csv,
-            Some("tsv") => Export::Tsv,
-            Some("json") => Export::Json,
-            Some("turtle") => Export::Turtle,
-            _ => {
-                return Err(format!(
-                    r#"export must be "csv", "tsv", "json" or "turtle", not {v}"#
-                ));
-            }
-        }))
+    /// The formats of a request's `export`, a list of their names: none
+    /// without one; anything else, or a name but the four, is a request
+    /// error.
+    fn parse_list(v: &Value) -> Result<Vec<Export>, String> {
+        let names = match v {
+            Value::Null => return Ok(Vec::new()),
+            Value::Array(names) => names,
+            _ => return Err(format!("export must be a list of formats, not {v}")),
+        };
+        names
+            .iter()
+            .map(|name| match name.as_str() {
+                Some("csv") => Ok(Export::Csv),
+                Some("tsv") => Ok(Export::Tsv),
+                Some("json") => Ok(Export::Json),
+                Some("turtle") => Ok(Export::Turtle),
+                _ => Err(format!(
+                    r#"export formats are "csv", "tsv", "json" and "turtle", not {name}"#
+                )),
+            })
+            .collect()
     }
 
     fn name(self) -> &'static str {
@@ -335,32 +349,18 @@ impl Export {
 }
 
 /// `answer` in `format`, from the renderers `turtle-lsp query --format`
-/// uses; a request error when the format does not fit the answer.
+/// uses; None when the format does not fit the answer.
 fn export(
     answer: &Answer,
     format: Export,
     prefixes: &turtle_lsp::syntax::PrefixMap,
-) -> Result<String, String> {
-    let misfit = |what: &str, fits: &str| {
-        Err(format!(
-            "export {} does not fit {what}; use {fits}",
-            format.name()
-        ))
-    };
+) -> Option<String> {
     match (answer, format) {
-        (Answer::Solutions(s), Export::Csv) => Ok(render::csv(s)),
-        (Answer::Solutions(s), Export::Tsv) => Ok(render::tsv(s)),
-        (Answer::Solutions(_) | Answer::Boolean(_), Export::Json) => {
-            render::json(answer).ok_or_else(|| "the answer cannot be written as JSON".into())
-        }
-        (Answer::Triples(t), Export::Turtle) => Ok(render::turtle(t, prefixes)),
-        (Answer::Solutions(_), Export::Turtle) => misfit("a SELECT query", "csv, tsv or json"),
-        (Answer::Boolean(_), Export::Csv | Export::Tsv | Export::Turtle) => {
-            misfit("an ASK query", "json")
-        }
-        (Answer::Triples(_), Export::Csv | Export::Tsv | Export::Json) => {
-            misfit("a CONSTRUCT or DESCRIBE query", "turtle")
-        }
+        (Answer::Solutions(s), Export::Csv) => Some(render::csv(s)),
+        (Answer::Solutions(s), Export::Tsv) => Some(render::tsv(s)),
+        (Answer::Solutions(_) | Answer::Boolean(_), Export::Json) => render::json(answer),
+        (Answer::Triples(t), Export::Turtle) => Some(render::turtle(t, prefixes)),
+        _ => None,
     }
 }
 

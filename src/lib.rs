@@ -38,6 +38,7 @@
 //! use turtle_lsp::batch::analyse as _; // tests, web/engine
 //! use turtle_lsp::batch::fix_all as _; // tests, web/engine
 //! use turtle_lsp::batch::query as _; // web/engine
+//! use turtle_lsp::batch::settings as _; // web/engine
 //! use turtle_lsp::cli::USAGE as _; // main
 //! use turtle_lsp::cli::run as _; // main
 //! use turtle_lsp::clock::Instant as _; // web/engine
@@ -119,7 +120,6 @@
 //! use turtle_lsp::server::MAIN_STACK as _; // main
 //! use turtle_lsp::server::run as _; // main
 //! use turtle_lsp::settings::InlayLabels as _; // tests
-//! use turtle_lsp::settings::Layer as _; // web/engine
 //! use turtle_lsp::settings::Reasoning as _; // web/engine
 //! use turtle_lsp::settings::Settings as _; // tests, web/engine
 //! use turtle_lsp::settings::seconds as _; // web/engine

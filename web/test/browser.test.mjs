@@ -649,7 +649,7 @@ test("Copy and the Download menu give the engine's export of the answer, which i
     const engine = await createEngine(fs.readFileSync(path.join(APP, "engine.wasm")))
     const files = await page.evaluate(() => [...document.querySelectorAll("#files .nm")].map((b) => b.textContent))
     const texts = Object.fromEntries(SETS.all.files.map((f) => [f.name, f.text]))
-    const expected = (query, format) => engine.call("query", { files: files.map((name) => ({ name, text: texts[name] })), query, timeout: 30, reasoning: "off", export: format }).export
+    const expected = (query, format) => engine.call("query", { files: files.map((name) => ({ name, text: texts[name] })), query, timeout: 30, reasoning: "off", export: [format] }).exports[format]
     const download = async (label) => {
       await page.getByRole("button", { name: "Download answer" }).click()
       const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: new RegExp(`^${label} `) }).click()])
@@ -687,6 +687,12 @@ test("Copy and the Download menu give the engine's export of the answer, which i
     await editor(page).fill("ASK { ?s <https://none.example.org/> ?o }")
     await page.locator("#run-stale").waitFor()
     assert.deepEqual(await download("SPARQL JSON"), { name: "anyone-idle.json", text: expected("anyone-idle.rq", "json") })
+    // The export is the answer shown, not another run: a new UUID each run.
+    await editor(page).fill("SELECT ?u WHERE { BIND (STRUUID() AS ?u) }")
+    await runButton(page).click()
+    const cell = await answer(page).locator("td").first().textContent()
+    const csv = await download("CSV")
+    assert.equal(csv.text, `u\r\n${cell.slice(1, -1)}\r\n`)
     assert.deepEqual(errors, [])
   } finally {
     await close()

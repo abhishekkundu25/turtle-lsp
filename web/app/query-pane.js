@@ -8,14 +8,14 @@
 // query at a time, the others wait here. While it runs, Run is Cancel;
 // Cancel, or a watchdog a grace past the query's time limit, ends the worker,
 // and the next run starts a new one. A query cancelled while it waits only
-// leaves the queue. An export runs the shown query again in the worker, on
-// what that run had, with the engine's `export`: the bytes `turtle-lsp query
-// --format` prints.
+// leaves the queue. A run asks the engine for its answer in every export
+// format too (`export`), so Copy and Download give the bytes `turtle-lsp
+// query --format` prints for the answer shown, with no second run.
 
 import { esc } from "./dom.js"
-import { currentSettings } from "./editor-lsp.js"
+import { currentSettings, isQuery } from "./editor-lsp.js"
 
-export const isQuery = (path) => /\.(rq|sparql)$/i.test(path ?? "")
+export { isQuery }
 
 const plural = (n, what) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"}`
 
@@ -237,8 +237,8 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     if (!isQuery(path) || g.query?.running) return
     const { pane } = g.run
     const reasoning = inferred.get()
-    // `payload` is what an export of the answer runs on; `answer`, the answer shown.
-    const ticket = { path, id: null, running: true, payload: null, answer: null }
+    // `answer`: the answer shown, with its exports.
+    const ticket = { path, id: null, running: true, answer: null }
     g.query = ticket
     const body = pane.querySelector(".qpane-body")
     pane.querySelector(".qpane-file").textContent = path
@@ -254,8 +254,7 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     update(g)
     let answer
     try {
-      ticket.payload = { op: "query", files: files(), query: path, settings: structuredClone(settings()), reasoning }
-      const asked = call(ticket.payload)
+      const asked = call({ op: "query", files: files(), query: path, settings: structuredClone(settings()), reasoning, export: Object.keys(FILES) })
       ticket.id = asked.id
       answer = await asked.answer
     } catch (e) {
@@ -281,30 +280,18 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     if (!t?.answer || t.running) return
     const said = g.run.pane.querySelector(".qpane-said")
     const say = (text) => g.query === t && (said.textContent = text)
-    say(copying ? "Copying…" : "Downloading…")
-    const text = call({ ...t.payload, export: format }).answer.then((a) => {
-      if (typeof a.export !== "string") throw new Error(a.message ?? "the answer has nothing to export")
-      return a.export
-    })
-    const failed = (what) => (e) => say(`Not ${what}: ${e.message}`)
-    if (!copying)
-      return text.then((s) => {
-        if (g.query !== t) return
-        const [ext, type] = FILES[format]
-        const name = `${t.path.split("/").pop().replace(/\.[^.]*$/, "")}.${ext}`
-        download(name, new Blob([s], { type }))
-        say(`Downloaded ${name}`)
-      }, failed("downloaded"))
-    // Safari copies only in the click itself: a ClipboardItem takes the text to come.
-    const blob = text.then((s) => new Blob([s], { type: "text/plain" }))
-    blob.catch(() => {})
-    const copied =
-      typeof ClipboardItem === "function" && navigator.clipboard?.write
-        ? navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })])
-        : text.then((s) => navigator.clipboard.writeText(s))
-    copied.then(
+    const s = t.answer.exports?.[format]
+    if (typeof s !== "string") return say(`Not ${copying ? "copied" : "downloaded"}: the answer has no ${label}`)
+    if (!copying) {
+      const [ext, type] = FILES[format]
+      const name = `${t.path.split("/").pop().replace(/\.[^.]*$/, "")}.${ext}`
+      download(name, new Blob([s], { type }))
+      return say(`Downloaded ${name}`)
+    }
+    // In the click itself, as Safari asks.
+    ;(navigator.clipboard?.writeText(s) ?? Promise.reject()).then(
       () => say(`Copied as ${label}`),
-      () => text.then(() => say("Not copied: copying is not allowed here; download it instead."), failed("copied")),
+      () => say("Not copied: copying is not allowed here; download it instead."),
     )
   }
 

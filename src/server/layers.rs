@@ -9,9 +9,10 @@
 //! `turtle-lsp.json` or the default.
 //!
 //! `turtle-lsp.json` comes from one [`FileSource`], fixed at startup: the
-//! file on disk, or the open document of that name, for a server whose
-//! workspace is the documents its host opens. Either way the text is read
-//! by [`Layers::reload_file`], which takes it as untrusted (`Layer::File`).
+//! file on disk, or an open document of that name ([`Documents`]), for a
+//! server whose workspace is the documents its host opens. Either way the
+//! text is read by [`Layers::reload_file`], which takes it as untrusted
+//! (`Layer::File`).
 //!
 //! A change to a layer is acted on in two steps: [`Layers::relayer`] says
 //! what the new settings change, the server acts on that, and
@@ -23,6 +24,7 @@ use crate::settings::{Layer, SETTINGS_FILE, Settings, parse_settings_file, read_
 use lsp_server::RequestId;
 use lsp_types::request::Request as _;
 use lsp_types::{ConfigurationItem, ConfigurationParams, TextDocumentContentChangeEvent};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -31,24 +33,74 @@ pub(super) enum FileSource {
     /// The file at the first workspace root (`root`), on disk: read at
     /// startup and again when the client's watchers report it changed.
     Disk { root: PathBuf },
-    /// The open document `uri`, `turtle-lsp.json` at the first workspace
-    /// folder, which the server keeps out of the workspace: its text while
-    /// it is open (`text`, None before it opens and once it closes). It is
-    /// read when it opens, is saved and closes, as a file on disk changes
-    /// when it is saved; an edit waits for the save.
-    Document { uri: String, text: Option<String> },
+    /// An open document named `turtle-lsp.json` (see [`Documents`]).
+    Document(Documents),
+}
+
+/// The open documents below the first workspace folder, for the settings
+/// document: `turtle-lsp.json` at the folder's top while it is open; else,
+/// while every open document sits in one folder at the top (a project the
+/// host imported or opened as a folder), the one at that folder's top. The
+/// server keeps every `turtle-lsp.json` out of the workspace. The settings
+/// document is read when it opens, is saved and closes, as a file on disk
+/// changes when it is saved; an edit waits for the save. It is read again
+/// when another document becomes the settings document.
+pub(super) struct Documents {
+    /// The folder's URI, ending in '/'.
+    root: String,
+    /// The texts of the open `turtle-lsp.json` documents that can be the
+    /// settings document, by URI.
+    texts: FxHashMap<String, String>,
+    /// The open documents below the folder, by URI.
+    open: FxHashSet<String>,
+    /// Per name at the top of the folder ("" for a file there), how many
+    /// of them are at or below it.
+    tops: FxHashMap<String, usize>,
+}
+
+impl Documents {
+    /// The name at the top of the folder that `uri` is at or below ("" for
+    /// a file at the top), and whether `uri` can be the settings document.
+    fn place<'u>(&self, uri: &'u str) -> Option<(&'u str, bool)> {
+        let rest = uri.strip_prefix(&self.root)?;
+        Some(match rest.split_once('/') {
+            None => ("", rest == SETTINGS_FILE),
+            Some((top, below)) => (top, below == SETTINGS_FILE),
+        })
+    }
+
+    /// The URI of the settings document, if it is open.
+    fn chosen(&self) -> Option<String> {
+        let top = format!("{}{SETTINGS_FILE}", self.root);
+        if self.texts.contains_key(&top) {
+            return Some(top);
+        }
+        let mut tops = self.tops.keys();
+        let (Some(folder), None) = (tops.next(), tops.next()) else {
+            return None;
+        };
+        let inner = format!("{}{folder}/{SETTINGS_FILE}", self.root);
+        (!folder.is_empty() && self.texts.contains_key(&inner)).then_some(inner)
+    }
+
+    fn text(&self) -> Option<&String> {
+        self.texts.get(&self.chosen()?)
+    }
 }
 
 impl FileSource {
-    /// `turtle-lsp.json` in the workspace folder `root`, as the client
+    /// The settings documents of the workspace folder `root`, as the client
     /// names it in `initialize`.
     pub(super) fn document(root: &str) -> Option<FileSource> {
         let dir = format!("{}/", root.trim_end_matches('/'));
-        let uri = url::Url::parse(&dir).ok()?.join(SETTINGS_FILE).ok()?;
-        Some(FileSource::Document {
-            uri: crate::workspace::normalize_uri(uri.as_str()),
-            text: None,
-        })
+        let top = url::Url::parse(&dir).ok()?.join(SETTINGS_FILE).ok()?;
+        let top = crate::workspace::normalize_uri(top.as_str());
+        Some(FileSource::Document(Documents {
+            root: top.strip_suffix(SETTINGS_FILE)?.to_string(),
+            texts: FxHashMap::default(),
+            open: FxHashSet::default(),
+            tops: FxHashMap::default(),
+        }))
     }
 
     /// The settings layer and the warning to show for it, if any: Null when
@@ -57,8 +109,8 @@ impl FileSource {
     fn read(&self) -> (Value, Option<String>) {
         let read = match self {
             FileSource::Disk { root } => read_settings_file(root),
-            FileSource::Document { text, .. } => text
-                .as_ref()
+            FileSource::Document(docs) => docs
+                .text()
                 .map(|t| parse_settings_file(&SETTINGS_FILE, t.as_bytes()))
                 .transpose(),
         };
@@ -190,13 +242,67 @@ impl Layers {
         matches!(&self.source, Some(FileSource::Disk { root }) if root.join(SETTINGS_FILE) == path)
     }
 
-    /// The text of the settings document when `uri` names it
-    /// ([`FileSource::Document`]): None while it is not open.
-    pub(super) fn document(&mut self, uri: &str) -> Option<&mut Option<String>> {
+    /// The document `uri` opened, with `text` when it is named
+    /// `turtle-lsp.json`: whether the settings document changed, so the
+    /// file is read again ([`FileSource::Document`]).
+    pub(super) fn document_opened(&mut self, uri: &str, text: Option<String>) -> bool {
+        self.documents_changed(uri, |docs, top, settings| {
+            if docs.open.insert(uri.to_string()) {
+                *docs.tops.entry(top.to_string()).or_default() += 1;
+            }
+            if let (true, Some(text)) = (settings, text) {
+                docs.texts.insert(uri.to_string(), text);
+            }
+        })
+    }
+
+    /// The document `uri` closed: whether the settings document changed.
+    pub(super) fn document_closed(&mut self, uri: &str) -> bool {
+        self.documents_changed(uri, |docs, top, _| {
+            if !docs.open.remove(uri) {
+                return;
+            }
+            if let Some(n) = docs.tops.get_mut(top) {
+                *n -= 1;
+                if *n == 0 {
+                    docs.tops.remove(top);
+                }
+            }
+            docs.texts.remove(uri);
+        })
+    }
+
+    /// `change` on the open documents for `uri`; whether the settings
+    /// document is another one now, or is `uri`.
+    fn documents_changed(
+        &mut self,
+        uri: &str,
+        change: impl FnOnce(&mut Documents, &str, bool),
+    ) -> bool {
+        let Some(FileSource::Document(docs)) = &mut self.source else {
+            return false;
+        };
+        let Some((top, settings)) = docs.place(uri) else {
+            return false;
+        };
+        let before = docs.chosen();
+        change(docs, top, settings);
+        let after = docs.chosen();
+        before != after || after.as_deref() == Some(uri)
+    }
+
+    /// The text of the open `turtle-lsp.json` document `uri` that can be the
+    /// settings document, to edit.
+    pub(super) fn document_text(&mut self, uri: &str) -> Option<&mut String> {
         match &mut self.source {
-            Some(FileSource::Document { uri: at, text }) if at == uri => Some(text),
+            Some(FileSource::Document(docs)) => docs.texts.get_mut(uri),
             _ => None,
         }
+    }
+
+    /// `uri` is the settings document.
+    pub(super) fn is_document(&self, uri: &str) -> bool {
+        matches!(&self.source, Some(FileSource::Document(docs)) if docs.chosen().as_deref() == Some(uri))
     }
 
     /// Ask the client for its `turtle` section, when it can answer.
@@ -300,11 +406,11 @@ mod tests {
         assert!(!l.settings().code_lens_references);
 
         // Under the section, the settings file shows through.
-        let file = FileSource::Document {
-            uri: "file:///w/turtle-lsp.json".into(),
-            text: Some(r#"{"format": {"lineWidth": 90}}"#.into()),
-        };
+        let file = FileSource::document("file:///w").unwrap();
         let mut l = Layers::new(Some(file), json!({"format": {"lineWidth": 80}}), false);
+        let json = r#"{"format": {"lineWidth": 90}}"#;
+        assert!(l.document_opened("file:///w/turtle-lsp.json", Some(json.into())));
+        assert!(l.reload_file().is_none());
         assert_eq!(l.settings().format_line_width, 80);
         configure(&mut l, json!({}));
         assert_eq!(l.settings().format_line_width, 90);
@@ -312,6 +418,56 @@ mod tests {
         let mut l = Layers::new(None, json!({"format": {"lineWidth": 80}}), false);
         assert_eq!(configure(&mut l, Value::Null), None);
         assert_eq!(l.settings().format_line_width, 80);
+    }
+
+    /// The settings document is the open `turtle-lsp.json` at the top; else,
+    /// while every open document is in one folder at the top, the one at
+    /// that folder's top (an imported project); other ones are inert.
+    #[test]
+    fn the_settings_document_is_the_top_one_or_the_one_folders() {
+        let mut l = Layers::new(FileSource::document("file:///w"), Value::Null, false);
+        let width = |l: &mut Layers| {
+            l.reload_file();
+            let change = l.relayer();
+            if let Some(c) = change {
+                l.commit(c);
+            }
+            l.settings().format_line_width
+        };
+        let w = |n: u32| Some(format!(r#"{{"format": {{"lineWidth": {n}}}}}"#));
+        // An imported project: its own settings once they open.
+        assert!(!l.document_opened("file:///w/p/a.ttl", None));
+        assert!(!l.document_opened("file:///w/p/q/turtle-lsp.json", w(70)));
+        assert!(l.document_opened("file:///w/p/turtle-lsp.json", w(80)));
+        assert_eq!(width(&mut l), 80);
+        assert!(l.is_document("file:///w/p/turtle-lsp.json"));
+        // A file outside the folder: the project is no longer the workspace.
+        assert!(l.document_opened("file:///w/b.ttl", None));
+        assert_eq!(width(&mut l), 100);
+        assert!(l.document_closed("file:///w/b.ttl"));
+        assert_eq!(width(&mut l), 80);
+        // A close of what is not open, or a second open, counts for nothing.
+        assert!(!l.document_closed("file:///w/c.ttl"));
+        assert!(!l.document_opened("file:///w/p/a.ttl", None));
+        assert!(!l.document_closed("file:///w/p/a.ttl"));
+        assert!(l.document_opened("file:///w/c.ttl", None));
+        assert!(l.document_closed("file:///w/c.ttl"));
+        assert!(!l.document_opened("file:///w/p/a.ttl", None));
+        // The one at the top comes first.
+        assert!(l.document_opened("file:///w/turtle-lsp.json", w(90)));
+        assert_eq!(width(&mut l), 90);
+        assert!(!l.document_closed("file:///w/p/a.ttl"));
+        assert!(l.document_closed("file:///w/turtle-lsp.json"));
+        assert_eq!(width(&mut l), 80);
+        assert!(l.document_closed("file:///w/p/turtle-lsp.json"));
+        assert_eq!(width(&mut l), 100);
+        // On disk, the documents are not the settings.
+        let mut l = Layers::new(
+            Some(FileSource::Disk { root: "/w".into() }),
+            Value::Null,
+            false,
+        );
+        assert!(!l.document_opened("file:///w/turtle-lsp.json", w(90)));
     }
 
     #[test]
