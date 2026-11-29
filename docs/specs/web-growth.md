@@ -205,7 +205,6 @@ Make the web build a place people find from search, get their task done in, and 
   | `queries/anyone-idle.rq` | ASK. |
   | `queries/org-chart.rq` | CONSTRUCT. |
   | `queries/alice.sparql` | DESCRIBE, in the `.sparql` extension. |
-  | `queries/per-year.rq` | `GRAPH` over the TriG named graphs. |
   | `queries/move-to-acme.ru` | An update: checked and formatted, not run. |
   | `reasoning/…` | The existing twelve reasoning files. |
 

@@ -21,8 +21,9 @@
 #    shapes/person.ttl and the SHACL-SPARQL constraint in shapes/rules.ttl.
 # 8. In data/carol.jsonld, hover the "name" key for the term it stands for.
 # 9. queries/ has SELECT (people.rq), ASK (anyone-idle.rq), CONSTRUCT
-#    (org-chart.rq), DESCRIBE (alice.sparql) and GRAPH (per-year.rq): open
-#    one and press Run (Ctrl+Enter). The .ru updates are checked, not run.
+#    (org-chart.rq) and DESCRIBE (alice.sparql): open one and press
+#    "▶ Run query" above it, or Run (Ctrl+Enter). The .ru updates are
+#    checked, not run.
 # 10. turtle-lsp.json, the project's settings, turns on a check that is off
 #    by default: missing-ontology-title, on the header of ontology/core.ttl,
 #    where the file is read (as in VS Code and Neovim). Take the check out

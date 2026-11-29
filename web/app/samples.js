@@ -48,7 +48,6 @@ export const SETS = {
       "queries/anyone-idle.rq",
       "queries/org-chart.rq",
       "queries/alice.sparql",
-      "queries/per-year.rq",
       "queries/move-to-acme.ru",
     ].map((p) => file(p)),
   },
