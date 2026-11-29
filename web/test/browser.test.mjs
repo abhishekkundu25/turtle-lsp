@@ -512,6 +512,64 @@ test("an update says it is checked and formatted, not run", async () => {
   }
 })
 
+test("a removed query takes its answer with it: the file Undo puts back, or a new file of that name, has none", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const openAsk = async () => {
+      await page.locator("#picker").setInputFiles({ name: "people.rq", mimeType: "application/sparql-query", buffer: Buffer.from("ASK { ?s ?p ?o }\n") })
+      await page.waitForFunction(() => document.querySelector("#editor").value === "ASK { ?s ?p ?o }\n")
+    }
+    const noAnswer = async (why) => {
+      await answer(page).getByText(/^Run the query to see its answer here/).waitFor({ timeout: 5_000 })
+      assert.equal(await page.locator("#run-stale").isVisible(), false, why)
+      assert.equal(await page.getByRole("button", { name: "Copy answer" }).isDisabled(), true, why)
+      assert.equal(await page.getByRole("button", { name: "Download answer" }).isDisabled(), true, why)
+    }
+    const runAsk = async () => {
+      await runButton(page).click()
+      await answer(page).getByText("Yes", { exact: true }).waitFor()
+    }
+    // An edited sample file is the user's, so an opened file joins the input.
+    await chooseFile(page, "data.ttl")
+    await editor(page).press("ControlOrMeta+End")
+    await editor(page).pressSequentially("\n# mine\n")
+    await tab(page, "SPARQL").click()
+    await chooseFile(page, "people.rq")
+    await runButton(page).click()
+    await answer(page).locator(".run-error").waitFor()
+    // Its chip's ×, then a new file of the same name.
+    await page.getByRole("button", { name: "Remove people.rq" }).click()
+    await openAsk()
+    assert.deepEqual(await chips(page), ["ontology.ttl", "shapes.ttl", "data.ttl", "people.rq"])
+    await noAnswer("a new file after ×")
+    // Remove all, then Undo.
+    await runAsk()
+    await page.getByRole("button", { name: "Remove all" }).click()
+    await toast(page).getByRole("button", { name: "Undo", exact: true }).click()
+    await chooseFile(page, "people.rq")
+    await noAnswer("the file Undo put back")
+    // Remove all, then a new file of the same name.
+    await runAsk()
+    await page.getByRole("button", { name: "Remove all" }).click()
+    await openAsk()
+    assert.deepEqual(await chips(page), ["people.rq"])
+    await noAnswer("a new file after Remove all")
+    // A file that replaces the untouched sample.
+    await page.getByRole("combobox", { name: "Sample input" }).selectOption("starter")
+    await settled(page)
+    await chooseFile(page, "people.rq")
+    await runButton(page).click()
+    await answer(page).locator(".run-error").waitFor()
+    await openAsk()
+    assert.deepEqual(await chips(page), ["people.rq"])
+    await noAnswer("a new file that replaced the sample")
+    await settled(page)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
 test("Ctrl/Cmd+Enter runs the query, from the SPARQL tab or from the query in the editor; an edit marks the answer stale and keeps it", async () => {
   const { page, errors, close } = await openOnQuery("people.rq")
   try {

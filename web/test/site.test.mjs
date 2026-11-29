@@ -284,3 +284,34 @@ test("an unknown ?code= opens the sample, with a notice; adding own files ends a
     await ctx.close()
   }
 })
+
+test("files added while a code's example loads stay; the example is dropped, with a notice", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  try {
+    // The engine's answer with the examples waits until the user has added a file.
+    await ctx.addInitScript(() => {
+      const post = Worker.prototype.postMessage
+      const held = []
+      window.__release = () => held.splice(0).forEach((f) => f())
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m?.op === "codes") return void held.push(() => post.call(this, m, ...rest))
+        return post.call(this, m, ...rest)
+      }
+    })
+    const { page, errors } = await open(ctx, "/toolbox.html?code=missing-label")
+    await page.getByRole("button", { name: "Paste" }).click()
+    await page.getByRole("textbox", { name: "Pasted text" }).fill("@prefix ex: <http://example.org/> .\nex:a ex:b ex:c .\n")
+    await page.getByRole("button", { name: "Add to input" }).click()
+    await page.locator("body[data-ready='true'][data-busy='false']").waitFor()
+    await page.evaluate(() => window.__release())
+    // Either the example replaced the input, or the page said it was dropped.
+    await page.waitForFunction(() => !document.querySelector("#crash").hidden || [...document.querySelectorAll("#files .fchip .nm")].some((b) => b.textContent !== "pasted.ttl"))
+    assert.deepEqual(await chips(page), ["pasted.ttl"])
+    assert.match(await page.locator("#crash").textContent(), /example of “missing-label” was not opened/)
+    assert.equal(await page.locator("#settings-note").isVisible(), false, "nor its settings")
+    assert.match(await page.getByRole("textbox", { name: "File text" }).inputValue(), /ex:a ex:b ex:c/)
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})

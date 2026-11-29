@@ -208,6 +208,7 @@ function addFiles(list) {
   const replaced = untouchedSample() ? S.files : null
   if (replaced) {
     S.files = []
+    dropRuns(replaced)
     pushUndo({ kind: "files", files: replaced, settings: S.settings })
     S.settings = null
   }
@@ -247,6 +248,7 @@ function removeFiles(gone, message) {
   if (!gone.length) return
   const out = new Set(gone)
   S.files = S.files.filter((f) => !out.has(f))
+  dropRuns(gone)
   pushUndo({ kind: "files", files: gone, settings: S.settings })
   dropSettings()
   select(fileOf(S.current) ? S.current : S.files[0]?.name)
@@ -254,6 +256,16 @@ function removeFiles(gone, message) {
   offerUndo(message)
   // The button pressed is gone: the focus goes where the work goes on.
   ;(S.files.length ? $("editor") : $("empty-load")).focus()
+}
+// The answers of `gone` (files taken out of the input) go with them: a file
+// that comes back by Undo, or a new one of the same name, has none.
+function dropRuns(gone) {
+  for (const { name } of gone) {
+    const run = S.runs[name]
+    if (!run) continue
+    delete S.runs[name]
+    if (run.running || run.exporting) runner.cancel()
+  }
 }
 function select(name) {
   S.current = name ?? null
@@ -723,7 +735,8 @@ function selectedQuery() {
 }
 // What makes the run's answer out of date, or "".
 function staleness(run) {
-  const edited = run.files.length !== S.files.length || run.files.some((f) => fileOf(f.name)?.text !== f.text)
+  const now = new Map(S.files.map((f) => [f.name, f.text]))
+  const edited = run.files.length !== S.files.length || run.files.some((f) => now.get(f.name) !== f.text)
   if (edited) return "The input changed since this ran. Run the query again to update the answer."
   if (run.reasoning !== $("inferred").value) return "The Inferred choice changed since this ran. Run the query again to update the answer."
   return ""
@@ -1039,6 +1052,7 @@ function wire() {
     if (pick) return select(pick.dataset.file)
     const rm = e.target.closest("[data-remove]")
     if (!rm) return
+    dropRuns(S.files.filter((f) => f.name === rm.dataset.remove))
     S.files = S.files.filter((f) => f.name !== rm.dataset.remove)
     dropSettings()
     if (S.current === rm.dataset.remove) select(S.files[0]?.name)
@@ -1157,6 +1171,8 @@ async function loadCode(code) {
   try {
     example = exampleInput((await ask("codes")).ok.codes.find((c) => c.code === code)?.example)
   } catch {}
+  // The user added files (or removed them again) while the example loaded: theirs stay.
+  if (S.files.length || S.undo.length) return notify(`The example of “${code}” was not opened: the input changed while it loaded.`)
   if (!example) {
     loadSample("starter")
     notify(`The Toolbox has no example for the code “${code}”, so it opened the sample.`)
