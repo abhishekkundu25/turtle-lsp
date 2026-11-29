@@ -110,3 +110,41 @@ test("the editor runs under its policy with no violation (Monaco, its workers, i
     await close()
   }
 })
+
+// The generated pages (web/site) carry the Toolbox's policy: a tool page runs
+// the Toolbox under it, and a code page (text, and its structured data) breaks
+// nothing under it either.
+test("a generated tool page and a code page run under the toolbox's policy with no violation, and the policy stops what it stops on the toolbox", async () => {
+  const toolbox = (await import("node:fs")).readFileSync(new URL("../app/toolbox.html", import.meta.url), "utf8")
+  const policy = toolbox.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)">/)[1]
+  for (const [url, ready, use] of [
+    ["/turtle-validator/", "body[data-ready='true']", async (page) => {
+      await page.getByRole("button", { name: /^Apply all \d+ fixes?$/ }).click()
+      await page.locator("body[data-busy='false']").waitFor()
+      await page.getByRole("tab", { name: /^Format/ }).click()
+    }],
+    ["/codes/undeclared-prefix/", "h1", async (page) => {
+      await page.getByRole("link", { name: "Try it in the Toolbox" }).click()
+      await page.locator("#tool-list .problem .code", { hasText: /^undeclared-prefix$/ }).first().waitFor()
+    }],
+  ]) {
+    const { page, errors, close } = await open(url, ready)
+    try {
+      assert.equal(await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"), policy, url)
+      assert.deepEqual(await violations(page), [], url)
+      assert.deepEqual(errors, [], url)
+      // The page itself, attacked.
+      const result = await attack(page)
+      assert.deepEqual(result, { ran: [], fetched: false }, url)
+      const blocked = await violations(page)
+      for (const directive of ["script-src-elem", "script-src", "connect-src", "frame-src"]) assert.ok(blocked.some((v) => v.startsWith(directive)), `${url}: ${directive} blocked something: ${blocked}`)
+      // Then used: the tool, or the code's Try it into the Toolbox (a new page, its own record).
+      const [before, logged] = [blocked.length, errors.length]
+      await use(page)
+      assert.equal((await violations(page)).length, url.startsWith("/codes/") ? 0 : before, url)
+      assert.deepEqual(errors.slice(logged), [], url)
+    } finally {
+      await close()
+    }
+  }
+})

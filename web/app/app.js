@@ -8,6 +8,7 @@ import { $, esc } from "./dom.js"
 import { lineStarts, offsetOf, lineAt, applyEdits } from "./text.js"
 import { KNOWN, picked, walkDropped, admit, limitsNote, readUtf8 } from "./files.js"
 import { createQueryRunner, Stopped, INFERRED, EXPORTS, inferredNote } from "./query-run.js"
+import { exampleInput, whereShown, SETTINGS_FILE } from "./code-example.js"
 
 const TOOLS = [
   { id: "format", name: "Format", glyph: "¶", job: "Lays the file out again. The graph (or the query's algebra) is checked to be the same before anything is shown." },
@@ -38,7 +39,14 @@ const S = {
   // the user has not changed, "own" for one they added or changed.
   files: [],
   current: null, // name of the file in the editor
-  tool: TOOLS.some((t) => t.id === location.hash.slice(1)) ? location.hash.slice(1) : "validate",
+  // The tool in the address (#validate), else the one a tool page opens on
+  // (<html data-tool>, web/site), else Validate.
+  tool: [location.hash.slice(1), document.documentElement.dataset.tool].find((id) => TOOLS.some((t) => t.id === id)) ?? "validate",
+  // The settings the engine analyses with: a code example's turtle-lsp.json
+  // (`?code=`), else none, the defaults.
+  settings: null,
+  // The code whose example was just opened: its first analysis shows it.
+  focus: null,
   result: null, // the latest analysis: { files: [...], hasShapes }
   analysed: {}, // name -> the text the result is about
   currentLine: null, // { name, line } shown highlighted in the editor
@@ -118,12 +126,12 @@ function died(w, cause) {
   startWorker()
   schedule(true)
 }
-function ask(op, files) {
+function ask(op, files, settings) {
   if (!worker) return Promise.reject(new Error("the engine is off"))
   const id = ++nextId
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })
-    worker.postMessage({ id, op, files })
+    worker.postMessage({ id, op, files, settings: settings ?? undefined })
   })
 }
 
@@ -152,12 +160,20 @@ async function analyse() {
       again = false
       const snapshot = S.files.map((f) => ({ name: f.name, text: f.text }))
       try {
-        const { ok, ms } = await ask("analyse", snapshot)
+        const { ok, ms } = await ask("analyse", snapshot, S.settings)
         S.result = ok
         S.analysed = Object.fromEntries(snapshot.map((f) => [f.name, f.text]))
         S.ms = ms
+        // An example opens on its code: the tab, the file and the line.
+        const at = S.focus && whereShown(S.focus, ok)
+        S.focus = null
+        if (at) {
+          S.tool = at.tool
+          history.replaceState(null, "", `#${at.tool}`)
+        }
         if (S.tool === "shacl" && !ok.hasShapes) S.tool = "validate"
         render()
+        if (at) showLocation(at.file, at.range, { focus: false })
         document.body.dataset.ready = "true"
       } catch (e) {
         if (!e.reported) notify(`Analysis failed: ${e.message}`)
@@ -192,7 +208,8 @@ function addFiles(list) {
   const replaced = untouchedSample() ? S.files : null
   if (replaced) {
     S.files = []
-    pushUndo({ kind: "files", files: replaced })
+    pushUndo({ kind: "files", files: replaced, settings: S.settings })
+    S.settings = null
   }
   let first
   for (const f of list) {
@@ -205,7 +222,13 @@ function addFiles(list) {
   if (replaced) offerUndo(`Your file${list.length === 1 ? "" : "s"} replaced the sample.`)
 }
 function loadSample(key) {
-  S.files = SETS[key].files.map((f) => ({ name: f.name, text: f.text, origin: "sample" }))
+  openInput(SETS[key].files)
+}
+// The input becomes `files` ({ name, text }), as a sample, analysed with
+// `settings`; nothing of the input before stays, not even its undo steps.
+function openInput(files, settings = null) {
+  S.files = files.map((f) => ({ name: f.name, text: f.text, origin: "sample" }))
+  S.settings = settings
   S.current = null
   S.result = null
   S.analysed = {}
@@ -224,7 +247,8 @@ function removeFiles(gone, message) {
   if (!gone.length) return
   const out = new Set(gone)
   S.files = S.files.filter((f) => !out.has(f))
-  pushUndo({ kind: "files", files: gone })
+  pushUndo({ kind: "files", files: gone, settings: S.settings })
+  dropSettings()
   select(fileOf(S.current) ? S.current : S.files[0]?.name)
   schedule(true)
   offerUndo(message)
@@ -279,6 +303,7 @@ function undo() {
   if (!step) return
   if (step.kind === "files") {
     step.files.forEach((f, i) => S.files.splice(i, 0, { ...f, name: uniqueName(f.name) }))
+    if ("settings" in step) S.settings = step.settings
     renderUndo()
     select(fileOf(S.current) ? S.current : S.files[0].name)
     schedule(true)
@@ -488,7 +513,23 @@ function renderInput() {
   $("remove-all").hidden = !n
   $("empty-input").hidden = n > 0
   $("editor-wrap").hidden = !n
+  renderSettings()
   renderEditor()
+}
+// An example's settings go with the last of its files as it came.
+function dropSettings() {
+  if (!S.files.some((f) => f.origin === "sample")) S.settings = null
+}
+// Says so when the engine does not analyse with the defaults.
+function renderSettings() {
+  let el = $("settings-note")
+  if (!S.settings && !el) return
+  if (!el) {
+    el = Object.assign(document.createElement("p"), { id: "settings-note", className: "note" })
+    $("note").after(el)
+  }
+  el.hidden = !S.settings
+  el.textContent = S.settings ? `Analysed with the example's ${SETTINGS_FILE}: ${JSON.stringify(S.settings)}` : ""
 }
 
 // The lines drawn in the input: those in view and OVERSCAN more each side.
@@ -884,7 +925,7 @@ async function fixAll(which) {
   const sent = Object.fromEntries(files.map((f) => [f.name, f.text]))
   setBusy(true)
   try {
-    const { ok } = await ask("fix_all", files)
+    const { ok } = await ask("fix_all", files, S.settings)
     // A result is about the text sent: a file edited meanwhile is left as it is.
     const texts = {}
     let stale = 0
@@ -999,6 +1040,7 @@ function wire() {
     const rm = e.target.closest("[data-remove]")
     if (!rm) return
     S.files = S.files.filter((f) => f.name !== rm.dataset.remove)
+    dropSettings()
     if (S.current === rm.dataset.remove) select(S.files[0]?.name)
     else renderInput()
     schedule(true)
@@ -1108,7 +1150,29 @@ function wire() {
   })
 }
 
+// The example of the code named by `?code=` (a code page's "Try it"), from
+// the engine; the starter sample when the code has none the browser can hold.
+async function loadCode(code) {
+  let example = null
+  try {
+    example = exampleInput((await ask("codes")).ok.codes.find((c) => c.code === code)?.example)
+  } catch {}
+  if (!example) {
+    loadSample("starter")
+    notify(`The Toolbox has no example for the code “${code}”, so it opened the sample.`)
+    return
+  }
+  openInput(example.files, example.settings)
+  S.focus = code
+}
+
 wire()
 startWorker()
 ask("version").then(({ ok }) => ($("version").textContent = `turtle-lsp ${ok.version}`), () => {})
-loadSample("starter")
+// What the page opens on: a code's example (?code=), the example of a tool
+// page (its <template data-file> elements, web/site), or the starter sample.
+const askedCode = new URLSearchParams(location.search).get("code")
+const pageExample = [...document.querySelectorAll("template[data-file]")].map((t) => ({ name: t.dataset.file, text: t.content.textContent }))
+if (askedCode) loadCode(askedCode)
+else if (pageExample.length) openInput(pageExample)
+else loadSample("starter")

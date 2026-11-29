@@ -269,23 +269,51 @@ test("on a phone the panes stack and nothing scrolls sideways", async () => {
   }
 })
 
-test("the front page is the editor; on a phone it is the toolbox, unless ?editor; editor.html leads to the front page", async () => {
-  const at = async ({ width, height }, url) => {
+test("the front page is the editor; on a phone it offers the toolbox in a card, unless ?editor; editor.html leads to the front page", async () => {
+  const at = async ({ width, height }, url, act) => {
     const ctx = await browser.newContext({ viewport: { width, height } })
     const page = await ctx.newPage()
+    const errors = []
+    page.on("pageerror", (e) => errors.push(String(e)))
     await page.goto(origin + url)
     await page.waitForLoadState("domcontentloaded")
     await page.waitForFunction(() => document.title !== "")
-    const where = { path: new URL(page.url()).pathname, title: await page.title() }
+    const card = page.getByRole("dialog", { name: "On a phone, try the Toolbox" })
+    const where = { path: new URL(page.url()).pathname, title: await page.title(), card: await card.isVisible() }
+    await act?.(page, card)
+    assert.deepEqual(errors, [])
     await ctx.close()
     return where
   }
   const desktop = { width: 1280, height: 900 }
   const phone = { width: 390, height: 800 }
-  assert.deepEqual(await at(desktop, "/"), { path: "/", title: "RDF Editor" })
-  assert.equal((await at(phone, "/")).path, "/toolbox.html")
-  assert.deepEqual(await at(phone, "/?editor"), { path: "/", title: "RDF Editor" })
-  assert.deepEqual(await at(desktop, "/editor.html"), { path: "/", title: "RDF Editor" })
+  assert.deepEqual(await at(desktop, "/"), { path: "/", title: "RDF Editor", card: false })
+  // A phone stays on the Editor's page, with the card over it: the Toolbox first, then the Editor.
+  assert.deepEqual(
+    await at(phone, "/", async (page, card) => {
+      const links = card.locator("a, button")
+      assert.deepEqual(await links.allTextContents(), ["Open the Toolbox", "Use the Editor"])
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Open the Toolbox")
+      // The Editor's first-visit dialog waits behind the card, and comes after it.
+      const intro = page.getByRole("dialog", { name: "Private by design" })
+      await page.locator("body[data-ready='true']").waitFor({ timeout: 20_000 })
+      assert.equal(await intro.isVisible(), false)
+      await card.getByRole("button", { name: "Use the Editor" }).click()
+      assert.equal(await card.isVisible(), false)
+      await intro.waitFor()
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Start editing")
+    }),
+    { path: "/", title: "RDF Editor", card: true },
+  )
+  assert.deepEqual(
+    await at(phone, "/", async (page, card) => {
+      await card.getByRole("link", { name: "Open the Toolbox" }).click()
+      await page.waitForURL(/\/toolbox\.html$/)
+    }),
+    { path: "/", title: "RDF Editor", card: true },
+  )
+  assert.deepEqual(await at(phone, "/?editor"), { path: "/", title: "RDF Editor", card: false })
+  assert.deepEqual(await at(desktop, "/editor.html"), { path: "/", title: "RDF Editor", card: false })
   // The toolbox links to the editor so that a phone gets there too.
   const ctx = await browser.newContext({ viewport: phone })
   const page = await ctx.newPage()

@@ -1,0 +1,261 @@
+{
+  "version": 1,
+  "questions": [
+    {
+      "q": "Is my data uploaded?",
+      "a": "No. turtle-lsp runs as WebAssembly in this tab: your files are read, checked and formatted here, and nothing is sent to a server. The page makes no request to any other site."
+    },
+    {
+      "q": "Does it work offline?",
+      "a": "Once the page has loaded, the tools keep working without a connection. It does not install for offline use: to open the page again, you need the network."
+    }
+  ],
+  "links": [
+    { "href": "toolbox.html", "text": "RDF Toolbox", "about": "format, validate, SHACL-check and run SPARQL over a set of files." },
+    { "href": "?editor", "text": "RDF Editor", "about": "a full editor in the browser: completion, hover, go to definition, rename, quick fixes and a graph view." },
+    { "href": "https://marketplace.visualstudio.com/items?itemName=abhishekkundu25.turtle-language-server", "text": "VS Code extension", "about": "the same checks in Visual Studio Code, on the files of your workspace." },
+    { "href": "https://github.com/abhishekkundu25/turtle-lsp", "text": "Command line and source on GitHub", "about": "turtle-lsp check and format for CI, the language server for Neovim and other editors, MIT licensed." },
+    { "href": "codes/", "text": "Diagnostic codes", "about": "every problem turtle-lsp reports, with an example, its fix and how to turn it off." }
+  ],
+  "noTryIt": {
+    "io": "The example is a file larger than turtle-lsp check reads; the browser reads files with other limits.",
+    "encoding": "The example is a file in Latin-1; the browser reads text that is already decoded.",
+    "import-truncated": "The browser does not load owl:imports, so an import cannot be truncated there.",
+    "unresolved-import": "The browser does not load owl:imports, so every import is unresolved there, not only the one in the example.",
+    "shacl-sparql-timeout": "The example runs for 10 seconds before the time limit stops it."
+  },
+  "tools": [
+    {
+      "path": "turtle-validator/",
+      "title": "Turtle validator online: check .ttl files in your browser",
+      "description": "Validate Turtle in your browser: syntax errors, undeclared prefixes, invalid literals and unknown terms, each with a quick fix. Nothing is uploaded.",
+      "heading": "Turtle validator",
+      "lede": "Paste or open Turtle files: every problem is listed with its line and, where one exists, a quick fix.",
+      "tool": "validate",
+      "example": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex:alice a foaf:Person ;",
+          "    rdfs:label \"Alice\" ;",
+          "    ex:age \"forty\"^^xsd:integer ;",
+          "    rdfs:sameAs ex:bob ."
+        ]
+      },
+      "explanation": [
+        "The validator parses Turtle as the W3C Turtle 1.1 test suite defines it and checks what a parser lets through: prefixes used but never declared, literals that do not fit their datatype, terms that are not in their vocabulary (RDF, RDFS, OWL, SKOS, SHACL, schema.org and more), and labels with stray whitespace.",
+        "Every problem has a code, a line and a message. Apply one fix, or every preferred fix at once; Undo takes it back. The files you add are checked together: a quick fix can add a prefix that another file declares."
+      ],
+      "questions": [
+        {
+          "q": "Which formats can it check?",
+          "a": "Turtle (.ttl), and in the same input TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional syntax, OWL/XML and SPARQL queries. The RDF validator page shows the other formats."
+        },
+        {
+          "q": "Is this the same check as in my editor?",
+          "a": "Yes. The page runs turtle-lsp, the language server of the VS Code extension and the command-line checker, compiled to WebAssembly."
+        }
+      ]
+    },
+    {
+      "path": "turtle-formatter/",
+      "title": "Turtle formatter online: pretty-print .ttl files",
+      "description": "Format Turtle in your browser: one layout for prefixes, subjects and lists, checked to give the same graph before it is shown. Nothing is uploaded.",
+      "heading": "Turtle formatter",
+      "lede": "Paste or open Turtle files and see the formatted text as a diff before you apply it.",
+      "tool": "format",
+      "example": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "ex:alice a ex:Person; rdfs:label \"Alice\"@en ; ex:knows ex:bob,ex:carol .",
+          "ex:bob a ex:Person ;",
+          "        rdfs:label \"Bob\"@en .",
+          "ex:carol   a ex:Person ; rdfs:label \"Carol\"@en ;ex:knows (ex:alice ex:bob) ."
+        ]
+      },
+      "explanation": [
+        "The formatter lays out a Turtle file again: prefixes first and aligned, one subject per block, its predicates indented below it, objects and collections broken over lines when they are long. Comments stay where they were.",
+        "Before the page shows the new text, turtle-lsp parses it again and checks that it gives the same graph as the original. A file it cannot format safely, for example one with a syntax error, is left as it is, with the reason."
+      ],
+      "questions": [
+        {
+          "q": "Can formatting change my data?",
+          "a": "No. The formatted text is parsed again and compared with the original graph; when they differ, nothing is offered."
+        },
+        {
+          "q": "Can I format in my editor or in CI?",
+          "a": "Yes: Format Document in the VS Code extension gives the same layout, and turtle-lsp format --check fails a CI run when a file is not formatted."
+        }
+      ]
+    },
+    {
+      "path": "shacl-validator/",
+      "title": "SHACL validator online: validate RDF data against shapes",
+      "description": "Validate RDF data against SHACL shapes in your browser: SHACL Core and SHACL-SPARQL, with each violation at its line. Nothing is uploaded.",
+      "heading": "SHACL validator",
+      "lede": "Put the data and the shapes in the input: the SHACL tab lists each violation, grouped by constraint, at its line in the data.",
+      "tool": "shacl",
+      "example": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [",
+          "        sh:path ex:name ;",
+          "        sh:datatype xsd:string ;",
+          "        sh:minCount 1 ;",
+          "    ] ;",
+          "    sh:property [",
+          "        sh:path ex:age ;",
+          "        sh:datatype xsd:integer ;",
+          "        sh:maxCount 1 ;",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ;",
+          "    ex:name \"Alice\" ;",
+          "    ex:age 42 .",
+          "",
+          "ex:bob a ex:Person ;",
+          "    ex:age 30, 31 ."
+        ]
+      },
+      "explanation": [
+        "The validator finds the shapes in the input, by their SHACL terms, and checks every other file against them. It runs SHACL Core constraints, with property paths, and SHACL-SPARQL constraints.",
+        "It also checks the shapes themselves: a path that is not a valid SHACL path, a datatype that does not exist, a constraint in the wrong place or counts that cannot both hold."
+      ],
+      "questions": [
+        {
+          "q": "Which SHACL features are supported?",
+          "a": "SHACL Core and SHACL-SPARQL constraints (sh:sparql with sh:select). A SHACL-SPARQL query that runs too long is stopped after 10 seconds and reported."
+        },
+        {
+          "q": "Can the shapes be in the same file as the data?",
+          "a": "Yes. Shapes and data can be in one file or many; the files are checked together."
+        }
+      ]
+    },
+    {
+      "path": "sparql-formatter/",
+      "title": "SPARQL formatter online: format and lint queries",
+      "description": "Format SPARQL queries and updates in your browser, checked to keep the same algebra, and lint them: undeclared prefixes, unbound variables. Nothing is uploaded.",
+      "heading": "SPARQL formatter",
+      "lede": "Paste or open a query (.rq, .sparql) or an update (.ru) and see it formatted as a diff before you apply it.",
+      "tool": "format",
+      "example": {
+        "friends.rq": [
+          "prefix foaf: <http://xmlns.com/foaf/0.1/>",
+          "select ?name ?friend where { ?p foaf:name ?name . optional { ?p foaf:knows ?f . ?f foaf:name ?friend } filter(lang(?name) = \"en\") } order by ?name limit 10"
+        ]
+      },
+      "explanation": [
+        "The formatter writes the query again with one clause per line, its groups indented, and the keywords in capitals. Before it shows the new text, turtle-lsp parses it again and checks that it gives the same SPARQL algebra as the original.",
+        "The SPARQL tab also lints the query: a prefix that is not declared, a variable that is selected but never bound, a syntax error with its position."
+      ],
+      "questions": [
+        {
+          "q": "Does it format SPARQL updates?",
+          "a": "Yes: INSERT, DELETE, LOAD and the other update operations in .ru files are formatted and linted too. The Toolbox does not run updates."
+        },
+        {
+          "q": "Can I run the query here?",
+          "a": "Yes, over the RDF files in the input: the SPARQL playground page shows how."
+        }
+      ]
+    },
+    {
+      "path": "sparql-playground/",
+      "title": "SPARQL playground: run queries over your RDF in the browser",
+      "description": "Run SPARQL SELECT, ASK, CONSTRUCT and DESCRIBE queries over your Turtle, TriG or JSON-LD files in the browser, and export the results as CSV, TSV or JSON.",
+      "heading": "SPARQL playground",
+      "lede": "Put RDF files and a query in the input, then press Run (Ctrl+Enter): the answer is a table, a yes or no, or Turtle.",
+      "tool": "sparql",
+      "example": {
+        "friends.rq": [
+          "PREFIX foaf: <http://xmlns.com/foaf/0.1/>",
+          "",
+          "SELECT ?name (COUNT(?friend) AS ?friends)",
+          "WHERE {",
+          "    ?person foaf:name ?name .",
+          "    OPTIONAL { ?person foaf:knows ?friend }",
+          "}",
+          "GROUP BY ?name",
+          "ORDER BY DESC(?friends)"
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix foaf: <http://xmlns.com/foaf/0.1/> .",
+          "",
+          "ex:alice foaf:name \"Alice\" ; foaf:knows ex:bob, ex:carol .",
+          "ex:bob foaf:name \"Bob\" ; foaf:knows ex:carol .",
+          "ex:carol foaf:name \"Carol\" ."
+        ]
+      },
+      "explanation": [
+        "The query runs over every RDF file in the input, merged into one graph. SELECT gives a table, ASK a yes or no, CONSTRUCT and DESCRIBE give Turtle. With Inferred, it also runs over what the OWL reasoner TurbOWL infers from the input.",
+        "Copy the answer, or download it as CSV, TSV or SPARQL JSON results (Turtle for CONSTRUCT and DESCRIBE). A query that runs too long can be cancelled, and stops after 30 seconds."
+      ],
+      "questions": [
+        {
+          "q": "Can it query a public SPARQL endpoint?",
+          "a": "No. The query runs only over the files in the input, in this tab; the page makes no request to an endpoint."
+        },
+        {
+          "q": "Does it run SPARQL updates?",
+          "a": "No. The Toolbox checks and formats updates (.ru files), but does not run them."
+        }
+      ]
+    },
+    {
+      "path": "rdf-validator/",
+      "title": "RDF validator: check JSON-LD, RDF/XML, N-Triples and TriG",
+      "description": "Validate RDF in your browser: JSON-LD, RDF/XML, N-Triples, N-Quads, TriG, OWL Functional syntax and OWL/XML, with each problem at its line. Nothing is uploaded.",
+      "heading": "RDF validator",
+      "lede": "Paste or open RDF in any of the common syntaxes; files in different syntaxes are checked together.",
+      "tool": "validate",
+      "example": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": { \"name\": \"http://xmlns.com/foaf/0.1/name\" },",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\",",
+          "  \"nickname\": \"Al\"",
+          "}"
+        ],
+        "people.nt": [
+          "<http://example.org/bob> <http://xmlns.com/foaf/0.1/name> \"Bob\" .",
+          "<http://example.org/bob> <http://xmlns.com/foaf/0.1/knows> <http://example.org/alice>"
+        ],
+        "people.rdf": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:foaf=\"http://xmlns.com/foaf/0.1/\">",
+          "  <rdf:Description rdf:about=\"http://example.org/carol\">",
+          "    <foaf:name xml:lang=\"en_GB\">Carol</foaf:name>",
+          "  </rdf:Description>",
+          "</rdf:RDF>"
+        ]
+      },
+      "explanation": [
+        "The validator reads each file by its extension: .jsonld (JSON-LD 1.1), .rdf and .owl (RDF/XML), .nt (N-Triples), .nq (N-Quads), .trig (TriG), .ofn (OWL Functional syntax) and .owx (OWL/XML). It passes the W3C test suites for the RDF syntaxes.",
+        "Beyond syntax it checks what the format leaves to you: a JSON-LD key that the context does not define, an invalid IRI or language tag, a term that is not in its vocabulary."
+      ],
+      "questions": [
+        {
+          "q": "Can it convert between formats?",
+          "a": "No. The Toolbox checks and formats each file in its own syntax; it does not convert between RDF syntaxes."
+        },
+        {
+          "q": "Are owl:imports followed?",
+          "a": "Not in the browser: the page makes no request, so an imported ontology is not loaded. The VS Code extension and the command line load imports."
+        }
+      ]
+    }
+  ]
+}

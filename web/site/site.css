@@ -1,0 +1,49 @@
+/* The text the generated pages (web/site) add to the Toolbox's look
+   (style.css): a tool page's heading and its section below the tool, and the
+   code pages. */
+.site-intro { padding: 14px 24px 2px; }
+.site-intro h1 { margin: 0; font-size: 20px; }
+.site-intro p { margin: 4px 0 0; color: var(--muted); max-width: 80ch; }
+
+.site, .site-more { max-width: 78ch; padding: 0 24px; }
+.site h1 { font-size: 24px; margin: 8px 0 6px; }
+.site h2, .site-more h2 { font-size: 17px; margin: 26px 0 8px; }
+.site h3 { font-size: 14.5px; margin: 16px 0 4px; }
+.site p, .site-more li { line-height: 1.6; }
+.site p { margin: 0 0 10px; }
+.site a, .site-more a, .site-crumbs a { color: var(--acc); }
+.site code { font-family: var(--mono); font-size: .92em; }
+.site-more { padding-bottom: 8px; }
+.site-more ul { padding-left: 20px; margin: 0; }
+.site-tools { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding: 0 !important; }
+.site-tools a[aria-current="page"] { color: var(--tx); font-weight: 600; text-decoration: none; }
+
+.site-doc .site-main { padding: 8px 0 24px; }
+.site-crumbs { padding: 14px 24px 0; font-size: 13px; color: var(--muted); }
+.site-lede { font-size: 16px; color: var(--muted); }
+.site-default { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 9px; }
+.site-default.on { background: var(--ok-bg); color: var(--ok-tx); }
+.site-default.off { background: var(--chip); color: var(--muted); }
+.site-file { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.site-file figcaption { padding: 5px 10px; font: 12px var(--mono); color: var(--muted); background: var(--panel-hd); border-bottom: 1px solid var(--line-soft); }
+.site-file pre { margin: 0; padding: 10px; overflow-x: auto; font: 12.5px/1.5 var(--mono); }
+.site-file .site-note { padding: 10px; margin: 0; }
+.site-note { color: var(--muted); }
+.site-try { display: inline-block; text-decoration: none; font-size: 14px; padding: 7px 14px; color: var(--on-acc) !important; }
+.site-codes { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.site-codes th, .site-codes td { text-align: left; vertical-align: top; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line-soft); }
+.site-codes td:first-child { white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .site-intro { padding: 10px 16px 0; }
+  .site-intro h1 { font-size: 18px; }
+  .site, .site-more, .site-crumbs { padding-left: 16px; padding-right: 16px; }
+  /* A row per code, its cells one below the other. */
+  .site-codes thead { display: none; }
+  .site-codes tr, .site-codes td { display: block; }
+  .site-codes tr { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+  .site-codes td { border: 0; padding: 1px 0; }
+  .site-codes td:last-child { color: var(--muted); font-size: 12.5px; }
+  .site-codes td:last-child::before { content: "By default: "; }
+}
+.ft a { color: inherit; }

@@ -6,14 +6,55 @@
      current). Styles may be inline: Monaco and the explorer set style attributes. Fonts may be
      data: URLs: Monaco's stylesheet carries its icon font as one. Fetching an unresolved
      import (the quick fix) is the one request to other sites. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-pT1y721+jHFzFNhHZjomrOsspuITXSKnLzBn6QcfxJw=' 'sha256-rrelW4+9dkDCKzcEIAGJ3usw4WpEUGTEFCZ4oLzBb7I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; connect-src 'self' http: https:; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Xp2H1J3dLMngZvs3b3nBL9KjwWhUr5gTqsDOssEId6w=' 'sha256-rrelW4+9dkDCKzcEIAGJ3usw4WpEUGTEFCZ4oLzBb7I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; connect-src 'self' http: https:; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RDF Editor</title>
 <meta name="description" content="Edit Turtle, TriG, N-Triples, N-Quads, JSON-LD and SPARQL with turtle-lsp running in this tab. Nothing is uploaded.">
+<!-- The site's address is the engine's (src/diagnose/codes.rs, SITE); web/test/site.test.mjs holds these to it. -->
+<link rel="canonical" href="https://abhishekkundu25.github.io/turtle-lsp/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="turtle-lsp">
+<meta property="og:title" content="RDF Editor">
+<meta property="og:description" content="Edit Turtle, TriG, N-Triples, N-Quads, JSON-LD and SPARQL with turtle-lsp running in this tab. Nothing is uploaded.">
+<meta property="og:url" content="https://abhishekkundu25.github.io/turtle-lsp/">
+<meta property="og:image" content="https://abhishekkundu25.github.io/turtle-lsp/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="RDF Editor">
+<meta name="twitter:description" content="Edit Turtle, TriG, N-Triples, N-Quads, JSON-LD and SPARQL with turtle-lsp running in this tab. Nothing is uploaded.">
+<meta name="twitter:image" content="https://abhishekkundu25.github.io/turtle-lsp/preview.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%231d2330%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-family=%22monospace%22 font-size=%2212%22 font-weight=%22700%22 fill=%22white%22 text-anchor=%22middle%22%3Ettl%3C/text%3E%3C/svg%3E">
 <script>
-  // On a phone the toolbox is the better page; ?editor opens the editor anyway.
-  if (matchMedia("(max-width: 760px)").matches && !new URLSearchParams(location.search).has("editor")) location.replace("toolbox.html")
+  // On a phone a card offers the Toolbox, the better page there, and the Editor
+  // (the page stays the Editor, for search engines too); ?editor skips the card.
+  // The Editor's first-visit dialog waits behind the card until it closes.
+  if (matchMedia("(max-width: 760px)").matches && !new URLSearchParams(location.search).has("editor")) {
+    document.addEventListener("DOMContentLoaded", () => {
+      const card = document.getElementById("phone")
+      const intro = document.getElementById("intro")
+      let introWaits = false
+      const held = new MutationObserver(() => {
+        if (intro.hidden) return
+        introWaits = true
+        intro.hidden = true
+        card.querySelector("a").focus()
+      })
+      const close = () => {
+        held.disconnect()
+        card.hidden = true
+        if (introWaits) {
+          intro.hidden = false
+          intro.querySelector("button").focus()
+        }
+      }
+      held.observe(intro, { attributes: true, attributeFilter: ["hidden"] })
+      card.hidden = false
+      card.querySelector("a").focus()
+      card.querySelector("button").addEventListener("click", close)
+      card.addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), close()))
+    })
+  }
 </script>
 <script>try { const t = localStorage.getItem("rdf-editor-theme"); if (t !== "auto") document.documentElement.dataset.theme = t === "light" ? "light" : "dark" } catch { document.documentElement.dataset.theme = "dark" }</script>
 <!-- Fetched at once, not one import after another: Monaco's code (its loader
@@ -72,6 +113,10 @@
 <link rel="stylesheet" href="diff.css">
 <link rel="stylesheet" href="vim.css">
 <link rel="stylesheet" href="query.css">
+<style>
+  /* The phone card's link, as the dialogs' primary button. */
+  #phone .intro-btns a { padding: 6px 16px; border-radius: 4px; border: 1px solid var(--focus); background: var(--focus); color: #fff; text-decoration: none; }
+</style>
 <link rel="stylesheet" href="graph/graph.css">
 <!-- Monaco's own styles (with its icon font), last as when editor.main.js adds
      them, which it does again once it loads: the same file, so the order holds. -->
@@ -193,6 +238,17 @@
       <button class="danger" data-b="go"></button>
       <button data-b="export">Export as zip first</button>
       <button data-b="cancel">Cancel</button>
+    </div>
+  </div>
+</div>
+<div class="intro" id="phone" role="dialog" aria-modal="true" aria-labelledby="phone-title" aria-describedby="phone-text" hidden>
+  <div class="intro-card">
+    <span class="codicon codicon-tools intro-icon" aria-hidden="true"></span>
+    <h1 id="phone-title">On a phone, try the Toolbox</h1>
+    <p id="phone-text">The RDF Toolbox validates, formats and SHACL-checks RDF and runs SPARQL on a small screen. The RDF Editor is made for a larger one.</p>
+    <div class="intro-btns">
+      <a href="toolbox.html">Open the Toolbox</a>
+      <button>Use the Editor</button>
     </div>
   </div>
 </div>
