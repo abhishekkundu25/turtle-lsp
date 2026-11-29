@@ -217,9 +217,12 @@ fn fix_all(files: Vec<BatchFile>, settings: &Settings) -> Value {
 /// `{kind: "construct", turtle, shown, total}` (the first `shown` triples) or
 /// `{kind: "error", message, line, column}` (line and column 1-based, for a
 /// syntax error only, else null); each with `elapsedMs`, and with `inferred`
-/// when reasoning was on (see [`inferred`]).
+/// when reasoning was on (see [`inferred`]). With `export` (see [`Export`]),
+/// an answer that is not an error also has `export`: the answer as
+/// `turtle-lsp query --format` prints it, its rows cut at the row limit.
 fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value, String> {
     let name = req["query"].as_str().ok_or("the request has no query")?;
+    let format = Export::parse(&req["export"])?;
     let q = files
         .iter()
         .find(|f| f.name == name)
@@ -276,6 +279,9 @@ fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value,
             json!({ "kind": "error", "message": e.to_string(), "line": null, "column": null })
         }
     };
+    if let (Some(format), Ok(answer)) = (format, &outcome.answer) {
+        out["export"] = json!(export(answer, format, p)?);
+    }
     let ms = Instant::now()
         .saturating_duration_since(start)
         .as_secs_f64()
@@ -285,6 +291,76 @@ fn query(files: &[BatchFile], req: &Value, settings: &Settings) -> Result<Value,
     }
     out["elapsedMs"] = json!(ms);
     Ok(out)
+}
+
+/// A request's `export`: a format of `turtle-lsp query --format` other than
+/// its table.
+#[derive(Clone, Copy)]
+enum Export {
+    Csv,
+    Tsv,
+    Json,
+    Turtle,
+}
+
+impl Export {
+    /// None when the request has no `export`; any value but the four names is
+    /// a request error.
+    fn parse(v: &Value) -> Result<Option<Export>, String> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(match v.as_str() {
+            Some("csv") => Export::Csv,
+            Some("tsv") => Export::Tsv,
+            Some("json") => Export::Json,
+            Some("turtle") => Export::Turtle,
+            _ => {
+                return Err(format!(
+                    r#"export must be "csv", "tsv", "json" or "turtle", not {v}"#
+                ));
+            }
+        }))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Export::Csv => "csv",
+            Export::Tsv => "tsv",
+            Export::Json => "json",
+            Export::Turtle => "turtle",
+        }
+    }
+}
+
+/// `answer` in `format`, from the renderers `turtle-lsp query --format`
+/// uses; a request error when the format does not fit the answer.
+fn export(
+    answer: &Answer,
+    format: Export,
+    prefixes: &turtle_lsp::syntax::PrefixMap,
+) -> Result<String, String> {
+    let misfit = |what: &str, fits: &str| {
+        Err(format!(
+            "export {} does not fit {what}; use {fits}",
+            format.name()
+        ))
+    };
+    match (answer, format) {
+        (Answer::Solutions(s), Export::Csv) => Ok(render::csv(s)),
+        (Answer::Solutions(s), Export::Tsv) => Ok(render::tsv(s)),
+        (Answer::Solutions(_) | Answer::Boolean(_), Export::Json) => {
+            render::json(answer).ok_or_else(|| "the answer cannot be written as JSON".into())
+        }
+        (Answer::Triples(t), Export::Turtle) => Ok(render::turtle(t, prefixes)),
+        (Answer::Solutions(_), Export::Turtle) => misfit("a SELECT query", "csv, tsv or json"),
+        (Answer::Boolean(_), Export::Csv | Export::Tsv | Export::Turtle) => {
+            misfit("an ASK query", "json")
+        }
+        (Answer::Triples(_), Export::Csv | Export::Tsv | Export::Json) => {
+            misfit("a CONSTRUCT or DESCRIBE query", "turtle")
+        }
+    }
 }
 
 /// What reasoning added to the query's data: `{rules, triples, findings}`,

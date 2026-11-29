@@ -102,7 +102,10 @@
 //! use turtle_lsp::query::Inferred as _; // web/engine
 //! use turtle_lsp::query::Limits as _; // tests, web/engine
 //! use turtle_lsp::query::QueryError as _; // tests, web/engine
+//! use turtle_lsp::query::render::csv as _; // web/engine
+//! use turtle_lsp::query::render::json as _; // web/engine
 //! use turtle_lsp::query::render::term as _; // web/engine
+//! use turtle_lsp::query::render::tsv as _; // web/engine
 //! use turtle_lsp::query::render::turtle as _; // web/engine
 //! use turtle_lsp::query::run as _; // tests
 //! use turtle_lsp::rdf::graph::Graph as _; // examples, tests

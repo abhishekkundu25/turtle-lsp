@@ -788,3 +788,69 @@ test("query: each sample reasoning query answers as its comment says, off, defau
   const count = (r) => Number(rows("12-how-much-added.rq", r)[0].match(/\d+/)[0])
   assert.ok(count("off") < count("default") && count("default") < count("complete"))
 })
+
+// --- query export ----------------------------------------------------------------
+
+// Data whose exports exercise each format's escapes, with absolute IRIs only,
+// so its base (file:///work/ in the engine, a folder for the CLI) does not show.
+const EXPORT_DATA = [
+  "@prefix ex: <http://example.org/> .",
+  "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+  'ex:a ex:p "plain, with \\"quotes\\"" , "tab\\there\\nand a line"@en , 42 , 1.5 , "2024-01-02"^^xsd:date , ex:b .',
+  "ex:b ex:p ex:a .",
+  "",
+].join("\n")
+const EXPORTS = [
+  ["SELECT ?s ?o WHERE { ?s ?p ?o } ORDER BY ?s STR(?o)", ["csv", "tsv", "json"]],
+  ["ASK { <http://example.org/a> ?p ?o }", ["json"]],
+  ["ASK { <http://example.org/none> ?p ?o }", ["json"]],
+  ["CONSTRUCT { ?s <http://example.org/q> ?o } WHERE { ?s <http://example.org/p> ?o }", ["turtle"]],
+]
+const exportOf = (text, extra = {}) =>
+  engine.call("query", { files: [{ name: "data.ttl", text: EXPORT_DATA }, { name: "q.rq", text }], query: "q.rq", ...extra })
+
+test("query export: each format gives the bytes turtle-lsp query --format prints for the same files and query", () => {
+  const ws = tempDir("turtle-engine-export-")
+  try {
+    fs.writeFileSync(path.join(ws, "data.ttl"), EXPORT_DATA)
+    for (const [text, formats] of EXPORTS) {
+      fs.writeFileSync(path.join(ws, "q.rq"), text)
+      for (const format of formats) {
+        const r = spawnSync(serverPath, ["query", "--root", ws, "--format", format, "q.rq", "data.ttl"], { cwd: ws, env: serverEnv(), encoding: "utf8" })
+        assert.equal(r.error, undefined)
+        assert.equal(r.stderr, "", `${format}: ${text}`)
+        const answer = exportOf(text, { export: format })
+        assert.equal(answer.export, r.stdout, `${format}: ${text}`)
+        // The display answer is the one without an export.
+        const { export: _, elapsedMs: __, ...display } = answer
+        const { elapsedMs: ___, ...plain } = exportOf(text)
+        assert.deepEqual(display, plain)
+      }
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test("query export: the rows are cut at the query's row limit", () => {
+  const select = "SELECT ?s ?o WHERE { ?s ?p ?o } ORDER BY ?s STR(?o)"
+  assert.equal(exportOf(select, { export: "csv", maxRows: 2 }).export.split("\r\n").length, 4)
+  assert.equal(exportOf(select, { export: "tsv", maxRows: 2 }).export.split("\n").length, 4)
+  assert.equal(JSON.parse(exportOf(select, { export: "json", maxRows: 2 }).export).results.bindings.length, 2)
+  const graph = exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: "turtle", maxRows: 1 })
+  assert.equal(graph.shown, 1)
+  assert.equal(graph.export, graph.turtle)
+})
+
+test("query export: a format that does not fit the answer, or an unknown one, is an error naming it; without one the answer has no export", () => {
+  assert.throws(() => exportOf("ASK { ?s ?p ?o }", { export: "csv" }), /export csv does not fit an ASK query; use json/)
+  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: "turtle" }), /export turtle does not fit a SELECT query; use csv, tsv or json/)
+  assert.throws(() => exportOf("CONSTRUCT WHERE { ?s ?p ?o }", { export: "json" }), /export json does not fit a CONSTRUCT or DESCRIBE query; use turtle/)
+  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: "xml" }), /export must be "csv", "tsv", "json" or "turtle", not "xml"/)
+  assert.throws(() => exportOf("SELECT * { ?s ?p ?o }", { export: 1 }), /export must be .*, not 1/)
+  assert.equal("export" in exportOf("SELECT * { ?s ?p ?o }"), false)
+  // A query that fails answers its error, with nothing to export.
+  const e = exportOf("SELECT ?s WHERE { ?s a }", { export: "csv" })
+  assert.equal(e.kind, "error")
+  assert.equal("export" in e, false)
+})

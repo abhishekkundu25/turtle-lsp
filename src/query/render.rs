@@ -14,7 +14,6 @@
 //! hover does); JSON, CSV and TSV give full IRIs.
 
 use super::Answer;
-#[cfg(not(target_arch = "wasm32"))]
 use super::Solutions;
 use crate::features::format::format;
 use crate::features::hover::short;
@@ -294,8 +293,7 @@ fn fence_for(body: &str) -> String {
 /// triples (not a format for graphs). Literals carry `xml:lang` (and
 /// `its:dir` for a base direction) or a `datatype` other than `xsd:string`;
 /// triple terms are SPARQL 1.2 `"type": "triple"`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn json(a: &Answer) -> Option<String> {
+pub fn json(a: &Answer) -> Option<String> {
     let v = match a {
         Answer::Boolean(b) => json!({ "head": {}, "boolean": b }),
         Answer::Solutions(s) => {
@@ -355,8 +353,7 @@ pub(crate) fn json_term(t: &Term) -> Value {
 /// row, CRLF line ends. IRIs in full, literals as their lexical form, blank
 /// nodes as `_:label`; a field with `"`, `,`, CR or LF is quoted, its `"`
 /// doubled.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn csv(s: &Solutions) -> String {
+pub fn csv(s: &Solutions) -> String {
     let mut out = String::new();
     let field = |v: &str| {
         if v.contains(['"', ',', '\n', '\r']) {
@@ -389,8 +386,7 @@ pub(crate) fn csv(s: &Solutions) -> String {
 /// row, LF line ends. Terms in SPARQL syntax with full IRIs (`<iri>`,
 /// `"text"@en`, `"v"^^<datatype>`, `_:label`), integers and decimals bare;
 /// tabs and line breaks in strings escaped.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn tsv(s: &Solutions) -> String {
+pub fn tsv(s: &Solutions) -> String {
     let mut out = String::new();
     let header: Vec<String> = s.variables.iter().map(|v| format!("?{v}")).collect();
     out.push_str(&header.join("\t"));
@@ -407,7 +403,6 @@ pub(crate) fn tsv(s: &Solutions) -> String {
 }
 
 /// `t` in SPARQL syntax with full IRIs, numbers bare.
-#[cfg(not(target_arch = "wasm32"))]
 fn full_term(t: &Term) -> String {
     match t {
         Term::NamedNode(n) => format!("<{}>", n.as_str()),
