@@ -1014,3 +1014,142 @@ fn guard_turns_a_panic_into_an_error() {
     assert!(msg.contains("hover") && msg.contains("boom"), "{msg}");
     assert_eq!(guard("x", || 7), Ok(7));
 }
+
+/// Embedded, `turtle-lsp.json` is the open document of that name at the
+/// workspace folder, not a file on disk: opening it, saving it and closing
+/// it are what a change on disk is, an edit waits for the save, a bad one
+/// warns, and the editor's settings go over it. It is no RDF document,
+/// whatever language the host opens it in.
+#[test]
+fn embedded_settings_file_is_the_open_document_at_the_workspace_folder() {
+    let mut e =
+        Embedded::start(json!({"processId": null, "rootUri": "file:///w", "capabilities": {}}))
+            .unwrap()
+            .0;
+    let (doc, file) = ("file:///w/a.ttl", "file:///w/turtle-lsp.json");
+    let notify_doc = |e: &mut Embedded, method: &str, extra: Value| {
+        let mut params = json!({"textDocument": {"uri": file, "version": 2}});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        e.handle(vec![notify(method, params)])
+    };
+    let save = |e: &mut Embedded| notify_doc(e, "textDocument/didSave", json!({}));
+    let replace = |e: &mut Embedded, text: &str| {
+        notify_doc(
+            e,
+            "textDocument/didChange",
+            json!({"contentChanges": [{"text": text}]}),
+        )
+    };
+    // (missing-label, undescribed-term) on `doc`, when it was published.
+    let lints = |sent: &[Message]| {
+        published(sent, doc).map(|m| {
+            (
+                m.iter().any(|m| m.contains("has no rdfs:label")),
+                m.iter().any(|m| m.contains("is not described anywhere")),
+            )
+        })
+    };
+    let warning = |sent: &[Message]| {
+        sent.iter().find_map(|m| match m {
+            Message::Notification(n) if n.method == "window/showMessage" => {
+                n.params["message"].as_str().map(String::from)
+            }
+            _ => None,
+        })
+    };
+    let sent = open(
+        &mut e,
+        doc,
+        "@prefix ex: <http://example.org/> .\n\
+         @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class . ex:D a owl:Class .\n\
+         ex:E a owl:Class ; rdfs:subClassOf ex:Zed .\n",
+    );
+    assert_eq!(lints(&sent), Some((false, true)));
+
+    // Opened as the Editor opens it, in the generic language.
+    let sent = open(
+        &mut e,
+        file,
+        r#"{"lint": {"enable": ["missing-label"], "undescribedTerms": false}}"#,
+    );
+    assert_eq!(lints(&sent), Some((true, false)), "{sent:?}");
+    assert_eq!(published(&sent, file), None, "not an RDF document");
+    assert_eq!(warning(&sent), None);
+    // The requests a host sends for an open document find none to answer for.
+    let at = json!({"textDocument": {"uri": file}, "position": {"line": 0, "character": 3}});
+    let range = json!({"textDocument": {"uri": file}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 9}}, "context": {"diagnostics": []}});
+    let whole =
+        json!({"textDocument": {"uri": file}, "options": {"tabSize": 2, "insertSpaces": true}});
+    for (id, (method, params)) in [
+        ("textDocument/documentSymbol", &whole),
+        ("textDocument/hover", &at),
+        ("textDocument/completion", &at),
+        ("textDocument/formatting", &whole),
+        ("textDocument/semanticTokens/full", &whole),
+        ("textDocument/codeAction", &range),
+        ("textDocument/inlayHint", &range),
+        ("textDocument/codeLens", &whole),
+        ("textDocument/foldingRange", &whole),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = ask(&mut e, id as i32 + 2, method, params.clone());
+        assert!(r.get("error").is_none(), "{method}: {r}");
+        assert!(
+            r.is_null() || r.as_array().is_some_and(Vec::is_empty) || r["data"] == json!([]),
+            "{method}: {r}"
+        );
+    }
+
+    // An edit (here a ranged one) applies when saved.
+    let sent = notify_doc(
+        &mut e,
+        "textDocument/didChange",
+        json!({"contentChanges": [{
+            "range": {"start": {"line": 0, "character": 21}, "end": {"line": 0, "character": 36}},
+            "text": "",
+        }]}),
+    );
+    assert_eq!(lints(&sent), None, "nothing until the save");
+    assert_eq!(lints(&save(&mut e)), Some((false, false)));
+
+    // A bad file warns, and counts as absent.
+    replace(&mut e, "{ not json");
+    let sent = save(&mut e);
+    let w = warning(&sent).expect("a warning");
+    assert!(
+        w.contains("turtle-lsp.json") && w.contains("its settings are ignored"),
+        "{w}"
+    );
+    assert_eq!(lints(&sent), Some((false, true)));
+
+    // The editor's settings go over the file; the rest of it shows through.
+    replace(
+        &mut e,
+        r#"{"lint": {"enable": ["missing-label"], "undescribedTerms": false}}"#,
+    );
+    assert_eq!(lints(&save(&mut e)), Some((true, false)));
+    let sent = e.handle(vec![notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"lint": {"undescribedTerms": true}}}}),
+    )]);
+    assert_eq!(lints(&sent), Some((true, true)));
+
+    // Closing it is removing the file.
+    let sent = notify_doc(&mut e, "textDocument/didClose", json!({}));
+    assert_eq!(lints(&sent), Some((false, true)));
+
+    // One below the workspace folder is not the settings file.
+    let sent = open(
+        &mut e,
+        "file:///w/sub/turtle-lsp.json",
+        r#"{"lint": {"enable": ["missing-label"]}}"#,
+    );
+    assert_eq!(lints(&sent), None);
+}

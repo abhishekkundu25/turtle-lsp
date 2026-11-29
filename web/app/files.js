@@ -3,8 +3,14 @@
 // `{ file, path }` entries (`path`: below the chosen folder, "/"-separated),
 // under one set of limits so no folder can stall a tab.
 
-/** The files a folder contributes, by extension; anything else is skipped. */
+/** The RDF and SPARQL files, by extension: what a folder contributes to the Toolbox. */
 export const KNOWN = /\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|ofn|owx)$/i
+
+// What the walks and `admit` take: the KNOWN files and, for the Editor's
+// workspace, the settings file by its name (the server reads the one at the
+// top). Other `.json` files are skipped. The Toolbox has no settings file:
+// it takes only the KNOWN files from a folder.
+const taken = (name) => KNOWN.test(name) || name === "turtle-lsp.json"
 
 export const LIMITS = {
   files: 1000, // files taken in one import
@@ -23,7 +29,8 @@ const readEntries = (reader) => new Promise((res, rej) => reader.readEntries(res
 
 /**
  * The files under the dropped `items` (DataTransferItems), folders walked.
- * Files inside folders are taken only when `KNOWN`; the others, and what the
+ * Files inside folders are taken only when known (`KNOWN`, or the settings
+ * file); the others, and what the
  * walk gave up on (`limits.scan`, `limits.depth`), count in `skipped`.
  * @returns {Promise<{ entries: { file: File, path: string }[], skipped: number }>}
  */
@@ -35,7 +42,7 @@ export async function walkDropped(items, limits = LIMITS) {
   const walk = async (entry, depth, inFolder) => {
     if (seen++ >= limits.scan || depth > limits.depth) return void (truncated = true)
     if (entry.isFile) {
-      if (inFolder && !KNOWN.test(entry.name)) return void skipped++
+      if (inFolder && !taken(entry.name)) return void skipped++
       const file = await new Promise((res, rej) => entry.file(res, rej))
       entries.push({ file, path: entry.fullPath.replace(/^\//, "") })
     } else if (entry.isDirectory) {
@@ -53,7 +60,8 @@ export async function walkDropped(items, limits = LIMITS) {
 }
 
 /**
- * The known files under a directory handle (File System Access API), as
+ * The known files under a directory handle (File System Access API: `KNOWN`
+ * and the settings file), as
  * paths below `prefix`. Hidden folders and `node_modules` are not walked.
  * `skipped` is 1 when the walk gave up on part of the tree.
  * @returns {Promise<{ entries: { file: File, path: string, onDisk: true }[], skipped: number }>}
@@ -74,7 +82,7 @@ export async function walkHandle(dir, prefix = "", limits = LIMITS) {
         }
         await walk(h, path, depth + 1)
         if (truncated) return
-      } else if (KNOWN.test(name)) {
+      } else if (taken(name)) {
         entries.push({ file: await h.getFile(), path, onDisk: true })
       }
     }
@@ -85,15 +93,15 @@ export async function walkHandle(dir, prefix = "", limits = LIMITS) {
 
 /**
  * Which `entries` to take: at most `limits.files` in all (`have` already
- * taken), none over `limits.fileBytes`, and with `onlyKnown` only those with a
- * known extension.
+ * taken), none over `limits.fileBytes`, and with `onlyKnown` only the known
+ * ones (`KNOWN`, or the settings file).
  * @returns {{ take: object[], skipped: number }}
  */
 export function admit(entries, { limits = LIMITS, have = 0, onlyKnown = true } = {}) {
   const take = []
   let skipped = 0
   for (const e of entries) {
-    if ((onlyKnown && !KNOWN.test(e.file.name)) || e.file.size > limits.fileBytes || have + take.length >= limits.files) skipped++
+    if ((onlyKnown && !taken(e.file.name)) || e.file.size > limits.fileBytes || have + take.length >= limits.files) skipped++
     else take.push(e)
   }
   return { take, skipped }

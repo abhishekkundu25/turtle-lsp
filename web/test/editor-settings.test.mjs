@@ -286,3 +286,94 @@ test("opening a file from the explorer or Quick Open closes Settings and shows t
     await close()
   }
 })
+
+// A turtle-lsp.json at the top of the workspace is a settings layer under
+// the Settings page, as in VS Code (the file, then the editor's settings).
+// Pending on the page: editor.js names no workspace folder (initialize sends
+// `rootUri: null`), so the server has no top to find the file at, and the
+// page shows no `window/showMessage` warning (lsp-worker.js passes no
+// notification handler; LspClient and editor.js have none to toast it).
+test(
+  "turtle-lsp.json at the top turns its lint on, saving it off removes it, a bad one warns, and the Settings page wins",
+  { todo: "editor.js: initialize with rootUri: ROOT, and toast window/showMessage" },
+  async () => {
+    const { page, errors, close } = await open()
+    // The markers of `p` matching `re` number `n` (or, with `n` null, any).
+    const markersAre = (p, re, n) =>
+      page.waitForFunction(
+        ([p, src, n]) => {
+          const all = window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(`file:///work/${p}`) })
+          const k = all.filter((m) => new RegExp(src, "i").test(m.message)).length
+          return n === null ? k > 0 : k === n
+        },
+        [p, re.source, n],
+        { timeout: 10_000 }
+      )
+    // Set the text of `p`, shown in the editor; save it with Ctrl+S.
+    const edit = async (p, text) => {
+      await page.locator(`#tree [data-path="${p}"]`).click()
+      await page.evaluate(
+        ([p, text]) => window.monaco.editor.getModel(window.monaco.Uri.parse(`file:///work/${p}`)).setValue(text),
+        [p, text]
+      )
+      await idle(page)
+    }
+    const save = async () => {
+      await page.locator(".group .monaco-editor textarea").first().focus()
+      await page.keyboard.press("ControlOrMeta+s")
+      await idle(page)
+    }
+    const saveAs = async (p, text) => (await edit(p, text), await save())
+    const classes =
+      "@prefix ex: <http://example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n" +
+      "ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class . ex:D a owl:Class .\nex:E a owl:Class ; rdfs:subClassOf ex:Zed .\n"
+    const settings = JSON.stringify({ lint: { enable: ["missing-label"], undescribedTerms: false } })
+    try {
+      await page.locator("#files-input").setInputFiles([
+        { name: "classes.ttl", mimeType: "text/plain", buffer: Buffer.from(classes) },
+        { name: "turtle-lsp.json", mimeType: "application/json", buffer: Buffer.from(settings) },
+        { name: "other.json", mimeType: "application/json", buffer: Buffer.from("{}") },
+      ])
+      await page.locator("#tree").getByText("turtle-lsp.json", { exact: true }).waitFor()
+      assert.equal(await page.locator('#tree [data-path="other.json"]').count(), 0, "other .json files stay out")
+      await idle(page)
+      await markersAre("classes.ttl", /has no rdfs:label/, 5)
+      assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0, "the settings file is not checked as RDF")
+      // The Settings page sends Undescribed Terms (on), over the file's false.
+      await markersAre("classes.ttl", /not described anywhere/, null)
+      await openSettings(page)
+      await control(page, "Lint: Undescribed Terms").uncheck()
+      await markersAre("classes.ttl", /not described anywhere/, 0)
+      await control(page, "Lint: Undescribed Terms").check()
+      await markersAre("classes.ttl", /not described anywhere/, null)
+      await page.keyboard.press("Escape")
+
+      // An edit applies once saved.
+      await edit("turtle-lsp.json", JSON.stringify({ lint: { enable: [] } }))
+      assert.equal(await markerCount(page, "classes.ttl", /has no rdfs:label/), 5, "not before the save")
+      await save()
+      await markersAre("classes.ttl", /has no rdfs:label/, 0)
+      // Format Document and Fix All leave the settings file as it is.
+      const text = () => page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).getValue())
+      const before = await text()
+      await page.evaluate(() => window.monaco.editor.getEditors()[0].getAction("editor.action.formatDocument").run())
+      await page.evaluate(() => {
+        const ed = window.monaco.editor.getEditors()[0]
+        ed.focus()
+        ed.trigger("test", "rdf.fixAll", {})
+      })
+      await page.locator("#toast", { hasText: /fix/i }).waitFor()
+      assert.equal(await text(), before)
+
+      // A bad file warns, and its settings are ignored.
+      await saveAs("turtle-lsp.json", settings)
+      await markersAre("classes.ttl", /has no rdfs:label/, 5)
+      await saveAs("turtle-lsp.json", "{ not json")
+      await page.locator("#toast", { hasText: /turtle-lsp\.json.*its settings are ignored/ }).waitFor({ timeout: 10_000 })
+      await markersAre("classes.ttl", /has no rdfs:label/, 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  }
+)

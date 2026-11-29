@@ -2,7 +2,7 @@
 //!
 //! Read from `initializationOptions` and from `workspace/didChangeConfiguration`,
 //! on top of an optional `turtle-lsp.json` at the workspace root (see
-//! [`read_settings_file`]). Both nested (`{"inlayHints": {"labels": "all"}}`) and dotted
+//! [`parse_settings_file`]). Both nested (`{"inlayHints": {"labels": "all"}}`) and dotted
 //! (`{"inlayHints.labels": "all"}`) keys are accepted. Unknown keys and values
 //! of the wrong type are ignored, so a bad setting never stops the server.
 //!
@@ -16,17 +16,15 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
-/// The workspace settings file, read from the workspace root.
+/// The workspace settings file, at the workspace root.
 pub(crate) const SETTINGS_FILE: &str = "turtle-lsp.json";
 
 /// The largest `turtle-lsp.json` that is read.
 pub(crate) const SETTINGS_FILE_MAX_BYTES: u64 = 1 << 20;
 
-/// The settings in `<root>/turtle-lsp.json`: a JSON object with the keys of the
-/// editor's `turtle` section, nested or dotted, optionally wrapped in a
-/// top-level `"turtle"` object. `Ok(None)` when there is no such file; `Err`
-/// with a message for the user when it cannot be read, is larger than 1 MB, is
-/// not JSON, or is not an object.
+/// The settings in `<root>/turtle-lsp.json` (see [`parse_settings_file`]).
+/// `Ok(None)` when there is no such file; `Err` with a message for the user
+/// when it cannot be read or [`parse_settings_file`] refuses it.
 pub(crate) fn read_settings_file(root: &Path) -> Result<Option<Value>, String> {
     let path = root.join(SETTINGS_FILE);
     let file = match std::fs::File::open(&path) {
@@ -38,19 +36,29 @@ pub(crate) fn read_settings_file(root: &Path) -> Result<Option<Value>, String> {
     file.take(SETTINGS_FILE_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_settings_file(&path.display(), &bytes).map(Some)
+}
+
+/// The settings in `bytes`, the content of a `turtle-lsp.json` that messages
+/// call `name`: a JSON object with the keys of the editor's `turtle` section,
+/// nested or dotted, optionally wrapped in a top-level `"turtle"` object.
+/// `Err` with a message for the user when it is larger than 1 MB, is not
+/// UTF-8 or JSON, or is not an object.
+pub(crate) fn parse_settings_file(
+    name: &dyn std::fmt::Display,
+    bytes: &[u8],
+) -> Result<Value, String> {
     if bytes.len() as u64 > SETTINGS_FILE_MAX_BYTES {
         return Err(format!(
-            "{}: larger than {} MB",
-            path.display(),
+            "{name}: larger than {} MB",
             SETTINGS_FILE_MAX_BYTES >> 20
         ));
     }
-    let text =
-        String::from_utf8(bytes).map_err(|_| format!("{}: not valid UTF-8", path.display()))?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v @ Value::Object(_)) => Ok(Some(v)),
-        Ok(_) => Err(format!("{}: expected a JSON object", path.display())),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{name}: not valid UTF-8"))?;
+    match serde_json::from_str::<Value>(text) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err(format!("{name}: expected a JSON object")),
+        Err(e) => Err(format!("{name}: {e}")),
     }
 }
 

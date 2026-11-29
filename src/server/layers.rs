@@ -8,19 +8,80 @@
 //! supersedes its start-up snapshot, so a key the user removed falls back to
 //! `turtle-lsp.json` or the default.
 //!
+//! `turtle-lsp.json` comes from one [`FileSource`], fixed at startup: the
+//! file on disk, or the open document of that name, for a server whose
+//! workspace is the documents its host opens. Either way the text is read
+//! by [`Layers::reload_file`], which takes it as untrusted (`Layer::File`).
+//!
 //! A change to a layer is acted on in two steps: [`Layers::relayer`] says
 //! what the new settings change, the server acts on that, and
 //! [`Layers::commit`] makes them current.
 
 use super::client::Client;
-use crate::settings::{Layer, SETTINGS_FILE, Settings, read_settings_file};
+use crate::analysis::{Encoding, LineStarts};
+use crate::settings::{Layer, SETTINGS_FILE, Settings, parse_settings_file, read_settings_file};
 use lsp_server::RequestId;
 use lsp_types::request::Request as _;
-use lsp_types::{ConfigurationItem, ConfigurationParams};
+use lsp_types::{ConfigurationItem, ConfigurationParams, TextDocumentContentChangeEvent};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Where `turtle-lsp.json` comes from.
+pub(super) enum FileSource {
+    /// The file at the first workspace root (`root`), on disk: read at
+    /// startup and again when the client's watchers report it changed.
+    Disk { root: PathBuf },
+    /// The open document `uri`, `turtle-lsp.json` at the first workspace
+    /// folder, which the server keeps out of the workspace: its text while
+    /// it is open (`text`, None before it opens and once it closes). It is
+    /// read when it opens, is saved and closes, as a file on disk changes
+    /// when it is saved; an edit waits for the save.
+    Document { uri: String, text: Option<String> },
+}
+
+impl FileSource {
+    /// `turtle-lsp.json` in the workspace folder `root`, as the client
+    /// names it in `initialize`.
+    pub(super) fn document(root: &str) -> Option<FileSource> {
+        let dir = format!("{}/", root.trim_end_matches('/'));
+        let uri = url::Url::parse(&dir).ok()?.join(SETTINGS_FILE).ok()?;
+        Some(FileSource::Document {
+            uri: crate::workspace::normalize_uri(uri.as_str()),
+            text: None,
+        })
+    }
+
+    /// The settings layer and the warning to show for it, if any: Null when
+    /// there is no file or a bad one; the warning names the keys of a good
+    /// file that it may not set.
+    fn read(&self) -> (Value, Option<String>) {
+        let read = match self {
+            FileSource::Disk { root } => read_settings_file(root),
+            FileSource::Document { text, .. } => text
+                .as_ref()
+                .map(|t| parse_settings_file(&SETTINGS_FILE, t.as_bytes()))
+                .transpose(),
+        };
+        match read {
+            Ok(Some(v)) => {
+                let (_, ignored) = Settings::layered([(Layer::File, &v)]);
+                let warning = ignored
+                    .message(SETTINGS_FILE)
+                    .map(|m| format!("turtle-lsp: {m}"));
+                (v, warning)
+            }
+            Err(e) => (
+                Value::Null,
+                Some(format!("turtle-lsp: {e}; its settings are ignored")),
+            ),
+            Ok(None) => (Value::Null, None),
+        }
+    }
+}
 
 pub(super) struct Layers {
+    /// Where `turtle-lsp.json` comes from: none without a workspace folder.
+    source: Option<FileSource>,
     /// `turtle-lsp.json` (Null when absent or invalid).
     file: Value,
     /// The warning about `turtle-lsp.json` at startup (unusable, or keys it
@@ -69,16 +130,18 @@ impl SettingsChange {
 }
 
 impl Layers {
-    /// The layers at startup: the settings file (and its warning) and the
-    /// client's `initializationOptions`.
+    /// The layers at startup: the settings file from `source` (and its
+    /// warning) and the client's `initializationOptions`.
     pub(super) fn new(
-        (file, file_error): (Value, Option<String>),
+        source: Option<FileSource>,
         init_options: Value,
         config_pull: bool,
     ) -> Layers {
+        let (file, file_error) = source.as_ref().map(FileSource::read).unwrap_or_default();
         let settings =
             Settings::from_layers([(Layer::File, &file), (Layer::Client, &init_options)]);
         Layers {
+            source,
             file,
             file_error,
             init_options,
@@ -110,12 +173,30 @@ impl Layers {
         true
     }
 
-    /// `turtle-lsp.json` changed on disk: read it again from `root`. An
-    /// invalid file counts as absent; the warning to show, if any.
-    pub(super) fn reload_file(&mut self, root: Option<&PathBuf>) -> Option<String> {
-        let (file, error) = read_file(root);
+    /// `turtle-lsp.json` changed: read it again from its source. An invalid
+    /// file counts as absent; the warning to show, if any.
+    pub(super) fn reload_file(&mut self) -> Option<String> {
+        let (file, error) = self
+            .source
+            .as_ref()
+            .map(FileSource::read)
+            .unwrap_or_default();
         self.file = file;
         error
+    }
+
+    /// `path` is the settings file on disk ([`FileSource::Disk`]).
+    pub(super) fn is_file(&self, path: &Path) -> bool {
+        matches!(&self.source, Some(FileSource::Disk { root }) if root.join(SETTINGS_FILE) == path)
+    }
+
+    /// The text of the settings document when `uri` names it
+    /// ([`FileSource::Document`]): None while it is not open.
+    pub(super) fn document(&mut self, uri: &str) -> Option<&mut Option<String>> {
+        match &mut self.source {
+            Some(FileSource::Document { uri: at, text }) if at == uri => Some(text),
+            _ => None,
+        }
     }
 
     /// Ask the client for its `turtle` section, when it can answer.
@@ -169,23 +250,28 @@ impl Layers {
     }
 }
 
-/// The settings layer from `turtle-lsp.json` at `root`, and the warning to
-/// show for it, if any: Null when there is no root, no file, or a bad file;
-/// the warning names the keys of a good file that it may not set.
-pub(super) fn read_file(root: Option<&PathBuf>) -> (Value, Option<String>) {
-    match root.map(|r| read_settings_file(r)) {
-        Some(Ok(Some(v))) => {
-            let (_, ignored) = Settings::layered([(Layer::File, &v)]);
-            let warning = ignored
-                .message(SETTINGS_FILE)
-                .map(|m| format!("turtle-lsp: {m}"));
-            (v, warning)
-        }
-        Some(Err(e)) => (
-            Value::Null,
-            Some(format!("turtle-lsp: {e}; its settings are ignored")),
-        ),
-        _ => (Value::Null, None),
+/// Apply the client's edits `changes` to `text`, each in the text the ones
+/// before it left. A position that converts to no offset skips its change,
+/// as the workspace's edits do.
+pub(super) fn apply_changes(
+    text: &mut String,
+    changes: Vec<TextDocumentContentChangeEvent>,
+    enc: Encoding,
+) {
+    for ch in changes {
+        let Some(r) = ch.range else {
+            *text = ch.text;
+            continue;
+        };
+        let lines = LineStarts::new(text);
+        let (Some(s), Some(e)) = (
+            lines.offset(text, enc, r.start),
+            lines.offset(text, enc, r.end),
+        ) else {
+            continue;
+        };
+        let (s, e) = (s.min(e) as usize, e.max(s) as usize);
+        text.replace_range(s.min(text.len())..e.min(text.len()), &ch.text);
     }
 }
 
@@ -207,35 +293,30 @@ mod tests {
 
     #[test]
     fn a_configuration_section_replaces_the_initialization_options() {
-        let mut l = Layers::new(
-            (Value::Null, None),
-            json!({"format": {"lineWidth": 80}}),
-            false,
-        );
+        let mut l = Layers::new(None, json!({"format": {"lineWidth": 80}}), false);
         assert_eq!(l.settings().format_line_width, 80);
         configure(&mut l, json!({"codeLens": {"references": false}}));
         assert_eq!(l.settings().format_line_width, 100);
         assert!(!l.settings().code_lens_references);
 
         // Under the section, the settings file shows through.
-        let file = (json!({"format": {"lineWidth": 90}}), None);
-        let mut l = Layers::new(file, json!({"format": {"lineWidth": 80}}), false);
+        let file = FileSource::Document {
+            uri: "file:///w/turtle-lsp.json".into(),
+            text: Some(r#"{"format": {"lineWidth": 90}}"#.into()),
+        };
+        let mut l = Layers::new(Some(file), json!({"format": {"lineWidth": 80}}), false);
         assert_eq!(l.settings().format_line_width, 80);
         configure(&mut l, json!({}));
         assert_eq!(l.settings().format_line_width, 90);
         // No section: the client keeps what it sent.
-        let mut l = Layers::new(
-            (Value::Null, None),
-            json!({"format": {"lineWidth": 80}}),
-            false,
-        );
+        let mut l = Layers::new(None, json!({"format": {"lineWidth": 80}}), false);
         assert_eq!(configure(&mut l, Value::Null), None);
         assert_eq!(l.settings().format_line_width, 80);
     }
 
     #[test]
     fn relayer_reports_what_changed_and_commits_nothing_itself() {
-        let mut l = Layers::new((Value::Null, None), Value::Null, false);
+        let mut l = Layers::new(None, Value::Null, false);
         assert!(l.relayer().is_none(), "nothing changed");
         assert!(l.set_config(json!({"prefixes": {"ex": "http://example.org/"}})));
         let change = l.relayer().expect("a change");
@@ -260,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_change_to_query_settings_alone_is_queries_only() {
-        let mut l = Layers::new((Value::Null, None), Value::Null, false);
+        let mut l = Layers::new(None, Value::Null, false);
         let queries_only = |l: &mut Layers, section: Value| {
             assert!(l.set_config(section));
             let change = l.relayer().expect("a change");
@@ -290,10 +371,10 @@ mod tests {
     fn the_configuration_request_is_sent_only_to_a_client_that_answers_it() {
         let (tx, rx) = crate::server::wire::memory();
         let mut client = Client::new(tx);
-        let mut l = Layers::new((Value::Null, None), Value::Null, false);
+        let mut l = Layers::new(None, Value::Null, false);
         l.request_config(&mut client);
         assert!(rx.try_iter().next().is_none());
-        let mut l = Layers::new((Value::Null, None), Value::Null, true);
+        let mut l = Layers::new(None, Value::Null, true);
         l.request_config(&mut client);
         let id = match rx.try_iter().next().unwrap() {
             lsp_server::Message::Request(r) => {

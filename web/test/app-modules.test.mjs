@@ -105,6 +105,22 @@ test("one set of limits: admit leaves out unknown extensions, big files and what
   assert.deepEqual(picked([{ name: "a.ttl" }, { name: "b.ttl", webkitRelativePath: "dir/b.ttl" }]).map((e) => e.path), ["a.ttl", "dir/b.ttl"])
 })
 
+test("the import filter takes turtle-lsp.json by its name and refuses other .json files; the Toolbox's KNOWN does not list it", async () => {
+  const names = ["a.ttl", "turtle-lsp.json", "other.json", "package.json", "Turtle-LSP.JSON"]
+  const { take, skipped } = admit(names.map((n) => ({ file: file(n), path: n })))
+  assert.deepEqual(take.map((e) => e.path), ["a.ttl", "turtle-lsp.json"])
+  assert.equal(skipped, 3)
+  const tree = dirEntry("proj", "/proj", [...names.map((n) => fileEntry(n, `/proj/${n}`)), dirEntry("sub", "/proj/sub", [fileEntry("turtle-lsp.json", "/proj/sub/turtle-lsp.json")])])
+  const dropped = await walkDropped([item(tree)])
+  assert.deepEqual(dropped.entries.map((e) => e.path), ["proj/a.ttl", "proj/turtle-lsp.json", "proj/sub/turtle-lsp.json"])
+  assert.equal(dropped.skipped, 3)
+  const dir = (children) => ({ kind: "directory", async *entries() { yield* Object.entries(children) } })
+  const f = (name) => ({ kind: "file", getFile: async () => ({ name, size: 3 }) })
+  const handle = await walkHandle(dir(Object.fromEntries(names.map((n) => [n, f(n)]))), "proj")
+  assert.deepEqual(handle.entries.map((e) => e.path), ["proj/a.ttl", "proj/turtle-lsp.json"])
+  assert.ok(!KNOWN.test("turtle-lsp.json"), "the Toolbox reads no settings file")
+})
+
 test("the toolbox's file picker accepts exactly the extensions a folder contributes", () => {
   const html = fs.readFileSync(path.join(app, "toolbox.html"), "utf8")
   const accept = html.match(/id="picker"[^>]*accept="([^"]*)"/)[1].split(",")
