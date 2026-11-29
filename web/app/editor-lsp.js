@@ -428,16 +428,21 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
   }
 }
 
-// LSP diagnostics as Monaco markers.
+// LSP diagnostics as Monaco markers. A code with a page (`codeDescription`)
+// is a link to it: Monaco's hover opens it in a new tab, without an opener.
 export function markers(monaco, list) {
   const severity = { 1: monaco.MarkerSeverity.Error, 2: monaco.MarkerSeverity.Warning, 3: monaco.MarkerSeverity.Info, 4: monaco.MarkerSeverity.Hint }
-  return list.map((d) => ({
-    ...toRange(monaco, d.range),
-    severity: severity[d.severity ?? 1],
-    message: d.message,
-    code: d.code == null ? undefined : String(d.code),
-    source: d.source,
-  }))
+  return list.map((d) => {
+    const code = d.code == null ? undefined : String(d.code)
+    const page = d.codeDescription?.href
+    return {
+      ...toRange(monaco, d.range),
+      severity: severity[d.severity ?? 1],
+      message: d.message,
+      code: code !== undefined && /^https?:\/\//i.test(page ?? "") ? { value: code, target: monaco.Uri.parse(page) } : code,
+      source: d.source,
+    }
+  })
 }
 
 // Monarch colouring before (and under) the server's semantic tokens.

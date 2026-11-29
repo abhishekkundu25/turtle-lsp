@@ -27,11 +27,12 @@ const ICON = { turtle: "TTL", trig: "TRIG", ntriples: "NT", nquads: "NQ", sparql
 // ---- state --------------------------------------------------------------------------
 
 const W = {
-  // path -> { model, disk, saved, origin }. `disk` is the file's text on disk
+  // path -> { model, disk, saved, origin, applied }. `disk` is the file's text on disk
   // for a file in a folder opened in place (null: not on disk yet); undefined
   // otherwise. `saved`: the model's alternative version id when its text was
   // the disk text (NaN: none known). `origin`: "sample", "edited" or "own"
-  // (workspace-store.js, `originOf`).
+  // (workspace-store.js, `originOf`). `applied`: the alternative version id
+  // the server last read as saved (didOpen, didSave).
   files: new Map(),
   folders: new Set(), // folders kept even when empty
   expanded: new Set(),
@@ -104,6 +105,14 @@ function rootOf(path) {
   for (const [root, handle] of W.roots) if (under(path, root)) return { root, handle }
   return null
 }
+// The settings file at the workspace top. It is kept only in this browser (a
+// folder opened in place is under its own name), and applies on save.
+const SETTINGS_FILE = "turtle-lsp.json"
+// Whether the settings file was edited since the server last read it.
+function unapplied() {
+  const f = W.files.get(SETTINGS_FILE)
+  return Boolean(f && f.model.getAlternativeVersionId() !== f.applied)
+}
 // Whether `path` has changes not on disk (only files opened in place can).
 // Undoing back to the saved text makes the file clean again.
 function dirty(path) {
@@ -139,6 +148,7 @@ function addFile(path, text, { disk, origin = "own" } = {}) {
     // The new text is saved, as a file written on disk: the server acts on
     // it now (SHACL validates, a turtle-lsp.json applies), not at the next save.
     client.notify("textDocument/didSave", { textDocument: { uri: existing.model.uri.toString() } })
+    existing.applied = existing.model.getAlternativeVersionId()
     if (disk !== undefined) setDisk(existing, disk)
     return
   }
@@ -163,6 +173,7 @@ function addFile(path, text, { disk, origin = "own" } = {}) {
   // The model's text, which the server's copy must equal: Monaco may have
   // normalised the line endings of `text`.
   client.notify("textDocument/didOpen", { textDocument: { uri: key, languageId: languageOf(path), version: model.getVersionId(), text: model.getValue() } })
+  f.applied = model.getAlternativeVersionId()
   touch(path)
 }
 
@@ -231,9 +242,10 @@ function moveInto(path, dir) {
 // Take the files `paths` out of the workspace, with the kept folders
 // `folders` and the folders opened in place `roots`; returns what puts them
 // back as they were (the Undo of a toast), next to any file made at one of
-// their paths since, which stays as it is.
+// their paths since, which stays as it is. A file of a folder opened in
+// place comes back with its disk text, if the folder is still open.
 function takeOut(paths, folders = [], roots = []) {
-  const removed = paths.map((p) => ({ path: p, text: W.files.get(p).model.getValue(), origin: W.files.get(p).origin }))
+  const removed = paths.map((p) => ({ path: p, text: W.files.get(p).model.getValue(), origin: W.files.get(p).origin, disk: W.files.get(p).disk }))
   const handles = roots.map((r) => [r, W.roots.get(r)])
   for (const p of paths) removeFile(p)
   for (const d of folders) W.folders.delete(d)
@@ -244,7 +256,7 @@ function takeOut(paths, folders = [], roots = []) {
     if (!writable()) return
     for (const d of folders) W.folders.add(d)
     for (const [r, handle] of handles) W.roots.set(r, handle)
-    for (const f of removed) if (!W.files.has(f.path)) addFile(f.path, f.text, { origin: f.origin })
+    for (const f of removed) if (!W.files.has(f.path)) addFile(f.path, f.text, { origin: f.origin, disk: rootOf(f.path) ? f.disk : undefined })
     changed({ tree: true, layout: true })
   }
 }
@@ -295,21 +307,29 @@ async function removeSampleFiles() {
 
 // "Remove All Files" (`files` empty) and "Reset to the Sample" (the sample):
 // the workspace starts over, once the user agrees to lose what is only here.
+// Files that came in while it asked (an import ending) were not counted: it
+// asks again, with them.
 async function startOver(files) {
   if (!writable()) return
-  const n = W.files.size
-  const lost = [...W.files.values()].filter(onlyHere).map((f) => f.path)
-  const stake = `${lost.length} of them ${lost.length === 1 ? "exists" : "exist"} only in this browser:`
-  const sure = files.length
-    ? await confirmLoss({ title: "Reset to the sample?", text: `The sample replaces the ${plural(n, "file")} of the workspace. ${stake}`, lost, action: "Reset to the sample" })
-    : await confirmLoss({ title: "Remove all files?", text: `This removes ${plural(n, "file")}. ${stake}`, lost, action: `Remove ${plural(n, "file")}` })
-  if (sure) resetWorkspace(files)
+  for (let asked = null; ; ) {
+    const n = W.files.size
+    const lost = [...W.files.values()].filter(onlyHere).map((f) => f.path)
+    const now = JSON.stringify([[...W.files.keys()], lost])
+    if (now === asked) return resetWorkspace(files)
+    asked = now
+    const stake = `${lost.length} of them ${lost.length === 1 ? "exists" : "exist"} only in this browser:`
+    const sure = files.length
+      ? await confirmLoss({ title: "Reset to the sample?", text: `The sample replaces the ${plural(n, "file")} of the workspace. ${stake}`, lost, action: "Reset to the sample" })
+      : await confirmLoss({ title: "Remove all files?", text: `This removes ${plural(n, "file")}. ${stake}`, lost, action: `Remove ${plural(n, "file")}` })
+    if (!sure) return
+  }
 }
 
 // The one confirmation before files that exist only in this browser (`lost`,
 // paths) are removed, its destructive button named `action`. "Export as zip
-// first" exports the workspace, then goes on. With nothing to lose, nothing
-// is asked. Resolves whether to go on.
+// first" exports the workspace and asks again: the page cannot tell whether
+// the browser saved the download. With nothing to lose, nothing is asked.
+// Resolves whether to go on.
 async function confirmLoss({ title, text, lost, action }) {
   if (!lost.length) return true
   const box = $("confirm")
@@ -320,9 +340,12 @@ async function confirmLoss({ title, text, lost, action }) {
     lost.slice(0, SHOWN).map((p) => `<li>${esc(p)}</li>`).join("") + (lost.length > SHOWN ? `<li class="more">and ${lost.length - SHOWN} more</li>` : "")
   box.querySelector("[data-b=go]").textContent = action
   // The focus starts on Cancel: Enter backs out, as Escape does.
-  const answer = await choose(box, box.querySelector("[data-b=cancel]"))
-  if (answer === "export") exportZip()
-  return (answer === "go" || answer === "export") && writable()
+  let answer
+  while ((answer = await choose(box, box.querySelector("[data-b=cancel]"))) === "export") {
+    exportZip()
+    $("confirm-text").textContent = `The workspace was exported as workspace.zip: check that your browser saved it. ${text}`
+  }
+  return answer === "go" && writable()
 }
 
 // ---- rendering ------------------------------------------------------------------------------
@@ -433,6 +456,13 @@ function renderTabs() {
   })
 }
 
+// A problem's code, a link to its page when it has an http(s) one (a new tab).
+function codeHtml(d) {
+  const code = esc(d.code ?? "")
+  const page = d.codeDescription?.href
+  return code && /^https?:\/\//i.test(page ?? "") ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">${code}</a>` : code
+}
+
 function renderProblems() {
   const keep = {
     all: () => true,
@@ -451,7 +481,7 @@ function renderProblems() {
     html += `<div class="problem-file" data-fold="${esc(p)}" aria-expanded="${open}"><span class="codicon codicon-chevron-${open ? "down" : "right"}"></span>${esc(nameOf(p))} <span class="path">${esc(p)}</span><span class="badge">${list.length}</span></div>`
     if (!open) continue
     list.forEach((d, i) => {
-      html += `<div class="problem" data-file="${esc(p)}" data-i="${i}"><span class="codicon codicon-${icon[d.severity ?? 1]}"></span><span class="msg">${esc(d.message)}</span><span class="src">${esc(d.code ?? "")} [Ln ${d.range.start.line + 1}, Col ${d.range.start.character + 1}]</span></div>`
+      html += `<div class="problem" data-file="${esc(p)}" data-i="${i}"><span class="codicon codicon-${icon[d.severity ?? 1]}"></span><span class="msg">${esc(d.message)}</span><span class="src">${codeHtml(d)} [Ln ${d.range.start.line + 1}, Col ${d.range.start.character + 1}]</span></div>`
     })
   }
   $("problems").innerHTML = html || `<p class="empty">No problems${W.filter === "all" ? " have been detected in the workspace" : " of this kind"}.</p>`
@@ -826,7 +856,7 @@ async function save(path = shownFile(), { quiet = false } = {}) {
   const f = W.files.get(path)
   if (!f) return false
   // A save is a save for the server too (SHACL validates on save).
-  const saved = () => client.notify("textDocument/didSave", { textDocument: { uri: f.model.uri.toString() } })
+  const saved = () => (client.notify("textDocument/didSave", { textDocument: { uri: f.model.uri.toString() } }), (f.applied = f.model.getAlternativeVersionId()))
   if (!rootOf(path)) {
     saved()
     if (!quiet) toast("Kept in this browser: files are saved here as you type. Download or export them to keep a copy.")
@@ -849,11 +879,17 @@ async function save(path = shownFile(), { quiet = false } = {}) {
   }
 }
 
+// The edited settings file is saved too: never on disk, it is never unsaved
+// there, but its settings apply on save.
 async function saveAll() {
   const paths = [...W.files.keys()].filter(dirty)
+  const apply = unapplied()
+  if (apply) await save(SETTINGS_FILE, { quiet: true })
   let n = 0
   for (const p of paths) if (await save(p, { quiet: true })) n++
-  toast(paths.length ? `Saved ${n} of ${paths.length} file${paths.length === 1 ? "" : "s"} to disk` : "No unsaved changes")
+  const parts = paths.length ? [`Saved ${n} of ${paths.length} file${paths.length === 1 ? "" : "s"} to disk`] : []
+  if (apply) parts.push(`${parts.length ? "applied" : "Applied"} ${SETTINGS_FILE}`)
+  toast(parts.length ? parts.join("; ") : "No unsaved changes")
 }
 
 // Put the disk text back into `path` (undoable).
@@ -1392,6 +1428,8 @@ function wire() {
   })
 
   $("problems").addEventListener("click", (e) => {
+    // A code's link opens its page; the problem is not revealed.
+    if (e.target.closest("a[href]")) return
     const row = e.target.closest(".problem")
     if (row) {
       const p = row.dataset.file

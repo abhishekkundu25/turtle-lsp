@@ -588,7 +588,9 @@ test("Remove All Files asks first when files exist only in this browser, countin
   }
 })
 
-test("Reset to the Sample: Export as zip first downloads the workspace, then resets", async () => {
+// The page cannot tell whether the browser saved the download, so the export
+// removes nothing: the question stays until the user goes on or cancels.
+test("Reset to the Sample: Export as zip first downloads the workspace and asks again; the reset waits for the user", async () => {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true })
   try {
     const { page, errors } = await open(ctx)
@@ -604,6 +606,17 @@ test("Reset to the Sample: Export as zip first downloads the workspace, then res
     assert.equal(zip.suggestedFilename(), "workspace.zip")
     const bytes = fs.readFileSync(await zip.path())
     assert.ok(bytes.includes(Buffer.from(MINE["mine.ttl"])), "the zip holds the user's file")
+    // Still asking, and nothing removed.
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)))
+    assert.equal(await dialog.isVisible(), true, "the question stays after the export")
+    assert.match(await dialog.locator("#confirm-text").textContent(), /check that your browser saved it/)
+    assert.equal(await item(page, "mine.ttl").count(), 1)
+    // Cancel keeps everything; asked again, the user goes on.
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal(await item(page, "mine.ttl").count(), 1)
+    await run(page, "workspace.sample")
+    await dialog.getByRole("button", { name: "Reset to the sample" }).click()
     await item(page, "mine.ttl").waitFor({ state: "detached" })
     assert.deepEqual(await files(page), SAMPLE)
     await saved(page)
@@ -701,6 +714,100 @@ test("on a 375 px phone the first-visit dialog and the confirmation fit the scre
     await run(page, "workspace.clear")
     await page.getByRole("dialog", { name: "Remove all files?" }).waitFor()
     assert.deepEqual(await fits("confirm"), { width: 375, page: 375, out: [] })
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+// Undo after a removal puts a file of a folder opened in place back with
+// what is on disk: saved stays saved, unsaved stays unsaved. The folder
+// picker answers with a folder of the browser's private file system.
+test("Undo after Delete keeps a file opened in place as saved or unsaved as it was", async () => {
+  const ctx = await newContext()
+  try {
+    await ctx.addInitScript(() => {
+      window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("proj", { create: true })
+    })
+    const A = "@prefix ex: <http://example.org/> .\nex:a ex:b ex:c .\n"
+    const { page, errors } = await open(ctx)
+    await page.evaluate(async (text) => {
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle("proj", { create: true })
+      for (const name of ["a.ttl", "b.ttl"]) {
+        const w = await (await root.getFileHandle(name, { create: true })).createWritable()
+        await w.write(text)
+        await w.close()
+      }
+    }, A)
+    await page.getByRole("button", { name: "Open Folder in Place" }).click()
+    await item(page, "proj/b.ttl").waitFor()
+    const isDirty = (p) => page.evaluate((p) => document.querySelector(`.tab[data-path="${p}"]`).classList.contains("dirty"), p)
+    // a.ttl saved, b.ttl edited and not saved.
+    await openFile(page, "proj/a.ttl")
+    await at(page, "ex:a")
+    await page.keyboard.type("# saved\n")
+    await page.keyboard.press("ControlOrMeta+s")
+    await page.locator("#toast", { hasText: "Saved proj/a.ttl to disk" }).waitFor()
+    await openFile(page, "proj/b.ttl")
+    await at(page, "ex:a")
+    await page.keyboard.type("# unsaved\n")
+    await page.waitForFunction(() => document.querySelector('.tab[data-path="proj/b.ttl"]')?.classList.contains("dirty"))
+    for (const p of ["proj/a.ttl", "proj/b.ttl"]) {
+      const was = await text(page, p)
+      await item(page, p).click({ button: "right" })
+      await page.getByRole("menuitem", { name: "Delete" }).click()
+      await item(page, p).waitFor({ state: "detached" })
+      await page.locator("#toast").getByRole("button", { name: "Undo" }).click()
+      await openFile(page, p)
+      assert.equal(await text(page, p), was)
+    }
+    assert.equal(await isDirty("proj/a.ttl"), false, "a saved file comes back saved")
+    assert.equal(await isDirty("proj/b.ttl"), true, "an unsaved file comes back unsaved")
+    // Revert reads the disk text back: the saved file keeps its text.
+    await openFile(page, "proj/a.ttl")
+    await run(page, "file.revert")
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)))
+    assert.equal(await text(page, "proj/a.ttl"), "@prefix ex: <http://example.org/> .\n# saved\nex:a ex:b ex:c .\n")
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+// An import that ends while Remove All asks changes what it would remove:
+// the click on the old count asks again, with the new one.
+test("Remove All asks again when an import ends while it asks, counting the new files", async () => {
+  const ctx = await newContext()
+  try {
+    const { page, errors } = await open(ctx)
+    await saved(page)
+    await keepBoth(page, { "mine.ttl": MINE["mine.ttl"] })
+    const total = WORKSPACE.length + 1
+    // The import's read waits until the test lets it go.
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer
+      window.__go = null
+      const gate = new Promise((r) => (window.__go = r))
+      Blob.prototype.arrayBuffer = async function () {
+        await gate
+        return read.call(this)
+      }
+    })
+    await pick(page, { "late.ttl": MINE["more.ttl"] })
+    await run(page, "workspace.clear")
+    const dialog = page.getByRole("dialog", { name: "Remove all files?" })
+    await dialog.waitFor()
+    assert.match(await dialog.locator("#confirm-text").textContent(), new RegExp(`^This removes ${total} files\\. 1 of them exists only`))
+    await page.evaluate(() => window.__go())
+    await item(page, "late.ttl").waitFor()
+    await dialog.getByRole("button", { name: `Remove ${total} files` }).click()
+    // Asked again: the new file is counted and named.
+    await page.locator("#confirm-text", { hasText: new RegExp(`^This removes ${total + 1} files\\. 2 of them exist only`) }).waitFor()
+    assert.equal(await item(page, "late.ttl").count(), 1, "nothing removed on the old count")
+    assert.deepEqual((await dialog.locator("li").allTextContents()).sort(), ["late.ttl", "mine.ttl"])
+    await dialog.getByRole("button", { name: `Remove ${total + 1} files` }).click()
+    await page.waitForFunction(() => !document.querySelector("[role=treeitem]"))
+    assert.deepEqual(await files(page), [])
     assert.deepEqual(errors, [])
   } finally {
     await ctx.close()

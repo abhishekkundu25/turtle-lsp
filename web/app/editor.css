@@ -108,6 +108,8 @@ main.center { grid-area: center; display: flex; flex-direction: column; min-widt
 .problem:hover, .problem-file:hover { background: var(--hover); }
 .problem .msg { overflow: hidden; text-overflow: ellipsis; }
 .problem .src { color: var(--muted); }
+.problem .src a { color: inherit; }
+.problem .src a:hover { color: var(--fg); }
 .problem .codicon-error { color: var(--err); }
 .problem .codicon-warning { color: var(--warn); }
 .problem .codicon-info, .problem .codicon-lightbulb { color: var(--info); }

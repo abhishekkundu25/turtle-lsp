@@ -297,7 +297,7 @@ test("the sample's turtle-lsp.json reaches the server: its lint shows on ontolog
   try {
     await page.locator('#tree [data-path="turtle-lsp.json"]').waitFor()
     const codes = await page.evaluate(() =>
-      window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") }).map((m) => m.code)
+      window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") }).map((m) => m.code?.value ?? m.code)
     )
     assert.ok(codes.includes("missing-ontology-title"), JSON.stringify(codes))
     assert.equal(await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).getLanguageId()), "json")
@@ -406,3 +406,74 @@ test(
     }
   }
 )
+
+// A problem's code links to its page: in the marker (Monaco's hover shows it
+// as a link) and in the Problems panel, where a click opens it in a new tab.
+test("a problem's code is a link to the code's page, in the marker and in Problems", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const core = "file:///work/ontology/core.ttl"
+    const targets = await page.evaluate(
+      (u) =>
+        window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse(u) })
+          .filter((m) => (m.code?.value ?? m.code) === "missing-ontology-title")
+          .map((m) => m.code?.target?.toString()),
+      core
+    )
+    assert.equal(targets.length, 1, JSON.stringify(targets))
+    assert.match(targets[0] ?? "", /^https:\/\/.+\/codes\/missing-ontology-title\/$/)
+    const link = page.locator("#problems .problem a", { hasText: /^missing-ontology-title$/ })
+    assert.equal(await link.getAttribute("href"), targets[0])
+    assert.equal(await link.getAttribute("target"), "_blank")
+    assert.match(await link.getAttribute("rel"), /\bnoopener\b/)
+    // The page opens in a new tab (answered here: no test reaches the network).
+    await page.context().route(targets[0], (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<title>code</title>" }))
+    const popup = page.context().waitForEvent("page")
+    await link.click()
+    assert.equal((await popup).url(), targets[0])
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+// Save All applies an edited turtle-lsp.json, as Ctrl+S does: it is kept only
+// in this browser, so it is never unsaved on disk. Vim's :wa runs the same
+// Save All (vim.js).
+test("Save All applies an edited turtle-lsp.json kept in this browser, and says so", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const titled = () =>
+      page.evaluate(() =>
+        window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") })
+          .some((m) => (m.code?.value ?? m.code) === "missing-ontology-title")
+      )
+    await idle(page)
+    assert.equal(await titled(), true, "the sample's lint is on")
+    await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).setValue(JSON.stringify({ lint: { enable: [] } })))
+    await idle(page)
+    assert.equal(await titled(), true, "not before the save")
+    await page.evaluate(() => {
+      const ed = window.monaco.editor.getEditors()[0]
+      ed.focus()
+      ed.trigger("test", "file.saveAll", {})
+    })
+    await page.locator("#toast", { hasText: /^Applied turtle-lsp\.json$/ }).waitFor()
+    await page.waitForFunction(
+      () =>
+        !window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") })
+          .some((m) => (m.code?.value ?? m.code) === "missing-ontology-title"),
+      null,
+      { timeout: 10_000 }
+    )
+    // Applied once: a second Save All has nothing to do.
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].trigger("test", "file.saveAll", {}))
+    await page.locator("#toast", { hasText: /^No unsaved changes$/ }).waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
