@@ -27,10 +27,11 @@ const ICON = { turtle: "TTL", trig: "TRIG", ntriples: "NT", nquads: "NQ", sparql
 // ---- state --------------------------------------------------------------------------
 
 const W = {
-  // path -> { model, disk, saved }. `disk` is the file's text on disk for a
-  // file in a folder opened in place (null: not on disk yet); undefined
+  // path -> { model, disk, saved, origin }. `disk` is the file's text on disk
+  // for a file in a folder opened in place (null: not on disk yet); undefined
   // otherwise. `saved`: the model's alternative version id when its text was
-  // the disk text (NaN: none known).
+  // the disk text (NaN: none known). `origin`: "sample", "edited" or "own"
+  // (workspace-store.js, `originOf`).
   files: new Map(),
   folders: new Set(), // folders kept even when empty
   expanded: new Set(),
@@ -65,7 +66,7 @@ const ws = createWorkspaceStore({
   source: {
     file(path) {
       const f = W.files.get(path)
-      return f ? { text: f.model.getValue(), disk: f.disk } : null
+      return f ? { text: f.model.getValue(), disk: f.disk, origin: f.origin } : null
     },
     layout: () => ({
       folders: [...W.folders],
@@ -127,11 +128,14 @@ function folderList() {
 }
 
 // `disk`: the text on disk, for a file in a folder opened in place.
-function addFile(path, text, { disk } = {}) {
+// `origin`: where the text came from; a file made or brought in is the user's.
+function addFile(path, text, { disk, origin = "own" } = {}) {
   const existing = W.files.get(path)
   if (existing) {
     // Importing a file again replaces its text (undoable).
     existing.model.pushEditOperations([], [{ range: existing.model.getFullModelRange(), text }], () => null)
+    existing.origin = origin
+    touch(path)
     if (disk !== undefined) setDisk(existing, disk)
     return
   }
@@ -140,7 +144,7 @@ function addFile(path, text, { disk } = {}) {
   const key = model.uri.toString()
   pathByUri.set(key, path)
   // A file created inside a folder opened in place is not on disk yet.
-  const f = { model, path }
+  const f = { model, path, origin }
   setDisk(f, disk !== undefined ? disk : rootOf(path) ? null : undefined)
   W.files.set(path, f)
   // Each change goes as its range and text (Monaco orders them from the end
@@ -148,6 +152,8 @@ function addFile(path, text, { disk } = {}) {
   model.onDidChangeContent((e) => {
     const contentChanges = e.changes.map((c) => ({ range: fromMonacoRange(c.range), text: c.text }))
     client.notify("textDocument/didChange", { textDocument: { uri: key, version: model.getVersionId() }, contentChanges })
+    // An edit makes a sample file the user's (written with the edit).
+    if (f.origin === "sample") f.origin = "edited"
     touch(path)
     changed({ tabs: true })
   })
@@ -185,10 +191,11 @@ function movePath(from, to) {
   for (const [p, f] of [...W.files]) {
     if (!under(p, from)) continue
     const dest = to + p.slice(from.length)
+    const { origin } = f
     const text = f.model.getValue()
     const was = W.groups.map((g) => ({ g, tab: g.tabs.indexOf(p), active: g.active === p }))
     removeFile(p, { keepGroups: true })
-    addFile(dest, text)
+    addFile(dest, text, { origin })
     for (const { g, tab, active } of was) {
       if (tab >= 0) g.tabs.splice(Math.min(tab, g.tabs.length), 0, dest)
       if (active) reopen.set(g, dest)
@@ -218,22 +225,101 @@ function moveInto(path, dir) {
   changed({ tree: true, tabs: true, layout: true })
 }
 
+// Take the files `paths` out of the workspace, with the kept folders
+// `folders` and the folders opened in place `roots`; returns what puts them
+// back as they were (the Undo of a toast), next to any file made at one of
+// their paths since, which stays as it is.
+function takeOut(paths, folders = [], roots = []) {
+  const removed = paths.map((p) => ({ path: p, text: W.files.get(p).model.getValue(), origin: W.files.get(p).origin }))
+  const handles = roots.map((r) => [r, W.roots.get(r)])
+  for (const p of paths) removeFile(p)
+  for (const d of folders) W.folders.delete(d)
+  for (const r of roots) W.roots.delete(r)
+  if (W.selected && !W.files.has(W.selected) && !folderList().has(W.selected)) W.selected = null
+  changed({ tree: true, tabs: true, layout: true })
+  return () => {
+    if (!writable()) return
+    for (const d of folders) W.folders.add(d)
+    for (const [r, handle] of handles) W.roots.set(r, handle)
+    for (const f of removed) if (!W.files.has(f.path)) addFile(f.path, f.text, { origin: f.origin })
+    changed({ tree: true, layout: true })
+  }
+}
+
 function deletePath(path) {
   if (!writable()) return
-  const removed = [...W.files].filter(([p]) => under(p, path)).map(([p, f]) => ({ path: p, text: f.model.getValue() }))
-  const folders = [...W.folders].filter((d) => under(d, path))
-  const roots = [...W.roots].filter(([r]) => under(r, path))
-  for (const { path: p } of removed) removeFile(p)
-  for (const d of folders) W.folders.delete(d)
-  for (const [r] of roots) W.roots.delete(r)
-  if (W.selected && under(W.selected, path)) W.selected = null
-  changed({ tree: true, tabs: true, layout: true })
-  toast(`Deleted ${nameOf(path)}`, "Undo", () => {
-    for (const d of folders) W.folders.add(d)
-    for (const [r, handle] of roots) W.roots.set(r, handle)
-    for (const f of removed) addFile(f.path, f.text)
-    changed({ tree: true, layout: true })
+  const paths = [...W.files.keys()].filter((p) => under(p, path))
+  const undo = takeOut(paths, [...W.folders].filter((d) => under(d, path)), [...W.roots.keys()].filter((r) => under(r, path)))
+  toast(`Deleted ${nameOf(path)}`, { Undo: undo })
+}
+
+// ---- the sample, and what removing files loses --------------------------------------------------
+
+const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`
+// The paths of the files whose origin is one of `origins`.
+const pathsFrom = (...origins) => [...W.files.values()].filter((f) => origins.includes(f.origin)).map((f) => f.path)
+// The workspace is the sample as it came: sample files only, none edited.
+const untouchedSample = () => W.files.size > 0 && pathsFrom("sample").length === W.files.size
+// Whether removing `f` loses text that is nowhere else: the user's text (a
+// file made or brought in, or an edited sample file) that is not on disk as
+// it is. A sample file as it came is the sample's: Reset brings it back.
+const onlyHere = (f) => f.origin !== "sample" && (f.disk === undefined || dirty(f.path))
+
+// The toast's Replace, after files came into the sample as it came.
+function replaceSample() {
+  if (!writable()) return
+  const sample = pathsFrom("sample")
+  toast(`Removed ${plural(sample.length, "sample file")}`, { Undo: takeOut(sample) })
+}
+
+// "Remove Sample Files": every file that came from the sample, edited or not;
+// the files and folders the user made or brought in stay. Edits ask first.
+async function removeSampleFiles() {
+  if (!writable()) return
+  const paths = pathsFrom("sample", "edited")
+  if (!paths.length) return toast("No sample files are left.")
+  const lost = paths.filter((p) => onlyHere(W.files.get(p)))
+  const sure = await confirmLoss({
+    title: "Remove the sample files?",
+    text: `This removes ${plural(paths.length, "sample file")}; your own files stay. You edited ${lost.length} of them, and the edits exist only in this browser:`,
+    lost,
+    action: `Remove ${plural(paths.length, "sample file")}`,
   })
+  if (!sure) return
+  const now = pathsFrom("sample", "edited")
+  toast(`Removed ${plural(now.length, "sample file")}`, { Undo: takeOut(now) })
+}
+
+// "Remove All Files" (`files` empty) and "Reset to the Sample" (the sample):
+// the workspace starts over, once the user agrees to lose what is only here.
+async function startOver(files) {
+  if (!writable()) return
+  const n = W.files.size
+  const lost = [...W.files.values()].filter(onlyHere).map((f) => f.path)
+  const stake = `${lost.length} of them ${lost.length === 1 ? "exists" : "exist"} only in this browser:`
+  const sure = files.length
+    ? await confirmLoss({ title: "Reset to the sample?", text: `The sample replaces the ${plural(n, "file")} of the workspace. ${stake}`, lost, action: "Reset to the sample" })
+    : await confirmLoss({ title: "Remove all files?", text: `This removes ${plural(n, "file")}. ${stake}`, lost, action: `Remove ${plural(n, "file")}` })
+  if (sure) resetWorkspace(files)
+}
+
+// The one confirmation before files that exist only in this browser (`lost`,
+// paths) are removed, its destructive button named `action`. "Export as zip
+// first" exports the workspace, then goes on. With nothing to lose, nothing
+// is asked. Resolves whether to go on.
+async function confirmLoss({ title, text, lost, action }) {
+  if (!lost.length) return true
+  const box = $("confirm")
+  const SHOWN = 5
+  $("confirm-title").textContent = title
+  $("confirm-text").textContent = text
+  $("confirm-list").innerHTML =
+    lost.slice(0, SHOWN).map((p) => `<li>${esc(p)}</li>`).join("") + (lost.length > SHOWN ? `<li class="more">and ${lost.length - SHOWN} more</li>` : "")
+  box.querySelector("[data-b=go]").textContent = action
+  // The focus starts on Cancel: Enter backs out, as Escape does.
+  const answer = await choose(box, box.querySelector("[data-b=cancel]"))
+  if (answer === "export") exportZip()
+  return (answer === "go" || answer === "export") && writable()
 }
 
 // ---- rendering ------------------------------------------------------------------------------
@@ -307,6 +393,10 @@ function renderTree() {
     }
   }
   walk("", 0)
+  // "Remove Sample Files" is offered while sample files are left.
+  const sample = pathsFrom("sample", "edited").length > 0
+  $("remove-sample").hidden = !sample
+  for (const g of W.groups) g.hasSample.set(sample)
   if (!W.files.size && !folders.size && !W.editing) html = `<p class="empty" style="padding:8px 20px;color:var(--muted)">No files. Import files or a folder, or drop them here.</p>`
   $("tree").innerHTML = html
   const box = $("tree").querySelector(".tree-input")
@@ -533,6 +623,7 @@ function addGroup() {
   ed.onDidChangeModel(() => hooks?.shown())
   ed.onDidChangeModelLanguage(stringSuggestions)
   g.isQuery = ed.createContextKey("rdf.isQuery", false)
+  g.hasSample = ed.createContextKey("rdf.hasSample", pathsFrom("sample", "edited").length > 0)
   for (const c of COMMANDS) ed.addAction({ id: c.id, label: c.label, keybindings: c.key ? [c.key()] : [], precondition: c.when, contextMenuGroupId: c.menu, run: () => c.run() })
   queries.attach(g, () => (focusGroup(W.groups.indexOf(g)), queries.run(g)))
   settings?.applyTo(ed)
@@ -628,24 +719,42 @@ async function renderOutline() {
 
 // ---- import and export --------------------------------------------------------------------------
 
+// What the file picker's files are for: the folder they go into, and whether
+// they replace the sample as it came ("Open my files…"). Each way of opening
+// the picker sets it; a pick or a cancel ends it.
+const PICK = { dir: "", replace: false }
+let pick = PICK
+function pickFiles(dir = "", { replace = false } = {}) {
+  pick = { dir, replace }
+  $("files-input").click()
+}
+
 // `entries`: [{ file, path }] with paths relative to the target folder.
-// `skipped`: files already left out by the walk that found them.
-async function importEntries(entries, dir = "", skipped = 0) {
+// `skipped`: files already left out by the walk that found them. Files
+// brought into the sample as it came replace it when `replace` ("Open my
+// files…"); otherwise they join it, and the toast offers to replace it.
+async function importEntries(entries, dir = "", skipped = 0, { replace = false } = {}) {
   if (!writable()) return
+  const intoSample = untouchedSample()
+  replace &&= intoSample
   let added = 0, replaced = 0
   let first = null
-  const { take, skipped: refused } = admit(entries, { have: W.files.size })
+  const { take, skipped: refused } = admit(entries, { have: replace ? 0 : W.files.size })
   skipped += refused
   const unread = []
+  const read = []
   for (const { file, path, onDisk } of take) {
     const dest = join(dir, path)
-    let text
     try {
-      text = await readUtf8(file)
+      read.push({ dest, text: await readUtf8(file), onDisk })
     } catch (e) {
       unread.push(`${dest} not read: ${e.message}`)
-      continue
     }
+  }
+  // The sample goes before the files come (none of them replaces a sample
+  // file), and only for files that were read, and if it is still as it came.
+  const undo = replace && read.length && untouchedSample() ? takeOut(pathsFrom("sample")) : null
+  for (const { dest, text, onDisk } of read) {
     if (W.files.has(dest)) replaced++
     else added++
     addFile(dest, text, { disk: onDisk ? text : undefined })
@@ -654,11 +763,13 @@ async function importEntries(entries, dir = "", skipped = 0) {
   }
   if (first) openTab(first, { focus: false })
   changed({ tree: true, layout: true })
-  const parts = [`${added} file${added === 1 ? "" : "s"} imported`]
+  const parts = [`${plural(added, "file")} imported`]
   if (replaced) parts.push(`${replaced} replaced`)
   if (skipped) parts.push(`${skipped} skipped (${limitsNote()})`)
   if (unread.length) parts.push(unread.length > 3 ? `${unread.slice(0, 3).join(", ")} and ${unread.length - 3} more not read` : unread.join(", "))
-  toast(parts.join(", "))
+  if (undo) toast(`${parts.join(", ")}, in place of the sample`, { Undo: undo })
+  else if (intoSample && read.length && pathsFrom("sample").length) toast(`${parts.join(", ")}. Replace the sample with your files?`, { Replace: replaceSample, "Keep both": () => {} })
+  else toast(parts.join(", "))
 }
 // Items dropped from the desktop, imported into `dir`.
 async function importDropped(items, dir) {
@@ -766,15 +877,21 @@ async function discard(path) {
 
 // A question in the page; resolves to the button chosen, null on Escape.
 function ask(message, detail, buttons) {
+  const box = $("dialog")
+  box.innerHTML = `<p class="dq">${esc(message)}</p><p class="dd">${esc(detail)}</p><div class="db">${buttons.map((b, i) => `<button class="${i === 0 ? "pri" : ""}" data-b="${esc(b)}">${esc(b)}</button>`).join("")}</div>`
+  return choose(box)
+}
+// Show the modal `box` until one of its [data-b] buttons is chosen; resolves
+// to that button's data-b, null on Escape. The focus starts on `start` and
+// stays in the box (Tab goes round); then it goes back to the file shown (as
+// VS Code's dialogs do), else where it was.
+function choose(box, start = box.querySelector("[data-b]")) {
   return new Promise((resolve) => {
-    const box = $("dialog")
-    box.innerHTML = `<p class="dq">${esc(message)}</p><p class="dd">${esc(detail)}</p><div class="db">${buttons.map((b, i) => `<button class="${i === 0 ? "pri" : ""}" data-b="${esc(b)}">${esc(b)}</button>`).join("")}</div>`
     box.hidden = false
     const before = document.activeElement
     const done = (answer) => {
       box.hidden = true
       box.onclick = box.onkeydown = null
-      // The focus goes back to the file shown (as VS Code's dialogs do), else where it was.
       ;(shownFile() ? editor : before)?.focus()
       resolve(answer)
     }
@@ -782,8 +899,14 @@ function ask(message, detail, buttons) {
       const b = e.target.closest("[data-b]")
       if (b) done(b.dataset.b)
     }
-    box.onkeydown = (e) => e.key === "Escape" && done(null)
-    box.querySelector("button").focus()
+    box.onkeydown = (e) => {
+      if (e.key === "Escape") (e.stopPropagation(), done(null))
+      if (e.key !== "Tab") return
+      const all = [...box.querySelectorAll("button")]
+      const i = all.indexOf(document.activeElement)
+      if (e.shiftKey ? i <= 0 : i === all.length - 1) (e.preventDefault(), all.at(e.shiftKey ? -1 : 0).focus())
+    }
+    start.focus()
   })
 }
 
@@ -1043,6 +1166,7 @@ function quickOpen(prefix = "") {
 }
 
 // Folders opened in place are let go too: none of the new files is on disk.
+// `files`: the sample's, or none.
 function resetWorkspace(files) {
   for (const p of [...W.files.keys()]) removeFile(p)
   W.folders.clear()
@@ -1050,7 +1174,7 @@ function resetWorkspace(files) {
   W.folded.clear()
   W.expanded = new Set(files.map((f) => dirOf(f.path)).filter(Boolean))
   W.selected = null
-  for (const f of files) addFile(f.path, f.text)
+  for (const f of files) addFile(f.path, f.text, { origin: "sample" })
   const first = files.find((f) => f.path === "start-here.ttl") ?? files[0]
   if (first) openTab(first.path)
   changed({ tree: true, tabs: true, problems: true, status: true, layout: true })
@@ -1071,7 +1195,7 @@ const COMMANDS = [
   { id: "view.split", label: "View: Split Editor", key: () => monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backslash, run: split },
   { id: "file.new", label: "File: New File", run: () => startNew("newFile") },
   { id: "file.newFolder", label: "File: New Folder", run: () => startNew("newFolder") },
-  { id: "file.importFiles", label: "File: Import Files…", run: () => $("files-input").click() },
+  { id: "file.importFiles", label: "File: Import Files…", run: () => pickFiles() },
   { id: "file.importFolder", label: "File: Import Folder…", run: () => $("folder-input").click() },
   { id: "file.download", label: "File: Download File", run: () => downloadFile() },
   { id: "file.exportZip", label: "File: Export Workspace as Zip", run: exportZip },
@@ -1079,8 +1203,9 @@ const COMMANDS = [
   { id: "view.typeHierarchy", label: "Show Type Hierarchy", key: () => monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyH, menu: "navigation", run: () => (showView("hierarchy"), hierarchy.show()) },
   { id: "settings.open", label: "Preferences: Open Settings", key: () => monaco.KeyMod.CtrlCmd | monaco.KeyCode.Comma, run: () => settings.open() },
   { id: "view.panel", label: "View: Toggle Panel", key: () => monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyJ, run: () => togglePanel() },
-  { id: "workspace.sample", label: "Workspace: Reset to the Sample", run: () => writable() && resetWorkspace(WORKSPACE) },
-  { id: "workspace.clear", label: "Workspace: Remove All Files", run: () => writable() && resetWorkspace([]) },
+  { id: "workspace.removeSample", label: "Workspace: Remove Sample Files", when: "rdf.hasSample", run: removeSampleFiles },
+  { id: "workspace.sample", label: "Workspace: Reset to the Sample", run: () => startOver(WORKSPACE) },
+  { id: "workspace.clear", label: "Workspace: Remove All Files", run: () => startOver([]) },
 ]
 
 function togglePanel(open = !W.panel) {
@@ -1133,13 +1258,18 @@ function readOnlyNotice(show = true, moved = false) {
   $("readonly").querySelector("button").focus()
 }
 let toastTimer
-function toast(message, action, run) {
+// `actions`: { label: run } for its buttons; one closes it and runs.
+function toast(message, actions = {}) {
   const t = $("toast")
-  t.innerHTML = `<span>${esc(message)}</span>${action ? `<button>${esc(action)}</button>` : ""}`
+  const labels = Object.keys(actions)
+  t.innerHTML = `<span>${esc(message)}</span>${labels.map((l, i) => `<button data-i="${i}">${esc(l)}</button>`).join("")}`
   t.hidden = false
-  if (action) t.querySelector("button").onclick = () => ((t.hidden = true), run())
+  t.onclick = (e) => {
+    const b = e.target.closest("[data-i]")
+    if (b) ((t.hidden = true), actions[labels[b.dataset.i]]())
+  }
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (t.hidden = true), action ? 8000 : 4000)
+  toastTimer = setTimeout(() => (t.hidden = true), labels.length ? 8000 : 4000)
 }
 
 // ---- wiring ------------------------------------------------------------------------------------------------
@@ -1166,7 +1296,7 @@ function wire() {
     const items = [
       { label: "New File…", run: () => startNew("newFile", dir) },
       { label: "New Folder…", run: () => startNew("newFolder", dir) },
-      { label: "Import Files Here…", run: () => (($("files-input").dataset.dir = dir), $("files-input").click()) },
+      { label: "Import Files Here…", run: () => pickFiles(dir) },
     ]
     if (p) {
       items.push("-")
@@ -1232,11 +1362,12 @@ function wire() {
   const toolbar = {
     "New File": () => startNew("newFile"),
     "New Folder": () => startNew("newFolder"),
-    "Import Files": () => (($("files-input").dataset.dir = ""), $("files-input").click()),
+    "Import Files": () => pickFiles(),
     "Import Folder": () => $("folder-input").click(),
     "Open Folder in Place": openInPlace,
     "Download File": () => downloadFile(),
     "Export Workspace as Zip": exportZip,
+    "Remove Sample Files": removeSampleFiles,
     "Collapse Folders": () => (W.expanded.clear(), changed({ tree: true, layout: true })),
     "Fix All Problems": fixAll,
   }
@@ -1247,9 +1378,11 @@ function wire() {
   })
   $("open-in-place").hidden = !("showDirectoryPicker" in window)
   $("files-input").addEventListener("change", (e) => {
-    importEntries([...e.target.files].map((file) => ({ file, path: file.name })), e.target.dataset.dir ?? "")
+    importEntries([...e.target.files].map((file) => ({ file, path: file.name })), pick.dir, 0, { replace: pick.replace })
+    pick = PICK
     e.target.value = ""
   })
+  $("files-input").addEventListener("cancel", () => (pick = PICK))
   $("folder-input").addEventListener("change", (e) => {
     importEntries(picked(e.target.files))
     e.target.value = ""
@@ -1291,7 +1424,8 @@ function wire() {
   $("intro").addEventListener("click", (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act
     if (act === "start" || e.target === $("intro")) intro(false)
-    else if (act === "open") (intro(false), ($("files-input").dataset.dir = ""), $("files-input").click())
+    // The user's files in place of the sample, if it is still as it came.
+    else if (act === "open") (intro(false), pickFiles("", { replace: true }))
   })
   $("intro").addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), intro(false)))
 
@@ -1473,7 +1607,7 @@ function restoreWorkspace(kept) {
     W.folded.clear()
     W.selected = null
     for (const r of kept.roots ?? []) W.roots.set(r.path, r.handle)
-    for (const f of kept.files) addFile(f.path, f.text, { disk: f.disk })
+    for (const f of kept.files) addFile(f.path, f.text, { disk: f.disk, origin: f.origin })
     W.expanded = new Set(kept.expanded ?? [])
     const groups = kept.groups ?? [{ tabs: kept.tabs ?? [], active: kept.active }]
     groups.slice(0, 2).forEach((saved, i) => {

@@ -115,7 +115,7 @@ main.center { grid-area: center; display: flex; flex-direction: column; min-widt
 
 .outline .row { padding-left: 12px; }
 
-footer.status { grid-area: status; display: flex; align-items: center; background: var(--status); color: var(--status-fg); font-size: 12px; padding: 0 6px; }
+footer.status { grid-area: status; display: flex; align-items: center; overflow: hidden; background: var(--status); color: var(--status-fg); font-size: 12px; padding: 0 6px; }
 .st { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; color: var(--status-fg); white-space: nowrap; }
 .st .codicon { font-size: 14px; }
 button.st:hover, a.st:hover { background: rgba(255, 255, 255, .12); }
@@ -146,12 +146,17 @@ a.st { text-decoration: none; }
 .intro-icon { font-size: 28px; color: var(--focus); }
 .intro h1 { font-size: 18px; margin: 8px 0 10px; }
 .intro p { margin: 0 0 12px; line-height: 1.5; }
-.intro-btns { display: flex; gap: 8px; margin-top: 18px; }
+.intro-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .intro-btns button { padding: 6px 16px; border-radius: 4px; border: 1px solid var(--line); }
 .intro .intro-foot { margin: 22px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .intro-foot a { color: inherit; }
 .intro-foot a:hover { color: var(--fg); }
 .intro-btns button.pri { background: var(--focus); color: #fff; border-color: var(--focus); }
+/* The confirmation (editor.js, confirmLoss): what goes, and the button that removes it. */
+.intro-icon.warn { color: var(--warn); }
+.confirm-list { margin: 0; padding: 8px 12px 8px 28px; max-height: 9em; overflow: auto; border: 1px solid var(--line); border-radius: 4px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.confirm-list .more { list-style: none; margin-left: -16px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted); }
+.intro-btns button.danger { background: #b42318; color: #fff; border-color: #b42318; }
 .toast { position: fixed; right: 16px; bottom: 34px; max-width: 420px; background: var(--menu); color: var(--fg); box-shadow: 0 2px 12px var(--shadow); border-radius: 6px; padding: 10px 14px; z-index: 70; display: flex; gap: 12px; align-items: center; }
 .toast button { color: var(--focus); font-weight: 600; }
 

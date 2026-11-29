@@ -1,10 +1,13 @@
 // How the editor keeps its workspace in the browser: one record per file
 // with a revision, a connection that lets go when another tab upgrades the
 // database, writes only for changes to files and layout, the `data-saved`
-// signal, the move from the first storage layout, and two tabs on one
-// workspace (the second reads, the first writes). Run `npm run web:build` first.
+// signal, the move from the first storage layout, two tabs on one workspace
+// (the second reads, the first writes), and the sample files: their origin,
+// removing them, replacing them, and the confirmation before the user's
+// files go. Run `npm run web:build` first.
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
 import { chromium } from "playwright-core"
 import { listen } from "./static-server.mjs"
 import { WORKSPACE } from "../app/samples.js"
@@ -20,14 +23,15 @@ after(async () => {
   await server?.close()
 })
 
-async function open(context) {
+// `intro`: the first visit, with its note; `address`: the page's address.
+async function open(context, { intro = false, address = "/index.html" } = {}) {
   const page = await context.newPage()
   page.setDefaultTimeout(8000)
-  await page.addInitScript(() => localStorage.setItem("rdf-editor-intro-seen", "1"))
+  if (!intro) await page.addInitScript(() => localStorage.setItem("rdf-editor-intro-seen", "1"))
   const errors = []
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()))
   page.on("pageerror", (e) => errors.push(String(e)))
-  await page.goto(origin + "/index.html")
+  await page.goto(origin + address)
   await page.locator("body[data-ready='true']").waitFor({ timeout: 20_000 })
   return { page, errors }
 }
@@ -373,6 +377,331 @@ test("a tab that takes over the workspace takes the settings the other tab kept,
     assert.ok(kept.layout.groups.some((g) => g.tabs.includes("data/graphs.trig")))
     assert.deepEqual(kept.layout.settings, { "editor.minimap.enabled": false })
     assert.deepEqual(second.errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+// ---- the sample files ---------------------------------------------------------------------
+
+const SAMPLE = WORKSPACE.map((f) => f.path).sort()
+const paths = (page) => page.evaluate(() => [...document.querySelectorAll("[role=treeitem]")].map((r) => r.dataset.path))
+// The files of the workspace, from the language side (every model), sorted.
+const files = (page) => page.evaluate(() => window.monaco.editor.getModels().map((m) => m.uri.path.replace(/^\/work\//, "")).sort())
+const run = (page, id) =>
+  page.evaluate((id) => {
+    const ed = window.monaco.editor.getEditors()[0]
+    ed.focus()
+    ed.trigger("test", id, {})
+  }, id)
+const pick = (page, named) => page.locator("#files-input").setInputFiles(Object.entries(named).map(([name, body]) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) })))
+const MINE = { "mine.ttl": "@prefix ex: <http://example.org/> .\nex:a ex:b ex:c .\n", "more.ttl": "@prefix ex: <http://example.org/> .\nex:d ex:e ex:f .\n" }
+// Import `named` into the sample as it came, keeping both.
+async function keepBoth(page, named) {
+  await pick(page, named)
+  const notice = page.locator("#toast", { hasText: "Replace the sample with your files?" })
+  await notice.waitFor()
+  await notice.getByRole("button", { name: "Keep both" }).click()
+  for (const name of Object.keys(named)) await item(page, name).waitFor()
+}
+const removeSample = (page) => page.getByRole("button", { name: "Remove Sample Files" })
+const confirmation = (page) => page.locator("#confirm")
+const origins = async (page) => Object.fromEntries((await records(page)).files.map((f) => [f.path, f.origin]))
+
+test("Remove Sample Files keeps every file and folder the user made or imported, and goes when no sample file is left", async () => {
+  const ctx = await newContext()
+  try {
+    const { page, errors } = await open(ctx)
+    await saved(page)
+    assert.deepEqual(await files(page), SAMPLE)
+    await keepBoth(page, MINE)
+    // A folder of the user's, empty, and a new file in a sample folder.
+    await page.getByRole("button", { name: "New Folder" }).click()
+    await page.locator(".tree-input").fill("notes")
+    await page.locator(".tree-input").press("Enter")
+    await item(page, "notes").waitFor()
+    await item(page, "queries/people.rq").click()
+    await page.getByRole("button", { name: "New File" }).click()
+    await page.locator(".tree-input").fill("mine.rq")
+    await page.locator(".tree-input").press("Enter")
+    await item(page, "queries/mine.rq").waitFor()
+    const supported = () => page.evaluate(() => window.monaco.editor.getEditors()[0].getAction("workspace.removeSample")?.isSupported() ?? false)
+    assert.equal(await supported(), true, "the command palette offers it")
+
+    await removeSample(page).click()
+    // Nothing of the user's is at stake: no question.
+    await page.locator("#toast", { hasText: `Removed ${WORKSPACE.length} sample files` }).waitFor()
+    assert.equal(await confirmation(page).isVisible(), false)
+    assert.deepEqual(await files(page), ["mine.ttl", "more.ttl", "queries/mine.rq"])
+    await item(page, "start-here.ttl").waitFor({ state: "detached" })
+    assert.deepEqual((await paths(page)).sort(), ["mine.ttl", "more.ttl", "notes", "queries", "queries/mine.rq"])
+    await removeSample(page).waitFor({ state: "hidden" })
+    assert.equal(await supported(), false, "nor does the command palette")
+    // It stays so after a reload.
+    await saved(page)
+    await page.reload()
+    await page.locator("body[data-ready='true']").waitFor({ timeout: 20_000 })
+    await item(page, "mine.ttl").waitFor()
+    assert.equal(await removeSample(page).isVisible(), false)
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a file's origin is kept with it and survives a reload; an edited sample file is named before it goes, and Cancel and Escape change nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const { page, errors } = await open(ctx)
+    await saved(page)
+    assert.ok(Object.values(await origins(page)).every((o) => o === "sample"))
+    await keepBoth(page, { "mine.ttl": MINE["mine.ttl"] })
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob")
+    await page.keyboard.type("# mine now\n")
+    await saved(page)
+    const kept = await origins(page)
+    assert.equal(kept["data/people.ttl"], "edited")
+    assert.equal(kept["mine.ttl"], "own")
+    assert.equal(kept["start-here.ttl"], "sample")
+
+    await page.reload()
+    await page.locator("body[data-ready='true']").waitFor({ timeout: 20_000 })
+    const before = await files(page)
+    const dialog = page.getByRole("dialog", { name: "Remove the sample files?" })
+    await removeSample(page).click()
+    await dialog.waitFor()
+    assert.match(await dialog.locator("#confirm-text").textContent(), new RegExp(`This removes ${WORKSPACE.length} sample files; your own files stay\\. You edited 1 of them`))
+    assert.deepEqual(await dialog.locator("li").allTextContents(), ["data/people.ttl"])
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel")
+    // Tab goes round the buttons, and stays in the dialog.
+    await page.keyboard.press("Tab")
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), `Remove ${WORKSPACE.length} sample files`)
+    await page.keyboard.press("Shift+Tab")
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel")
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    assert.deepEqual(await files(page), before)
+    await removeSample(page).click()
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.deepEqual(await files(page), before)
+    assert.match(await text(page, "data/people.ttl"), /# mine now\nid:bob/)
+
+    await removeSample(page).click()
+    await dialog.getByRole("button", { name: `Remove ${WORKSPACE.length} sample files` }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.deepEqual(await files(page), ["mine.ttl"])
+    // Undo puts them back, with their origins.
+    await page.locator("#toast").getByRole("button", { name: "Undo" }).click()
+    await item(page, "data/people.ttl").waitFor()
+    assert.deepEqual(await files(page), [...SAMPLE, "mine.ttl"].sort())
+    await saved(page)
+    assert.equal((await origins(page))["data/people.ttl"], "edited")
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a workspace kept before files had an origin loads with every file the user's: nothing passes for the sample", async () => {
+  const ctx = await newContext()
+  try {
+    // The sample's own files, kept as this version's store did: no origin.
+    const seed = await ctx.newPage()
+    await seed.goto(origin + "/dom.js")
+    await seed.evaluate(
+      (sample) =>
+        new Promise((resolve, reject) => {
+          const req = indexedDB.open("rdf-toolbox-editor", 2)
+          req.onupgradeneeded = () => (req.result.createObjectStore("files", { keyPath: "path" }), req.result.createObjectStore("meta"))
+          req.onsuccess = () => {
+            const tx = req.result.transaction(["files", "meta"], "readwrite")
+            for (const f of sample) tx.objectStore("files").put({ path: f.path, text: f.text, rev: 1 })
+            tx.objectStore("meta").put({ folders: [], expanded: [], roots: [], groups: [{ tabs: ["start-here.ttl"], active: "start-here.ttl" }], focused: 0, settings: {} }, "layout")
+            tx.oncomplete = () => (req.result.close(), resolve())
+            tx.onerror = () => reject(tx.error)
+          }
+        }),
+      WORKSPACE.filter((f) => f.path === "start-here.ttl" || f.path.startsWith("data/people"))
+    )
+    await seed.close()
+    const { page, errors } = await open(ctx)
+    await page.getByRole("tab", { name: "start-here.ttl" }).waitFor()
+    assert.deepEqual(await files(page), ["data/people.nt", "data/people.ttl", "start-here.ttl"])
+    assert.equal(await removeSample(page).isVisible(), false, "no sample file to remove")
+    // An import joins them without asking to replace anything.
+    await pick(page, { "mine.ttl": MINE["mine.ttl"] })
+    await page.locator("#toast", { hasText: "1 file imported" }).waitFor()
+    assert.doesNotMatch(await page.locator("#toast").textContent(), /Replace/)
+    // And every one of them counts as the user's when all files go.
+    await run(page, "workspace.clear")
+    const dialog = page.getByRole("dialog", { name: "Remove all files?" })
+    await dialog.waitFor()
+    assert.match(await dialog.locator("#confirm-text").textContent(), /This removes 4 files\. 4 of them exist only in this browser/)
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal((await files(page)).length, 4)
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("Remove All Files asks first when files exist only in this browser, counting them; on the sample as it came it asks nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const { page, errors } = await open(ctx)
+    await saved(page)
+    await keepBoth(page, MINE)
+    const total = WORKSPACE.length + 2
+    const dialog = page.getByRole("dialog", { name: "Remove all files?" })
+    await run(page, "workspace.clear")
+    await dialog.waitFor()
+    assert.equal(await dialog.locator("#confirm-text").textContent(), `This removes ${total} files. 2 of them exist only in this browser:`)
+    assert.deepEqual((await dialog.locator("li").allTextContents()).sort(), ["mine.ttl", "more.ttl"])
+    const buttons = await dialog.getByRole("button").allTextContents()
+    assert.deepEqual(buttons, [`Remove ${total} files`, "Export as zip first", "Cancel"])
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal((await files(page)).length, total)
+    await run(page, "workspace.clear")
+    await dialog.waitFor()
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal((await files(page)).length, total)
+    await run(page, "workspace.clear")
+    await dialog.getByRole("button", { name: `Remove ${total} files` }).click()
+    await page.waitForFunction(() => !document.querySelector("[role=treeitem]"))
+    assert.deepEqual(await files(page), [])
+
+    // The sample as it came: nothing to lose, so no question.
+    await run(page, "workspace.sample")
+    await item(page, "start-here.ttl").waitFor()
+    assert.equal(await dialog.isVisible(), false)
+    await run(page, "workspace.clear")
+    await page.waitForFunction(() => !document.querySelector("[role=treeitem]"))
+    assert.equal(await dialog.isVisible(), false)
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("Reset to the Sample: Export as zip first downloads the workspace, then resets", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true })
+  try {
+    const { page, errors } = await open(ctx)
+    await saved(page)
+    await keepBoth(page, { "mine.ttl": MINE["mine.ttl"] })
+    await run(page, "workspace.sample")
+    const dialog = page.getByRole("dialog", { name: "Reset to the sample?" })
+    await dialog.waitFor()
+    assert.match(await dialog.locator("#confirm-text").textContent(), new RegExp(`The sample replaces the ${WORKSPACE.length + 1} files of the workspace\\. 1 of them exists only in this browser`))
+    const download = page.waitForEvent("download")
+    await dialog.getByRole("button", { name: "Export as zip first" }).click()
+    const zip = await download
+    assert.equal(zip.suggestedFilename(), "workspace.zip")
+    const bytes = fs.readFileSync(await zip.path())
+    assert.ok(bytes.includes(Buffer.from(MINE["mine.ttl"])), "the zip holds the user's file")
+    await item(page, "mine.ttl").waitFor({ state: "detached" })
+    assert.deepEqual(await files(page), SAMPLE)
+    await saved(page)
+    assert.ok(Object.values(await origins(page)).every((o) => o === "sample"))
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("Open my files… puts the user's files in place of the sample, with an Undo; an import into the sample asks to replace it", async () => {
+  const ctx = await newContext()
+  try {
+    const { page, errors } = await open(ctx, { intro: true })
+    const note = page.getByRole("dialog", { name: "Private by design" })
+    await note.waitFor()
+    // One of the user's files has a sample file's name.
+    const theirs = { ...MINE, "start-here.ttl": "# my own start\n" }
+    const chooser = page.waitForEvent("filechooser")
+    await note.getByRole("button", { name: "Open my files…" }).click()
+    await (await chooser).setFiles(Object.entries(theirs).map(([name, body]) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) })))
+    await page.locator("#toast", { hasText: "3 files imported, in place of the sample" }).waitFor()
+    assert.deepEqual(await files(page), ["mine.ttl", "more.ttl", "start-here.ttl"])
+    assert.equal(await removeSample(page).isVisible(), false)
+    // Undo brings the sample back beside them; the user's start-here.ttl stays theirs.
+    await page.locator("#toast").getByRole("button", { name: "Undo" }).click()
+    await item(page, "prefixes.ttl").waitFor()
+    assert.deepEqual(await files(page), [...SAMPLE, "mine.ttl", "more.ttl"].sort())
+    assert.equal(await text(page, "start-here.ttl"), "# my own start\n")
+    await saved(page)
+    assert.equal((await origins(page))["start-here.ttl"], "own")
+
+    // The sample as it came again; an import offers Replace, which removes the sample only.
+    await run(page, "workspace.sample")
+    await page.getByRole("dialog", { name: "Reset to the sample?" }).getByRole("button", { name: "Reset to the sample" }).click()
+    await item(page, "mine.ttl").waitFor({ state: "detached" })
+    await pick(page, { "mine.ttl": MINE["mine.ttl"] })
+    const notice = page.locator("#toast", { hasText: "1 file imported. Replace the sample with your files?" })
+    await notice.waitFor()
+    await notice.getByRole("button", { name: "Replace" }).click()
+    await page.locator("#toast", { hasText: `Removed ${WORKSPACE.length} sample files` }).waitFor()
+    assert.deepEqual(await files(page), ["mine.ttl"])
+    assert.deepEqual(errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a read-only tab still refuses to remove files: no confirmation, nothing removed", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await saved(first.page)
+    await keepBoth(first.page, { "mine.ttl": MINE["mine.ttl"] })
+    await saved(first.page)
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.waitFor()
+    await notice.getByRole("button", { name: "Read only" }).click()
+    const before = await files(second.page)
+    for (const act of [() => removeSample(second.page).click(), () => run(second.page, "workspace.clear"), () => run(second.page, "workspace.sample")]) {
+      await act()
+      await notice.waitFor()
+      assert.equal(await confirmation(second.page).isVisible(), false)
+      await notice.getByRole("button", { name: "Read only" }).click()
+      await notice.waitFor({ state: "hidden" })
+    }
+    assert.deepEqual(await files(second.page), before)
+    assert.equal((await records(first.page)).files.length, WORKSPACE.length + 1)
+    assert.deepEqual(second.errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("on a 375 px phone the first-visit dialog and the confirmation fit the screen", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+  try {
+    const { page, errors } = await open(ctx, { intro: true, address: "/index.html?editor" })
+    // Every box in the dialog lies on the screen, and the page is no wider than it.
+    const fits = (dialog) =>
+      page.evaluate((id) => {
+        const width = window.visualViewport.width
+        const out = [...document.querySelectorAll(`#${id} .intro-card, #${id} .intro-card *`)].filter((e) => {
+          const r = e.getBoundingClientRect()
+          return r.width && (r.left < 0 || r.right > width + 0.5)
+        })
+        return { width, page: document.documentElement.scrollWidth, out: out.map((e) => e.tagName + "." + e.className) }
+      }, dialog)
+    const note = page.getByRole("dialog", { name: "Private by design" })
+    await note.waitFor()
+    assert.deepEqual(await fits("intro"), { width: 375, page: 375, out: [] })
+    await note.getByRole("button", { name: "Start editing" }).click()
+    await keepBoth(page, { "mine.ttl": MINE["mine.ttl"] })
+    await run(page, "workspace.clear")
+    await page.getByRole("dialog", { name: "Remove all files?" }).waitFor()
+    assert.deepEqual(await fits("confirm"), { width: 375, page: 375, out: [] })
+    assert.deepEqual(errors, [])
   } finally {
     await ctx.close()
   }

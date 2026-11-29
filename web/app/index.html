@@ -104,6 +104,7 @@
         <button class="ic" aria-label="Open Folder in Place" title="Open Folder… (edit the files on your disk, Ctrl+S saves)" id="open-in-place" hidden><span class="codicon codicon-folder-opened"></span></button>
         <button class="ic" aria-label="Download File" title="Download File"><span class="codicon codicon-desktop-download"></span></button>
         <button class="ic" aria-label="Export Workspace as Zip" title="Export Workspace as Zip"><span class="codicon codicon-file-zip"></span></button>
+        <button class="ic" aria-label="Remove Sample Files" title="Remove Sample Files (your own files stay)" id="remove-sample" hidden><span class="codicon codicon-clear-all"></span></button>
         <button class="ic" aria-label="Collapse Folders" title="Collapse Folders"><span class="codicon codicon-collapse-all"></span></button>
       </div>
       <div class="tree" id="tree" role="tree" aria-label="Explorer" tabindex="0"></div>
@@ -180,6 +181,19 @@
       <button data-act="read">Read only</button>
     </div>
     <p class="intro-foot">Powered by <a href="https://github.com/abhishekkundu25/turtle-lsp" target="_blank" rel="noopener"><b>turtle-lsp</b></a>, open source · <a href="https://github.com/abhishekkundu25/turtle-lsp" target="_blank" rel="noopener">GitHub</a> · <a href="https://marketplace.visualstudio.com/items?itemName=abhishekkundu25.turtle-language-server" target="_blank" rel="noopener">Get it for VS Code</a></p>
+  </div>
+</div>
+<div class="intro" id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text" hidden>
+  <div class="intro-card">
+    <span class="codicon codicon-warning intro-icon warn" aria-hidden="true"></span>
+    <h1 id="confirm-title"></h1>
+    <p id="confirm-text"></p>
+    <ul class="confirm-list" id="confirm-list"></ul>
+    <div class="intro-btns">
+      <button class="danger" data-b="go"></button>
+      <button data-b="export">Export as zip first</button>
+      <button data-b="cancel">Cancel</button>
+    </div>
   </div>
 </div>
 </body>
