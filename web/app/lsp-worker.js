@@ -9,6 +9,8 @@
 //   { type: "response", id, result | error }   to each message with an id
 //   { type: "diagnostics", uri, list }         as the server publishes them
 //   { type: "serverRequest", method, params }  refreshes the page acts on
+//   { type: "notification", method, params }   the server's other notifications
+//                                              (window/showMessage)
 //   { type: "idle", busy, ack }                after every message (ack: how many
 //                                              were done) and when the server's
 //                                              timers end
@@ -27,6 +29,7 @@ const ready = fetch(new URL("engine.wasm", import.meta.url))
     server: new EmbeddedServer(engine, {
       diagnostics: (uri, list) => post({ type: "diagnostics", uri, list }),
       request: (method, params) => post({ type: "serverRequest", method, params }),
+      notification: (method, params) => post({ type: "notification", method, params }),
       crash: (e) => post({ type: "crash", message: e.message, state: e.state, dropped: e.dropped }),
       timers: (pending) => {
         timersPending = pending

@@ -1153,3 +1153,58 @@ fn embedded_settings_file_is_the_open_document_at_the_workspace_folder() {
     );
     assert_eq!(lints(&sent), None);
 }
+
+/// A `turtle-lsp.json` the settings layer does not take (one below the
+/// workspace folder, or any the native server is sent, which reads the file
+/// on disk) is inert: never analysed as RDF, whatever its text and language,
+/// and its edits, save and close do nothing.
+#[test]
+fn a_settings_file_the_layer_does_not_take_is_no_document() {
+    let nested = "file:///w/sub/turtle-lsp.json";
+    let events = |uri: &str| {
+        let doc = json!({"uri": uri, "version": 2});
+        vec![
+            notify(
+                "textDocument/didOpen",
+                json!({"textDocument": {"uri": uri, "languageId": "json", "version": 1, "text": "{ not turtle"}}),
+            ),
+            notify(
+                "textDocument/didChange",
+                json!({"textDocument": doc, "contentChanges": [{"text": "{}"}]}),
+            ),
+            notify("textDocument/didSave", json!({"textDocument": doc})),
+        ]
+    };
+    let mut e =
+        Embedded::start(json!({"processId": null, "rootUri": "file:///w", "capabilities": {}}))
+            .unwrap()
+            .0;
+    let sent = e.handle(events(nested));
+    assert_eq!(published(&sent, nested), None, "{sent:?}");
+    assert_eq!(e.server.ws.doc_kind(nested), None);
+
+    let (here, host) = wire::memory();
+    let (mut server, _, _) = Server::configure(
+        here,
+        json!({"capabilities": {}, "workspaceFolders": [{"uri": "file:///w", "name": "w"}]}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    for uri in ["file:///w/turtle-lsp.json", nested] {
+        for m in events(uri) {
+            let Message::Notification(n) = m else {
+                unreachable!()
+            };
+            server.notification(n);
+        }
+        assert_eq!(server.ws.doc_kind(uri), None, "{uri}");
+        let close = json!({"textDocument": {"uri": uri}});
+        server.notification(Notification::new("textDocument/didClose".into(), close));
+    }
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert!(
+        !sent.iter().any(|m| matches!(m, Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics")),
+        "{sent:?}"
+    );
+}

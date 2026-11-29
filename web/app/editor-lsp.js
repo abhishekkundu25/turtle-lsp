@@ -14,8 +14,10 @@ export const LANGUAGES = ["turtle", "trig", "ntriples", "nquads", "sparql"]
 // workspace RDF, its syntax (RDF/XML, OWL Functional or OWL/XML) from the
 // name and the content. `.ofn` is OWL Functional syntax (`ofn`,
 // registerSyntax), which the server reads as RDF and writes only by
-// completion and rename.
+// completion and rename. `turtle-lsp.json` is JSON too: settings, which the
+// server keeps out of the workspace, so its features find nothing there.
 export function languageOf(path) {
+  if (path.split("/").pop() === "turtle-lsp.json") return "json"
   const ext = path.toLowerCase().split(".").pop()
   return { ttl: "turtle", turtle: "turtle", trig: "trig", nt: "ntriples", nq: "nquads", rq: "sparql", sparql: "sparql", ru: "sparql", jsonld: "json", owl: "xml", rdf: "xml", ofn: "ofn", owx: "xml" }[ext] ?? "turtle"
 }
@@ -65,7 +67,7 @@ export class LspClient {
     this.pending = new Map()
     this.inflight = 0
     this.timers = false
-    this.handlers = { diagnostics() {}, serverRequest() {}, crash() {}, busy() {} }
+    this.handlers = { diagnostics() {}, serverRequest() {}, message() {}, crash() {}, busy() {} }
     // What a new worker needs to take over from a dead one.
     this.initParams = null
     this.config = null
@@ -180,6 +182,9 @@ export class LspClient {
       this.handlers.busy(this.busy)
     } else if (m.type === "diagnostics") this.handlers.diagnostics(m.uri, m.list)
     else if (m.type === "serverRequest") this.handlers.serverRequest(m.method, m.params)
+    // What the server shows the user (an invalid turtle-lsp.json, a stopped
+    // reasoner): its text and LSP type (1 error to 4 log).
+    else if (m.type === "notification" && m.method === "window/showMessage") this.handlers.message(m.params?.message ?? "", m.params?.type)
     else if (m.type === "crash") this.handlers.crash(m.message, m)
   }
 }
@@ -240,7 +245,8 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
   const legend = capabilities.semanticTokensProvider?.legend ?? { tokenTypes: [], tokenModifiers: [] }
 
   // The server's features also serve JSON-LD files (Monaco's json language;
-  // only `.jsonld` files are ever opened in it), RDF/XML and OWL/XML files
+  // only `.jsonld` files and `turtle-lsp.json` are ever opened in it, and the
+  // server answers nothing for the latter), RDF/XML and OWL/XML files
   // (Monaco's xml language; only `.owl`, `.rdf` and `.owx` files) and OWL
   // Functional files (`ofn`). Only completion and rename write RDF/XML,
   // OWL/XML and OWL Functional syntax: such a model gets the features that

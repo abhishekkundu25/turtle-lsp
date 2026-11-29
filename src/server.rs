@@ -53,7 +53,8 @@ use crate::features::{diagnostics, navigation, shacl_validate};
 use crate::ide;
 use crate::settings::Settings;
 use crate::workspace::{
-    Change, Dirty, DocKind, Effects, Workspace, is_import_source, normalize_uri, uri_to_path,
+    Change, Dirty, DocKind, Effects, Workspace, is_import_source, is_settings_name, normalize_uri,
+    uri_to_path,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::unbounded;
@@ -1023,9 +1024,14 @@ impl Server {
                 if let Some(p) = parse::<DidOpenTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let doc = p.text_document;
-                    if let Some(text) = self.layers.document(&uri) {
-                        *text = Some(doc.text);
-                        self.reload_settings_file();
+                    // A `turtle-lsp.json` is settings, never a document of
+                    // the workspace: the settings layer reads the one it
+                    // takes (`Layers::document`), and the others are inert.
+                    if is_settings_name(&uri) {
+                        if let Some(text) = self.layers.document(&uri) {
+                            *text = Some(doc.text);
+                            self.reload_settings_file();
+                        }
                         return;
                     }
                     if doc.uri.as_str() == uri {
@@ -1049,8 +1055,8 @@ impl Server {
             DidChangeTextDocument::METHOD => {
                 if let Some(p) = parse::<DidChangeTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
-                    if let Some(text) = self.layers.document(&uri) {
-                        if let Some(text) = text {
+                    if is_settings_name(&uri) {
+                        if let Some(Some(text)) = self.layers.document(&uri) {
                             layers::apply_changes(text, p.content_changes, self.enc);
                         }
                         return;
@@ -1078,19 +1084,21 @@ impl Server {
             DidSaveTextDocument::METHOD => {
                 if let Some(p) = parse::<DidSaveTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
-                    if self.layers.document(&uri).is_some() {
-                        self.reload_settings_file();
-                    } else {
+                    if !is_settings_name(&uri) {
                         self.on_save(&uri);
+                    } else if self.layers.document(&uri).is_some() {
+                        self.reload_settings_file();
                     }
                 }
             }
             DidCloseTextDocument::METHOD => {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
-                    if let Some(text) = self.layers.document(&uri) {
-                        *text = None;
-                        self.reload_settings_file();
+                    if is_settings_name(&uri) {
+                        if let Some(text) = self.layers.document(&uri) {
+                            *text = None;
+                            self.reload_settings_file();
+                        }
                         return;
                     }
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));

@@ -287,15 +287,29 @@ test("opening a file from the explorer or Quick Open closes Settings and shows t
   }
 })
 
+// The sample's turtle-lsp.json turns on missing-ontology-title, which
+// ontology/core.ttl breaks on purpose.
+test("the sample's turtle-lsp.json reaches the server: its lint shows on ontology/core.ttl", async () => {
+  const { page, errors, close } = await open()
+  try {
+    await page.locator('#tree [data-path="turtle-lsp.json"]').waitFor()
+    const codes = await page.evaluate(() =>
+      window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") }).map((m) => m.code)
+    )
+    assert.ok(codes.includes("missing-ontology-title"), JSON.stringify(codes))
+    assert.equal(await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).getLanguageId()), "json")
+    assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
 // A turtle-lsp.json at the top of the workspace is a settings layer under
-// the Settings page, as in VS Code (the file, then the editor's settings).
-// Pending on the page: editor.js names no workspace folder (initialize sends
-// `rootUri: null`), so the server has no top to find the file at, and the
-// page shows no `window/showMessage` warning (lsp-worker.js passes no
-// notification handler; LspClient and editor.js have none to toast it).
+// the Settings page, as in VS Code (the file, then the editor's settings);
+// one in a folder is neither settings nor RDF.
 test(
   "turtle-lsp.json at the top turns its lint on, saving it off removes it, a bad one warns, and the Settings page wins",
-  { todo: "editor.js: initialize with rootUri: ROOT, and toast window/showMessage" },
   async () => {
     const { page, errors, close } = await open()
     // The markers of `p` matching `re` number `n` (or, with `n` null, any).
@@ -329,6 +343,8 @@ test(
       "ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class . ex:D a owl:Class .\nex:E a owl:Class ; rdfs:subClassOf ex:Zed .\n"
     const settings = JSON.stringify({ lint: { enable: ["missing-label"], undescribedTerms: false } })
     try {
+      // The sample has a turtle-lsp.json: this import replaces it, and the
+      // replacement applies at once, with no save.
       await page.locator("#files-input").setInputFiles([
         { name: "classes.ttl", mimeType: "text/plain", buffer: Buffer.from(classes) },
         { name: "turtle-lsp.json", mimeType: "application/json", buffer: Buffer.from(settings) },
@@ -339,6 +355,13 @@ test(
       await idle(page)
       await markersAre("classes.ttl", /has no rdfs:label/, 5)
       assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0, "the settings file is not checked as RDF")
+      // One in a folder: no problems of its own, and its settings are not read.
+      await page.evaluate(() => (document.getElementById("files-input").dataset.dir = "sub"))
+      await page.locator("#files-input").setInputFiles([{ name: "turtle-lsp.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ lint: { enable: [] } })) }])
+      await page.locator('#tree [data-path="sub/turtle-lsp.json"]').waitFor()
+      await idle(page)
+      assert.equal(await markerCount(page, "sub/turtle-lsp.json", /./), 0, "a nested settings file is not checked as RDF")
+      assert.equal(await markerCount(page, "classes.ttl", /has no rdfs:label/), 5, "a nested settings file is no settings layer")
       // The Settings page sends Undescribed Terms (on), over the file's false.
       await markersAre("classes.ttl", /not described anywhere/, null)
       await openSettings(page)

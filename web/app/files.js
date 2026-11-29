@@ -6,11 +6,14 @@
 /** The RDF and SPARQL files, by extension: what a folder contributes to the Toolbox. */
 export const KNOWN = /\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|ofn|owx)$/i
 
-// What the walks and `admit` take: the KNOWN files and, for the Editor's
-// workspace, the settings file by its name (the server reads the one at the
-// top). Other `.json` files are skipped. The Toolbox has no settings file:
-// it takes only the KNOWN files from a folder.
-const taken = (name) => KNOWN.test(name) || name === "turtle-lsp.json"
+/**
+ * Whether the Editor's workspace takes the file named `name`: the KNOWN
+ * files and the settings file by its name (the server reads the one at the
+ * top). The walks, `admit` and the sample workspace use it; other `.json`
+ * files are skipped. The Toolbox has no settings file: it takes only the
+ * KNOWN files from a folder.
+ */
+export const taken = (name) => KNOWN.test(name) || name === "turtle-lsp.json"
 
 export const LIMITS = {
   files: 1000, // files taken in one import

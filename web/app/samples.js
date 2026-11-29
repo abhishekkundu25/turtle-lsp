@@ -2,7 +2,7 @@
 // copies its files into sample-files.js. Here are only the sets made of
 // them. The problems in the files are deliberate, each named in a comment.
 import { FILES } from "./sample-files.js"
-import { KNOWN } from "./files.js"
+import { taken } from "./files.js"
 
 // A file of the folder by its path, as the Toolbox takes it: `name` is its
 // file name unless given. Each set's names are distinct, as the Toolbox has
@@ -56,5 +56,5 @@ export const SETS = {
 // The Editor's starting workspace: the folder's files that importing the
 // folder takes.
 export const WORKSPACE = Object.entries(FILES)
-  .filter(([path]) => KNOWN.test(path))
+  .filter(([path]) => taken(path.split("/").pop()))
   .map(([path, text]) => ({ path, text }))

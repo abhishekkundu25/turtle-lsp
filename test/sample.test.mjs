@@ -99,17 +99,18 @@ test("the pages' sample is the folder, file for file, and every set names files 
   for (const f of ["samples.js", "files.js"]) fs.copyFileSync(path.join(root, "web", "app", f), path.join(dir, f))
   const { FILES } = await import(pathToFileURL(path.join(dir, "sample-files.js")).href)
   const { SETS, WORKSPACE } = await import(pathToFileURL(path.join(dir, "samples.js")).href)
-  const { KNOWN } = await import(pathToFileURL(path.join(dir, "files.js")).href)
+  const { taken } = await import(pathToFileURL(path.join(dir, "files.js")).href)
 
   const folder = walk(SAMPLE).filter((p) => p !== PROMISED)
   assert.deepEqual(Object.keys(FILES), folder)
   for (const p of folder) assert.equal(FILES[p], fs.readFileSync(path.join(SAMPLE, p), "utf8"), p)
 
-  // The Editor opens what importing the folder takes.
+  // The Editor opens what importing the folder takes, the settings file too.
   assert.deepEqual(
     WORKSPACE.map((f) => f.path),
-    folder.filter((p) => KNOWN.test(p)),
+    folder.filter((p) => taken(path.basename(p))),
   )
+  assert.ok(WORKSPACE.some((f) => f.path === "turtle-lsp.json"))
   assert.ok(WORKSPACE.every((f) => f.text === FILES[f.path]))
 
   // The Toolbox has no folders: a set's names are distinct. "All formats"

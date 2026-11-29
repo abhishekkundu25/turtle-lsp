@@ -136,6 +136,9 @@ function addFile(path, text, { disk, origin = "own" } = {}) {
     existing.model.pushEditOperations([], [{ range: existing.model.getFullModelRange(), text }], () => null)
     existing.origin = origin
     touch(path)
+    // The new text is saved, as a file written on disk: the server acts on
+    // it now (SHACL validates, a turtle-lsp.json applies), not at the next save.
+    client.notify("textDocument/didSave", { textDocument: { uri: existing.model.uri.toString() } })
     if (disk !== undefined) setDisk(existing, disk)
     return
   }
@@ -1678,6 +1681,7 @@ function startServer() {
     changed({ tree: true, tabs: true, problems: true, status: true })
   })
   client.on("serverRequest", (method) => hooks?.refresh(method))
+  client.on("message", (text) => toast(text))
   client.on("crash", (message, { state, dropped = [] } = {}) => {
     const names = dropped.map((u) => pathByUri.get(u) ?? u).join(", ")
     if (state === "off") toast(`The engine keeps crashing, so language features are off. Reload the page to try again. (${message})`)
@@ -1686,7 +1690,9 @@ function startServer() {
   })
   return client.initialize({
     processId: null,
-    rootUri: null,
+    // The workspace top (ROOT, the URI of the empty path), where the server
+    // finds turtle-lsp.json.
+    rootUri: uriOf(""),
     capabilities: {
       textDocument: {
         hover: { contentFormat: ["markdown", "plaintext"] },
