@@ -1,0 +1,17 @@
+# The problems this sample promises, and how many of each: for each file,
+# its diagnostic codes. test/sample.test.mjs runs `turtle-lsp check` on a
+# copy of this folder and fails unless it reports exactly these, and none in
+# any other file. Each one is deliberate, and a comment above it in its file
+# names it and its fix.
+#
+# path	code	count
+ontology/core.ttl	missing-ontology-title	1
+ontology/core.ttl	unknown-term	1
+ontology/core.ttl	unused-prefix	1
+data/people.ttl	undeclared-prefix	1
+data/people.ttl	shacl-violation	2
+data/people.nt	shacl-violation	1
+queries/friends.rq	undeclared-prefix	1
+queries/friends.rq	unbound-projection	1
+queries/friends.rq	unused-prefix	1
+reasoning/05-merged-names.rq	unused-prefix	3

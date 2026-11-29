@@ -1,0 +1,6 @@
+# What is the catalogue entry? It is the same screw, merged by its serial number.
+# Off: no rows. Default rules: lab:CertifiedPart, lab:Thing2Ship.
+
+PREFIX lab: <http://example.org/lab/>
+
+SELECT ?type WHERE { lab:catalog77 a ?type FILTER isIRI(?type) } ORDER BY ?type

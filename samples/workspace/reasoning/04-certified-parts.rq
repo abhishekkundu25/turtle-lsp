@@ -1,0 +1,12 @@
+# A query over what reasoning infers. Run it (the Run button above), then set
+# Inferred beside Run to Off and run it again: the rows disappear, since no
+# file says that a part is certified. With Default rules: lab:gearbox3,
+# lab:screw9 and lab:catalog77 (the same screw, merged by its serial number).
+
+PREFIX lab: <http://example.org/lab/>
+
+SELECT ?part ?standard WHERE {
+  ?part a lab:CertifiedPart ;
+        lab:certifiedUnder ?standard .
+}
+ORDER BY ?part

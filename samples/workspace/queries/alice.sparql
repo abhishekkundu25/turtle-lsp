@@ -1,0 +1,6 @@
+# DESCRIBE, in a .sparql file: everything the workspace says about Alice,
+# whichever file says it.
+
+PREFIX id: <https://toolbox.example.org/id/>
+
+DESCRIBE id:alice

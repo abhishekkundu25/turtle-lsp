@@ -1,0 +1,12 @@
+# GRAPH: how many people each named graph holds, the years in
+# data/graphs.trig and hr in data/hr.nq. turtle-lsp runs a query over one
+# default graph, the union of every file's triples, named graphs included:
+# a GRAPH pattern matches nothing there, so this query has no rows. It is
+# checked and formatted like any other.
+
+PREFIX ex: <https://toolbox.example.org/def/>
+
+SELECT ?graph (COUNT(?person) AS ?people)
+WHERE { GRAPH ?graph { ?person a ex:Person } }
+GROUP BY ?graph
+ORDER BY ?graph

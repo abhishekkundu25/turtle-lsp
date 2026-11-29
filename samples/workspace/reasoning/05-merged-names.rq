@@ -1,0 +1,16 @@
+# Which names stand for the same thing? No owl:sameAs is written: a serial
+# number, a badge holder and a MAC address merge them. Inferred Off: no rows.
+# Default rules: three pairs. Complete rules: the identity file's merges too.
+# The query never uses lab:, hc: and id:, so each has an unused-prefix hint
+# on purpose: they are there to name the answers (lab:screw9, not a full IRI).
+
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX lab: <http://example.org/lab/>
+PREFIX hc: <http://example.org/hidden/>
+PREFIX id: <http://example.org/identity/>
+
+SELECT ?a ?b WHERE {
+  ?a owl:sameAs ?b .
+  FILTER (?a != ?b)
+}
+ORDER BY ?a ?b

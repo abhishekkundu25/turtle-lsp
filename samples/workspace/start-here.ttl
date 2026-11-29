@@ -1,0 +1,40 @@
+# Welcome. This folder is a small project about people, the organisation
+# they work for, their teams and their equipment, in every format turtle-lsp
+# reads. ex: and id: need no @prefix here: prefixes.ttl declares them for the
+# whole workspace, as it does in VS Code. Try these, in order:
+#
+# 1. Hover ex:Person below: its label, and the file that defines it.
+# 2. Ctrl+click (Cmd+click on a Mac) ex:Person to jump to its definition.
+# 3. Put the cursor on ex:worksFor and press F2 to rename it in every file.
+# 4. Hover ex:memberOf below: ontology/units.ofn defines it, in OWL
+#    Functional syntax. All the files are one graph: ontology/ has OWL/XML
+#    (.owx) and RDF/XML (.rdf, .owl); data/ has N-Triples (.nt), Turtle
+#    (.turtle), TriG (.trig), N-Quads (.nq) and JSON-LD (.jsonld).
+# 5. ontology/legacy.rdf imports ontology/core.ttl (owl:imports), which
+#    names itself with the imported IRI. For a file that does not, a catalog
+#    maps the IRI to the file: catalog-v001.xml here, read by VS Code and
+#    Neovim. Hover ex:employs in queries/org-chart.rq: it is from legacy.rdf.
+# 6. The problems in ontology/core.ttl, data/people.ttl, data/people.nt and
+#    queries/friends.rq are deliberate; a comment names each one and its
+#    fix. Hover a squiggle, then press Ctrl+. (Cmd+.) for the fix.
+# 7. The data is validated as you type against the SHACL shapes in
+#    shapes/person.ttl and the SHACL-SPARQL constraint in shapes/rules.ttl.
+# 8. In data/carol.jsonld, hover the "name" key for the term it stands for.
+# 9. queries/ has SELECT (people.rq), ASK (anyone-idle.rq), CONSTRUCT
+#    (org-chart.rq), DESCRIBE (alice.sparql) and GRAPH (per-year.rq): open
+#    one and press Run (Ctrl+Enter). The .ru updates are checked, not run.
+# 10. turtle-lsp.json, the project's settings, turns on a check that is off
+#    by default: missing-ontology-title, on the header of ontology/core.ttl,
+#    where the file is read (as in VS Code and Neovim). Take the check out
+#    of "lint.enable" and the warning goes.
+# 11. reasoning/ holds OWL reasoning examples: hover as each file says.
+#    Reasoning is in the settings (Ctrl+, then Reasoning).
+#
+# Your own files: import or drop them on the explorer, or open a folder. In
+# VS Code or Neovim, open this folder (samples/workspace in the turtle-lsp
+# repository): it shows the same problems.
+
+id:you a ex:Person ;
+    ex:name "You" ;
+    ex:worksFor id:acme ;
+    ex:memberOf id:research .

@@ -1,0 +1,15 @@
+# The equipment, the sites it is kept at and the team that uses it, in
+# Turtle under the .turtle name. No @prefix for ex: and id:: prefixes.ttl
+# declares them.
+
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+id:laptop7 a ex:Laptop ;
+    rdfs:label "Laptop 7" ;
+    ex:keptAt id:office .
+
+id:office a ex:Site ;
+    rdfs:label "Office" .
+
+id:research a ex:Team ;
+    rdfs:label "Research" .

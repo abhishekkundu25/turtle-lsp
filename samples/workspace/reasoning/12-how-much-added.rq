@@ -1,0 +1,4 @@
+# How many triples does the query see? Run it with Off, Default rules and
+# Complete rules: the count grows with each, by what TurbOWL inferred.
+
+SELECT (COUNT(*) AS ?triples) WHERE { ?s ?p ?o }

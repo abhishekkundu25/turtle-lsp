@@ -1,0 +1,33 @@
+# The ontology: people and the organisations they work for.
+# ontology/legacy.rdf imports it by the IRI of the header below.
+
+@prefix ex: <https://toolbox.example.org/def/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+# Deliberate mistake: the next prefix is never used. Ctrl+. (Cmd+.) removes it.
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Deliberate mistake: this header has no title. The check is off by default;
+# turtle-lsp.json turns it on (missing-ontology-title), so it is reported
+# where that file is read, as in VS Code and Neovim. Fix: add rdfs:label
+# "Core" to the header, or take the check out of turtle-lsp.json.
+<https://toolbox.example.org/def/core> a owl:Ontology .
+
+# Deliberate mistake: the label property below is misspelt. Hover it, then
+# Ctrl+. (Cmd+.) to change it to rdfs:label.
+ex:Person a owl:Class ;
+    rdfs:labl "Person" .
+
+ex:Organisation a owl:Class ;
+    rdfs:label "Organisation" .
+
+ex:name a owl:DatatypeProperty ;
+    rdfs:label "name" ;
+    rdfs:domain ex:Person ;
+    rdfs:range xsd:string .
+
+ex:worksFor a owl:ObjectProperty ;
+    rdfs:label "works for" ;
+    rdfs:domain ex:Person ;
+    rdfs:range ex:Organisation .

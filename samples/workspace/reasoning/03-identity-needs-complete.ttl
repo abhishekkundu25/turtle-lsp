@@ -1,0 +1,39 @@
+# Set Reasoning > Rules to complete in the settings (Ctrl+,): the identity rules are off in default.
+
+@prefix id: <http://example.org/identity/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Identity: keys and "at most one" make individuals the same. These rules
+# are off in default; set Turtle › Reasoning: Rules to complete to see
+# this file work. With default it shows nothing.
+#
+# The cascade: a key merges two account records (prp-key), each account has
+# at most one owner, so its two owners merge (cls-maxc2), each person has at
+# most one home country, so their two countries merge (cls-maxqc3), and the
+# merged country is both a monarchy and a republic (cax-dw): an error.
+# Hover on id:rec2: it is an id:Account and the same as id:rec1.
+
+id:Account owl:hasKey ( id:bank id:number ) .
+id:rec1 a id:Account ; id:bank id:northBank ; id:number "4410-22" .
+id:rec2 a id:Account ; id:bank id:northBank ; id:number "4410-22" .
+
+id:Account rdfs:subClassOf [
+    a owl:Restriction ; owl:onProperty id:owner ; owl:maxCardinality "1"^^xsd:nonNegativeInteger
+] .
+id:rec1 id:owner id:jo .
+id:rec2 id:owner id:joanna .
+id:jo a id:Person .
+
+id:Person rdfs:subClassOf [
+    a owl:Restriction ;
+    owl:onProperty id:homeCountry ;
+    owl:maxQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+    owl:onClass id:Country
+] .
+id:jo id:homeCountry id:ruritania .
+id:joanna id:homeCountry id:freedonia .
+id:ruritania a id:Country , id:Monarchy .
+id:freedonia a id:Country , id:Republic .
+id:Monarchy owl:disjointWith id:Republic .

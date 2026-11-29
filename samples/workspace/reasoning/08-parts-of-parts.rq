@@ -1,0 +1,7 @@
+# What are the widget's parts, parts of parts included?
+# Off: no rows (only gearbox3 partOf widget42 is written).
+# Default rules: lab:catalog77, lab:gearbox3, lab:screw9 (inverse, then transitive).
+
+PREFIX lab: <http://example.org/lab/>
+
+SELECT ?part WHERE { lab:widget42 lab:hasPart ?part } ORDER BY ?part

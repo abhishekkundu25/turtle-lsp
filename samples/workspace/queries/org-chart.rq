@@ -1,0 +1,7 @@
+# CONSTRUCT: who employs whom, as new triples. ex:employs comes from the
+# RDF/XML file ontology/legacy.rdf: hover it.
+
+PREFIX ex: <https://toolbox.example.org/def/>
+
+CONSTRUCT { ?employer ex:employs ?person }
+WHERE { ?person ex:worksFor ?employer }

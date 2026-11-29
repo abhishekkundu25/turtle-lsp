@@ -1,0 +1,7 @@
+# Who reports to whom? A contradiction hides here.
+# Off: no rows. Default rules: Dana reports to Erin and Erin to Dana, though
+# hc:reportsTo is asymmetric: one of the seven contradictions in 02.
+
+PREFIX hc: <http://example.org/hidden/>
+
+SELECT ?a ?b WHERE { ?a hc:reportsTo ?b } ORDER BY ?a

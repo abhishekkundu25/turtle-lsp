@@ -1,0 +1,15 @@
+# Organisational units, in OWL Functional syntax: teams and who is in them.
+Prefix(:=<https://toolbox.example.org/def/>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+Ontology(<https://toolbox.example.org/def/units>
+  Annotation(rdfs:label "Units")
+
+  Declaration(Class(:Team))
+  AnnotationAssertion(rdfs:label :Team "Team")
+
+  Declaration(ObjectProperty(:memberOf))
+  AnnotationAssertion(rdfs:label :memberOf "member of")
+  ObjectPropertyDomain(:memberOf :Person)
+  ObjectPropertyRange(:memberOf :Team)
+)

@@ -1,0 +1,2 @@
+<https://toolbox.example.org/id/erin> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://toolbox.example.org/def/Person>   <https://toolbox.example.org/graph/hr> .
+<https://toolbox.example.org/id/erin>   <https://toolbox.example.org/def/name> "Erin" <https://toolbox.example.org/graph/hr> .

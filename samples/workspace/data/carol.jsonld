@@ -1,0 +1,10 @@
+{
+  "@context": {
+    "ex": "https://toolbox.example.org/def/",
+    "id": "https://toolbox.example.org/id/",
+    "name": "ex:name"
+  },
+  "@id": "id:carol",
+  "@type": "ex:Person",
+  "name": "Carol"
+}
