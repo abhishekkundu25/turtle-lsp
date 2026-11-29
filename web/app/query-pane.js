@@ -2,12 +2,15 @@
 // the query runs over what TurbOWL infers too) in an editor group's
 // breadcrumbs bar when its file is a query (.rq, .sparql), and the results
 // under the editor: a table, true or false, or the constructed graph as
-// Turtle, with a line saying what inference added. The query runs in its own
+// Turtle, with a line saying what inference added, and Copy and Download
+// menus of the formats the answer exports as. The query runs in its own
 // engine worker (worker.js), so typing is never slowed; the worker gets one
 // query at a time, the others wait here. While it runs, Run is Cancel;
 // Cancel, or a watchdog a grace past the query's time limit, ends the worker,
 // and the next run starts a new one. A query cancelled while it waits only
-// leaves the queue.
+// leaves the queue. An export runs the shown query again in the worker, on
+// what that run had, with the engine's `export`: the bytes `turtle-lsp query
+// --format` prints.
 
 import { esc } from "./dom.js"
 import { currentSettings } from "./editor-lsp.js"
@@ -199,7 +202,7 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     pane.className = "qpane"
     pane.hidden = true
     pane.setAttribute("aria-label", "Query results")
-    pane.innerHTML = `<div class="qpane-hd"><span class="view-title">Results</span><span class="qpane-file"></span><span class="qpane-status" role="status"></span><span class="qpane-note" hidden></span><span class="sp"></span><button class="ic" aria-label="Close Results" title="Close Results"><span class="codicon codicon-close"></span></button></div><div class="qpane-body" tabindex="0"></div>`
+    pane.innerHTML = `<div class="qpane-hd"><span class="view-title">Results</span><span class="qpane-file"></span><span class="qpane-status" role="status"></span><span class="qpane-note" hidden></span><span class="qpane-said" aria-live="polite"></span><span class="sp"></span><span class="qexport" hidden></span><button class="ic" aria-label="Close Results" title="Close Results"><span class="codicon codicon-close"></span></button></div><div class="qpane-body" tabindex="0"></div>`
     pane.querySelector(".ic").addEventListener("click", () => {
       // Closing the results drops a running query too: nothing would show it.
       cancel(g)
@@ -212,6 +215,11 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
       const at = e.target.closest("[data-line]")
       if (at && g.query) reveal(g.query.path, Number(at.dataset.line), Number(at.dataset.column))
     })
+    const formats = () => FORMATS[g.query?.answer?.kind] ?? []
+    pane.querySelector(".qexport").append(
+      formatMenu("Copy Results", "Copy", formats, (format, label) => exportAs(g, format, label, true)),
+      formatMenu("Download Results", "Download", formats, (format, label) => exportAs(g, format, label, false)),
+    )
     g.el.querySelector(".editor-host").after(pane)
     g.run = { button, choice, select, pane }
   }
@@ -229,7 +237,8 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     if (!isQuery(path) || g.query?.running) return
     const { pane } = g.run
     const reasoning = inferred.get()
-    const ticket = { path, id: null, running: true }
+    // `payload` is what an export of the answer runs on; `answer`, the answer shown.
+    const ticket = { path, id: null, running: true, payload: null, answer: null }
     g.query = ticket
     const body = pane.querySelector(".qpane-body")
     pane.querySelector(".qpane-file").textContent = path
@@ -238,12 +247,15 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     const note = pane.querySelector(".qpane-note")
     note.textContent = note.title = ""
     note.hidden = true
+    pane.querySelector(".qpane-said").textContent = ""
+    pane.querySelector(".qexport").hidden = true
     body.setAttribute("aria-busy", "true")
     setButton(g)
     update(g)
     let answer
     try {
-      const asked = call({ op: "query", files: files(), query: path, settings: settings(), reasoning })
+      ticket.payload = { op: "query", files: files(), query: path, settings: structuredClone(settings()), reasoning }
+      const asked = call(ticket.payload)
       ticket.id = asked.id
       answer = await asked.answer
     } catch (e) {
@@ -253,12 +265,47 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
       else answer = { kind: "error", message: e.crashed && hint ? `${e.message}.${hint}` : e.message, line: null, column: null }
     }
     ticket.running = false
+    ticket.answer = answer
     // Unless the pane was closed, or another run of the group took over.
     if (g.query === ticket) {
       show(pane, answer)
       body.removeAttribute("aria-busy")
     }
     setButton(g)
+  }
+
+  // Copies (`copying`) or downloads group `g`'s shown answer as `format`
+  // (named `label`), and says so in the pane.
+  function exportAs(g, format, label, copying) {
+    const t = g.query
+    if (!t?.answer || t.running) return
+    const said = g.run.pane.querySelector(".qpane-said")
+    const say = (text) => g.query === t && (said.textContent = text)
+    say(copying ? "Copying…" : "Downloading…")
+    const text = call({ ...t.payload, export: format }).answer.then((a) => {
+      if (typeof a.export !== "string") throw new Error(a.message ?? "the answer has nothing to export")
+      return a.export
+    })
+    const failed = (what) => (e) => say(`Not ${what}: ${e.message}`)
+    if (!copying)
+      return text.then((s) => {
+        if (g.query !== t) return
+        const [ext, type] = FILES[format]
+        const name = `${t.path.split("/").pop().replace(/\.[^.]*$/, "")}.${ext}`
+        download(name, new Blob([s], { type }))
+        say(`Downloaded ${name}`)
+      }, failed("downloaded"))
+    // Safari copies only in the click itself: a ClipboardItem takes the text to come.
+    const blob = text.then((s) => new Blob([s], { type: "text/plain" }))
+    blob.catch(() => {})
+    const copied =
+      typeof ClipboardItem === "function" && navigator.clipboard?.write
+        ? navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })])
+        : text.then((s) => navigator.clipboard.writeText(s))
+    copied.then(
+      () => say(`Copied as ${label}`),
+      () => text.then(() => say("Not copied: copying is not allowed here; download it instead."), failed("copied")),
+    )
   }
 
   // The setting changed (here or on the Settings page).
@@ -275,6 +322,72 @@ const INFERRED = [
   ["default", "Default rules"],
   ["complete", "Complete rules (slower)"],
 ]
+
+// The formats an answer exports as, by its kind: [format, label], the format
+// as the engine's `export` and `turtle-lsp query --format` name it.
+const FORMATS = {
+  select: [["csv", "CSV"], ["tsv", "TSV"], ["json", "SPARQL JSON"]],
+  ask: [["json", "JSON"]],
+  construct: [["turtle", "Turtle"]],
+}
+// A format's file extension and media type.
+const FILES = {
+  csv: ["csv", "text/csv"],
+  tsv: ["tsv", "text/tab-separated-values"],
+  json: ["json", "application/sparql-results+json"],
+  turtle: ["ttl", "text/turtle"],
+}
+
+// A button named `name` that shows `text` and opens a menu of `formats()`;
+// `pick(format, label)` runs on the one chosen. The arrow keys, Home and End
+// move in the menu; choosing and Escape close it and give the button the
+// focus back; the focus leaving it closes it.
+function formatMenu(name, text, formats, pick) {
+  const wrap = document.createElement("span")
+  wrap.className = "qmenu"
+  wrap.innerHTML = `<button class="qmenu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="${name}" title="${name}">${text}<span class="codicon codicon-chevron-down" aria-hidden="true"></span></button><div class="menu" role="menu" aria-label="${name}" hidden></div>`
+  const [button, list] = wrap.children
+  const close = (refocus) => {
+    list.hidden = true
+    button.setAttribute("aria-expanded", "false")
+    if (refocus) button.focus()
+  }
+  const open = () => {
+    list.innerHTML = formats().map(([f, l]) => `<button role="menuitem" tabindex="-1" data-format="${f}">${esc(l)}</button>`).join("")
+    list.hidden = false
+    button.setAttribute("aria-expanded", "true")
+    // Under the button, or over it where the window ends.
+    const r = button.getBoundingClientRect()
+    list.style.left = `${Math.max(8, Math.min(r.left, innerWidth - list.offsetWidth - 8))}px`
+    list.style.top = `${r.bottom + 2 + list.offsetHeight > innerHeight ? r.top - 2 - list.offsetHeight : r.bottom + 2}px`
+    list.firstElementChild?.focus()
+  }
+  button.addEventListener("click", () => (list.hidden ? open() : close(false)))
+  button.addEventListener("keydown", (e) => e.key === "ArrowDown" && list.hidden && (e.preventDefault(), open()))
+  list.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-format]")
+    if (!b) return
+    close(true)
+    pick(b.dataset.format, b.textContent)
+  })
+  list.addEventListener("keydown", (e) => {
+    const items = [...list.children]
+    const to = { ArrowDown: items.indexOf(document.activeElement) + 1, ArrowUp: items.indexOf(document.activeElement) - 1, Home: 0, End: -1 }[e.key]
+    if (to !== undefined) (e.preventDefault(), items.at(to % items.length)?.focus())
+    else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), close(true))
+  })
+  wrap.addEventListener("focusout", (e) => !wrap.contains(e.relatedTarget) && close(false))
+  return wrap
+}
+
+function download(name, blob) {
+  const url = URL.createObjectURL(blob)
+  const a = Object.assign(document.createElement("a"), { href: url, download: name })
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 // The line that says what inference added to the query's data (the answer's
 // `inferred`), or "" when it was off.
@@ -312,6 +425,7 @@ function show(pane, a) {
     html = `<p class="qerror"><span class="codicon codicon-error" aria-hidden="true"></span> ${where}<span class="msg">${esc(a.message)}</span></p>`
   }
   pane.querySelector(".qpane-status").textContent = status + ms
+  pane.querySelector(".qexport").hidden = !FORMATS[a.kind]
   const note = pane.querySelector(".qpane-note")
   note.textContent = note.title = inferredNote(a.inferred)
   note.hidden = !note.textContent

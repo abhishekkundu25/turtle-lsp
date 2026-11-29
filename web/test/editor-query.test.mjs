@@ -363,3 +363,156 @@ test("the \"▶ Run query\" lens runs the query as Run does; an update has none,
     await close()
   }
 })
+
+// --- export -----------------------------------------------------------------------
+
+// The expected bytes are the engine's export, in Node, for the message the
+// pane sent its worker (the CLI's bytes for the same payload: engine.test.mjs
+// checks the engine against `turtle-lsp query --format`). Every page records
+// its query messages in `window.posted`.
+let engine
+const exportOf = async ({ id, op, announce, ...payload }) => {
+  engine ??= await (await import("../app/engine.js")).createEngine(fs.readFileSync(path.join(app, "engine.wasm")))
+  return engine.call(op, payload).export
+}
+const recording = async (options = {}) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })
+  await context.addInitScript(() => {
+    window.posted = []
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.op === "query") window.posted.push(structuredClone(m))
+      return post.call(this, m, ...rest)
+    }
+  })
+  return open({ context })
+}
+// The last message that asked for `format`, and the run whose answer it exports.
+async function sent(page, format) {
+  const posted = await page.evaluate(() => window.posted)
+  const at = posted.findLastIndex((m) => m.export === format)
+  assert.ok(at > 0, `no export ${format} was sent`)
+  return { message: posted[at], run: posted.slice(0, at).findLast((m) => !("export" in m)) }
+}
+const menuButton = (page, name) => pane(page).getByRole("button", { name: `${name} Results` })
+const menuItems = (page, name) => pane(page).getByRole("menu", { name: `${name} Results` }).getByRole("menuitem")
+const said = (page) => pane(page).locator(".qpane-said")
+
+test("Download offers the formats the answer has, and each file has the CLI's bytes and the query's name", async () => {
+  const { page, errors, close } = await recording()
+  try {
+    await openFile(page, "queries/people.rq")
+    const body = pane(page).locator(".qpane-body")
+    const download = async (label) => {
+      await menuButton(page, "Download").click()
+      const [file] = await Promise.all([page.waitForEvent("download"), menuItems(page, "Download").getByText(label, { exact: true }).click()])
+      await said(page).getByText(`Downloaded ${file.suggestedFilename()}`).waitFor()
+      return { name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path()) }
+    }
+    const expect = async (format) => {
+      const { message, run } = await sent(page, format)
+      const { export: _, id: __, ...asked } = message
+      const { id: ___, ...shown } = run
+      assert.deepEqual(asked, shown)
+      return Buffer.from(await exportOf(message))
+    }
+    await runButton(page).click()
+    await body.locator("table").waitFor()
+    await menuButton(page, "Download").click()
+    assert.deepEqual(await menuItems(page, "Download").allTextContents(), ["CSV", "TSV", "SPARQL JSON"])
+    await page.keyboard.press("Escape")
+    const csv = await download("CSV")
+    assert.equal(csv.name, "people.csv")
+    assert.deepEqual(csv.bytes, await expect("csv"))
+    assert.match(csv.bytes.toString(), /^name\r\n(.*\r\n)*Alice\r\n/)
+    const tsv = await download("TSV")
+    assert.equal(tsv.name, "people.tsv")
+    assert.deepEqual(tsv.bytes, await expect("tsv"))
+    assert.match(tsv.bytes.toString(), /^\?name\n(.*\n)*"Alice"\n/)
+    const json = await download("SPARQL JSON")
+    assert.equal(json.name, "people.json")
+    assert.deepEqual(json.bytes, await expect("json"))
+    assert.deepEqual(JSON.parse(json.bytes).head.vars, ["name"])
+
+    await setText(page, "ASK { id:alice a ex:Person }")
+    await page.keyboard.press("ControlOrMeta+Enter")
+    await body.getByText("true", { exact: true }).waitFor()
+    await menuButton(page, "Download").click()
+    assert.deepEqual(await menuItems(page, "Download").allTextContents(), ["JSON"])
+    await page.keyboard.press("Escape")
+    const ask = await download("JSON")
+    assert.equal(ask.name, "people.json")
+    assert.deepEqual(ask.bytes, await expect("json"))
+    assert.equal(JSON.parse(ask.bytes).boolean, true)
+
+    await setText(page, "CONSTRUCT { ?p ex:employer ?o } WHERE { ?p ex:worksFor ?o }")
+    await page.keyboard.press("ControlOrMeta+Enter")
+    const graph = body.locator("pre", { hasText: "ex:employer" })
+    await graph.waitFor()
+    await menuButton(page, "Download").click()
+    assert.deepEqual(await menuItems(page, "Download").allTextContents(), ["Turtle"])
+    await page.keyboard.press("Escape")
+    const ttl = await download("Turtle")
+    assert.equal(ttl.name, "people.ttl")
+    assert.deepEqual(ttl.bytes, await expect("turtle"))
+    assert.equal(ttl.bytes.toString(), await graph.textContent())
+
+    // An error has nothing to export.
+    await setText(page, "SELECT ?s\nWHERE { ?s a }")
+    await page.keyboard.press("ControlOrMeta+Enter")
+    await body.locator(".qerror").waitFor()
+    assert.equal(await menuButton(page, "Download").isVisible(), false)
+    assert.equal(await menuButton(page, "Copy").isVisible(), false)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("Copy, by keyboard, puts the chosen format of the shown answer on the clipboard, even after an edit", async () => {
+  const { page, errors, close } = await recording({ permissions: ["clipboard-read", "clipboard-write"] })
+  try {
+    await openFile(page, "queries/people.rq")
+    await runButton(page).click()
+    await pane(page).locator("table").waitFor()
+    const shown = await page.evaluate(() => window.monaco.editor.getEditors()[0].getModel().getValue())
+    const copy = menuButton(page, "Copy")
+    const focused = () => page.evaluate(() => document.activeElement?.textContent)
+    // Enter opens the menu on its first item; Escape closes it.
+    await copy.focus()
+    await page.keyboard.press("Enter")
+    assert.equal(await copy.getAttribute("aria-expanded"), "true")
+    assert.equal(await focused(), "CSV")
+    await page.keyboard.press("Escape")
+    await menuItems(page, "Copy").first().waitFor({ state: "hidden" })
+    assert.equal(await copy.getAttribute("aria-expanded"), "false")
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Copy Results")
+    // Arrow Down opens it too, and moves in it; Enter chooses.
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("ArrowDown")
+    assert.equal(await focused(), "TSV")
+    await page.keyboard.press("Enter")
+    await said(page).getByText("Copied as TSV").waitFor()
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Copy Results")
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+    const tsv = await clipboard()
+    assert.equal(tsv, await exportOf((await sent(page, "tsv")).message))
+    assert.match(tsv, /^\?name\n/)
+    // An edit after the run: the copy is still the shown answer's.
+    await setText(page, "ASK { ?s ?p ?o }")
+    await copy.focus()
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("ArrowUp")
+    assert.equal(await focused(), "SPARQL JSON")
+    await page.keyboard.press("Enter")
+    await said(page).getByText("Copied as SPARQL JSON").waitFor()
+    const { message } = await sent(page, "json")
+    assert.equal(message.files.find((f) => f.name === message.query).text, shown)
+    const json = await clipboard()
+    assert.equal(json, await exportOf(message))
+    assert.deepEqual(JSON.parse(json).head.vars, ["name"])
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
