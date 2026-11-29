@@ -14,6 +14,14 @@ test/corpus-ofn/
 # Built by npm run web:build.
 web/app/engine.wasm
 web/app/vendor/
+web/app/sample-files.js
+# The site's generated pages (web/site/generate.mjs): one folder per page, and the files beside them.
+web/app/*/index.html
+web/app/codes/
+web/app/sitemap.xml
+web/app/robots.txt
+web/app/site.css
+web/app/preview.png
 
 # The server Neovim's build.lua downloads.
 /bin/

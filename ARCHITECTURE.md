@@ -25,7 +25,7 @@ say the rest.
 | `imports` | `owl:imports` resolution, catalogs, the conversion of a fetched RDF/XML, OWL Functional or OWL/XML import to N-Triples, and the import cache | `batch`, `commands`, `diagnose`, `extensions`, `features`, `ide`, `jsonld`, `server`, `workspace` |
 | `fetch` | Web requests: redirects, the address rule, size, time and request budgets, the cache file layout (not in the browser build) | `imports`, `jsonld` |
 | `features` | Completion, hover, diagnostics, formatting and the other editor features of RDF documents | `batch`, `diagnose`, `extensions`, `ide`, `imports`, `oracle`, `query`, `reasoning`, `server`, `settings`, `sparql`, `workspace` |
-| `diagnose` | The diagnostics composer: one document's diagnostics, the same for the editor and `check` | `batch`, `ide`, `oracle`, `server`, `workspace` |
+| `diagnose` | The diagnostics composer: one document's diagnostics, the same for the editor and `check`; `diagnose::codes`, the code table, each code's page on the site and the `codeDescription` a diagnostic links to | `batch`, `cli`, `ide`, `oracle`, `server`, `workspace`, the browser engine |
 | `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation | `extensions`, `features`, `knowledge` |
 | `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`) | `features`, `ide`, `query`, `server` |
 | `rdf` | The union of documents' triples as a graph and as a SPARQL dataset | `features`, `imports`, `query`, `reasoning`, `shacl` |
@@ -58,7 +58,7 @@ skips comments, literals, `#[cfg(test)]` items and the files a
 `#[cfg(test)] mod x;` declares, so a test that reaches across layers sits
 in one.
 
-Thirteen modules are private to the crate: `commands`, `diagnose`,
+Twelve modules are private to the crate: `commands`,
 `extensions`, `fetch`, `ide`, `layout`, `ofn`, `owx`, `rdfxml`,
 `reasoning`, `vocab`, `worker` and `workspace`. The others are public because a consumer uses them: the
 browser engine, the examples, the integration tests or `src/main.rs`. The

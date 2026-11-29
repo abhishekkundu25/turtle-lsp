@@ -1,0 +1,4 @@
+# Prefixes for every file in this folder and below: no @prefix needed for them.
+
+@prefix ex: <https://toolbox.example.org/def/> .
+@prefix id: <https://toolbox.example.org/id/> .

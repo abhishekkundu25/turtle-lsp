@@ -1,0 +1,81 @@
+# Turn on Reasoning > Diagnostics in the settings (Ctrl+,) to see seven errors, each with its proof.
+
+@prefix hc: <http://example.org/hidden/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Contradictions that no single line states: each one appears only after
+# several inferences. Needs Turtle › Reasoning: Diagnostics on. Each finding
+# carries its proof in hover.
+
+# 1. Asymmetric, through an inverse and a subproperty (prp-inv1, prp-spo1,
+#    then prp-asyp). dana has erin as deputy, so erin reports to dana; dana
+#    acts for erin, so dana reports to erin.
+hc:reportsTo a owl:AsymmetricProperty .
+hc:hasDeputy owl:inverseOf hc:reportsTo .
+hc:actsFor rdfs:subPropertyOf hc:reportsTo .
+hc:dana hc:hasDeputy hc:erin .
+hc:dana hc:actsFor hc:erin .
+
+# 2. A class and its complement, through a merge (prp-fp, eq-rep,
+#    cax-sco, then cls-com). A badge has one holder, so frank and fritz are
+#    the same person: an employee (internal) and a vendor (external).
+hc:External owl:complementOf hc:Internal .
+hc:Employee rdfs:subClassOf hc:Internal .
+hc:Vendor rdfs:subClassOf hc:External .
+hc:holder a owl:FunctionalProperty .
+hc:badge7 hc:holder hc:frank , hc:fritz .
+hc:frank a hc:Employee .
+hc:fritz a hc:Vendor .
+
+# 3. Disjoint properties, both reached through chains (prp-spo2, prp-spo1,
+#    then prp-pdw). Whoever requests a purchase must not approve it.
+hc:approvedBy owl:propertyDisjointWith hc:requestedBy .
+hc:requestedBy owl:propertyChainAxiom ( hc:partOfOrder hc:orderedBy ) .
+hc:signedOffBy rdfs:subPropertyOf hc:approvedBy .
+hc:line12 hc:partOfOrder hc:order5 .
+hc:order5 hc:orderedBy hc:gina .
+hc:line12 hc:signedOffBy hc:gina .
+
+# 4. Nothing allowed, something found (cls-hv2, scm-eqc1 and cax-sco, prp-inv1, then
+#    cls-maxc1). The retired work on no project; hank's status makes him
+#    retired, and a project lists him as its worker.
+hc:Retired owl:equivalentClass [
+    a owl:Restriction ; owl:onProperty hc:status ; owl:hasValue hc:retired
+] .
+hc:Retired rdfs:subClassOf [
+    a owl:Restriction ; owl:onProperty hc:worksOn ; owl:maxCardinality "0"^^xsd:nonNegativeInteger
+] .
+hc:hasWorker owl:inverseOf hc:worksOn .
+hc:hank hc:status hc:retired .
+hc:apollo hc:hasWorker hc:hank .
+
+# 5. A negative property assertion, broken by a chain (prp-spo2, then
+#    prp-npa1). ivy must not audit the vault; she audits the building it is
+#    in, and auditing a building audits what is in it.
+hc:audits owl:propertyChainAxiom ( hc:audits hc:contains ) .
+hc:hq hc:contains hc:vault .
+hc:ivy hc:audits hc:hq .
+[] a owl:NegativePropertyAssertion ;
+    owl:sourceIndividual hc:ivy ;
+    owl:assertionProperty hc:audits ;
+    owl:targetIndividual hc:vault .
+
+# 6. All different, then made the same (prp-ifp, then eq-diff2). Three
+#    sensors declared pairwise different; two share a MAC address, which
+#    names one device.
+hc:mac a owl:InverseFunctionalProperty .
+[] a owl:AllDifferent ; owl:members ( hc:sensorA hc:sensorB hc:sensorC ) .
+hc:sensorA hc:mac "00:1B:44:11:3A:B7" .
+hc:sensorC hc:mac "00:1B:44:11:3A:B7" .
+
+# 7. Classified into owl:Nothing (cls-int1, cax-sco, then cls-nothing2).
+#    A part that is both a prototype and in production cannot exist.
+hc:Impossible owl:intersectionOf ( hc:Prototype hc:InProduction ) .
+hc:Impossible rdfs:subClassOf owl:Nothing .
+hc:InProduction owl:equivalentClass [
+    a owl:Restriction ; owl:onProperty hc:line ; owl:someValuesFrom hc:AssemblyLine
+] .
+hc:part88 a hc:Prototype ; hc:line hc:line3 .
+hc:line3 a hc:AssemblyLine .

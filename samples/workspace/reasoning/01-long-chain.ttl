@@ -1,0 +1,91 @@
+# Reasoning is on here (settings, Ctrl+, > Reasoning > Rules = default): hover the terms named below.
+
+@prefix lab: <http://example.org/lab/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+# One long chain of inferences, about 20 steps deep, with rules: default.
+#
+# Hover, in this order, to watch the chain grow:
+#   lab:germany     -> lab:EURegion            (hasValue, equivalentClass)
+#   lab:widget42    -> lab:EUProduct, lab:RegulatedGoods
+#                      (domain, subclass, a chain built on another chain,
+#                       someValuesFrom, intersection, union)
+#   lab:screw9      -> lab:CertifiedPart       (allValuesFrom, over a part of
+#                      a part: transitive hasPart)
+#   lab:catalog77   -> lab:CertifiedPart, lab:Thing2Ship  (the deepest one:
+#                      owl:sameAs found through an inverse-functional serial
+#                      number, then everything above carried across it)
+
+# ---- Where things are
+
+lab:locatedIn a owl:TransitiveProperty .
+lab:munich  lab:locatedIn lab:bavaria .
+lab:bavaria lab:locatedIn lab:germany .
+lab:germany lab:memberOf  lab:eu .
+
+# A region is an EU region exactly when it is a member of the EU (cls-hv2,
+# scm-eqc1 and cax-sco).
+lab:EURegion owl:equivalentClass [
+    a owl:Restriction ;
+    owl:onProperty lab:memberOf ;
+    owl:hasValue lab:eu
+] .
+
+# ---- Who makes what
+
+lab:acme  lab:locatedIn lab:munich .
+lab:alice lab:worksFor  lab:acme .
+
+# Made by someone who works for an organisation (prp-spo2).
+lab:builtByEmployeeOf owl:propertyChainAxiom ( lab:madeBy lab:worksFor ) .
+# A chain over that chain: where the organisation is (prp-spo2 again, then
+# prp-trp underneath it).
+lab:suppliedFrom owl:propertyChainAxiom ( lab:builtByEmployeeOf lab:locatedIn ) .
+
+# ---- What things are
+
+lab:hasPart a owl:TransitiveProperty ;
+    rdfs:domain lab:Assembly .
+lab:partOf owl:inverseOf lab:hasPart .
+lab:Assembly rdfs:subClassOf lab:Product .
+
+# An EU product: a product supplied from some EU region (cls-svf1, then
+# cls-int1, then scm-eqc1, cax-sco).
+lab:EUProduct owl:equivalentClass [
+    owl:intersectionOf (
+        lab:Product
+        [ a owl:Restriction ;
+          owl:onProperty lab:suppliedFrom ;
+          owl:someValuesFrom lab:EURegion ]
+    )
+] .
+
+# Regulated goods: EU products or medical ones (cls-uni).
+lab:RegulatedGoods owl:equivalentClass [ owl:unionOf ( lab:EUProduct lab:Medical ) ] .
+
+# Every part of regulated goods is certified (cls-avf), and a certified part
+# is certified under ISO (cls-hv1), a standard (prp-rng).
+lab:RegulatedGoods rdfs:subClassOf [
+    a owl:Restriction ;
+    owl:onProperty lab:hasPart ;
+    owl:allValuesFrom lab:CertifiedPart
+] .
+lab:CertifiedPart rdfs:subClassOf [
+    a owl:Restriction ;
+    owl:onProperty lab:certifiedUnder ;
+    owl:hasValue lab:iso
+] , lab:Thing2Ship .
+lab:certifiedUnder rdfs:range lab:Standard .
+
+# ---- The data
+
+lab:widget42 lab:madeBy lab:alice .
+lab:gearbox3 lab:partOf lab:widget42 .   # inverse: widget42 hasPart gearbox3
+lab:gearbox3 lab:hasPart lab:screw9 .    # transitive: widget42 hasPart screw9
+
+# A serial number names one thing (prp-ifp): the catalogue entry with the
+# same serial is the same screw (owl:sameAs), and takes all its types.
+lab:serialNumber a owl:InverseFunctionalProperty .
+lab:screw9    lab:serialNumber "S-0009" .
+lab:catalog77 lab:serialNumber "S-0009" .

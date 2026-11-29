@@ -51,9 +51,10 @@ use crate::diagnose::DiagnosticInputs;
 use crate::extensions::{self, run_query};
 use crate::features::{diagnostics, navigation, shacl_validate};
 use crate::ide;
-use crate::settings::{SETTINGS_FILE, Settings};
+use crate::settings::Settings;
 use crate::workspace::{
-    Change, Dirty, DocKind, Effects, Workspace, is_import_source, normalize_uri, uri_to_path,
+    Change, Dirty, DocKind, Effects, Workspace, is_import_source, is_settings_name, normalize_uri,
+    uri_to_path,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::unbounded;
@@ -87,7 +88,7 @@ mod workspace_diagnostics;
 use client::Client;
 pub use embedded::Embedded;
 use index::Index;
-use layers::Layers;
+use layers::{FileSource, Layers};
 use progress::{Progress, Work};
 use refresh::Refresh;
 use shacl::Shacl;
@@ -368,12 +369,14 @@ impl Server {
         {
             roots.push(r);
         }
-        let file_settings = match spawn {
-            Spawn::Thread => layers::read_file(roots.first()),
-            Spawn::Inline => (Value::Null, None),
+        // Embedded, the workspace is the documents the host opens, and so is
+        // the settings file.
+        let file_source = match spawn {
+            Spawn::Thread => roots.first().map(|r| FileSource::Disk { root: r.clone() }),
+            Spawn::Inline => root_uris.first().and_then(|r| FileSource::document(r)),
         };
         let init_options = params.initialization_options.clone().unwrap_or_default();
-        let layers = Layers::new(file_settings, init_options, config_pull);
+        let layers = Layers::new(file_source, init_options, config_pull);
         let settings = layers.settings();
         // Embedded, every file is open.
         let wsdiag = workspace_diagnostics::State::new(
@@ -1021,6 +1024,19 @@ impl Server {
                 if let Some(p) = parse::<DidOpenTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let doc = p.text_document;
+                    // A `turtle-lsp.json` is settings, never a document of
+                    // the workspace: the settings layer reads the one it
+                    // takes (`layers::Documents`), and the others are inert.
+                    // Which one it takes can change with any document.
+                    if is_settings_name(&uri) {
+                        if self.layers.document_opened(&uri, Some(doc.text)) {
+                            self.reload_settings_file();
+                        }
+                        return;
+                    }
+                    if self.layers.document_opened(&uri, None) {
+                        self.reload_settings_file();
+                    }
                     if doc.uri.as_str() == uri {
                         self.spelling.remove(&uri);
                     } else {
@@ -1042,6 +1058,12 @@ impl Server {
             DidChangeTextDocument::METHOD => {
                 if let Some(p) = parse::<DidChangeTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
+                    if is_settings_name(&uri) {
+                        if let Some(text) = self.layers.document_text(&uri) {
+                            layers::apply_changes(text, p.content_changes, self.enc);
+                        }
+                        return;
+                    }
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
                     let fx = self.ws.change_doc(
                         &uri,
@@ -1064,12 +1086,23 @@ impl Server {
             }
             DidSaveTextDocument::METHOD => {
                 if let Some(p) = parse::<DidSaveTextDocumentParams>(n.params) {
-                    self.on_save(&normalize_uri(p.text_document.uri.as_str()));
+                    let uri = normalize_uri(p.text_document.uri.as_str());
+                    if !is_settings_name(&uri) {
+                        self.on_save(&uri);
+                    } else if self.layers.is_document(&uri) {
+                        self.reload_settings_file();
+                    }
                 }
             }
             DidCloseTextDocument::METHOD => {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
+                    if self.layers.document_closed(&uri) {
+                        self.reload_settings_file();
+                    }
+                    if is_settings_name(&uri) {
+                        return;
+                    }
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
                     let fx = self.ws.close_doc(&uri);
                     self.dirty.remove(&uri);
@@ -1169,13 +1202,12 @@ impl Server {
     /// count wherever they are) are the server's; the workspace says what
     /// the rest means ([`Workspace::files_changed`]).
     fn watched_files_changed(&mut self, changes: Vec<FileEvent>) {
-        let settings_file = self.ws.roots().first().map(|r| r.join(SETTINGS_FILE));
         let mut files: Vec<(PathBuf, Change)> = Vec::new();
         for ch in changes {
             let Some(path) = uri_to_path(ch.uri.as_str()) else {
                 continue;
             };
-            if settings_file.as_ref() == Some(&path) {
+            if self.layers.is_file(&path) {
                 self.reload_settings_file();
                 continue;
             }
@@ -1310,10 +1342,11 @@ impl Server {
         }
     }
 
-    /// `turtle-lsp.json` changed on disk: read it again. An invalid file
-    /// warns and counts as absent.
+    /// `turtle-lsp.json` changed (on disk, or the settings document opened,
+    /// was saved or closed): read it again. An invalid file warns and counts
+    /// as absent.
     fn reload_settings_file(&mut self) {
-        if let Some(e) = self.layers.reload_file(self.ws.roots().first()) {
+        if let Some(e) = self.layers.reload_file() {
             self.client.warn(e);
         }
         self.relayer_settings();

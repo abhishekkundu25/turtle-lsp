@@ -14,11 +14,17 @@ export const LANGUAGES = ["turtle", "trig", "ntriples", "nquads", "sparql"]
 // workspace RDF, its syntax (RDF/XML, OWL Functional or OWL/XML) from the
 // name and the content. `.ofn` is OWL Functional syntax (`ofn`,
 // registerSyntax), which the server reads as RDF and writes only by
-// completion and rename.
+// completion and rename. `turtle-lsp.json` is JSON too: settings, which the
+// server keeps out of the workspace, so its features find nothing there.
 export function languageOf(path) {
+  if (path.split("/").pop() === "turtle-lsp.json") return "json"
   const ext = path.toLowerCase().split(".").pop()
   return { ttl: "turtle", turtle: "turtle", trig: "trig", nt: "ntriples", nq: "nquads", rq: "sparql", sparql: "sparql", ru: "sparql", jsonld: "json", owl: "xml", rdf: "xml", ofn: "ofn", owx: "xml" }[ext] ?? "turtle"
 }
+
+// A query file (.rq, .sparql), which Run runs; an update file (.ru) is
+// checked, not run, whatever its text.
+export const isQuery = (path) => /\.(rq|sparql)$/i.test(path ?? "")
 
 // The languages whose documents the server writes only by completion and
 // rename.
@@ -65,7 +71,7 @@ export class LspClient {
     this.pending = new Map()
     this.inflight = 0
     this.timers = false
-    this.handlers = { diagnostics() {}, serverRequest() {}, crash() {}, busy() {} }
+    this.handlers = { diagnostics() {}, serverRequest() {}, message() {}, crash() {}, busy() {} }
     // What a new worker needs to take over from a dead one.
     this.initParams = null
     this.config = null
@@ -180,6 +186,9 @@ export class LspClient {
       this.handlers.busy(this.busy)
     } else if (m.type === "diagnostics") this.handlers.diagnostics(m.uri, m.list)
     else if (m.type === "serverRequest") this.handlers.serverRequest(m.method, m.params)
+    // What the server shows the user (an invalid turtle-lsp.json, a stopped
+    // reasoner): its text and LSP type (1 error to 4 log).
+    else if (m.type === "notification" && m.method === "window/showMessage") this.handlers.message(m.params?.message ?? "", m.params?.type)
     else if (m.type === "crash") this.handlers.crash(m.message, m)
   }
 }
@@ -240,7 +249,8 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
   const legend = capabilities.semanticTokensProvider?.legend ?? { tokenTypes: [], tokenModifiers: [] }
 
   // The server's features also serve JSON-LD files (Monaco's json language;
-  // only `.jsonld` files are ever opened in it), RDF/XML and OWL/XML files
+  // only `.jsonld` files and `turtle-lsp.json` are ever opened in it, and the
+  // server answers nothing for the latter), RDF/XML and OWL/XML files
   // (Monaco's xml language; only `.owl`, `.rdf` and `.owx` files) and OWL
   // Functional files (`ofn`). Only completion and rename write RDF/XML,
   // OWL/XML and OWL Functional syntax: such a model gets the features that
@@ -370,11 +380,17 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
     })
 
     // "N references" above each subject; a click opens the references view.
-    // The query lens ("▶ Run query") is left out: the Run button does that.
+    // A lens that comes with its command ("▶ Run query") runs it as it is.
     monaco.languages.registerCodeLensProvider(lang, {
       async provideCodeLenses(model, token) {
         const r = await client.request("textDocument/codeLens", doc(model), token)
-        const lenses = (r ?? []).filter((l) => !l.command).map((l) => ({ range: toRange(monaco, l.range), lsp: l }))
+        // "▶ Run query" only where Run runs it.
+        const runs = (l) => l.command?.command !== "turtle.runQuery" || isQuery(model.uri.path)
+        const lenses = (r ?? []).filter(runs).map((l) => ({
+          range: toRange(monaco, l.range),
+          lsp: l,
+          command: l.command && { id: l.command.command, title: l.command.title, arguments: l.command.arguments },
+        }))
         return { lenses, dispose() {} }
       },
       async resolveCodeLens(model, lens, token) {
@@ -418,16 +434,21 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
   }
 }
 
-// LSP diagnostics as Monaco markers.
+// LSP diagnostics as Monaco markers. A code with a page (`codeDescription`)
+// is a link to it: Monaco's hover opens it in a new tab, without an opener.
 export function markers(monaco, list) {
   const severity = { 1: monaco.MarkerSeverity.Error, 2: monaco.MarkerSeverity.Warning, 3: monaco.MarkerSeverity.Info, 4: monaco.MarkerSeverity.Hint }
-  return list.map((d) => ({
-    ...toRange(monaco, d.range),
-    severity: severity[d.severity ?? 1],
-    message: d.message,
-    code: d.code == null ? undefined : String(d.code),
-    source: d.source,
-  }))
+  return list.map((d) => {
+    const code = d.code == null ? undefined : String(d.code)
+    const page = d.codeDescription?.href
+    return {
+      ...toRange(monaco, d.range),
+      severity: severity[d.severity ?? 1],
+      message: d.message,
+      code: code !== undefined && /^https?:\/\//i.test(page ?? "") ? { value: code, target: monaco.Uri.parse(page) } : code,
+      source: d.source,
+    }
+  })
 }
 
 // Monarch colouring before (and under) the server's semantic tokens.

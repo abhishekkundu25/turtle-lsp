@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Terms kept from an older vocabulary, in RDF/XML. They build on the
+     core ontology, so this one imports it (owl:imports): ontology/core.ttl
+     names itself with that IRI. -->
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="https://toolbox.example.org/def/legacy">
+    <rdfs:label>Legacy terms</rdfs:label>
+    <owl:imports rdf:resource="https://toolbox.example.org/def/core"/>
+  </owl:Ontology>
+  <owl:DatatypeProperty rdf:about="https://toolbox.example.org/def/email">
+    <rdfs:label>email</rdfs:label>
+    <rdfs:comment>A person's email address.</rdfs:comment>
+    <rdfs:domain rdf:resource="https://toolbox.example.org/def/Person"/>
+  </owl:DatatypeProperty>
+  <owl:ObjectProperty rdf:about="https://toolbox.example.org/def/employs">
+    <rdfs:label>employs</rdfs:label>
+    <owl:inverseOf rdf:resource="https://toolbox.example.org/def/worksFor"/>
+  </owl:ObjectProperty>
+</rdf:RDF>

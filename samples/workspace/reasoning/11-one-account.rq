@@ -1,0 +1,8 @@
+# Are the two bank records one account? Only the identity rules say so.
+# Off: false. Default rules: false. Complete rules: true (a key, then
+# "at most one owner", then "at most one home country").
+
+PREFIX ident: <http://example.org/identity/>
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+
+ASK { ident:rec1 owl:sameAs ident:rec2 }

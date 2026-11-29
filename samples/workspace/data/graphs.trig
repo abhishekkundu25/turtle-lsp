@@ -1,0 +1,10 @@
+# A dataset in TriG: one graph per year.
+
+@prefix ex: <https://toolbox.example.org/def/> .
+@prefix id: <https://toolbox.example.org/id/> .
+@prefix g: <https://toolbox.example.org/graph/> .
+
+g:2025 { id:dave a ex:Person ; ex:name "Dave" ; ex:worksFor id:acme . }
+g:2026 {
+id:dave a ex:Person ;ex:name "Dave" .
+}

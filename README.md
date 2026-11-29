@@ -14,6 +14,9 @@ the whole file formats in about 5 ms. The server starts in a few milliseconds.
 
 **[Try it in your browser](https://abhishekkundu25.github.io/turtle-lsp/)**: the same server, compiled to
 WebAssembly, in an editor that runs entirely in the tab. Nothing is uploaded.
+The [Toolbox](https://abhishekkundu25.github.io/turtle-lsp/toolbox.html) validates, formats, checks SHACL and runs SPARQL without the editor, and each
+[diagnostic code](https://abhishekkundu25.github.io/turtle-lsp/codes/) has a page with an example and its fix. The
+[sample workspace](samples/workspace/) opens in VS Code and Neovim too: start at `start-here.ttl`.
 
 <p align="center"><img src="assets/demo.gif" alt="Editing RDF in the browser: SHACL errors as you type, completion from the shapes, rename across files, a quick fix, and a SPARQL query with its results" width="900"></p>
 

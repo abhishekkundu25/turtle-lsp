@@ -1,0 +1,8 @@
+# ASK: does anyone use no equipment? Run it (Ctrl+Enter): yes, Bob.
+
+PREFIX ex: <https://toolbox.example.org/def/>
+
+ASK {
+    ?person a ex:Person .
+    FILTER NOT EXISTS { ?person ex:uses ?thing }
+}

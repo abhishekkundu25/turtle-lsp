@@ -1,0 +1,5 @@
+# A query. Completion (Ctrl+Space) knows the ontology's terms.
+
+PREFIX ex: <https://toolbox.example.org/def/>
+
+select ?name where { ?p a ex:Person ; ex:name ?name . }

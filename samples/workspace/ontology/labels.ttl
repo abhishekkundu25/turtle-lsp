@@ -1,0 +1,7 @@
+# Labels, shown next to terms with the Labels button (Alt+L).
+
+@prefix id: <https://toolbox.example.org/id/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+id:alice rdfs:label "Alice Smith"@en , "Alice Schmidt"@de .
+id:acme rdfs:label "ACME Corporation"@en .

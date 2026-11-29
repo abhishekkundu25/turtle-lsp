@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Import IRIs mapped to local files, as Protégé writes them. VS Code and
+     Neovim read this file; the browser loads no imports. -->
+<catalog prefer="public" xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+    <uri name="https://toolbox.example.org/def/core" uri="ontology/core.ttl"/>
+</catalog>

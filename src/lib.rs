@@ -7,9 +7,9 @@
 //! the `boundaries` test checks, and the files that hold one part each of
 //! the larger modules. The module doc at the top of each file says the rest.
 //!
-//! `commands`, `diagnose`, `extensions`, `fetch`, `ide`, `layout`, `ofn`,
-//! `owx`, `rdfxml`, `reasoning`, `vocab`, `worker` and `workspace` are
-//! private to the crate: no consumer uses them.
+//! `commands`, `extensions`, `fetch`, `ide`, `layout`, `ofn`, `owx`,
+//! `rdfxml`, `reasoning`, `vocab`, `worker` and `workspace` are private to
+//! the crate: no consumer uses them.
 //!
 //! # Public interface
 //!
@@ -38,10 +38,15 @@
 //! use turtle_lsp::batch::analyse as _; // tests, web/engine
 //! use turtle_lsp::batch::fix_all as _; // tests, web/engine
 //! use turtle_lsp::batch::query as _; // web/engine
+//! use turtle_lsp::batch::settings as _; // web/engine
 //! use turtle_lsp::cli::USAGE as _; // main
 //! use turtle_lsp::cli::run as _; // main
 //! use turtle_lsp::clock::Instant as _; // web/engine
 //! use turtle_lsp::clock::elapsed as _; // examples, tests
+//! use turtle_lsp::diagnose::codes::CODES as _; // web/engine
+//! use turtle_lsp::diagnose::codes::SITE as _; // web/engine
+//! use turtle_lsp::diagnose::codes::href as _; // web/engine
+//! use turtle_lsp::diagnose::codes::on_by_default as _; // web/engine
 //! use turtle_lsp::features::completion::complete as _; // tests
 //! use turtle_lsp::features::diagnostics::Options as _; // tests
 //! use turtle_lsp::features::diagnostics::diagnostics as _; // tests
@@ -102,7 +107,10 @@
 //! use turtle_lsp::query::Inferred as _; // web/engine
 //! use turtle_lsp::query::Limits as _; // tests, web/engine
 //! use turtle_lsp::query::QueryError as _; // tests, web/engine
+//! use turtle_lsp::query::render::csv as _; // web/engine
+//! use turtle_lsp::query::render::json as _; // web/engine
 //! use turtle_lsp::query::render::term as _; // web/engine
+//! use turtle_lsp::query::render::tsv as _; // web/engine
 //! use turtle_lsp::query::render::turtle as _; // web/engine
 //! use turtle_lsp::query::run as _; // tests
 //! use turtle_lsp::rdf::graph::Graph as _; // examples, tests
@@ -112,7 +120,6 @@
 //! use turtle_lsp::server::MAIN_STACK as _; // main
 //! use turtle_lsp::server::run as _; // main
 //! use turtle_lsp::settings::InlayLabels as _; // tests
-//! use turtle_lsp::settings::Layer as _; // web/engine
 //! use turtle_lsp::settings::Reasoning as _; // web/engine
 //! use turtle_lsp::settings::Settings as _; // tests, web/engine
 //! use turtle_lsp::settings::seconds as _; // web/engine
@@ -179,7 +186,7 @@ pub mod batch;
 pub mod cli;
 pub mod clock;
 pub(crate) mod commands;
-pub(crate) mod diagnose;
+pub mod diagnose;
 pub(crate) mod extensions;
 pub mod features;
 #[cfg(not(target_arch = "wasm32"))]

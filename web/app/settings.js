@@ -1,8 +1,10 @@
 // The Settings page (Ctrl+,), as VS Code's Settings editor: the turtle-lsp
 // settings, sent to the server as one `workspace/didChangeConfiguration` with
-// the whole `turtle` section, and editor options, applied to every editor and
+// the `turtle` section, and editor options, applied to every editor and
 // model. Values are kept as { key: value } for the keys that differ from the
-// default; the caller stores that object with the workspace.
+// default; the caller stores that object with the workspace. Only those keys
+// go to the server, as VS Code sends only the values the user set, so the
+// project's turtle-lsp.json (under them) decides the others.
 
 import { esc } from "./dom.js"
 
@@ -88,20 +90,19 @@ export function createSettings({ monaco, client, mount, opener, saved = {}, onCh
 
   // ---- applying ----
 
-  const sendTurtle = () =>
-    client.notify("workspace/didChangeConfiguration", {
-      settings: {
-        turtle: {
-          prefixes: get("turtle.prefixes"),
-          inlayHints: { labels: get(LABELS) },
-          shacl: { enabled: get("turtle.shacl.enabled"), onType: get("turtle.shacl.onType"), maxTriples: get("turtle.shacl.maxTriples") },
-          reasoning: { rules: get("turtle.reasoning.rules"), maxTriples: get("turtle.reasoning.maxTriples"), diagnostics: get("turtle.reasoning.diagnostics") },
-          lint: { undescribedTerms: get("turtle.lint.undescribedTerms") },
-          query: { reasoning: get("turtle.query.reasoning") },
-          format: { lineWidth: get("turtle.format.lineWidth") },
-        },
-      },
-    })
+  // The section is sent even when empty: it replaces the last one.
+  const sendTurtle = () => {
+    const turtle = {}
+    for (const [key, v] of Object.entries(vals)) {
+      const path = key.split(".")
+      if (path.shift() !== "turtle") continue
+      const last = path.pop()
+      let at = turtle
+      for (const k of path) at = at[k] ??= {}
+      at[last] = v
+    }
+    client.notify("workspace/didChangeConfiguration", { settings: { turtle } })
+  }
   const editorOptions = () => ({
     fontSize: get("editor.fontSize"),
     wordWrap: get("editor.wordWrap"),

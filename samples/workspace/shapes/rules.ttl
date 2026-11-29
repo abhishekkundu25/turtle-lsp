@@ -1,0 +1,25 @@
+# A SHACL-SPARQL constraint: a rule written as a SPARQL query. Each row the
+# query returns is a violation. data/people.nt breaks it once.
+
+@prefix ex: <https://toolbox.example.org/def/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex: sh:declare [
+    sh:prefix "ex" ;
+    sh:namespace "https://toolbox.example.org/def/"^^xsd:anyURI
+] .
+
+ex:EmailShape a sh:NodeShape ;
+    sh:targetClass ex:Person ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "An email address needs an @" ;
+        sh:prefixes ex: ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this ex:email ?value .
+                FILTER (!CONTAINS(STR(?value), "@"))
+            }
+        """
+    ] .

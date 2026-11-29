@@ -1,0 +1,9 @@
+# Deliberate mistakes: foaf: is used without its PREFIX (Ctrl+. adds it),
+# ?org is selected but never bound (bind it, or take it out of select), and
+# id: is declared but never used (Ctrl+. removes it).
+
+PREFIX ex: <https://toolbox.example.org/def/>
+PREFIX id: <https://toolbox.example.org/id/>
+
+select ?name ?org where { ?p a ex:Person ; ex:name ?name .
+  ?p foaf:knows ?friend }

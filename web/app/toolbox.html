@@ -7,6 +7,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RDF Toolbox</title>
 <meta name="description" content="Format, validate, SHACL-check and tidy SPARQL in your browser. turtle-lsp runs in this tab; nothing is uploaded.">
+<!-- The site's address is the engine's (src/diagnose/codes.rs, SITE); web/test/site.test.mjs holds these to it. -->
+<link rel="canonical" href="https://abhishekkundu25.github.io/turtle-lsp/toolbox.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="turtle-lsp">
+<meta property="og:title" content="RDF Toolbox">
+<meta property="og:description" content="Format, validate, SHACL-check and tidy SPARQL in your browser. turtle-lsp runs in this tab; nothing is uploaded.">
+<meta property="og:url" content="https://abhishekkundu25.github.io/turtle-lsp/toolbox.html">
+<meta property="og:image" content="https://abhishekkundu25.github.io/turtle-lsp/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="RDF Toolbox">
+<meta name="twitter:description" content="Format, validate, SHACL-check and tidy SPARQL in your browser. turtle-lsp runs in this tab; nothing is uploaded.">
+<meta name="twitter:image" content="https://abhishekkundu25.github.io/turtle-lsp/preview.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%231d2330%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-family=%22monospace%22 font-size=%2212%22 font-weight=%22700%22 fill=%22white%22 text-anchor=%22middle%22%3Ettl%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
@@ -22,12 +36,13 @@
   <section class="pane input" aria-label="Input">
     <div class="pane-hd"><h2>Input</h2><span class="stat" id="input-stat"></span></div>
     <div class="files" id="files"></div>
+    <div class="fileacts"><button class="ibtn sm" id="remove-samples" hidden title="Remove the files that came from the sample; keep yours">Remove sample files</button><button class="ibtn sm" id="remove-all" hidden title="Remove every file from the input">Remove all</button></div>
     <div class="intools">
       <select class="isel" id="sample" aria-label="Sample input"></select>
       <button class="ibtn" id="paste">Paste</button>
       <button class="ibtn" id="open">Open files</button>
       <button class="ibtn" id="open-folder">Open folder</button>
-      <button class="ibtn" id="undo" disabled title="Take back the last fix or formatting">Undo</button>
+      <button class="ibtn" id="undo" disabled title="Take back the last fix, formatting or removal">Undo</button>
       <button class="ibtn" id="download">Download</button>
       <input type="file" id="picker" class="hidden-input" multiple accept=".ttl,.turtle,.trig,.nt,.nq,.rq,.sparql,.ru,.jsonld,.owl,.rdf,.ofn,.owx" tabindex="-1">
       <input type="file" id="folder-picker" class="hidden-input" webkitdirectory multiple tabindex="-1">
@@ -41,13 +56,36 @@
       <pre class="hl" id="hl" aria-hidden="true"></pre>
       <textarea id="editor" aria-label="File text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
     </div>
+    <div class="empty-input" id="empty-input" hidden>
+      <p class="empty-hd">The input is empty</p>
+      <p>Paste text, open files or a folder, or drop them here. To see what the tools do first, load the sample chosen in the list above.</p>
+      <button class="ibtn pri" id="empty-load">Load the sample</button>
+    </div>
   </section>
   <section class="pane tool" aria-label="Tool">
     <div class="pane-hd"><h2 id="tool-title"></h2><span class="stat mono" id="tool-stat"></span><p id="tool-job"></p></div>
-    <div class="tool-body" id="tool"></div>
+    <div class="tool-body" id="tool">
+      <section class="run" id="run" aria-label="Query answer" hidden>
+        <div class="run-bar">
+          <button class="ibtn pri run-btn" id="run-btn" aria-keyshortcuts="Control+Enter Meta+Enter"></button>
+          <label class="run-inf" title="Whether the query also runs over what TurbOWL infers from the input">Inferred <select class="isel" id="inferred"></select></label>
+          <span class="stat" id="run-status" role="status"></span>
+          <span class="sp"></span>
+          <button class="ibtn" id="run-copy" aria-label="Copy answer" disabled>Copy</button>
+          <span class="menu"><button class="ibtn" id="run-download" aria-haspopup="menu" aria-expanded="false" aria-controls="run-formats" aria-label="Download answer" disabled>Download ▾</button><span class="menu-list" id="run-formats" role="menu" aria-label="Download as" hidden></span></span>
+        </div>
+        <p class="run-note" id="run-note" hidden></p>
+        <p class="run-stale" id="run-stale" hidden></p>
+        <div class="run-out" id="run-out"></div>
+      </section>
+      <div id="tool-list"></div>
+    </div>
   </section>
 </main>
 <footer class="ft"><span id="version">turtle-lsp</span> · <span id="timing"></span> · W3C suites: RDF syntaxes 1137/1137, SPARQL syntax 425/426. Imports (owl:imports) are not followed here.</footer>
-<div class="crash" id="crash" role="alert" hidden></div>
+<div class="notices">
+  <div class="toast" id="toast" role="status" hidden><span id="toast-msg"></span><button class="ibtn sm" id="toast-undo">Undo</button><button class="toast-x" id="toast-close" aria-label="Dismiss" title="Dismiss (Escape)">×</button></div>
+  <div class="crash" id="crash" role="alert" hidden></div>
+</div>
 </body>
 </html>

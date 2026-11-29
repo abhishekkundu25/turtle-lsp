@@ -1,0 +1,9 @@
+# Data. Deliberate mistakes: rdfs: has no @prefix (Ctrl+. adds it), and Bob breaks two SHACL rules.
+@prefix ex: <https://toolbox.example.org/def/> .
+@prefix id: <https://toolbox.example.org/id/> .
+
+id:alice a ex:Person ; ex:name "Alice" ;
+  ex:worksFor id:acme .
+id:acme a ex:Organisation ;   rdfs:label "ACME" .
+id:bob a ex:Person ;   # Bob has no name and works for a person: give him a name and an organisation.
+    ex:worksFor id:alice .

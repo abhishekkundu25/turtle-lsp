@@ -4,7 +4,10 @@
 //! browser) all call [`document`], so they cannot disagree about which
 //! diagnostics a document has or in which order they come: the document's
 //! own, then the unresolved imports, then the SHACL results, then the
-//! reasoning findings.
+//! reasoning findings. Each diagnostic whose code is in the code table
+//! ([`codes::CODES`]) links to its code's page ([`codes::describe`]).
+
+pub mod codes;
 
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::diagnostics::{self, needs_index};
@@ -134,6 +137,7 @@ fn compose(
         Some(lsp_types::NumberOrString::String(c)) => inputs.settings.lint_on(c),
         _ => true,
     });
+    out.iter_mut().for_each(codes::describe);
     out
 }
 

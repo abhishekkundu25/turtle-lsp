@@ -2,8 +2,8 @@
 // Storage can be missing or refused (private windows); then nothing is kept
 // and the editor works the same.
 //
-// Layout: one record per file in "files" ({ path, text, disk, rev }) and the
-// rest of the workspace (folders, tabs, settings...) under "layout" in
+// Layout: one record per file in "files" ({ path, text, disk, origin, rev })
+// and the rest of the workspace (folders, tabs, settings...) under "layout" in
 // "meta". The connection is opened once and kept; when another tab needs to
 // upgrade the database, this one lets go (`versionchange`) and opens again on
 // its next use.
@@ -53,7 +53,7 @@ export function open(name = NAME, version = VERSION) {
 }
 
 /**
- * What is kept: `{ files: [{ path, text, disk, rev }], layout }`, or null when
+ * What is kept: `{ files: [{ path, text, disk, origin, rev }], layout }`, or null when
  * nothing is (or storage is refused).
  */
 export async function readAll(name = NAME, version = VERSION) {
@@ -73,7 +73,7 @@ export async function readAll(name = NAME, version = VERSION) {
 }
 
 /**
- * Write in one transaction. `put`: [{ path, text, disk, rev }] where `rev` is
+ * Write in one transaction. `put`: [{ path, text, disk, origin, rev }] where `rev` is
  * the revision this tab last saw of the file (0 for a file it made): a file
  * whose stored revision differs was changed by someone else meanwhile, and is
  * left alone (reported in `conflicts`). `del`: paths to remove. `layout`: the
@@ -93,7 +93,7 @@ export async function write({ put = [], del = [], layout } = {}, name = NAME, ve
           const was = e.target.result?.rev ?? 0
           if (was !== (f.rev ?? 0)) return void conflicts.push(f.path)
           revs.set(f.path, was + 1)
-          files.put({ path: f.path, text: f.text, disk: f.disk, rev: was + 1 })
+          files.put({ path: f.path, text: f.text, disk: f.disk, origin: f.origin, rev: was + 1 })
         }
       }
       for (const p of del) files.delete(p)

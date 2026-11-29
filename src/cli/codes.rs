@@ -1,12 +1,11 @@
 //! `turtle-lsp codes` and `turtle-lsp explain`: the diagnostic codes, each
 //! with its description and whether it is on by default. They read the code
-//! table ([`super::output::CODES`]) and, through the default settings
-//! ([`Settings::lint_on`]), the off-by-default list
+//! table ([`CODES`]) and, through the default settings
+//! ([`on_by_default`]), the off-by-default list
 //! ([`crate::features::curation::OPT_IN`]); neither is copied here.
 
 use super::args::Parsed;
-use super::output::{CODES, ENCODING_CODE, IO_CODE};
-use crate::settings::Settings;
+use crate::diagnose::codes::{CODES, ENCODING_CODE, IO_CODE, on_by_default};
 use crate::vocab::EditBuf;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -116,12 +115,6 @@ fn find(code: &str) -> Result<Code, String> {
     Err(format!(
         "unknown diagnostic code '{code}'{hint} (run 'turtle-lsp codes' for the list)"
     ))
-}
-
-/// Whether `code` is reported unless a setting turns it off. Only the
-/// opt-in checks are off by default, and `lint.enable` turns those on.
-fn on_by_default(code: &str) -> bool {
-    Settings::default().lint_on(code)
 }
 
 fn default_word(code: &str) -> &'static str {

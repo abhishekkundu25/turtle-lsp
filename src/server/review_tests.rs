@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::SETTINGS_FILE;
 use crate::workspace::path_to_uri;
 use serde_json::json;
 

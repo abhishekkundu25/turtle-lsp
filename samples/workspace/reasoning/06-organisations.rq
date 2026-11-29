@@ -1,0 +1,7 @@
+# Who is an organisation? Run it, then flip Inferred beside Run.
+# Off: id:acme. Default rules: id:alice too: Bob works for her, and
+# whatever someone works for is an Organisation (ex:worksFor's range).
+# Complete rules: hc:part88 as well: it is a member of owl:Nothing (a
+# contradiction), and with every rule on, owl:Nothing is under every class.
+
+SELECT ?org WHERE { ?org a ex:Organisation } ORDER BY ?org

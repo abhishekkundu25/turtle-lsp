@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Equipment, in OWL/XML: what people use. -->
+<Ontology xmlns="http://www.w3.org/2002/07/owl#"
+          xml:base="https://toolbox.example.org/def/equipment"
+          ontologyIRI="https://toolbox.example.org/def/equipment">
+  <Prefix name="" IRI="https://toolbox.example.org/def/"/>
+  <Prefix name="rdfs" IRI="http://www.w3.org/2000/01/rdf-schema#"/>
+  <Annotation>
+    <AnnotationProperty abbreviatedIRI="rdfs:label"/>
+    <Literal>Equipment ontology</Literal>
+  </Annotation>
+  <Declaration><Class abbreviatedIRI=":Equipment"/></Declaration>
+  <Declaration><Class abbreviatedIRI=":Laptop"/></Declaration>
+  <Declaration><ObjectProperty abbreviatedIRI=":uses"/></Declaration>
+  <SubClassOf>
+    <Class abbreviatedIRI=":Laptop"/>
+    <Class abbreviatedIRI=":Equipment"/>
+  </SubClassOf>
+  <ObjectPropertyDomain>
+    <ObjectProperty abbreviatedIRI=":uses"/>
+    <Class abbreviatedIRI=":Person"/>
+  </ObjectPropertyDomain>
+  <ObjectPropertyRange>
+    <ObjectProperty abbreviatedIRI=":uses"/>
+    <Class abbreviatedIRI=":Equipment"/>
+  </ObjectPropertyRange>
+  <AnnotationAssertion>
+    <AnnotationProperty abbreviatedIRI="rdfs:label"/>
+    <AbbreviatedIRI>:Equipment</AbbreviatedIRI>
+    <Literal>Equipment</Literal>
+  </AnnotationAssertion>
+  <AnnotationAssertion>
+    <AnnotationProperty abbreviatedIRI="rdfs:label"/>
+    <AbbreviatedIRI>:Laptop</AbbreviatedIRI>
+    <Literal>Laptop</Literal>
+  </AnnotationAssertion>
+  <AnnotationAssertion>
+    <AnnotationProperty abbreviatedIRI="rdfs:label"/>
+    <AbbreviatedIRI>:uses</AbbreviatedIRI>
+    <Literal>uses</Literal>
+  </AnnotationAssertion>
+</Ontology>

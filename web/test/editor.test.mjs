@@ -9,6 +9,10 @@ import path from "node:path"
 import { chromium, webkit, firefox } from "playwright-core"
 import { listen } from "./static-server.mjs"
 
+// The sample's turtle-lsp.json turns this check on, so it shows on any
+// imported ontology header without a title too.
+const SAMPLE_LINT = "missing-ontology-title"
+
 // BROWSER=webkit or BROWSER=firefox runs these in Playwright's builds of
 // those browsers; the default is the installed Google Chrome.
 const BROWSER = process.env.BROWSER ?? "chrome"
@@ -183,11 +187,11 @@ test("an .ofn file opens as OWL Functional syntax, coloured, with the server's e
     assert.ok(tokens.some((t) => t.startsWith("keyword")) && tokens.some((t) => t.startsWith("comment")), tokens.join(", "))
     // The server's error, at its span: line 4, after "SubClassOf(:A ".
     await page.waitForFunction(
-      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => m.code === "ofn-syntax"),
+      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => (m.code?.value ?? m.code) === "ofn-syntax"),
       uri,
       { timeout: 10_000 }
     )
-    const markers = await page.evaluate((u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).map((m) => [m.code, m.startLineNumber, m.startColumn, m.message]), uri)
+    const markers = await page.evaluate(([u, lint]) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).filter((m) => (m.code?.value ?? m.code) !== lint).map((m) => [m.code?.value ?? m.code, m.startLineNumber, m.startColumn, m.message]), [uri, SAMPLE_LINT])
     assert.deepEqual(markers, [["ofn-syntax", 4, 15, "Undeclared prefix 'nope:'"]])
     // The server's hover on the class: its label, read from the axioms.
     await at(page, "Class(:A", 7, "editor.action.showHover")
@@ -229,11 +233,11 @@ test("an .owx file opens as OWL/XML, coloured as XML, with the server's errors a
     await page.waitForFunction(() => window.monaco.editor.tokenize("<a b='c'/>", "xml")[0].some((t) => t.type.endsWith(".xml")), null, { timeout: 10_000 })
     // The server's error, at its span: line 6, the value "nope:B".
     await page.waitForFunction(
-      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => m.code === "owx-syntax"),
+      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => (m.code?.value ?? m.code) === "owx-syntax"),
       uri,
       { timeout: 10_000 }
     )
-    const markers = await page.evaluate((u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).map((m) => [m.code, m.startLineNumber, m.startColumn, m.endColumn]), uri)
+    const markers = await page.evaluate(([u, lint]) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).filter((m) => (m.code?.value ?? m.code) !== lint).map((m) => [m.code?.value ?? m.code, m.startLineNumber, m.startColumn, m.endColumn]), [uri, SAMPLE_LINT])
     assert.deepEqual(markers, [["owx-syntax", 6, 68, 74]])
     // The server's hover on the declared class: its label, read from the axioms.
     await at(page, 'abbreviatedIRI=":A"', 17, "editor.action.showHover")
@@ -274,7 +278,7 @@ test("a .jsonld file opens with JSON colouring, and the language server checks a
       m.setValue(m.getValue().replace('"id:carol",', '"id:carol"'))
     }, uri)
     await page.waitForFunction(
-      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => m.code === "json-syntax"),
+      (u) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(u) }).some((m) => (m.code?.value ?? m.code) === "json-syntax"),
       uri,
       { timeout: 10_000 }
     )

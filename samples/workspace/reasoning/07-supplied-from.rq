@@ -1,0 +1,7 @@
+# Where is the widget supplied from? No file says it.
+# Off: no rows. Default rules: lab:bavaria, lab:germany, lab:munich, through
+# a property chain built on another chain over a transitive locatedIn.
+
+PREFIX lab: <http://example.org/lab/>
+
+SELECT ?place WHERE { lab:widget42 lab:suppliedFrom ?place } ORDER BY ?place

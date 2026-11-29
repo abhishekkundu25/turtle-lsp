@@ -5,6 +5,9 @@
 // Run `npm run web:build` first.
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { chromium } from "playwright-core"
 import { listen } from "./static-server.mjs"
 
@@ -283,6 +286,231 @@ test("opening a file from the explorer or Quick Open closes Settings and shows t
     await shows("data/people.ttl")
     assert.deepEqual(errors, [])
   } finally {
+    await close()
+  }
+})
+
+// The sample's turtle-lsp.json turns on missing-ontology-title, which
+// ontology/core.ttl breaks on purpose.
+test("the sample's turtle-lsp.json reaches the server: its lint shows on ontology/core.ttl", async () => {
+  const { page, errors, close } = await open()
+  try {
+    await page.locator('#tree [data-path="turtle-lsp.json"]').waitFor()
+    const codes = await page.evaluate(() =>
+      window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") }).map((m) => m.code?.value ?? m.code)
+    )
+    assert.ok(codes.includes("missing-ontology-title"), JSON.stringify(codes))
+    assert.equal(await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).getLanguageId()), "json")
+    assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+// A turtle-lsp.json at the top of the workspace is a settings layer under
+// the Settings page, as in VS Code (the file, then the values the user set);
+// one in a folder, beside files outside it, is neither settings nor RDF.
+test(
+  "turtle-lsp.json at the top turns its lint on, saving it off removes it, a bad one warns, and the Settings page wins",
+  async () => {
+    const { page, errors, close } = await open()
+    // The markers of `p` matching `re` number `n` (or, with `n` null, any).
+    const markersAre = (p, re, n) =>
+      page.waitForFunction(
+        ([p, src, n]) => {
+          const all = window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(`file:///work/${p}`) })
+          const k = all.filter((m) => new RegExp(src, "i").test(m.message)).length
+          return n === null ? k > 0 : k === n
+        },
+        [p, re.source, n],
+        { timeout: 10_000 }
+      )
+    // Set the text of `p`, shown in the editor; save it with Ctrl+S.
+    const edit = async (p, text) => {
+      await page.locator(`#tree [data-path="${p}"]`).click()
+      await page.evaluate(
+        ([p, text]) => window.monaco.editor.getModel(window.monaco.Uri.parse(`file:///work/${p}`)).setValue(text),
+        [p, text]
+      )
+      await idle(page)
+    }
+    const save = async () => {
+      await page.locator(".group .monaco-editor textarea").first().focus()
+      await page.keyboard.press("ControlOrMeta+s")
+      await idle(page)
+    }
+    const saveAs = async (p, text) => (await edit(p, text), await save())
+    const classes =
+      "@prefix ex: <http://example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n" +
+      "ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class . ex:D a owl:Class .\nex:E a owl:Class ; rdfs:subClassOf ex:Zed .\n"
+    const settings = JSON.stringify({ lint: { enable: ["missing-label"], undescribedTerms: false } })
+    try {
+      // The sample has a turtle-lsp.json: this import replaces it, and the
+      // replacement applies at once, with no save.
+      await page.locator("#files-input").setInputFiles([
+        { name: "classes.ttl", mimeType: "text/plain", buffer: Buffer.from(classes) },
+        { name: "turtle-lsp.json", mimeType: "application/json", buffer: Buffer.from(settings) },
+        { name: "other.json", mimeType: "application/json", buffer: Buffer.from("{}") },
+      ])
+      await page.locator("#tree").getByText("turtle-lsp.json", { exact: true }).waitFor()
+      assert.equal(await page.locator('#tree [data-path="other.json"]').count(), 0, "other .json files stay out")
+      await idle(page)
+      await markersAre("classes.ttl", /has no rdfs:label/, 5)
+      // The Settings page, untouched, sends no value over the file's: its
+      // undescribedTerms false holds, as in VS Code.
+      assert.equal(await markerCount(page, "classes.ttl", /not described anywhere/), 0)
+      assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0, "the settings file is not checked as RDF")
+      // One in a folder: no problems of its own, and its settings are not read.
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turtle-web-settings-"))
+      fs.mkdirSync(path.join(dir, "sub"))
+      fs.writeFileSync(path.join(dir, "sub", "turtle-lsp.json"), JSON.stringify({ lint: { enable: [] } }))
+      await page.locator("#folder-input").setInputFiles(path.join(dir, "sub"))
+      await page.locator('#tree [data-path="sub/turtle-lsp.json"]').waitFor()
+      fs.rmSync(dir, { recursive: true, force: true })
+      await idle(page)
+      assert.equal(await markerCount(page, "sub/turtle-lsp.json", /./), 0, "a nested settings file is not checked as RDF")
+      assert.equal(await markerCount(page, "classes.ttl", /has no rdfs:label/), 5, "a nested settings file is no settings layer")
+
+      // An edit applies once saved.
+      await edit("turtle-lsp.json", JSON.stringify({ lint: { enable: [], undescribedTerms: true } }))
+      assert.equal(await markerCount(page, "classes.ttl", /has no rdfs:label/), 5, "not before the save")
+      await save()
+      await markersAre("classes.ttl", /has no rdfs:label/, 0)
+      await markersAre("classes.ttl", /not described anywhere/, null)
+      // A value set on the Settings page goes over the file's; set back to
+      // its default, it is not sent, and the file's holds again.
+      await openSettings(page)
+      await control(page, "Lint: Undescribed Terms").uncheck()
+      await markersAre("classes.ttl", /not described anywhere/, 0)
+      await control(page, "Lint: Undescribed Terms").check()
+      await markersAre("classes.ttl", /not described anywhere/, null)
+      await page.keyboard.press("Escape")
+      // Format Document and Fix All leave the settings file as it is.
+      const text = () => page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).getValue())
+      const before = await text()
+      await page.evaluate(() => window.monaco.editor.getEditors()[0].getAction("editor.action.formatDocument").run())
+      await page.evaluate(() => {
+        const ed = window.monaco.editor.getEditors()[0]
+        ed.focus()
+        ed.trigger("test", "rdf.fixAll", {})
+      })
+      await page.locator("#toast", { hasText: /fix/i }).waitFor()
+      assert.equal(await text(), before)
+
+      // A bad file warns, and its settings are ignored.
+      await saveAs("turtle-lsp.json", settings)
+      await markersAre("classes.ttl", /has no rdfs:label/, 5)
+      await saveAs("turtle-lsp.json", "{ not json")
+      await page.locator("#toast", { hasText: /turtle-lsp\.json.*its settings are ignored/ }).waitFor({ timeout: 10_000 })
+      await markersAre("classes.ttl", /has no rdfs:label/, 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  }
+)
+
+// A problem's code links to its page: in the marker (Monaco's hover shows it
+// as a link) and in the Problems panel, where a click opens it in a new tab.
+test("a problem's code is a link to the code's page, in the marker and in Problems", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const core = "file:///work/ontology/core.ttl"
+    const targets = await page.evaluate(
+      (u) =>
+        window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse(u) })
+          .filter((m) => (m.code?.value ?? m.code) === "missing-ontology-title")
+          .map((m) => m.code?.target?.toString()),
+      core
+    )
+    assert.equal(targets.length, 1, JSON.stringify(targets))
+    assert.match(targets[0] ?? "", /^https:\/\/.+\/codes\/missing-ontology-title\/$/)
+    const link = page.locator("#problems .problem a", { hasText: /^missing-ontology-title$/ })
+    assert.equal(await link.getAttribute("href"), targets[0])
+    assert.equal(await link.getAttribute("target"), "_blank")
+    assert.match(await link.getAttribute("rel"), /\bnoopener\b/)
+    // The page opens in a new tab (answered here: no test reaches the network).
+    await page.context().route(targets[0], (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<title>code</title>" }))
+    const popup = page.context().waitForEvent("page")
+    await link.click()
+    assert.equal((await popup).url(), targets[0])
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+// Save All applies an edited turtle-lsp.json, as Ctrl+S does: it is kept only
+// in this browser, so it is never unsaved on disk. Vim's :wa runs the same
+// Save All (vim.js).
+test("Save All applies an edited turtle-lsp.json kept in this browser, and says so", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const titled = () =>
+      page.evaluate(() =>
+        window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") })
+          .some((m) => (m.code?.value ?? m.code) === "missing-ontology-title")
+      )
+    await idle(page)
+    assert.equal(await titled(), true, "the sample's lint is on")
+    await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/turtle-lsp.json")).setValue(JSON.stringify({ lint: { enable: [] } })))
+    await idle(page)
+    assert.equal(await titled(), true, "not before the save")
+    await page.evaluate(() => {
+      const ed = window.monaco.editor.getEditors()[0]
+      ed.focus()
+      ed.trigger("test", "file.saveAll", {})
+    })
+    await page.locator("#toast", { hasText: /^Applied turtle-lsp\.json$/ }).waitFor()
+    await page.waitForFunction(
+      () =>
+        !window.monaco.editor
+          .getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/ontology/core.ttl") })
+          .some((m) => (m.code?.value ?? m.code) === "missing-ontology-title"),
+      null,
+      { timeout: 10_000 }
+    )
+    // Applied once: a second Save All has nothing to do.
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].trigger("test", "file.saveAll", {}))
+    await page.locator("#toast", { hasText: /^No unsaved changes$/ }).waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+// A project imported as a folder, in place of the sample: every file is in
+// that folder, so its turtle-lsp.json is the project's, as in VS Code when
+// the folder is opened.
+test("a folder imported in place of the sample brings its turtle-lsp.json: the settings apply", async () => {
+  const { page, errors, close } = await open()
+  const labels = (n) =>
+    page.waitForFunction(
+      (n) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse("file:///work/proj/classes.ttl") }).filter((m) => /has no rdfs:label/.test(m.message)).length === n,
+      n,
+      { timeout: 10_000 }
+    )
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turtle-web-project-"))
+  try {
+    fs.mkdirSync(path.join(dir, "proj"))
+    fs.writeFileSync(path.join(dir, "proj", "classes.ttl"), "@prefix ex: <http://example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nex:A a owl:Class . ex:B a owl:Class .\n")
+    fs.writeFileSync(path.join(dir, "proj", "turtle-lsp.json"), JSON.stringify({ lint: { enable: ["missing-label"] } }))
+    await page.locator("#folder-input").setInputFiles(path.join(dir, "proj"))
+    const notice = page.locator("#toast", { hasText: "Replace the sample with your files?" })
+    await notice.waitFor()
+    // Beside the sample, the folder is not the workspace: its file is inert.
+    await page.locator('#tree [data-path="proj/classes.ttl"]').waitFor()
+    await idle(page)
+    assert.equal(await markerCount(page, "proj/classes.ttl", /has no rdfs:label/), 0)
+    await notice.getByRole("button", { name: "Replace" }).click()
+    await labels(2)
+    assert.equal(await markerCount(page, "proj/turtle-lsp.json", /./), 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
     await close()
   }
 })

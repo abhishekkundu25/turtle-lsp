@@ -70,8 +70,20 @@ export function claim({ locks = globalThis.navigator?.locks, name = LOCK, onOwn 
 }
 
 /**
+ * Where a file came from: "sample" (the sample's, as it came), "edited" (the
+ * sample's, edited since, so the user's work now) or "own" (made or brought
+ * in by the user). A file kept before files had an origin, or with one this
+ * page does not know, is "own": nothing that may be the user's passes for
+ * the sample.
+ * @typedef {"sample" | "edited" | "own"} Origin
+ * @param {unknown} kept
+ * @returns {Origin}
+ */
+export const originOf = (kept) => (kept === "sample" || kept === "edited" ? kept : "own")
+
+/**
  * @typedef {object} Source what the store writes, asked for at write time
- * @property {(path: string) => ({ text: string, disk?: string | null } | null)} file a file now, or null if it is gone
+ * @property {(path: string) => ({ text: string, disk?: string | null, origin: Origin } | null)} file a file now, or null if it is gone
  * @property {() => object} layout the layout record (folders, tabs, settings...)
  */
 
@@ -112,13 +124,13 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     arm()
   }
 
-  /** The kept workspace as `{ files: [{ path, text, disk }], ...layout }`, or null. */
+  /** The kept workspace as `{ files: [{ path, text, disk, origin }], ...layout }`, or null. */
   async function load() {
     const kept = await db.readAll(name, version)
     if (!kept) return null
     revs.clear()
     for (const f of kept.files) revs.set(f.path, f.rev ?? 1)
-    return { ...kept.layout, files: kept.files.map(({ path, text, disk }) => ({ path, text, disk })) }
+    return { ...kept.layout, files: kept.files.map(({ path, text, disk, origin }) => ({ path, text, disk, origin: originOf(origin) })) }
   }
 
   /** Write what changed now; whether it was written. */
@@ -140,7 +152,7 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     const del = []
     for (const path of paths) {
       const f = source.file(path)
-      if (f) put.push({ path, text: f.text, disk: f.disk, rev: revs.get(path) ?? 0 })
+      if (f) put.push({ path, text: f.text, disk: f.disk, origin: f.origin, rev: revs.get(path) ?? 0 })
       else if (revs.has(path)) del.push(path)
     }
     writing = db.write({ put, del, layout: withLayout ? source.layout() : undefined }, name, version)

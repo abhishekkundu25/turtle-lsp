@@ -1,0 +1,9 @@
+# The people's email addresses, teams and equipment, in N-Triples: one
+# triple per line, every IRI in full.
+<https://toolbox.example.org/id/alice> <https://toolbox.example.org/def/email> "alice@example.org" .
+<https://toolbox.example.org/id/alice> <https://toolbox.example.org/def/memberOf> <https://toolbox.example.org/id/research> .
+<https://toolbox.example.org/id/alice> <https://toolbox.example.org/def/uses> <https://toolbox.example.org/id/laptop7> .
+# Deliberate mistake: Bob's address has no @, which breaks the SHACL-SPARQL
+# rule in shapes/rules.ttl. Fix: write it as bob@example.org.
+<https://toolbox.example.org/id/bob> <https://toolbox.example.org/def/email> "bob.example.org" .
+<https://toolbox.example.org/id/bob> <https://toolbox.example.org/def/memberOf> <https://toolbox.example.org/id/research> .

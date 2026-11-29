@@ -13,6 +13,11 @@
 //! `uri`, at which it is opened. [`BatchFile::named`] places a name below
 //! `file:///work/` (the browser's convention); [`BatchFile::at_path`] opens a
 //! file on disk at its own `file:` URI.
+//!
+//! A file named `turtle-lsp.json`, at any depth, is settings, never a
+//! document: it is not analysed, fixed, queried or returned. The one at the
+//! top of named files is a settings layer ([`settings`]), as the server reads
+//! the one at its workspace root.
 
 use crate::analysis::{Analysis, Encoding, LineIndex, SparqlAnalysis, offset_in};
 use crate::diagnose::{self, DiagnosticInputs, Doc};
@@ -23,14 +28,16 @@ use crate::imports;
 use crate::knowledge::Source;
 use crate::layout;
 use crate::query::{self, Answer, Inference, Inferred, Limits, QueryError};
-use crate::settings::Settings;
+use crate::settings::{Layer, SETTINGS_FILE, Settings, parse_settings_file};
 use crate::sparql::features as sparql_features;
 use crate::syntax::{PrefixMap, Severity, Syntax};
-use crate::workspace::{DocKind, Workspace};
+use crate::workspace::{DocKind, Workspace, is_settings_name};
 use lsp_types::{
     CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
     Diagnostic, DiagnosticSeverity, Position, Range, TextDocumentIdentifier, TextEdit, Uri,
 };
+use serde_json::Value;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,6 +113,48 @@ impl BatchFile {
             context,
         })
     }
+}
+
+/// `files` without the settings files ([`is_settings_name`]): borrowed when
+/// there are none, as on the command line, which never gives one.
+fn documents(files: &[BatchFile]) -> Cow<'_, [BatchFile]> {
+    if files.iter().any(|f| is_settings_name(&f.uri)) {
+        Cow::Owned(
+            files
+                .iter()
+                .filter(|f| !is_settings_name(&f.uri))
+                .cloned()
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(files)
+    }
+}
+
+/// The settings a batch of named files runs under, layered as the editor's
+/// server layers them: the project's `turtle-lsp.json` among `files`
+/// (untrusted: [`Layer::File`]; one that is not a JSON object counts as
+/// absent), then each of `client` ([`Layer::Client`]), in order. The
+/// project's is the one at the top; without it, when every file is in one
+/// folder at the top (a project imported as a folder), the one at that
+/// folder's top.
+pub fn settings(files: &[BatchFile], client: &[Value]) -> Settings {
+    fn folder(f: &BatchFile) -> Option<&str> {
+        f.name.split_once('/').map(|(top, _)| top)
+    }
+    let project = match files.first().and_then(folder) {
+        Some(top) if files.iter().all(|f| folder(f) == Some(top)) => {
+            format!("{top}/{SETTINGS_FILE}")
+        }
+        _ => SETTINGS_FILE.to_string(),
+    };
+    let file = [SETTINGS_FILE, &project]
+        .iter()
+        .find_map(|name| files.iter().find(|f| f.name == *name))
+        .and_then(|f| parse_settings_file(&SETTINGS_FILE, f.text.as_bytes()).ok())
+        .unwrap_or(Value::Null);
+    let client = client.iter().map(|v| (Layer::Client, v));
+    Settings::from_layers(std::iter::once((Layer::File, &file)).chain(client))
 }
 
 /// How positions in results count columns. Lines start at 0 in all three.
@@ -266,6 +315,7 @@ fn analyse_in(
     disk: Option<&Disk>,
     max_syntax_errors: Option<usize>,
 ) -> Report {
+    let files = &*documents(files);
     let enc = opts.columns.encoding();
     let mut input = Input::new(files, settings, enc, disk, None, opts.diagnostics);
     input.max_syntax_errors = max_syntax_errors;
@@ -344,9 +394,10 @@ pub struct QueryOutcome {
 }
 
 /// Run the query `q` over `files` as one workspace: the default graph is the
-/// union of the RDF files' triples. SPARQL files, and a file at the query's
-/// own URI, are not data. The query and headerless data files get the
-/// project's prefixes as the editor gives them; `q.uri` is the query's base.
+/// union of the RDF files' triples. SPARQL files, settings files and a file
+/// at the query's own URI are not data. The query and headerless data files
+/// get the project's prefixes as the editor gives them; `q.uri` is the
+/// query's base.
 pub fn query(
     files: &[BatchFile],
     q: &BatchFile,
@@ -383,7 +434,11 @@ fn query_in(
     ws.set_keep_tokens(false);
     let data: Vec<&BatchFile> = files
         .iter()
-        .filter(|f| f.uri != q.uri && DocKind::of(None, &f.uri, &f.text) != DocKind::Sparql)
+        .filter(|f| {
+            f.uri != q.uri
+                && !is_settings_name(&f.uri)
+                && DocKind::of(None, &f.uri, &f.text) != DocKind::Sparql
+        })
         .collect();
     for f in &data {
         ws.open_doc(f.uri.clone(), f.text.clone(), 1);
@@ -450,7 +505,7 @@ fn fix_all_in(
 ) -> FixOutcome {
     // Any encoding works here; edits are mapped back to byte offsets.
     let enc = Encoding::Utf16;
-    let mut files = files.to_vec();
+    let mut files = documents(files).into_owned();
     let mut applied = 0;
     let mut loaded = None;
     for _ in 0..MAX_FIX_ROUNDS {
@@ -1542,5 +1597,69 @@ mod tests {
         );
         let p = crate::syntax::parse(fixed, &Default::default(), Default::default());
         assert!(p.errors.is_empty() && p.triples.len() == 2, "{fixed}");
+    }
+
+    /// A `turtle-lsp.json` at any depth is settings, never RDF: not data for
+    /// a query, not analysed, not fixed, and not in the results.
+    #[test]
+    fn a_settings_file_is_never_rdf() {
+        let triple = "<http://example.org/a> <http://example.org/p> 1 .\n";
+        let files = [
+            file("turtle-lsp.json", triple),
+            file("sub/turtle-lsp.json", triple),
+        ];
+        let ask = file("q.rq", "ASK { ?s ?p ?o }\n");
+        let out = query(&files, &ask, &Settings::default(), &Limits::default());
+        assert!(
+            matches!(out.answer, Ok(Answer::Boolean(false))),
+            "{:?}",
+            out.answer
+        );
+        assert!(report(&files, &Options::default()).files.is_empty());
+        let files = [
+            file("turtle-lsp.json", "{ \"a\": 1 }"),
+            file("a.ttl", "ex:a ex:p 1 .\n"),
+        ];
+        let out = fix_all(&files, &Settings::default(), true);
+        let names: Vec<&str> = out.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a.ttl"]);
+    }
+
+    /// The top `turtle-lsp.json` of a batch is a settings layer under the
+    /// request's, trusted as little as the server trusts it; one in a folder,
+    /// or a bad one, is none.
+    #[test]
+    fn the_top_settings_file_goes_under_the_request_settings() {
+        let at = |name: &str, text: &str, client: &[serde_json::Value]| {
+            settings(&[file(name, text), file("a.ttl", "")], client)
+        };
+        let json = r#"{"query": {"maxRows": 1, "timeoutSeconds": 600}, "lint": {"ignore": ["unused-prefix"], "undescribedTerms": false}}"#;
+        let s = at("turtle-lsp.json", json, &[]);
+        assert_eq!(s.query_max_rows, Some(1));
+        assert_eq!(s.lint_ignore, ["unused-prefix"]);
+        assert!(!s.lint_undescribed_terms);
+        // A limit past the default is the default, as in the server.
+        assert_eq!(s.query_timeout, Settings::default().query_timeout);
+        // The request's layers go over it, in order.
+        let client = [
+            serde_json::json!({"lint": {"undescribedTerms": true}, "query": {"maxRows": 5}}),
+            serde_json::json!({"query": {"maxRows": 7}}),
+        ];
+        let s = at("turtle-lsp.json", json, &client);
+        assert!(s.lint_undescribed_terms);
+        assert_eq!(s.query_max_rows, Some(7));
+        assert_eq!(s.lint_ignore, ["unused-prefix"]);
+        let default = Settings::default();
+        let s = at("sub/turtle-lsp.json", json, &[]);
+        assert_eq!(s.query_max_rows, default.query_max_rows);
+        // Every file in one folder: the one at its top is the project's.
+        let project = |name: &str| {
+            let files = [file(name, json), file("p/a.ttl", ""), file("p/q/b.ttl", "")];
+            settings(&files, &[]).query_max_rows
+        };
+        assert_eq!(project("p/turtle-lsp.json"), Some(1));
+        assert_eq!(project("p/q/turtle-lsp.json"), default.query_max_rows);
+        let s = at("turtle-lsp.json", "{ not json", &[]);
+        assert_eq!(s.query_max_rows, default.query_max_rows);
     }
 }

@@ -11,6 +11,7 @@
 //! the workspace; a test checks them against the RDF and ontology rows.
 
 use crate::imports::CATALOG_FILE;
+use crate::settings::SETTINGS_FILE;
 use crate::syntax::Syntax;
 use std::path::Path;
 
@@ -136,6 +137,15 @@ pub(crate) fn is_rdf_file(path: &Path) -> bool {
 /// lower case.
 pub(crate) fn is_sparql_name(path: &str) -> bool {
     FileKind::of(path) == Some(FileKind::Sparql)
+}
+
+/// Whether a path or URI names a settings file, `turtle-lsp.json` as
+/// written, at any depth: settings, never a document the server analyses.
+/// The one at the workspace top is a settings layer (for the browser's
+/// server, also the one at the top of the one folder every document is in:
+/// `server::layers::Documents`); the others are inert.
+pub(crate) fn is_settings_name(path: &str) -> bool {
+    path.rsplit(['/', '\\']).next() == Some(SETTINGS_FILE)
 }
 
 /// A SPARQL file: `.rq`, `.sparql` or `.ru`, in lower case.
@@ -350,6 +360,27 @@ mod tests {
             assert_eq!(is_sparql_path(p), before::is_sparql_name(path), "{path}");
             assert_eq!(is_import_source(p), before::is_import_source(p), "{path}");
             assert_eq!(is_watched_file(p), before::is_watched_file(p), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_settings_name_is_turtle_lsp_json_as_written_at_any_depth() {
+        for path in [
+            "turtle-lsp.json",
+            "file:///w/turtle-lsp.json",
+            "file:///w/sub/deeper/turtle-lsp.json",
+            "C:\\w\\turtle-lsp.json",
+        ] {
+            assert!(is_settings_name(path), "{path}");
+        }
+        for path in [
+            "file:///w/Turtle-LSP.json",
+            "file:///w/other.json",
+            "file:///w/turtle-lsp.json.bak",
+            "file:///w/turtle-lsp.json/a.ttl",
+            "file:///w/my-turtle-lsp.json",
+        ] {
+            assert!(!is_settings_name(path), "{path}");
         }
     }
 }

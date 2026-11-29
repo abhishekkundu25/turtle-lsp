@@ -1,0 +1,5 @@
+{
+  "lint": {
+    "enable": ["missing-ontology-title"]
+  }
+}

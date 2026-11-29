@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sites, in RDF/XML under the .owl name Protégé gives its files: where
+     equipment is kept. turtle-lsp reads an .owl file by what it holds. -->
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="https://toolbox.example.org/def/sites">
+    <rdfs:label>Sites</rdfs:label>
+  </owl:Ontology>
+  <owl:Class rdf:about="https://toolbox.example.org/def/Site">
+    <rdfs:label>Site</rdfs:label>
+  </owl:Class>
+  <owl:ObjectProperty rdf:about="https://toolbox.example.org/def/keptAt">
+    <rdfs:label>kept at</rdfs:label>
+    <rdfs:domain rdf:resource="https://toolbox.example.org/def/Equipment"/>
+    <rdfs:range rdf:resource="https://toolbox.example.org/def/Site"/>
+  </owl:ObjectProperty>
+</rdf:RDF>
