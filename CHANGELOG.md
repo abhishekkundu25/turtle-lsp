@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Run SPARQL in the Toolbox.** The SPARQL tab runs the selected query:
+  a table for SELECT (with the row count), yes or no for ASK, Turtle for
+  CONSTRUCT and DESCRIBE, with Cancel, a time limit, the Inferred choice
+  and Ctrl/Cmd+Enter. An edit marks the answer stale. A `.ru` update says
+  it is checked and formatted, not run.
+- **Export query results in the browser.** The Toolbox and the RDF Editor
+  copy and download results as CSV, TSV or SPARQL JSON (SELECT), JSON
+  (ASK) or Turtle (CONSTRUCT, DESCRIBE), with the bytes `turtle-lsp query
+  --format` prints. The browser engine's `query` operation takes `export`.
+- **"▶ Run query" in the RDF Editor**, above each query, as in VS Code.
+- **`turtle-lsp.json` in the RDF Editor.** The one at the top of the
+  workspace is a settings layer, as in VS Code and Neovim (the Settings
+  page wins over it); it applies when it is opened, imported or saved, and
+  a bad one shows its warning. A `turtle-lsp.json` anywhere else is not
+  analysed as Turtle, in the browser or in the native server.
+- **One sample workspace** in `samples/workspace/`: a guided tour
+  (`start-here.ttl`) over one domain with a file in every format turtle-lsp
+  reads, `owl:imports` between files, SHACL core and SHACL-SPARQL shapes,
+  SELECT, ASK, CONSTRUCT and DESCRIBE queries, the reasoning tour and a
+  `turtle-lsp.json`. The Editor and Toolbox samples are built from it, the
+  Toolbox has an "All formats" set, and `test/sample.test.mjs` checks that
+  `check` reports exactly the problems the sample promises.
+- **Remove the sample in one step.** The Toolbox and the Editor know which
+  files came from the sample: "Remove sample files" keeps the user's own,
+  and files brought into the untouched sample replace it (with Undo).
+- **A page for each diagnostic code** at `codes/<code>/` on the site, with
+  an example, its fix, how to turn the code off and, for most codes, "Try
+  it" in the Toolbox. Diagnostics carry `codeDescription.href` to their
+  page, so VS Code and other clients show the code as a link.
+- **Tool pages** on the site (Turtle validator, Turtle formatter, SHACL
+  validator, SPARQL formatter, SPARQL playground, RDF validator), each the
+  Toolbox on its tool, with a sitemap and preview cards.
+
+### Changed
+
+- **Remove All Files and Reset to the Sample ask first** when a file
+  exists only in this browser, say how many files go, and offer to export
+  a zip first. "Open my files…" replaces the untouched sample.
+- **On a phone, the front page offers the Toolbox** instead of redirecting
+  to it; `?editor` still opens the Editor.
+- The first-visit dialog fits a phone screen.
+- The description of `shacl-missing-path` says what the code means: a
+  property shape with no `sh:path`.
+
 ## 0.21.1 — 2026-11-29
 
 ### Changed
