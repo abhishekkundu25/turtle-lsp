@@ -7,9 +7,9 @@
 //! the `boundaries` test checks, and the files that hold one part each of
 //! the larger modules. The module doc at the top of each file says the rest.
 //!
-//! `commands`, `diagnose`, `extensions`, `fetch`, `ide`, `layout`, `ofn`,
-//! `owx`, `rdfxml`, `reasoning`, `vocab`, `worker` and `workspace` are
-//! private to the crate: no consumer uses them.
+//! `commands`, `extensions`, `fetch`, `ide`, `layout`, `ofn`, `owx`,
+//! `rdfxml`, `reasoning`, `vocab`, `worker` and `workspace` are private to
+//! the crate: no consumer uses them.
 //!
 //! # Public interface
 //!
@@ -42,6 +42,10 @@
 //! use turtle_lsp::cli::run as _; // main
 //! use turtle_lsp::clock::Instant as _; // web/engine
 //! use turtle_lsp::clock::elapsed as _; // examples, tests
+//! use turtle_lsp::diagnose::codes::CODES as _; // web/engine
+//! use turtle_lsp::diagnose::codes::SITE as _; // web/engine
+//! use turtle_lsp::diagnose::codes::href as _; // web/engine
+//! use turtle_lsp::diagnose::codes::on_by_default as _; // web/engine
 //! use turtle_lsp::features::completion::complete as _; // tests
 //! use turtle_lsp::features::diagnostics::Options as _; // tests
 //! use turtle_lsp::features::diagnostics::diagnostics as _; // tests
@@ -182,7 +186,7 @@ pub mod batch;
 pub mod cli;
 pub mod clock;
 pub(crate) mod commands;
-pub(crate) mod diagnose;
+pub mod diagnose;
 pub(crate) mod extensions;
 pub mod features;
 #[cfg(not(target_arch = "wasm32"))]

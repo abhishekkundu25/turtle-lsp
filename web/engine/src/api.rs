@@ -42,6 +42,7 @@ pub fn handle(request: &str) -> String {
         "lsp_start" => lsp_start(req["params"].clone()),
         "lsp" => lsp(&req["messages"]),
         "lsp_tick" => lsp_tick(),
+        "codes" => codes(),
         op => Err(format!("unknown operation '{op}'")),
     };
     match answer {
@@ -411,4 +412,29 @@ fn rows(v: &Value) -> Result<Option<usize>, String> {
         .as_u64()
         .ok_or("maxRows must be a whole number, 0 or more")?;
     Ok((n > 0).then(|| usize::try_from(n).unwrap_or(usize::MAX)))
+}
+
+/// Every diagnostic code, in the order of the code table, for the code pages:
+/// `{site, codes: [{code, description, default, href, example}]}`. `site` is
+/// the site's address, which every page is below; `default` is
+/// `"on"` or `"off"` (an opt-in check), `href` the code's page, and `example`
+/// the code's entry in `data/codes/examples.json` as it is written there
+/// (`data/codes/README.md` has the format), or null for a code without one.
+fn codes() -> Result<Value, String> {
+    use turtle_lsp::diagnose::codes::{CODES, SITE, href, on_by_default};
+    let examples: Value = serde_json::from_str(include_str!("../../../data/codes/examples.json"))
+        .map_err(|e| format!("data/codes/examples.json: {e}"))?;
+    let codes: Vec<Value> = CODES
+        .iter()
+        .map(|&(code, description)| {
+            json!({
+                "code": code,
+                "description": description,
+                "default": if on_by_default(code) { "on" } else { "off" },
+                "href": href(code),
+                "example": examples["codes"][code],
+            })
+        })
+        .collect();
+    Ok(json!({ "site": SITE, "codes": codes }))
 }

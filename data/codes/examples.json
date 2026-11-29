@@ -1,0 +1,1597 @@
+{
+  "version": 1,
+  "codes": {
+    "syntax": {
+      "explanation": "The text breaks the grammar of its syntax (Turtle, TriG, N-Triples or N-Quads), here a statement without the full stop that ends it. The parser reads on after the error, so one mistake does not hide the rest of the file.",
+      "off": "It cannot be turned off in a useful way: what follows the error may be read wrongly. To hide it anyway, add \"syntax\" to \"lint.ignore\" in turtle-lsp.json.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob"
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      }
+    },
+    "undeclared-prefix": {
+      "explanation": "A prefixed name such as foaf:name uses a prefix that no @prefix line declares, so the name has no IRI. The quick fix adds the declaration when the prefix is a well-known one, as here, or is declared elsewhere in the workspace.",
+      "off": "Add \"undeclared-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"undeclared-prefix\"]}}. A prefixes.ttl beside the files declares prefixes for every file below it.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice foaf:name \"Alice\" ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix foaf: <http://xmlns.com/foaf/0.1/> .",
+          "",
+          "ex:alice foaf:name \"Alice\" ."
+        ]
+      }
+    },
+    "unused-prefix": {
+      "explanation": "A @prefix line declares a prefix that no name in the file uses. The quick fix removes the line.",
+      "off": "Add \"unused-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"unused-prefix\"]}}.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix foaf: <http://xmlns.com/foaf/0.1/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      }
+    },
+    "duplicate-prefix": {
+      "explanation": "The same prefix is declared twice with the same namespace. The second line changes nothing; the quick fix removes it.",
+      "off": "Add \"duplicate-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"duplicate-prefix\"]}}.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      }
+    },
+    "redefined-prefix": {
+      "explanation": "A prefix is declared again with another namespace, so the same prefixed name means one IRI above the second declaration and another IRI below it. Use a different prefix for the second namespace.",
+      "off": "Add \"redefined-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"redefined-prefix\"]}}.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob .",
+          "",
+          "@prefix ex: <http://example.org/staff/> .",
+          "",
+          "ex:carol ex:manages ex:dave ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix staff: <http://example.org/staff/> .",
+          "",
+          "ex:alice ex:knows ex:bob .",
+          "",
+          "staff:carol staff:manages staff:dave ."
+        ]
+      }
+    },
+    "unknown-term": {
+      "explanation": "A term in a well-known vocabulary (RDF, RDFS, OWL, SHACL, SKOS, Dublin Core, schema.org and others) is not defined there, usually a typing mistake. The quick fix offers the closest term the vocabulary defines.",
+      "off": "Add \"unknown-term\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"unknown-term\"]}}.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:alice rdfs:labl \"Alice\" ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:alice rdfs:label \"Alice\" ."
+        ]
+      }
+    },
+    "deprecated-term": {
+      "explanation": "A term is used that its vocabulary, or the workspace with owl:deprecated true, marks as deprecated. The message names the replacement when the vocabulary gives one.",
+      "off": "Add \"deprecated-term\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"deprecated-term\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Employee a owl:Class ; owl:deprecated true .",
+          "ex:Staff a owl:Class ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Employee ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Employee a owl:Class ; owl:deprecated true .",
+          "ex:Staff a owl:Class ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Staff ."
+        ]
+      }
+    },
+    "undescribed-term": {
+      "explanation": "A term in a namespace the workspace describes (its classes and properties are declared there) is not described anywhere, usually a typing mistake. The quick fix offers the closest described term.",
+      "off": "Set \"lint.undescribedTerms\" to false in turtle-lsp.json, or add \"undescribed-term\" to \"lint.ignore\": {\"lint\": {\"ignore\": [\"undescribed-term\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:Organisation a owl:Class .",
+          "ex:name a owl:DatatypeProperty .",
+          "ex:worksFor a owl:ObjectProperty ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:nmae \"Alice\" ; ex:worksFor ex:acme .",
+          "ex:acme a ex:Organisation ; ex:name \"Acme\" ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:Organisation a owl:Class .",
+          "ex:name a owl:DatatypeProperty .",
+          "ex:worksFor a owl:ObjectProperty ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ; ex:worksFor ex:acme .",
+          "ex:acme a ex:Organisation ; ex:name \"Acme\" ."
+        ]
+      }
+    },
+    "invalid-literal": {
+      "explanation": "A literal's text is not a valid value of its datatype, here an xsd:integer that is not a number. Tools that read the value fail or read nothing.",
+      "off": "Add \"invalid-literal\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"invalid-literal\"]}}.",
+      "input": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex:alice ex:age \"forty\"^^xsd:integer ."
+        ]
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex:alice ex:age \"40\"^^xsd:integer ."
+        ]
+      }
+    },
+    "duplicate-label": {
+      "explanation": "Two terms of the workspace have the same label in the same language, so a reader who sees the label cannot tell which term it names.",
+      "off": "Add \"duplicate-label\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"duplicate-label\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en .",
+          "ex:Human a owl:Class ; rdfs:label \"Person\"@en ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en .",
+          "ex:Human a owl:Class ; rdfs:label \"Human\"@en ."
+        ]
+      }
+    },
+    "label-whitespace": {
+      "explanation": "A label starts or ends with a space, tab or line break, which shows as a gap in every tool that displays it. The quick fix trims it.",
+      "off": "Add \"label-whitespace\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"label-whitespace\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person \"@en ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en ."
+        ]
+      }
+    },
+    "multiple-labels": {
+      "explanation": "A term has more than one label in the same language. Tools show one of them at random; keep one label per language, and give the others as skos:altLabel.",
+      "off": "Add \"multiple-labels\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"multiple-labels\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en, \"Human\"@en ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en ; skos:altLabel \"Human\"@en ."
+        ]
+      }
+    },
+    "missing-label": {
+      "explanation": "A class or property the workspace declares has no rdfs:label or skos:prefLabel, so tools can show only its IRI. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-label\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-label\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+          "",
+          "ex:Person a owl:Class ; rdfs:label \"Person\"@en ."
+        ]
+      }
+    },
+    "missing-definition": {
+      "explanation": "A class or property the workspace declares has no skos:definition, so a reader cannot tell what it means. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; skos:definition \"A human being.\"@en ."
+        ]
+      }
+    },
+    "multiple-definitions": {
+      "explanation": "A term has more than one skos:definition in the same language, so readers do not know which one holds. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"multiple-definitions\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ;",
+          "    skos:definition \"A human being.\"@en, \"Someone with a name.\"@en ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"multiple-definitions\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ;",
+          "    skos:definition \"A human being.\"@en ."
+        ]
+      }
+    },
+    "duplicate-definition": {
+      "explanation": "Two terms have the same definition, so either they are the same term or the definition does not say what sets them apart. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"duplicate-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; skos:definition \"A human being.\"@en .",
+          "ex:Employee a owl:Class ; skos:definition \"A human being.\"@en ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"duplicate-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; skos:definition \"A human being.\"@en .",
+          "ex:Employee a owl:Class ; skos:definition \"A person who works for an organisation.\"@en ."
+        ]
+      }
+    },
+    "lowercase-definition": {
+      "explanation": "A definition starts with a lowercase letter. House style writes a definition as a sentence. This check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"lowercase-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; skos:definition \"a human being.\"@en ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"lowercase-definition\"]}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+          "",
+          "ex:Person a owl:Class ; skos:definition \"A human being.\"@en ."
+        ]
+      }
+    },
+    "missing-ontology-title": {
+      "explanation": "An owl:Ontology header has no dcterms:title, so catalogues and documentation tools have no name to show for it. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-title\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-title\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix dcterms: <http://purl.org/dc/terms/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    dcterms:title \"Example ontology\"@en ."
+        ]
+      }
+    },
+    "missing-ontology-description": {
+      "explanation": "An owl:Ontology header has no dcterms:description, so a reader cannot tell what the ontology covers. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-description\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-description\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix dcterms: <http://purl.org/dc/terms/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    dcterms:description \"People and the organisations they work for.\"@en ."
+        ]
+      }
+    },
+    "missing-ontology-license": {
+      "explanation": "An owl:Ontology header has no dcterms:license, so others cannot tell whether they may reuse it. This house-style check is off until lint.enable lists it.",
+      "off": "It is off by default. When \"lint.enable\" in turtle-lsp.json lists it, remove it from there, or add it to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-license\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"lint\": {\"enable\": [\"missing-ontology-license\"]}}"
+        ],
+        "ontology.ttl": [
+          "@prefix dcterms: <http://purl.org/dc/terms/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ."
+        ]
+      }
+    },
+    "unresolved-import": {
+      "explanation": "An owl:imports target is not in the workspace, not mapped by a catalog-v001.xml and not in the import cache, so its terms are unknown and checks that need them are softened. The quick fix fetches it once; a catalog maps it to a local file.",
+      "off": "Add \"unresolved-import\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"unresolved-import\"]}}.",
+      "input": {
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    owl:imports <http://example.org/people> ."
+        ]
+      },
+      "fixed": {
+        "catalog-v001.xml": [
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+          "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\">",
+          "  <uri name=\"http://example.org/people\" uri=\"people.ttl\"/>",
+          "</catalog>"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    owl:imports <http://example.org/people> ."
+        ],
+        "people.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/people> a owl:Ontology ."
+        ]
+      }
+    },
+    "import-truncated": {
+      "explanation": "An owl:imports target was loaded, but it has an error, here an element that is never closed in an RDF/XML file that a catalog maps the import to. What the error breaks is not loaded, so some of its terms may be missing. Fix the imported file.",
+      "off": "Add \"import-truncated\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"import-truncated\"]}}.",
+      "input": {
+        "catalog-v001.xml": [
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+          "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\">",
+          "  <uri name=\"http://example.org/people\" uri=\"imported/people.xml\"/>",
+          "</catalog>"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    owl:imports <http://example.org/people> ."
+        ],
+        "imported/people.xml": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:owl=\"http://www.w3.org/2002/07/owl#\">",
+          "  <owl:Ontology rdf:about=\"http://example.org/people\"/>",
+          "  <owl:Class rdf:about=\"http://example.org/Person\"/>",
+          "  <owl:Class rdf:about=\"http://example.org/Organisation\">",
+          "</rdf:RDF>"
+        ]
+      },
+      "fixed": {
+        "catalog-v001.xml": [
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+          "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\">",
+          "  <uri name=\"http://example.org/people\" uri=\"imported/people.xml\"/>",
+          "</catalog>"
+        ],
+        "ontology.ttl": [
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "<http://example.org/ontology> a owl:Ontology ;",
+          "    owl:imports <http://example.org/people> ."
+        ],
+        "imported/people.xml": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:owl=\"http://www.w3.org/2002/07/owl#\">",
+          "  <owl:Ontology rdf:about=\"http://example.org/people\"/>",
+          "  <owl:Class rdf:about=\"http://example.org/Person\"/>",
+          "  <owl:Class rdf:about=\"http://example.org/Organisation\"/>",
+          "</rdf:RDF>"
+        ]
+      }
+    },
+    "unbound-projection": {
+      "explanation": "A SELECT query projects a variable that no pattern of its WHERE clause binds, so the column is always empty, usually a misspelt variable.",
+      "off": "Add \"unbound-projection\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"unbound-projection\"]}}.",
+      "input": {
+        "people.rq": [
+          "PREFIX ex: <http://example.org/>",
+          "",
+          "SELECT ?person ?name WHERE {",
+          "  ?person ex:nam ?nam .",
+          "}"
+        ]
+      },
+      "fixed": {
+        "people.rq": [
+          "PREFIX ex: <http://example.org/>",
+          "",
+          "SELECT ?person ?name WHERE {",
+          "  ?person ex:name ?name .",
+          "}"
+        ]
+      }
+    },
+    "json-syntax": {
+      "explanation": "A JSON-LD file is not well-formed JSON, here a comma after the last member of an object. The parser reads on after the error.",
+      "off": "Add \"json-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"json-syntax\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\",",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      }
+    },
+    "json-lone-surrogate": {
+      "explanation": "A JSON string holds a \\u escape of half of a UTF-16 surrogate pair without the other half, which is no character at all. Tools replace it or fail.",
+      "off": "Add \"json-lone-surrogate\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"json-lone-surrogate\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice \\ud83d\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice \\ud83d\\ude00\"",
+          "}"
+        ]
+      }
+    },
+    "json-duplicate-key": {
+      "explanation": "A JSON object has the same key twice. JSON-LD keeps only one of the values, and which one depends on the tool.",
+      "off": "Add \"json-duplicate-key\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"json-duplicate-key\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\",",
+          "  \"name\": \"Alicia\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": [\"Alice\", \"Alicia\"]",
+          "}"
+        ]
+      }
+    },
+    "jsonld-context": {
+      "explanation": "A JSON-LD @context is invalid, here a term defined as a number instead of an IRI or an object, or a remote context could not be loaded. The terms it should define are not defined, so the keys that use them are reported too.",
+      "off": "Add \"jsonld-context\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"jsonld-context\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": 5},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      },
+      "also": [
+        "jsonld-undefined-term"
+      ]
+    },
+    "jsonld-undefined-term": {
+      "explanation": "A key of a JSON-LD object is not defined by the context and is not an IRI, so JSON-LD drops it and its value: the data is silently lost.",
+      "off": "Add \"jsonld-undefined-term\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"jsonld-undefined-term\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"nmae\": \"Alice\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      }
+    },
+    "jsonld-undefined-prefix": {
+      "explanation": "A key, @id or @type value is written as prefix:name with a prefix the context does not define, here schema:Person. JSON-LD reads it as an absolute IRI with schema: as its scheme, without a word; when the prefix is one the workspace knows, it is almost always a forgotten prefix.",
+      "off": "Add \"jsonld-undefined-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"jsonld-undefined-prefix\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"ex\": \"http://example.org/\"},",
+          "  \"@id\": \"ex:alice\",",
+          "  \"@type\": \"schema:Person\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"ex\": \"http://example.org/\", \"schema\": \"https://schema.org/\"},",
+          "  \"@id\": \"ex:alice\",",
+          "  \"@type\": \"schema:Person\"",
+          "}"
+        ]
+      }
+    },
+    "invalid-iri": {
+      "explanation": "A JSON-LD @id, @type or IRI value is not a valid IRI, here because it has a space in it.",
+      "off": "Add \"invalid-iri\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"invalid-iri\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice smith\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice-smith\",",
+          "  \"name\": \"Alice\"",
+          "}"
+        ]
+      }
+    },
+    "invalid-language-tag": {
+      "explanation": "A JSON-LD @language is not a well-formed BCP 47 language tag, here with an underscore where the tag needs a hyphen.",
+      "off": "Add \"invalid-language-tag\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"invalid-language-tag\"]}}.",
+      "input": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": {\"@value\": \"Alice\", \"@language\": \"en_GB\"}",
+          "}"
+        ]
+      },
+      "fixed": {
+        "alice.jsonld": [
+          "{",
+          "  \"@context\": {\"name\": \"http://example.org/name\"},",
+          "  \"@id\": \"http://example.org/alice\",",
+          "  \"name\": {\"@value\": \"Alice\", \"@language\": \"en-GB\"}",
+          "}"
+        ]
+      }
+    },
+    "xml-syntax": {
+      "explanation": "An RDF/XML or OWL/XML file is not well-formed XML, here an element that is never closed, or it asks more of the reader than it allows (an entity that expands too far).",
+      "off": "Add \"xml-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"xml-syntax\"]}}.",
+      "input": {
+        "people.rdf": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">",
+          "  <rdf:Description rdf:about=\"http://example.org/alice\">",
+          "    <ex:name>Alice</ex:name>",
+          "</rdf:RDF>"
+        ]
+      },
+      "fixed": {
+        "people.rdf": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">",
+          "  <rdf:Description rdf:about=\"http://example.org/alice\">",
+          "    <ex:name>Alice</ex:name>",
+          "  </rdf:Description>",
+          "</rdf:RDF>"
+        ]
+      }
+    },
+    "rdfxml-syntax": {
+      "explanation": "The XML is well-formed but breaks the RDF/XML grammar, here a property element with both a value and an rdf:resource.",
+      "off": "Add \"rdfxml-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"rdfxml-syntax\"]}}.",
+      "input": {
+        "people.rdf": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">",
+          "  <rdf:Description rdf:about=\"http://example.org/alice\">",
+          "    <ex:knows rdf:resource=\"http://example.org/bob\">Bob</ex:knows>",
+          "  </rdf:Description>",
+          "</rdf:RDF>"
+        ]
+      },
+      "fixed": {
+        "people.rdf": [
+          "<?xml version=\"1.0\"?>",
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">",
+          "  <rdf:Description rdf:about=\"http://example.org/alice\">",
+          "    <ex:knows rdf:resource=\"http://example.org/bob\"/>",
+          "  </rdf:Description>",
+          "</rdf:RDF>"
+        ]
+      }
+    },
+    "ofn-syntax": {
+      "explanation": "An OWL Functional syntax file is malformed, here an axiom without its closing parenthesis, or breaks a rule of the OWL 2 structural specification. The reader goes on at the next axiom.",
+      "off": "Add \"ofn-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"ofn-syntax\"]}}.",
+      "input": {
+        "people.ofn": [
+          "Prefix(:=<http://example.org/>)",
+          "Ontology(<http://example.org/people>",
+          "Declaration(Class(:Person)",
+          ")"
+        ]
+      },
+      "fixed": {
+        "people.ofn": [
+          "Prefix(:=<http://example.org/>)",
+          "Ontology(<http://example.org/people>",
+          "Declaration(Class(:Person))",
+          ")"
+        ]
+      }
+    },
+    "owx-syntax": {
+      "explanation": "An OWL/XML file breaks the OWL 2 XML Serialization, here a Declaration with no entity in it, or the structural specification.",
+      "off": "Add \"owx-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"owx-syntax\"]}}.",
+      "input": {
+        "people.owx": [
+          "<?xml version=\"1.0\"?>",
+          "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/people\">",
+          "  <Declaration/>",
+          "</Ontology>"
+        ]
+      },
+      "fixed": {
+        "people.owx": [
+          "<?xml version=\"1.0\"?>",
+          "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/people\">",
+          "  <Declaration>",
+          "    <Class IRI=\"http://example.org/Person\"/>",
+          "  </Declaration>",
+          "</Ontology>"
+        ]
+      }
+    },
+    "unsupported-syntax": {
+      "explanation": "A .owl file is in Manchester syntax, which turtle-lsp does not read, so none of its terms are known. It is a warning, and an error when an owl:imports is read from the file. Convert it to Turtle, RDF/XML, OWL Functional syntax or OWL/XML.",
+      "off": "Add \"unsupported-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"unsupported-syntax\"]}}.",
+      "input": {
+        "people.owl": [
+          "Prefix: : <http://example.org/>",
+          "Ontology: <http://example.org/people>",
+          "",
+          "Class: Person"
+        ]
+      },
+      "fixed": {
+        "people.ofn": [
+          "Prefix(:=<http://example.org/>)",
+          "Ontology(<http://example.org/people>",
+          "Declaration(Class(:Person))",
+          ")"
+        ]
+      }
+    },
+    "shacl-violation": {
+      "explanation": "The data does not conform to a SHACL shape of the workspace; the message is the shape's sh:message, or says which constraint failed. turtle-lsp validates the workspace's data against all its shapes.",
+      "off": "Set \"shacl.enabled\" to false in turtle-lsp.json to stop SHACL validation, or add \"shacl-violation\" to \"lint.ignore\"; 'turtle-lsp check --no-shacl' skips it for one run.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:message \"A person needs a name\" ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:message \"A person needs a name\" ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ."
+        ]
+      }
+    },
+    "shacl-skipped": {
+      "explanation": "SHACL validation did not run, here because the workspace has more triples than shacl.maxTriples allows. Each file with shapes says so, so a clean result is not mistaken for a pass.",
+      "off": "Raise \"shacl.maxTriples\" or set \"shacl.enabled\" to false in turtle-lsp.json, or add \"shacl-skipped\" to \"lint.ignore\".",
+      "input": {
+        "turtle-lsp.json": [
+          "{\"shacl\": {\"maxTriples\": 2}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ."
+        ]
+      },
+      "fixed": {
+        "turtle-lsp.json": [
+          "{\"shacl\": {\"maxTriples\": 100000}}"
+        ],
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ."
+        ]
+      }
+    },
+    "shacl-sparql-timeout": {
+      "explanation": "A SHACL-SPARQL query ran past its time limit of 10 seconds and was stopped, so the results of its constraint are missing. Here the query follows ex:knows ten steps from a person in a group where everyone knows everyone: billions of paths.",
+      "off": "Add \"shacl-sparql-timeout\" to \"lint.ignore\" in turtle-lsp.json, or set \"shacl.enabled\" to false. Better, make the query select less: bind $this first and follow its links.",
+      "input": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:p0 ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"\"\"",
+          "            SELECT $this WHERE {",
+          "                $this ex:knows ?a . ?a ex:knows ?b . ?b ex:knows ?c . ?c ex:knows ?d .",
+          "                ?d ex:knows ?e . ?e ex:knows ?f . ?f ex:knows ?g . ?g ex:knows ?h .",
+          "                ?h ex:knows ?i . ?i ex:knows ?j .",
+          "                FILTER (STRLEN(STR(?j)) > 100)",
+          "            }",
+          "        \"\"\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:knows a owl:ObjectProperty .",
+          "",
+          "ex:p0 ex:knows ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p1 ex:knows ex:p0, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p2 ex:knows ex:p0, ex:p1, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p3 ex:knows ex:p0, ex:p1, ex:p2, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p4 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p5 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p6 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p7, ex:p8, ex:p9 .",
+          "ex:p7 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p8, ex:p9 .",
+          "ex:p8 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p9 .",
+          "ex:p9 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8 ."
+        ]
+      },
+      "fixed": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:p0 ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"\"\"",
+          "            SELECT $this WHERE {",
+          "                $this ex:knows $this .",
+          "            }",
+          "        \"\"\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:knows a owl:ObjectProperty .",
+          "",
+          "ex:p0 ex:knows ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p1 ex:knows ex:p0, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p2 ex:knows ex:p0, ex:p1, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p3 ex:knows ex:p0, ex:p1, ex:p2, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p4 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p5, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p5 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p6, ex:p7, ex:p8, ex:p9 .",
+          "ex:p6 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p7, ex:p8, ex:p9 .",
+          "ex:p7 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p8, ex:p9 .",
+          "ex:p8 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p9 .",
+          "ex:p9 ex:knows ex:p0, ex:p1, ex:p2, ex:p3, ex:p4, ex:p5, ex:p6, ex:p7, ex:p8 ."
+        ]
+      }
+    },
+    "shacl-failure": {
+      "explanation": "A shape or a SHACL-SPARQL query could not be validated to the end: here the query's solution sets ?failure to true, which SHACL defines as a failure of the validation, not a violation of the data. Other causes: shapes nested past the depth limit, or a validation that runs out of steps.",
+      "off": "Add \"shacl-failure\" to \"lint.ignore\" in turtle-lsp.json, or set \"shacl.enabled\" to false.",
+      "input": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"\"\"",
+          "            SELECT $this ?failure WHERE {",
+          "                $this ex:knows ?other .",
+          "                BIND (true AS ?failure)",
+          "            }",
+          "        \"\"\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"\"\"",
+          "            SELECT $this WHERE {",
+          "                $this ex:knows $this .",
+          "            }",
+          "        \"\"\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      }
+    },
+    "shacl-invalid-path": {
+      "explanation": "A shape's sh:path is not a well-formed property path (here an empty list), so the shape is skipped: nothing it says is validated.",
+      "off": "Add \"shacl-invalid-path\" to \"lint.ignore\" in turtle-lsp.json, or set \"shacl.enabled\" to false.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path () ; sh:minCount 1 ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice a ex:Person ; ex:name \"Alice\" ."
+        ]
+      }
+    },
+    "shacl-missing-path": {
+      "explanation": "A property shape (the object of sh:property) has no sh:path, so it has no values to check and validates nothing. Give it the path of the property it constrains.",
+      "off": "Add \"shacl-missing-path\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-missing-path\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:maxCount 1 ] ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:maxCount 1 ] ."
+        ]
+      }
+    },
+    "shacl-unknown-class": {
+      "explanation": "A shape's sh:class or sh:targetClass names a class that nothing in the workspace describes, usually a misspelt class: the shape then targets or accepts nothing.",
+      "off": "Add \"shacl-unknown-class\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-unknown-class\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Human ;",
+          "    sh:property [ sh:path ex:name ; sh:maxCount 1 ] ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:maxCount 1 ] ."
+        ]
+      }
+    },
+    "shacl-bad-datatype": {
+      "explanation": "A shape's sh:datatype names a datatype that is not an XSD or RDF datatype and is not described in the workspace, so no value can ever match it.",
+      "off": "Add \"shacl-bad-datatype\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-bad-datatype\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:datatype ex:Text ] ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:datatype xsd:string ] ."
+        ]
+      }
+    },
+    "shacl-dangling-shape": {
+      "explanation": "A shape refers to another shape (with sh:node, sh:property, sh:and, sh:or, sh:not or sh:qualifiedValueShape) that nothing defines, so the reference checks nothing.",
+      "off": "Add \"shacl-dangling-shape\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-dangling-shape\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:node ex:NamedShape ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:node ex:NamedShape .",
+          "",
+          "ex:NamedShape a sh:NodeShape ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
+        ]
+      }
+    },
+    "shacl-misplaced": {
+      "explanation": "A SHACL term is used where SHACL gives it no meaning, here sh:minCount on a node shape, where it belongs on a property shape. Validators ignore it.",
+      "off": "Add \"shacl-misplaced\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-misplaced\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:minCount 1 ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ] ."
+        ]
+      }
+    },
+    "shacl-count-conflict": {
+      "explanation": "A property shape's cardinalities cannot all hold, here sh:minCount above sh:maxCount, so every focus node violates it.",
+      "off": "Add \"shacl-count-conflict\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-count-conflict\"]}}.",
+      "input": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 2 ; sh:maxCount 1 ] ."
+        ]
+      },
+      "fixed": {
+        "vocab.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+          "",
+          "ex:Person a owl:Class .",
+          "ex:name a owl:DatatypeProperty ."
+        ],
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetClass ex:Person ;",
+          "    sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:maxCount 1 ] ."
+        ]
+      }
+    },
+    "shacl-sparql-syntax": {
+      "explanation": "The query of a SHACL-SPARQL constraint or target has a syntax error, so it cannot run and its constraint checks nothing.",
+      "off": "Add \"shacl-sparql-syntax\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-sparql-syntax\"]}}.",
+      "input": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"SELECT $this WHERE { $this ex:knows $this \"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"SELECT $this WHERE { $this ex:knows $this }\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "also": [
+        "shacl-failure"
+      ]
+    },
+    "shacl-sparql-prefix": {
+      "explanation": "The query of a SHACL-SPARQL constraint uses a prefix that neither the query nor its sh:prefixes declares. The @prefix lines of the Turtle file do not reach the query.",
+      "off": "Add \"shacl-sparql-prefix\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-sparql-prefix\"]}}.",
+      "input": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:select \"SELECT $this WHERE { $this ex:knows $this }\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"SELECT $this WHERE { $this ex:knows $this }\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "also": [
+        "shacl-failure"
+      ]
+    },
+    "shacl-sparql-unsupported": {
+      "explanation": "The query of a SHACL-SPARQL constraint uses a feature SHACL forbids there because it cannot be pre-bound with $this, here MINUS. A SPARQL target may use it.",
+      "off": "Add \"shacl-sparql-unsupported\" to \"lint.ignore\" in turtle-lsp.json: {\"lint\": {\"ignore\": [\"shacl-sparql-unsupported\"]}}.",
+      "input": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"SELECT $this WHERE { $this ex:blocks ?v MINUS { ?v ex:blocks $this } }\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "fixed": {
+        "shapes.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "@prefix sh: <http://www.w3.org/ns/shacl#> .",
+          "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .",
+          "",
+          "ex: sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\"^^xsd:anyURI ] .",
+          "",
+          "ex:PersonShape a sh:NodeShape ;",
+          "    sh:targetNode ex:alice ;",
+          "    sh:sparql [",
+          "        sh:prefixes ex: ;",
+          "        sh:select \"SELECT $this WHERE { $this ex:blocks ?v FILTER NOT EXISTS { ?v ex:blocks $this } }\"",
+          "    ] ."
+        ],
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:knows ex:bob ."
+        ]
+      },
+      "also": [
+        "shacl-failure"
+      ]
+    },
+    "internal-error": {
+      "explanation": "turtle-lsp failed while analysing the file: a bug, not a problem of the file. The rest of the workspace is still checked. Please report the file at https://github.com/abhishekkundu25/turtle-lsp/issues.",
+      "off": "Add \"internal-error\" to \"lint.ignore\" in turtle-lsp.json to hide it until the bug is fixed.",
+      "noExample": "It is reported only when the analysis panics, which no input is known to do; a known input would be a bug to fix."
+    },
+    "io": {
+      "explanation": "'turtle-lsp check' could not read a file it was given: it has no read permission, it went away during the run, or it is larger than 50 MB, as here. The check is incomplete, so the run exits 2.",
+      "off": "It cannot be turned off: a file that could not be read leaves the check incomplete, and 'turtle-lsp check' exits 2. --ignore io hides the line only.",
+      "paths": [
+        "people.nt"
+      ],
+      "input": {
+        "people.nt": {
+          "bytes": 52428801
+        }
+      },
+      "fixed": {
+        "people.nt": [
+          "<http://example.org/alice> <http://example.org/knows> <http://example.org/bob> ."
+        ]
+      }
+    },
+    "encoding": {
+      "explanation": "A file is not valid UTF-8, the encoding every RDF syntax that turtle-lsp reads requires, here a file saved as Latin-1. 'turtle-lsp check' does not read it and exits 2. Save the file as UTF-8.",
+      "off": "It cannot be turned off: a file that could not be read leaves the check incomplete, and 'turtle-lsp check' exits 2. --ignore encoding hides the line only.",
+      "input": {
+        "people.ttl": {
+          "latin1": [
+            "@prefix ex: <http://example.org/> .",
+            "",
+            "ex:alice ex:city \"Zürich\" ."
+          ]
+        }
+      },
+      "fixed": {
+        "people.ttl": [
+          "@prefix ex: <http://example.org/> .",
+          "",
+          "ex:alice ex:city \"Zürich\" ."
+        ]
+      }
+    }
+  }
+}

@@ -1,8 +1,8 @@
 //! The workspace of a command-line run: its root, its settings, and the files
 //! it loads and reports.
 
-use super::output::{ENCODING_CODE, IO_CODE};
 use crate::batch::BatchFile;
+use crate::diagnose::codes::{ENCODING_CODE, IO_CODE};
 use crate::settings::{Ignored, Layer, SETTINGS_FILE, Settings, read_settings_file};
 use crate::workspace::{
     MAX_FILE_BYTES, MAX_FILES, Scan, canonical, is_rdf_file, is_sparql_path, path_to_uri,
