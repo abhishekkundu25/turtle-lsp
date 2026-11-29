@@ -148,7 +148,7 @@ Make the web build a place people find from search, get their task done in, and 
 
 ### Confirmation
 
-- One confirmation dialog in the Editor serves Remove All, Reset to the Sample and Remove Sample Files (when edited sample files are involved). It states the number of files removed and how many exist only in the browser, and has three buttons: the destructive action (named, not "OK"), "Export as zip first" (runs the existing zip export, then the action), and Cancel. Escape cancels. It reuses the existing modal dialog styling of the first-visit dialog.
+- One confirmation dialog in the Editor serves Remove All, Reset to the Sample and Remove Sample Files (when edited sample files are involved). It states the number of files removed and how many exist only in the browser, and has three buttons: the destructive action (named, not "OK"), "Export as zip first" (runs the existing zip export and asks again, since the page cannot tell whether the browser saved the zip), and Cancel. Escape cancels. It reuses the existing modal dialog styling of the first-visit dialog.
 - The first-visit dialog's width is limited to the viewport with its side gutter.
 
 ### Engine API (the JSON request/response the pages send to the engine worker)

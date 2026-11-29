@@ -48,3 +48,25 @@ Lock files are in **bold**. How their edits stay apart:
 - 02b: the Editor sends `didSave` after an import replaces an open file, so a replaced `turtle-lsp.json` (and SHACL on a replaced data file) applies at once. A `turtle-lsp.json` at any depth is settings, never analysed as RDF, in both servers. The sample's `turtle-lsp.json` now reaches the Editor, so two `editor.test.mjs` checks that import an ontology filter out its opt-in lint; the status bar names `turtle-lsp.json` "JSON".
 - Review fixes: a `query` run answers `export`, now a list of formats, from the same run, so Copy and Download in the Editor and the Toolbox give the answer shown and no longer run the query again (05's note no longer holds). The browser engine (`batch`) never reads a `turtle-lsp.json` as RDF and layers the project's under the request's settings, so Run Query and Fix All in the Editor follow it (they read the buffer; the server reads the file on save). The Settings page sends only the values set. When every open document is in one folder at the top, that folder's `turtle-lsp.json` is the settings, in the browser's server and engine; the native server is unchanged. The "▶ Run query" lens shows only in `.rq` and `.sparql` files in the Editor, where Run runs.
 - 09: the Toolbox analyses a code's example with the example's own `turtle-lsp.json` (only for `?code=`, shown in a note), so the 8 opt-in lints and `shacl-skipped` get "Try it". The site address is written in `index.html` and `toolbox.html` too (a test checks it equals the engine's). `robots.txt` lands under `/turtle-lsp/`, where crawlers do not read it until the site has its own domain; submit the sitemap in Search Console.
+
+## External review (Astra 6.2, max effort, at cdd00268)
+
+Each claim was vetted before any fix: a test that failed on the old code, or a code trace. 15 claims; 14 confirmed and fixed, 1 confirmed and left.
+
+| # | Claim | Verdict | Outcome |
+|---|---|---|---|
+| 1 | "Export as zip first" removes before the user can save | confirmed | fixed: the dialog asks again after the export |
+| 2 | a stale tab deletes a newer revision | confirmed, only without Web Locks | not fixed: rare (every current browser has Web Locks; with them the second tab is read-only) |
+| 3 | a slow "Try it" example replaces new input | confirmed | fixed: the example is dropped, with a notice |
+| 4 | Remove All removes files it did not count | confirmed | fixed: it counts again after the confirmation |
+| 5 | Run Query and Fix All ignore the project file | confirmed | fixed in `batch` |
+| 6 | an untouched Settings page overrides the file | confirmed | fixed: the page sends only set values |
+| 7 | an imported project folder's settings are skipped | confirmed | fixed: one top folder's `turtle-lsp.json` is the settings (browser only) |
+| 8 | a settings file adds triples to queries | confirmed | fixed in `batch` |
+| 9 | an export runs the query again | confirmed | fixed: all formats from the shown run |
+| 10 | an answer outlives its file | confirmed | fixed: removing a query drops its answer |
+| 11 | Undo loses a file's disk state | confirmed (any Delete in a folder opened in place) | fixed |
+| 12 | code links do not reach the browser | confirmed | fixed: markers and Problems link to the code page |
+| 13 | a Run query lens that cannot run | confirmed | fixed: the lens shows only where Run runs |
+| 14 | Save All leaves `turtle-lsp.json` unapplied | confirmed | fixed |
+| 15 | a quadratic scan on each keystroke | confirmed (1.2 ms at 1,000 files) | fixed: a map (0.2 ms) |
