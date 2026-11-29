@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.1 — 2026-11-29
+
+### Changed
+
+- **TurbOWL 0.2.3.** The reasoner is TurbOWL 0.2.3 (was 0.2.2). A blank
+  node whose label ends in `_` and digits (`_:b_1`) now comes back from the
+  reasoner under its own label, where 0.2.2 gave `_:b_1_0`. 0.2.3 also adds
+  what an embedder that holds the closure needs (a run's changes); the
+  editor does not use it.
+
 ## 0.21.0 — 2026-11-27
 
 ### Added
