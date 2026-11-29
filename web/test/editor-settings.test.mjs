@@ -5,6 +5,9 @@
 // Run `npm run web:build` first.
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { chromium } from "playwright-core"
 import { listen } from "./static-server.mjs"
 
@@ -356,9 +359,12 @@ test(
       await markersAre("classes.ttl", /has no rdfs:label/, 5)
       assert.equal(await markerCount(page, "turtle-lsp.json", /./), 0, "the settings file is not checked as RDF")
       // One in a folder: no problems of its own, and its settings are not read.
-      await page.evaluate(() => (document.getElementById("files-input").dataset.dir = "sub"))
-      await page.locator("#files-input").setInputFiles([{ name: "turtle-lsp.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ lint: { enable: [] } })) }])
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turtle-web-settings-"))
+      fs.mkdirSync(path.join(dir, "sub"))
+      fs.writeFileSync(path.join(dir, "sub", "turtle-lsp.json"), JSON.stringify({ lint: { enable: [] } }))
+      await page.locator("#folder-input").setInputFiles(path.join(dir, "sub"))
       await page.locator('#tree [data-path="sub/turtle-lsp.json"]').waitFor()
+      fs.rmSync(dir, { recursive: true, force: true })
       await idle(page)
       assert.equal(await markerCount(page, "sub/turtle-lsp.json", /./), 0, "a nested settings file is not checked as RDF")
       assert.equal(await markerCount(page, "classes.ttl", /has no rdfs:label/), 5, "a nested settings file is no settings layer")

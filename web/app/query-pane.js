@@ -346,7 +346,8 @@ function formatMenu(name, text, formats, pick) {
   const wrap = document.createElement("span")
   wrap.className = "qmenu"
   wrap.innerHTML = `<button class="qmenu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="${name}" title="${name}">${text}<span class="codicon codicon-chevron-down" aria-hidden="true"></span></button><div class="menu" role="menu" aria-label="${name}" hidden></div>`
-  const [button, list] = wrap.children
+  const button = wrap.querySelector(".qmenu-btn")
+  const list = wrap.querySelector(".menu")
   const close = (refocus) => {
     list.hidden = true
     button.setAttribute("aria-expanded", "false")
