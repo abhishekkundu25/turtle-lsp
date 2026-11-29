@@ -370,11 +370,15 @@ export function connect(monaco, client, capabilities, diagnosticsOf) {
     })
 
     // "N references" above each subject; a click opens the references view.
-    // The query lens ("▶ Run query") is left out: the Run button does that.
+    // A lens that comes with its command ("▶ Run query") runs it as it is.
     monaco.languages.registerCodeLensProvider(lang, {
       async provideCodeLenses(model, token) {
         const r = await client.request("textDocument/codeLens", doc(model), token)
-        const lenses = (r ?? []).filter((l) => !l.command).map((l) => ({ range: toRange(monaco, l.range), lsp: l }))
+        const lenses = (r ?? []).map((l) => ({
+          range: toRange(monaco, l.range),
+          lsp: l,
+          command: l.command && { id: l.command.command, title: l.command.title, arguments: l.command.arguments },
+        }))
         return { lenses, dispose() {} }
       },
       async resolveCodeLens(model, lens, token) {

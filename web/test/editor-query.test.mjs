@@ -79,7 +79,7 @@ const setText = (page, text) =>
     ed.getModel().setValue(text)
     ed.focus()
   }, text)
-const runButton = (page) => page.getByRole("button", { name: "Run Query" })
+const runButton = (page) => page.getByRole("button", { name: "Run Query", exact: true })
 const pane = (page) => page.getByRole("region", { name: "Query results" })
 
 test("Run shows a query's rows in a table under the editor; the pane closes and follows its file", async () => {
@@ -328,6 +328,36 @@ test("the suggestion list shows its rows in full (page styles stay out of Monaco
       row.boundingBox(),
     ])
     assert.ok(list.height >= item.height, `list ${list.height}px, row ${item.height}px`)
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("the \"▶ Run query\" lens runs the query as Run does; an update has none, and subjects keep their reference counts", async () => {
+  const { page, errors, close } = await open()
+  try {
+    const lens = (name) => page.locator(".codelens-decoration a", { hasText: name })
+    const cells = () => pane(page).locator("table td").allTextContents()
+    await openFile(page, "queries/people.rq")
+    await lens("▶ Run query").waitFor({ timeout: 10_000 })
+    await runButton(page).click()
+    await pane(page).locator("table").waitFor()
+    const byButton = await cells()
+    await pane(page).getByRole("button", { name: "Close Results" }).click()
+    await pane(page).waitFor({ state: "hidden" })
+    await lens("▶ Run query").click()
+    await pane(page).locator("table").waitFor()
+    assert.deepEqual(await cells(), byButton)
+    // The update's text as a query gets the lens; as the update it has none.
+    await openFile(page, "queries/move-to-acme.ru")
+    const update = await page.evaluate(() => window.monaco.editor.getEditors()[0].getModel().getValue())
+    await setText(page, "SELECT * WHERE { ?s ?p ?o }")
+    await lens("▶ Run query").waitFor({ timeout: 10_000 })
+    await setText(page, update)
+    await lens("▶ Run query").waitFor({ state: "detached", timeout: 10_000 })
+    await openFile(page, "data/people.ttl")
+    await lens(/^\d+ references?$/).first().waitFor({ timeout: 10_000 })
     assert.deepEqual(errors, [])
   } finally {
     await close()

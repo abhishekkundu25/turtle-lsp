@@ -1615,6 +1615,8 @@ async function main() {
     },
   })
   monaco.editor.registerCommand("turtle.fetchImport", (_accessor, iri) => fetchImport(iri))
+  // The query lens; the click focused its group, so this is the Run button's run.
+  monaco.editor.registerCommand("turtle.runQuery", () => queries.run(W.groups[W.g]))
   queries = createQueryPane({
     inferred: { get: () => settings.get("turtle.query.reasoning"), set: (v) => settings.set("turtle.query.reasoning", v) },
     files: () => [...W.files].map(([path, f]) => ({ name: path, text: f.model.getValue() })),
