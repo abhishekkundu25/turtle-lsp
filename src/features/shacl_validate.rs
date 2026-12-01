@@ -1227,6 +1227,65 @@ mod tests {
         assert!(!out.contains_key("file:///w/shapes.ttl"));
     }
 
+    /// A shape triple two files have, or a dataset repeats, is one
+    /// constraint: one result, in the file of the first copy.
+    #[test]
+    fn a_shape_triple_two_files_have_is_one_constraint() {
+        let count = |docs: Vec<(Source, Arc<Analysis>)>| {
+            let out = run(&job(docs, 1000), &|| false).unwrap();
+            let mut all: Vec<String> = out
+                .iter()
+                .flat_map(|(uri, ds)| ds.iter().map(move |d| format!("{uri}: {}", d.message)))
+                .collect();
+            all.sort();
+            all
+        };
+        const XSD: &str = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        // Two shape files say the same `sh:datatype` (a literal focus node
+        // is placed on the constraint).
+        let a = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}{XSD}ex:S a sh:NodeShape ;\n  sh:targetNode \"hello\" ;\n  sh:datatype xsd:integer .\n"
+            ),
+        );
+        let b = analysis(
+            "file:///w/b.ttl",
+            &format!("{HEAD}{XSD}ex:S sh:datatype xsd:integer .\n"),
+        );
+        let found = count(vec![a, b]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/a.ttl"), "{found:?}");
+        // A dataset that repeats a constraint triple of the shapes.
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:property ex:Name .\nex:Name sh:path ex:name ; sh:minCount 1 .\nex:alice a ex:Person .\n"
+            ),
+        );
+        let dump = analysis(
+            "file:///w/dump.nt",
+            "<http://example.com/alice> <http://example.com/other> \"x\" .\n<http://example.com/Name> <http://www.w3.org/ns/shacl#minCount> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n",
+        );
+        let found = count(vec![shapes, dump]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/shapes.ttl"), "{found:?}");
+        // A dataset that repeats the message of a SPARQL constraint.
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:sparql ex:Check .\nex:Check a sh:SPARQLConstraint ;\n  sh:message \"Bad {{$this}}\" ;\n  sh:select \"SELECT $this WHERE {{ $this a <http://example.com/Person> }}\" .\nex:alice a ex:Person .\n"
+            ),
+        );
+        let dump = analysis(
+            "file:///w/dump.nt",
+            "<http://example.com/alice> <http://example.com/other> \"x\" .\n<http://example.com/Check> <http://www.w3.org/ns/shacl#message> \"Bad {$this}\" .\n",
+        );
+        let found = count(vec![shapes, dump]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/shapes.ttl"), "{found:?}");
+    }
+
     #[test]
     fn a_dataset_shows_only_the_results_its_data_changes() {
         let shapes = analysis(

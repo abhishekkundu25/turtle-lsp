@@ -1404,7 +1404,7 @@ impl Run<'_, '_, '_> {
             }
             C::Closed(allowed) => {
                 for &x in values {
-                    for (_, t) in g.out(x) {
+                    for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
                         if !allowed.contains(&t.p) {
                             emit(out, Some(t.o), Some(Path::Predicate(t.p)));
                         }

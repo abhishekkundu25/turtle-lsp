@@ -138,6 +138,14 @@ pub(crate) fn is_english(lang: Option<Iri>) -> bool {
     lang.is_none_or(|l| &*l == "en" || l.starts_with("en-"))
 }
 
+/// Adds `o` to `v` when it is not there: a triple written two times
+/// says the same thing once.
+fn push_once(v: &mut Vec<Iri>, o: Iri) {
+    if !v.contains(&o) {
+        v.push(o);
+    }
+}
+
 /// The first English (or untagged) text wins; otherwise the first one seen.
 fn prefer(map: &mut IriMap<u32>, triples: &[syntax::Triple], s: Iri, i: u32) {
     let Node::Literal { lang, .. } = &triples[i as usize].o else {
@@ -345,8 +353,8 @@ impl Analysis {
                 continue;
             };
             match (index, &t.o) {
-                (Index::Type, Node::Iri(o)) => types.entry(s).or_default().push(*o),
-                (Index::Super, Node::Iri(o)) => supers.entry(s).or_default().push(*o),
+                (Index::Type, Node::Iri(o)) => push_once(types.entry(s).or_default(), *o),
+                (Index::Super, Node::Iri(o)) => push_once(supers.entry(s).or_default(), *o),
                 (Index::Label, Node::Literal { .. }) => {
                     prefer(&mut labels, &parsed.triples, s, i as u32)
                 }

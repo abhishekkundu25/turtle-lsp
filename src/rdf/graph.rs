@@ -211,7 +211,11 @@ pub struct Graph<'a> {
     literals: OnceLock<LiteralIds>,
     /// The numbers of the triples this graph added that equal one before
     /// them, once one is asked for ([`Graph::is_repeat`]).
-    repeats: OnceLock<FxHashSet<u32>>,
+    /// One bit per triple added, from `tri_off`, set for a repeat
+    /// ([`Graph::is_repeat`]); empty when there is none.
+    repeats: Vec<u64>,
+    /// Whether this graph or its base has a repeat.
+    any_repeats: bool,
 }
 
 #[cfg(test)]
@@ -247,6 +251,7 @@ impl<'a> Graph<'a> {
         let n = g.terms.len();
         g.by_s = Rows::build(n, g.triples.iter().map(|t| t.s));
         g.by_o = Rows::build(n, g.triples.iter().map(|t| t.o));
+        g.mark_repeats();
         g
     }
 
@@ -257,6 +262,7 @@ impl<'a> Graph<'a> {
         debug_assert!(base.base.is_none(), "an overlay of an overlay");
         let mut g = Graph::empty(Some(base.clone()), triples.len(), 1);
         g.add_document::<true>(triples);
+        g.mark_repeats();
         g
     }
 
@@ -285,7 +291,8 @@ impl<'a> Graph<'a> {
             blank_end,
             term_base: FxHashMap::default(),
             literals: OnceLock::new(),
-            repeats: OnceLock::new(),
+            repeats: Vec::new(),
+            any_repeats: false,
         }
     }
 
@@ -457,31 +464,46 @@ impl<'a> Graph<'a> {
     /// one with a lower number; in an overlay, any of the base's or one of
     /// its own with a lower number. The graph keeps a triple once per
     /// document that has it, and once each time a document has it; a graph
-    /// read as a set keeps the triples that are not repeats. The base finds
-    /// its repeats once, for all its overlays; an overlay, at a cost in
-    /// proportion to its own triples.
+    /// read as a set keeps the triples that are not repeats. A graph marks
+    /// its repeats when it is built: a whole one once, for all its
+    /// overlays; an overlay at a cost in proportion to its own triples.
     pub(crate) fn is_repeat(&self, t: u32) -> bool {
-        if t < self.tri_off {
-            return self.base.as_ref().expect("a base triple").is_repeat(t);
-        }
-        let repeats = self.repeats.get_or_init(|| {
-            let mut seen =
-                FxHashSet::with_capacity_and_hasher(self.triples.len(), Default::default());
-            let mut repeats = FxHashSet::default();
-            for (n, t) in self.added() {
-                let in_base = self.base.as_deref().is_some_and(|b| {
-                    b.by_s.get(t.s).iter().any(|&i| {
-                        let u = &b.triples[i as usize];
-                        (u.p, u.o) == (t.p, t.o)
-                    })
-                });
-                if in_base || !seen.insert((t.s, t.p, t.o)) {
-                    repeats.insert(n);
-                }
+        match t.checked_sub(self.tri_off) {
+            Some(i) => {
+                let i = i as usize;
+                self.repeats
+                    .get(i / 64)
+                    .is_some_and(|w| w >> (i % 64) & 1 == 1)
             }
-            repeats
-        });
-        !repeats.is_empty() && repeats.contains(&t)
+            None => self.base.as_ref().expect("a base triple").is_repeat(t),
+        }
+    }
+
+    /// Whether any triple is a repeat ([`Graph::is_repeat`]): when none is,
+    /// a reader skips the test per triple.
+    pub(crate) fn has_repeats(&self) -> bool {
+        self.any_repeats
+    }
+
+    /// Marks the repeats among the triples this graph added.
+    fn mark_repeats(&mut self) {
+        let mut seen = FxHashSet::with_capacity_and_hasher(self.triples.len(), Default::default());
+        for (i, t) in self.triples.iter().enumerate() {
+            let in_base = self.base.as_deref().is_some_and(|b| {
+                b.by_s.get(t.s).iter().any(|&i| {
+                    let u = &b.triples[i as usize];
+                    (u.p, u.o) == (t.p, t.o)
+                })
+            });
+            if in_base || !seen.insert((t.s, t.p, t.o)) {
+                if self.repeats.is_empty() {
+                    self.repeats = vec![0u64; self.triples.len().div_ceil(64)];
+                }
+                self.repeats[i / 64] |= 1 << (i % 64);
+            }
+        }
+        self.any_repeats =
+            !self.repeats.is_empty() || self.base.as_ref().is_some_and(|b| b.any_repeats);
     }
 
     /// Every triple with its number, the overlay's first.
@@ -587,10 +609,17 @@ impl<'a> Graph<'a> {
         self.adjacent(own, base)
     }
 
+    /// The objects of `s` and `p`, each once (a triple two documents have
+    /// is one triple).
     pub fn objects(&self, s: Id, p: Iri) -> impl Iterator<Item = Id> {
-        self.out(s).filter(move |t| t.1.p == p).map(|t| t.1.o)
+        let any = self.has_repeats();
+        self.out(s)
+            .filter(move |t| t.1.p == p && !(any && self.is_repeat(t.0)))
+            .map(|t| t.1.o)
     }
 
+    /// The subjects of `p` and `o`, once for each triple: a subject a
+    /// repeated triple names comes again (every caller keeps each once).
     pub(crate) fn subjects(&self, p: Iri, o: Id) -> impl Iterator<Item = Id> {
         self.incoming(o).filter(move |t| t.1.p == p).map(|t| t.1.s)
     }
