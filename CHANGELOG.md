@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A triple that two files have is in a query's default graph once.** The
+  default graph of `turtle-lsp query`, the Run query lens, `turtle/query`
+  and the browser's Run button was a bag: a triple that two files had, or
+  one file had two times, was in it once for each copy, so every pattern
+  that matched it gave each solution again (2 to the power k rows for k
+  such patterns) and `COUNT` and `SUM` counted it again. It is a set now,
+  as RDF says. SHACL-SPARQL constraints and targets read the data the same
+  way, and no longer find a violation in a repeated triple (#165).
+
 ## 0.21.2 — 2026-12-01
 
 ### Fixed

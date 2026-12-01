@@ -28,7 +28,9 @@ pub(crate) enum STerm {
 }
 
 /// A [`Graph`] as a SPARQL dataset: the graph is the default graph and, when
-/// the dataset is given one, also a named graph.
+/// the dataset is given one, also a named graph. A graph is a set: the
+/// [`Graph`] keeps a triple once for each document that has it (and each
+/// time one has it), the dataset once ([`Graph::is_repeat`]).
 pub(crate) struct Index<'a> {
     g: &'a Graph<'a>,
     /// The IRI of the named graph that is the same graph.
@@ -127,20 +129,21 @@ impl<'a> Index<'a> {
             Some(_) => return None,
         };
         let g = self.g;
-        let triples: Box<dyn Iterator<Item = &'a GTriple> + 'a> = match (s, o, p) {
-            (Some(s), _, _) => Box::new(g.out(s).map(|t| t.1)),
-            (None, Some(o), _) => Box::new(g.incoming(o).map(|t| t.1)),
-            (None, None, Some(p)) => Box::new(g.with_p(p)),
-            (None, None, None) => Box::new(g.all()),
+        let triples: Box<dyn Iterator<Item = (u32, &'a GTriple)> + 'a> = match (s, o, p) {
+            (Some(s), _, _) => Box::new(g.out(s)),
+            (None, Some(o), _) => Box::new(g.incoming(o)),
+            (None, None, Some(p)) => Box::new(g.numbered_with_p(p)),
+            (None, None, None) => Box::new(g.numbered()),
         };
         Some(Box::new(
             triples
-                .filter(move |t| {
+                .filter(move |&(n, t)| {
                     s.is_none_or(|s| t.s == s)
                         && o.is_none_or(|o| t.o == o)
                         && p.is_none_or(|p| t.p == p)
+                        && !g.is_repeat(n)
                 })
-                .map(move |t| {
+                .map(move |(_, t)| {
                     Ok(InternalQuad {
                         subject: STerm::Id(t.s),
                         predicate: self.predicate(t.p),
