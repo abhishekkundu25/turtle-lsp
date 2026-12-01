@@ -766,13 +766,19 @@ fn checked(k: usize) {
     });
 }
 
+/// The RDF/XML error for a `parseType="Triple"` element with no triple.
+const TRIPLE_HOLDS_ONE: &str = "rdf:parseType=\"Triple\" holds exactly one triple";
+
 /// Completion `items` in an RDF/XML or OWL/XML document `text` (document
 /// `a`), accepted: an item's text edit and its `additional_text_edits` do
 /// not overlap, and applied together give a document with no more errors
 /// (severity error) than before. Not the same errors: where the document
 /// used a prefix undeclared, its elements now read otherwise, and the errors
 /// are capped. A declaration added on the way is checked alone too
-/// ([`xml_declares`]).
+/// ([`xml_declares`]). Two kinds of new errors are allowed: the one of
+/// `Triple` on an `rdf:parseType` with no node yet, and errors after the
+/// edit when it removes an error in the text it replaces, because the
+/// reader stops an element at its first error.
 ///
 /// An element name accepted without snippets (the public `complete` takes
 /// none) on an incomplete or bare `<` start tag leaves the start tag open
@@ -844,25 +850,68 @@ fn xml_completions_keep_the_parse(
             let _ = read(&after);
             continue;
         }
-        let was = match (name, complete, attr_name, added) {
-            (false, _, false, _) | (true, true, _, _) => before.clone(),
+        let (was, original) = match (name, complete, attr_name, added) {
+            (false, _, false, _) | (true, true, _, _) => (before.clone(), true),
             (true, false, _, None) | (false, _, true, None) => continue,
-            (true, false, _, Some(_)) | (false, _, true, Some(_)) => {
-                errors(&read(&applied(a, text, enc, &[main]).unwrap()))
-            }
+            (true, false, _, Some(_)) | (false, _, true, Some(_)) => (
+                errors(&read(&applied(a, text, enc, &[main]).unwrap())),
+                false,
+            ),
         };
         checked(usize::from(name));
-        let now = errors(&read(&after));
+        let parsed = read(&after);
+        let now = errors(&parsed);
         if now.len() > was.len() {
             // The difference: the lists are long.
             let mut gone = was.clone();
             let mut new = Vec::new();
-            for m in &now {
-                match gone.iter().position(|g| g == m) {
+            for e in parsed
+                .errors
+                .iter()
+                .filter(|e| e.severity == Severity::Error)
+            {
+                match gone.iter().position(|g| g == e.message()) {
                     Some(i) => drop(gone.swap_remove(i)),
-                    None => new.push(m),
+                    None => new.push(e),
                 }
             }
+            // `Triple` on a property element with no body yet is offered
+            // with its one node still to write.
+            let value = span.is_some_and(|(s, _)| {
+                let before = &text[..s as usize];
+                before.ends_with("parseType=\"") || before.ends_with("parseType='")
+            });
+            if value && label == "Triple" && new.iter().all(|e| e.message() == TRIPLE_HOLDS_ONE) {
+                continue;
+            }
+            // The reader stops an element at its first error: an error in
+            // the text the edit replaces, gone, can uncover errors after the
+            // edit that were never read.
+            let replaced = span.is_some_and(|(s, e)| {
+                original
+                    && a.parsed.errors.iter().any(|g| {
+                        g.severity == Severity::Error
+                            && gone.iter().any(|m| m == g.message())
+                            && g.span.start <= e
+                            && g.span.end >= s
+                    })
+            });
+            // Where the item's edit ends in the edited text: its start, moved
+            // by the added edits before it, and what it writes.
+            let end = span.map_or(usize::MAX, |(start, _)| {
+                let moved: isize = edits[1..]
+                    .iter()
+                    .filter_map(|e| {
+                        let (s, t) = (a.offset(enc, e.range.start)?, a.offset(enc, e.range.end)?);
+                        (s < start).then(|| e.new_text.len() as isize - (t - s) as isize)
+                    })
+                    .sum();
+                (start as isize + moved) as usize + edits[0].new_text.len()
+            });
+            if replaced && new.iter().all(|e| e.span.start as usize >= end) {
+                continue;
+            }
+            let new: Vec<&str> = new.iter().map(|e| e.message()).collect();
             let (from, to) = (was.len(), now.len());
             panic!(
                 "completion '{label}' with {edits:?}: {from} errors become {to}; new {new:?}, gone {gone:?}"
