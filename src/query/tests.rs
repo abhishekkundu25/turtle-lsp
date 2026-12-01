@@ -182,6 +182,46 @@ fn default_graph_is_the_union_of_turtle_and_trig() {
     assert_eq!(shown(&s), [["2"]]);
 }
 
+/// Issue #165: the default graph is a set. A triple two files have, or one
+/// file has two times, is in it one time; each copy would multiply the
+/// solutions of every pattern that matches it.
+#[test]
+fn a_triple_two_documents_have_is_in_the_default_graph_once() {
+    let text = format!("{HEAD}ex:s ex:p ex:o .\nex:s ex:q \"x\" .\n");
+    let a = doc("file:///w/a.ttl", &text);
+    let b = doc("file:///w/b.ttl", &text);
+    let docs = [&a, &b];
+    assert_eq!(
+        shown(&select(&docs, "SELECT ?s ?o WHERE { ?s ex:p ?o }")).len(),
+        1
+    );
+    let s = select(&docs, "SELECT ?o ?x WHERE { ?s ex:p ?o . ?s ex:q ?x }");
+    assert_eq!(shown(&s), [["ex:o", "\"x\""]]);
+    for q in [
+        "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }",
+        "SELECT (COUNT(*) AS ?n) WHERE { ex:s ?p ?o }",
+        "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ex:o . ?s ?q \"x\" }",
+        "SELECT (COUNT(*) AS ?n) WHERE { ?s ex:q ?o . ?s ex:p ?x }",
+    ] {
+        let n = if q.contains(". ?s") { "1" } else { "2" };
+        assert_eq!(shown(&select(&docs, q)), [[n]], "{q}");
+    }
+    let once = doc(
+        "file:///w/c.ttl",
+        &format!("{HEAD}ex:s ex:p ex:o .\nex:s ex:p ex:o .\n"),
+    );
+    let s = select(&[&once], "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }");
+    assert_eq!(shown(&s), [["1"]]);
+    // A blank node of one document is not one of the other: both stay.
+    let blank = format!("{HEAD}_:x ex:p ex:o .\n");
+    let (c, d) = (
+        doc("file:///w/c.ttl", &blank),
+        doc("file:///w/d.ttl", &blank),
+    );
+    let s = select(&[&c, &d], "SELECT (COUNT(*) AS ?n) WHERE { ?s ex:p ex:o }");
+    assert_eq!(shown(&s), [["2"]]);
+}
+
 #[test]
 fn graph_patterns_and_from_named_match_nothing_and_from_is_ignored() {
     let trig = doc(

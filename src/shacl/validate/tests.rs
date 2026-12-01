@@ -226,6 +226,36 @@ fn sparql_constraint_with_message_template() {
     );
 }
 
+/// Issue #165: a SPARQL constraint reads the data graph as a set, so a
+/// triple two documents have (or one has two times) counts once.
+#[test]
+fn a_sparql_constraint_counts_a_triple_two_documents_have_once() {
+    let doc = |body: &str| {
+        let p = parse(
+            &format!("{HEAD}{body}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    let shapes = doc(
+        "ex:S sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/p> ?o } GROUP BY $this HAVING (COUNT(*) > 1)\" ] .",
+    );
+    let data = doc("ex:a ex:p ex:b .\nex:a ex:p ex:b .");
+    let count = |docs: &[&[crate::syntax::Triple]]| {
+        let g = Graph::new(docs);
+        validate_report(&g, &|| false, None, |_| true, now)
+            .unwrap()
+            .results
+            .len()
+    };
+    assert_eq!(count(&[&shapes.triples, &data.triples]), 0);
+    assert_eq!(count(&[&shapes.triples, &data.triples, &data.triples]), 0);
+    let two = doc("ex:a ex:p ex:b , ex:c .");
+    assert_eq!(count(&[&shapes.triples, &two.triples]), 1);
+}
+
 #[test]
 fn deactivated_sparql_constraint() {
     let body = "ex:S sh:targetNode ex:a ; sh:sparql [ sh:deactivated true ; sh:select \"SELECT $this WHERE { }\" ] .";

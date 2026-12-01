@@ -5,7 +5,7 @@
 //! (compressed rows) and by predicate.
 
 use crate::syntax::{BlankId, Direction, Iri, Node, Triple};
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
@@ -209,6 +209,9 @@ pub struct Graph<'a> {
     /// The literals among `terms`, by value, once one is looked for
     /// ([`Graph::literal`]).
     literals: OnceLock<LiteralIds>,
+    /// The numbers of the triples this graph added that equal one before
+    /// them, once one is asked for ([`Graph::is_repeat`]).
+    repeats: OnceLock<FxHashSet<u32>>,
 }
 
 #[cfg(test)]
@@ -282,6 +285,7 @@ impl<'a> Graph<'a> {
             blank_end,
             term_base: FxHashMap::default(),
             literals: OnceLock::new(),
+            repeats: OnceLock::new(),
         }
     }
 
@@ -449,11 +453,40 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Every triple, the overlay's first.
-    pub(crate) fn all(&self) -> impl Iterator<Item = &GTriple> {
-        self.triples
-            .iter()
-            .chain(self.base.iter().flat_map(|b| b.triples.iter()))
+    /// Whether triple `t` equals a triple before it: in a graph built whole,
+    /// one with a lower number; in an overlay, any of the base's or one of
+    /// its own with a lower number. The graph keeps a triple once per
+    /// document that has it, and once each time a document has it; a graph
+    /// read as a set keeps the triples that are not repeats. The base finds
+    /// its repeats once, for all its overlays; an overlay, at a cost in
+    /// proportion to its own triples.
+    pub(crate) fn is_repeat(&self, t: u32) -> bool {
+        if t < self.tri_off {
+            return self.base.as_ref().expect("a base triple").is_repeat(t);
+        }
+        let repeats = self.repeats.get_or_init(|| {
+            let mut seen =
+                FxHashSet::with_capacity_and_hasher(self.triples.len(), Default::default());
+            let mut repeats = FxHashSet::default();
+            for (n, t) in self.added() {
+                let in_base = self.base.as_deref().is_some_and(|b| {
+                    b.by_s.get(t.s).iter().any(|&i| {
+                        let u = &b.triples[i as usize];
+                        (u.p, u.o) == (t.p, t.o)
+                    })
+                });
+                if in_base || !seen.insert((t.s, t.p, t.o)) {
+                    repeats.insert(n);
+                }
+            }
+            repeats
+        });
+        !repeats.is_empty() && repeats.contains(&t)
+    }
+
+    /// Every triple with its number, the overlay's first.
+    pub(crate) fn numbered(&self) -> impl Iterator<Item = (u32, &GTriple)> {
+        self.added().chain(self.base.iter().flat_map(|b| b.added()))
     }
 
     /// The triples the overlay added (all of a graph built whole), with their
@@ -540,13 +573,18 @@ impl<'a> Graph<'a> {
 
     /// Triples with predicate `p`.
     pub fn with_p(&self, p: Iri) -> impl Iterator<Item = &GTriple> {
+        self.numbered_with_p(p).map(|t| t.1)
+    }
+
+    /// Triples with predicate `p`, with their numbers.
+    pub(crate) fn numbered_with_p(&self, p: Iri) -> impl Iterator<Item = (u32, &GTriple)> {
         let own = self.by_p.get(&p).map_or(&[][..], Vec::as_slice);
         let base = self
             .base
             .as_ref()
             .and_then(|b| b.by_p.get(&p))
             .map_or(&[][..], Vec::as_slice);
-        self.adjacent(own, base).map(|t| t.1)
+        self.adjacent(own, base)
     }
 
     pub fn objects(&self, s: Id, p: Iri) -> impl Iterator<Item = Id> {
@@ -630,6 +668,29 @@ fn list_vocab() -> &'static ListVocab {
 mod tests {
     use super::*;
     use crate::syntax::{Direction, PrefixMap, Syntax, parse};
+
+    /// The triples not repeats are the distinct ones, whole or as an
+    /// overlay: a triple of the base that the overlay has too, one the
+    /// overlay has two times, and one two documents of the base have.
+    #[test]
+    fn the_triples_not_repeats_are_each_triple_once() {
+        let doc = |t: &str| parse(t, &PrefixMap::default(), Syntax::Turtle);
+        let a = doc("<http://e/s> <http://e/p> <http://e/o> .\n_:b <http://e/p> <http://e/o> .");
+        let b = doc("<http://e/s> <http://e/p> <http://e/o> .\n<http://e/s> <http://e/q> 1 .");
+        let c = doc(
+            "<http://e/s> <http://e/q> 1 .\n<http://e/t> <http://e/p> <http://e/o> .\n<http://e/t> <http://e/p> <http://e/o> .\n_:b <http://e/p> <http://e/o> .",
+        );
+        let kept = |g: &Graph| g.numbered().filter(|t| !g.is_repeat(t.0)).count();
+        // s p o, _:b(a) p o, s q 1.
+        assert_eq!(kept(&Graph::new(&[&a.triples, &b.triples])), 3);
+        // ... and t p o, _:b(c) p o.
+        let whole = Graph::new(&[&a.triples, &b.triples, &c.triples]);
+        assert_eq!(kept(&whole), 5);
+        let base = Arc::new(Graph::new(&[&a.triples, &b.triples]));
+        let over = Graph::overlay(&base, &c.triples);
+        assert_eq!(kept(&over), 5);
+        assert_eq!(kept(&base), 3, "the base's own repeats");
+    }
 
     #[test]
     fn blank_nodes_stay_apart_per_document() {
@@ -754,9 +815,13 @@ mod tests {
             v.sort();
             v
         };
-        let all = |g: &Graph| sorted(g.all().map(|t| shown(g, t)).collect());
+        let all = |g: &Graph| sorted(g.numbered().map(|t| shown(g, t.1)).collect());
         assert_eq!(all(&over), all(&whole));
-        assert_eq!(over.all().count(), over.len());
+        assert_eq!(over.numbered().count(), over.len());
+        for (n, t) in over.numbered() {
+            let at = over.triple_at(n);
+            assert!((at.s, at.p, at.o) == (t.s, t.p, t.o), "triple {n}");
+        }
         // By subject, object and predicate.
         for (id, _) in whole.terms() {
             let name = show(&whole, id);
@@ -812,6 +877,6 @@ mod tests {
             2
         );
         // An undeclared prefix stays out here as well.
-        assert!(over.all().all(|t| shown(&over, t) != "nope:s"));
+        assert!(over.numbered().all(|t| shown(&over, t.1) != "nope:s"));
     }
 }
