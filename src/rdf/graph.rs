@@ -487,22 +487,48 @@ impl<'a> Graph<'a> {
 
     /// Marks the repeats among the triples this graph added.
     fn mark_repeats(&mut self) {
-        let mut seen = FxHashSet::default();
-        for (i, t) in self.triples.iter().enumerate() {
-            // In the base: in the shorter of its rows of the subject and of
-            // the object, so a long row is not read for every triple.
-            let in_base = self.base.as_deref().is_some_and(|b| {
-                let (by_s, by_o) = (b.by_s.get(t.s), b.by_o.get(t.o));
-                let row = if by_s.len() <= by_o.len() { by_s } else { by_o };
-                row.iter().any(|&i| {
-                    let u = &b.triples[i as usize];
-                    (u.s, u.p, u.o) == (t.s, t.p, t.o)
-                })
-            });
-            if in_base || !seen.insert((t.s, t.p, t.o)) {
-                if self.repeats.is_empty() {
-                    self.repeats = vec![0u64; self.triples.len().div_ceil(64)];
+        let mut marks = Vec::new();
+        match self.base.as_deref() {
+            // Copies share a subject: a subject's row at a time, in triple
+            // order, so the set holds one row, not the whole graph.
+            None => {
+                let mut seen = FxHashSet::default();
+                let rows = &self.by_s;
+                for w in rows.offsets.windows(2) {
+                    let row = &rows.items[w[0] as usize..w[1] as usize];
+                    if row.len() < 2 {
+                        continue;
+                    }
+                    seen.clear();
+                    for &t in row {
+                        let x = &self.triples[t as usize];
+                        if !seen.insert((x.p, x.o)) {
+                            marks.push(t as usize);
+                        }
+                    }
                 }
+            }
+            // An overlay's own triples: in the base (in the shorter of its
+            // rows of the subject and of the object, so a long row is not
+            // read for every triple), or before them in the overlay.
+            Some(b) => {
+                let mut seen = FxHashSet::default();
+                for (i, t) in self.triples.iter().enumerate() {
+                    let (by_s, by_o) = (b.by_s.get(t.s), b.by_o.get(t.o));
+                    let row = if by_s.len() <= by_o.len() { by_s } else { by_o };
+                    let in_base = row.iter().any(|&i| {
+                        let u = &b.triples[i as usize];
+                        (u.s, u.p, u.o) == (t.s, t.p, t.o)
+                    });
+                    if in_base || !seen.insert((t.s, t.p, t.o)) {
+                        marks.push(i);
+                    }
+                }
+            }
+        }
+        if !marks.is_empty() {
+            self.repeats = vec![0u64; self.triples.len().div_ceil(64)];
+            for i in marks {
                 self.repeats[i / 64] |= 1 << (i % 64);
             }
         }
