@@ -876,12 +876,12 @@ fn xml_completions_keep_the_parse(
                 }
             }
             // `Triple` on a property element with no body yet is offered
-            // with its one node still to write.
-            let value = span.is_some_and(|(s, _)| {
-                let before = &text[..s as usize];
-                before.ends_with("parseType=\"") || before.ends_with("parseType='")
-            });
-            if value && label == "Triple" && new.iter().all(|e| e.message() == TRIPLE_HOLDS_ONE) {
+            // with its one node still to write: that element's error alone.
+            let value = span.is_some_and(|(s, _)| parse_type_value(&text[..s as usize]));
+            if value
+                && label == "Triple"
+                && matches!(&new[..], [e] if e.message() == TRIPLE_HOLDS_ONE)
+            {
                 continue;
             }
             // The reader stops an element at its first error: an error in
@@ -892,21 +892,21 @@ fn xml_completions_keep_the_parse(
                     && a.parsed.errors.iter().any(|g| {
                         g.severity == Severity::Error
                             && gone.iter().any(|m| m == g.message())
-                            && g.span.start <= e
-                            && g.span.end >= s
+                            && overlaps((g.span.start, g.span.end), (s, e))
                     })
             });
-            // Where the item's edit ends in the edited text: its start, moved
-            // by the added edits before it, and what it writes.
-            let end = span.map_or(usize::MAX, |(start, _)| {
-                let moved: isize = edits[1..]
+            let end = span.map_or(usize::MAX, |(start, end)| {
+                let added: Vec<_> = edits[1..]
                     .iter()
                     .filter_map(|e| {
                         let (s, t) = (a.offset(enc, e.range.start)?, a.offset(enc, e.range.end)?);
-                        (s < start).then(|| e.new_text.len() as isize - (t - s) as isize)
+                        Some((s as usize, t as usize, e.new_text.len()))
                     })
-                    .sum();
-                (start as isize + moved) as usize + edits[0].new_text.len()
+                    .collect();
+                edited_end(
+                    (start as usize, end as usize, edits[0].new_text.len()),
+                    &added,
+                )
             });
             if replaced && new.iter().all(|e| e.span.start as usize >= end) {
                 continue;
@@ -918,6 +918,123 @@ fn xml_completions_keep_the_parse(
             );
         }
     }
+}
+
+/// Whether `before`, the text up to a value, ends in `parseType`, `=` and
+/// a quote, with the white space XML allows around `=`.
+fn parse_type_value(before: &str) -> bool {
+    const WHITE: &[char] = &[' ', '\t', '\n', '\r'];
+    before
+        .strip_suffix(['"', '\''])
+        .and_then(|b| b.trim_end_matches(WHITE).strip_suffix('='))
+        .is_some_and(|b| b.trim_end_matches(WHITE).ends_with("parseType"))
+}
+
+/// Whether byte ranges `a` and `b` share a byte, or, when either is empty,
+/// touch.
+fn overlaps(a: (u32, u32), b: (u32, u32)) -> bool {
+    if a.0 == a.1 || b.0 == b.1 {
+        a.0 <= b.1 && a.1 >= b.0
+    } else {
+        a.0 < b.1 && a.1 > b.0
+    }
+}
+
+/// Where the main edit `(start, end, written)` ends in the edited text, with
+/// the `added` edits applied as `applied` does: those before it, and an
+/// insertion at its start when it replaces text, which sorts first, move it.
+fn edited_end(main: (usize, usize, usize), added: &[(usize, usize, usize)]) -> usize {
+    let (start, end, written) = main;
+    let moved: isize = added
+        .iter()
+        .filter(|&&(s, t, _)| s < start || (s == start && t == s && end > start))
+        .map(|&(s, t, n)| n as isize - (t - s) as isize)
+        .sum();
+    (start as isize + moved) as usize + written
+}
+
+#[test]
+fn a_parse_type_value_with_white_space_around_the_equals_sign() {
+    assert!(parse_type_value("<ex:p rdf:parseType=\""));
+    assert!(parse_type_value("<ex:p rdf:parseType='"));
+    assert!(parse_type_value("<ex:p rdf:parseType = \""));
+    assert!(parse_type_value("<ex:p rdf:parseType\n=\t'"));
+    assert!(!parse_type_value("<ex:p rdf:about=\""));
+    assert!(!parse_type_value("<ex:p rdf:parseType=\"Re"));
+    assert!(!parse_type_value("<ex:p rdf:parseType "));
+}
+
+#[test]
+fn ranges_overlap_on_a_shared_byte_or_where_an_empty_one_touches() {
+    assert!(!overlaps((13, 14), (10, 13)));
+    assert!(!overlaps((7, 10), (10, 13)));
+    assert!(overlaps((12, 14), (10, 13)));
+    assert!(overlaps((13, 13), (10, 13)));
+    assert!(overlaps((10, 13), (13, 13)));
+    assert!(!overlaps((14, 14), (10, 13)));
+}
+
+#[test]
+fn the_edited_end_counts_an_insertion_at_the_start_of_a_replacement() {
+    // `[10,13) -> "xy"` with five bytes inserted at 10: they go first.
+    assert_eq!(edited_end((10, 13, 2), &[(10, 10, 5)]), 17);
+    // Inserting at the same place as an insertion: the main edit goes first.
+    assert_eq!(edited_end((10, 10, 2), &[(10, 10, 5)]), 12);
+    assert_eq!(edited_end((10, 13, 2), &[(0, 4, 1), (20, 20, 9)]), 9);
+}
+
+/// [`xml_completions_keep_the_parse`] on `text`, completing at its `|`,
+/// with the item `label` alone.
+fn xml_check(syntax: Syntax, text: &str, label: &str) {
+    let at = text.find('|').expect("a cursor");
+    let text = text.replacen('|', "", 1);
+    let a = Analysis::with_syntax(
+        doc_uri(syntax).into(),
+        &text,
+        Arc::new(PrefixMap::default()),
+        true,
+        syntax,
+    );
+    let k = Knowledge::default();
+    let enc = Encoding::Utf8;
+    let pos = a.position(enc, at as u32);
+    let items: Vec<_> = completion_items(Some(completion::complete(&a, &k, enc, pos)))
+        .into_iter()
+        .filter(|i| i.label == label)
+        .collect();
+    assert_eq!(items.len(), 1, "no item {label}");
+    xml_completions_keep_the_parse(syntax, &text, &a, &items, enc);
+}
+
+fn rdf_xml(body: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n         xmlns:ex=\"http://example.org/\">\n  <rdf:Description rdf:about=\"http://example.org/s\">\n{body}\n  </rdf:Description>\n</rdf:RDF>\n"
+    )
+}
+
+#[test]
+fn the_xml_check_allows_triple_with_white_space_around_the_equals_sign() {
+    let text = rdf_xml("    <ex:p rdf:parseType = \"Tr|\"></ex:p>");
+    xml_check(Syntax::RdfXml, &text, "Triple");
+}
+
+/// `Triple` on an empty property element in another `Triple` takes the
+/// outer element's one triple away: two errors, one too many.
+#[test]
+#[should_panic(expected = "0 errors become 2")]
+fn the_xml_check_refuses_triple_that_breaks_an_outer_triple() {
+    let text = rdf_xml(
+        "    <ex:outer rdf:parseType=\"Triple\"><rdf:Description>\n      <ex:inner rdf:parseType=\"Tr|\"></ex:inner>\n    </rdf:Description></ex:outer>",
+    );
+    xml_check(Syntax::RdfXml, &text, "Triple");
+}
+
+/// Mending the error that stopped an axiom uncovers two after the edit:
+/// one error becomes two, and the check allows it.
+#[test]
+fn the_xml_check_allows_errors_that_mending_an_axiom_uncovers() {
+    let text = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n    <Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n    <Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n    <AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>\n    <AbbreviatedIRI> |x=\"y\":Pu</AbbreviatedIRI>\n    <Literal nodeID=\"n\" IRI=\"i\">s</Literal></AnnotationAssertion>\n</Ontology>\n";
+    xml_check(Syntax::OwlXml, text, "rdfs:label");
 }
 
 /// Whether the start tag whose name is `text[start..end]` already has a

@@ -7,6 +7,9 @@
 - OWL/XML completion no longer offers to declare a prefix that a `<Prefix>`
   element already names with no space before `name` (`xml:space="x"name=`):
   the added declaration made the prefix declared twice.
+- OWL/XML completion no longer reads a `name=` inside another attribute's
+  value of a `<Prefix>` element as the prefix it declares, which hid the
+  prefix it does declare and offered to declare it again.
 
 ## 0.21.1 — 2026-11-29
 

@@ -737,18 +737,36 @@ pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<&str>> {
 
 /// The value of attribute `name` in `attrs`, the text of a start tag after
 /// its name, as written: after white space, or after the quote that ends
-/// the value before it, which the reader takes with an error.
+/// the value before it, which the reader takes with an error. A `name`
+/// inside another attribute's value is not one.
 fn attribute<'t>(attrs: &'t str, name: &str) -> Option<&'t str> {
-    attrs.match_indices(name).find_map(|(i, _)| {
-        if !attrs[..i].ends_with(WHITE) && !attrs[..i].ends_with(['"', '\'']) {
-            return None;
+    let mut quote = None;
+    for (i, c) in attrs.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None => {
+                let head = &attrs[..i];
+                if !attrs[i..].starts_with(name)
+                    || !head.ends_with(WHITE) && !head.ends_with(['"', '\''])
+                {
+                    continue;
+                }
+                let rest = attrs[i + name.len()..].trim_start_matches(WHITE);
+                let Some(rest) = rest.strip_prefix('=') else {
+                    continue;
+                };
+                let rest = rest.trim_start_matches(WHITE);
+                let Some(q) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else {
+                    continue;
+                };
+                let value = &rest[1..];
+                return value.find(q).map(|end| &value[..end]);
+            }
         }
-        let rest = attrs[i + name.len()..].trim_start_matches(WHITE);
-        let rest = rest.strip_prefix('=')?.trim_start_matches(WHITE);
-        let quote = rest.chars().next().filter(|&c| c == '"' || c == '\'')?;
-        let value = &rest[1..];
-        value.find(quote).map(|end| &value[..end])
-    })
+    }
+    None
 }
 
 /// `s` as XML text or an attribute value between either quote.

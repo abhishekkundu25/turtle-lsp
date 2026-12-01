@@ -2083,10 +2083,13 @@ mod tests {
             let at = at(&onto(&format!("{open}{body}{close}")));
             assert!(has(&at.labels(), "Resource"), "{body}: {:?}", at.labels());
             // `Triple` on an element with no body yet is offered with its one
-            // node still to write.
+            // node still to write: that error alone.
             let added: Vec<_> = adding_errors(&at)
                 .into_iter()
-                .filter(|(label, _)| label != "Triple")
+                .filter(|(label, errors)| {
+                    label != "Triple"
+                        || errors[..] != ["rdf:parseType=\"Triple\" holds exactly one triple"]
+                })
                 .collect();
             assert_eq!(added, [], "{body}");
         }
