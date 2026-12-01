@@ -2076,6 +2076,9 @@ mod tests {
             "    <ex:says rdf:parseType=\"|\">\n    </ex:says>\n",
             "    <ex:says rdf:parseType=\"|\">\n",
             "    <ex:says rdf:parseType=\"|\"/>\n",
+            // Chaos 46433409222, iteration 122010: a `<` in the value ends
+            // the start tag, and the element's own end tag follows.
+            "    <ex:says rdf:parseType=\"|Tr</ex:says>iple\"/>\n",
         ] {
             let at = at(&onto(&format!("{open}{body}{close}")));
             assert!(has(&at.labels(), "Resource"), "{body}: {:?}", at.labels());

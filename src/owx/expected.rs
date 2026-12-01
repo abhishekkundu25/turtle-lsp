@@ -736,10 +736,11 @@ pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<&str>> {
 }
 
 /// The value of attribute `name` in `attrs`, the text of a start tag after
-/// its name, as written.
+/// its name, as written: after white space, or after the quote that ends
+/// the value before it, which the reader takes with an error.
 fn attribute<'t>(attrs: &'t str, name: &str) -> Option<&'t str> {
     attrs.match_indices(name).find_map(|(i, _)| {
-        if !attrs[..i].ends_with(WHITE) {
+        if !attrs[..i].ends_with(WHITE) && !attrs[..i].ends_with(['"', '\'']) {
             return None;
         }
         let rest = attrs[i + name.len()..].trim_start_matches(WHITE);
