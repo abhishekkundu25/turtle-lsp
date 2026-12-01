@@ -598,6 +598,19 @@ impl Placer<'_, '_, '_> {
         self.docs[d as usize].0 != Source::External
     }
 
+    /// Triple `t`, or a copy of it in the workspace when `t` is not: the
+    /// copy validation kept of a repeated shape triple may be an import's.
+    fn shown_copy(&self, t: u32) -> u32 {
+        if self.in_workspace(self.g.origin(t).0) {
+            return t;
+        }
+        let c = *self.g.triple_at(t);
+        self.g
+            .out(c.s)
+            .find(|(u, x)| (x.p, x.o) == (c.p, c.o) && self.in_workspace(self.g.origin(*u).0))
+            .map_or(t, |u| u.0)
+    }
+
     /// The (document, triple) behind graph triple `t`.
     fn origin(&self, t: u32) -> (u32, &crate::syntax::Triple) {
         let (d, i) = self.g.origin(t);
@@ -612,10 +625,13 @@ impl Placer<'_, '_, '_> {
             Iri::intern(&format!("{SH}select")),
             Iri::intern(&format!("{SH}ask")),
         ];
-        let triple = f.triple.or_else(|| {
-            let (t, _) = self.g.out(f.node).find(|(_, t)| query.contains(&t.p))?;
-            Some(t)
-        });
+        let triple = f
+            .triple
+            .or_else(|| {
+                let mut query = self.g.out(f.node).filter(|(_, t)| query.contains(&t.p));
+                query.find(|t| !self.g.is_repeat(t.0)).map(|t| t.0)
+            })
+            .map(|t| self.shown_copy(t));
         let (d, span) = match triple {
             Some(t) => {
                 let (d, triple) = self.origin(t);
@@ -703,15 +719,8 @@ impl Placer<'_, '_, '_> {
             }
         }
         self.description(r.focus).or_else(|| {
-            // The constraint: the first copy of its triple in the
-            // workspace (the one validation kept may be an import's).
-            let c = *self.g.triple_at(r.param);
-            let copies = self.g.out(c.s).filter(|(_, t)| (t.p, t.o) == (c.p, c.o));
-            let t = std::iter::once(r.param)
-                .chain(copies.map(|t| t.0))
-                .find(|&t| self.in_workspace(self.g.origin(t).0))?;
-            let (d, tr) = self.origin(t);
-            Some((d, tr.p_span))
+            let (d, tr) = self.origin(self.shown_copy(r.param));
+            self.in_workspace(d).then_some((d, tr.p_span))
         })
     }
 
@@ -1323,6 +1332,15 @@ mod tests {
             shapes(query),
             dump("ex:Q sh:select \"invalid query\" .\n"),
         ]);
+        assert_eq!(got.len(), 1, "{got:#?}");
+        assert!(got[0].starts_with("file:///w/shapes.ttl"), "{got:?}");
+        // A query that fails as it runs (`?failure`): one failure too.
+        let failing = "SELECT $this ?failure WHERE { $this a <http://example.com/P> . BIND(true AS ?failure) }";
+        let query = format!(
+            "ex:S sh:targetClass ex:P ; sh:sparql ex:Q .\nex:Q sh:select \"{failing}\" .\nex:a a ex:P .\n"
+        );
+        let repeat = format!("ex:a ex:other 1 .\nex:Q sh:select \"{failing}\" .\n");
+        let got = found(vec![shapes(&query), dump(&repeat)]);
         assert_eq!(got.len(), 1, "{got:#?}");
         assert!(got[0].starts_with("file:///w/shapes.ttl"), "{got:?}");
         // An import's constraint that the dataset repeats, with a literal
