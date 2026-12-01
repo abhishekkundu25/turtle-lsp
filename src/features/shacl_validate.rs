@@ -814,7 +814,7 @@ impl Placer<'_, '_, '_> {
             severity = DiagnosticSeverity::WARNING;
             message.push_str(&s.note);
         }
-        let (pd, ptr) = self.origin(r.param);
+        let (pd, ptr) = self.origin(self.shown_copy(r.param));
         let param_span = Span::new(ptr.p_span.start, ptr.o_span.end.max(ptr.p_span.end));
         let related = if self.in_workspace(pd)
             && let Some(uri) = navigation::uri(&self.doc(pd).uri)
@@ -1344,20 +1344,34 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:#?}");
         assert!(got[0].starts_with("file:///w/shapes.ttl"), "{got:?}");
         // An import's constraint that the dataset repeats, with a literal
-        // focus node: placed on the dataset's copy.
+        // focus node: placed on the dataset's copy, and its related link
+        // points there too.
         const XSD: &str = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
         let (_, import) = analysis(
             "file:///lib/constraint.ttl",
             &format!("{HEAD}{XSD}ex:S sh:datatype xsd:integer .\n"),
         );
-        let got = found(vec![
-            (Source::External, import),
-            dump(&format!(
-                "{XSD}ex:S sh:targetNode \"wrong\" ; sh:datatype xsd:integer .\n"
-            )),
-        ]);
-        assert_eq!(got.len(), 1, "{got:#?}");
-        assert!(got[0].starts_with("file:///w/dump.trig"), "{got:?}");
+        let out = run(
+            &job(
+                vec![
+                    (Source::External, import),
+                    dump(&format!(
+                        "{XSD}ex:S sh:targetNode \"wrong\" ; sh:datatype xsd:integer .\n"
+                    )),
+                ],
+                1000,
+            ),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1, "{out:#?}");
+        let ds = &out["file:///w/dump.trig"];
+        assert_eq!(ds.len(), 1, "{ds:#?}");
+        let rel = &ds[0]
+            .related_information
+            .as_ref()
+            .expect("related_information points to the dataset's copy")[0];
+        assert_eq!(rel.location.uri.as_str(), "file:///w/dump.trig");
     }
 
     #[test]
