@@ -487,12 +487,16 @@ impl<'a> Graph<'a> {
 
     /// Marks the repeats among the triples this graph added.
     fn mark_repeats(&mut self) {
-        let mut seen = FxHashSet::with_capacity_and_hasher(self.triples.len(), Default::default());
+        let mut seen = FxHashSet::default();
         for (i, t) in self.triples.iter().enumerate() {
+            // In the base: in the shorter of its rows of the subject and of
+            // the object, so a long row is not read for every triple.
             let in_base = self.base.as_deref().is_some_and(|b| {
-                b.by_s.get(t.s).iter().any(|&i| {
+                let (by_s, by_o) = (b.by_s.get(t.s), b.by_o.get(t.o));
+                let row = if by_s.len() <= by_o.len() { by_s } else { by_o };
+                row.iter().any(|&i| {
                     let u = &b.triples[i as usize];
-                    (u.p, u.o) == (t.p, t.o)
+                    (u.s, u.p, u.o) == (t.s, t.p, t.o)
                 })
             });
             if in_base || !seen.insert((t.s, t.p, t.o)) {
@@ -618,10 +622,12 @@ impl<'a> Graph<'a> {
             .map(|t| t.1.o)
     }
 
-    /// The subjects of `p` and `o`, once for each triple: a subject a
-    /// repeated triple names comes again (every caller keeps each once).
+    /// The subjects of `p` and `o`, each once.
     pub(crate) fn subjects(&self, p: Iri, o: Id) -> impl Iterator<Item = Id> {
-        self.incoming(o).filter(move |t| t.1.p == p).map(|t| t.1.s)
+        let any = self.has_repeats();
+        self.incoming(o)
+            .filter(move |t| t.1.p == p && !(any && self.is_repeat(t.0)))
+            .map(|t| t.1.s)
     }
 
     pub fn object(&self, s: Id, p: Iri) -> Option<Id> {
@@ -719,6 +725,21 @@ mod tests {
         let over = Graph::overlay(&base, &c.triples);
         assert_eq!(kept(&over), 5);
         assert_eq!(kept(&base), 3, "the base's own repeats");
+        // The later copy is the repeat: b's `s p o` (2), c's `s q 1` (4) and
+        // c's second `t p o` (6), whole or as an overlay.
+        let marked = |g: &Graph| {
+            let mut m: Vec<u32> = g
+                .numbered()
+                .map(|t| t.0)
+                .filter(|&n| g.is_repeat(n))
+                .collect();
+            m.sort_unstable();
+            m
+        };
+        assert_eq!(marked(&whole), [2, 4, 6]);
+        assert_eq!(marked(&over), [2, 4, 6]);
+        assert!(whole.has_repeats() && over.has_repeats());
+        assert!(!Graph::new(&[&a.triples]).has_repeats());
     }
 
     #[test]
@@ -906,6 +927,6 @@ mod tests {
             2
         );
         // An undeclared prefix stays out here as well.
-        assert!(over.numbered().all(|t| shown(&over, t.1) != "nope:s"));
+        assert!(over.numbered().all(|t| !shown(&over, t.1).contains("nope")));
     }
 }
