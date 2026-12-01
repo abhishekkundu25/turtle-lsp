@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.3 — 2026-12-02
 
 ### Fixed
 
@@ -23,6 +23,13 @@
   hide real violations past it.
 - **Document symbols show a type written two times once** (`ex:Person`,
   not `ex:Person, ex:Person`).
+
+### Security
+
+- **The VS Code extension bundles minimatch 11.0.10**, past the high
+  advisory GHSA-cf2h-pxjq-68xw (quadratic compile time for long wildcard
+  patterns) in minimatch 11.0.0 to 11.0.6 (pulled in by
+  `vscode-languageclient`; it shipped 11.0.4).
 
 ## 0.21.2 — 2026-12-01
 

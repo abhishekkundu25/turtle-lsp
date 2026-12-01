@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "turtle-lsp"
-version = "0.21.2"
+version = "0.21.3"
 dependencies = [
  "crossbeam-channel",
  "lsp-server",
