@@ -161,7 +161,8 @@ pub(crate) fn lint(a: &Analysis, k: &Knowledge) -> Vec<Finding> {
                 );
             }
             ShapeKind::Node if s.typed_node_shape || s.via_node || !s.targets.is_empty() => {
-                for &i in &s.params {
+                // Each copy written: removing one leaves the others.
+                for (i, _) in g.out(s.node) {
                     let t = doc(i);
                     if node_only_not.contains(&t.p) {
                         let name = cx.name(&t.p);
@@ -377,6 +378,29 @@ mod tests {
     use super::*;
     use crate::knowledge::Source;
     use std::sync::Arc;
+
+    /// A misplaced parameter written two times is marked at each copy:
+    /// removing one leaves the other.
+    #[test]
+    fn a_misplaced_parameter_written_two_times_is_marked_twice() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n\
+                    ex:S a sh:NodeShape ; sh:minCount 1 .\n\
+                    ex:S sh:minCount 1 .\n";
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let lines: Vec<usize> = lint(&a, &k)
+            .into_iter()
+            .filter(|f| f.code == "shacl-misplaced")
+            .map(|f| text[..f.span.start as usize].lines().count())
+            .collect();
+        assert_eq!(lines, [3, 4]);
+    }
 
     /// Triples with an undeclared prefix still count in the shape model, as
     /// they did when the lint read the parse directly: `nope:S` is a node

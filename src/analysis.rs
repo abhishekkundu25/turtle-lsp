@@ -138,6 +138,16 @@ pub(crate) fn is_english(lang: Option<Iri>) -> bool {
     lang.is_none_or(|l| &*l == "en" || l.starts_with("en-"))
 }
 
+/// Keeps the first of each IRI in each list: a triple written two times
+/// says the same thing once.
+fn once_each(map: &mut IriMap<Vec<Iri>>) {
+    let mut seen = rustc_hash::FxHashSet::default();
+    for v in map.values_mut().filter(|v| v.len() > 1) {
+        seen.clear();
+        v.retain(|i| seen.insert(*i));
+    }
+}
+
 /// The first English (or untagged) text wins; otherwise the first one seen.
 fn prefer(map: &mut IriMap<u32>, triples: &[syntax::Triple], s: Iri, i: u32) {
     let Node::Literal { lang, .. } = &triples[i as usize].o else {
@@ -356,6 +366,8 @@ impl Analysis {
                 _ => {}
             }
         }
+        once_each(&mut types);
+        once_each(&mut supers);
         Analysis {
             uri,
             origin: None,

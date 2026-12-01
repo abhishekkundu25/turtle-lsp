@@ -182,7 +182,9 @@ impl Shapes {
                 sparql_targets: Vec::new(),
                 params: Vec::new(),
             };
-            for (i, t) in g.out(node) {
+            // A shape triple two documents have is one parameter: the
+            // first copy's ([`Graph::is_repeat`]).
+            for (i, t) in g.out(node).filter(|t| !g.is_repeat(t.0)) {
                 if t.p == v.rdf_type {
                     if let Some(o) = g.as_iri(t.o) {
                         shape.typed_node_shape |= o == v.node_shape;

@@ -12,6 +12,17 @@
   such patterns) and `COUNT` and `SUM` counted it again. It is a set now,
   as RDF says. SHACL-SPARQL constraints and targets read the data the same
   way, and no longer find a violation in a repeated triple (#165).
+- **A SHACL shape triple that two files have is one constraint.** A
+  `sh:datatype`, `sh:property`, `sh:message` or other shape triple written
+  in two files (or two times in one) was checked once for each copy: two
+  errors for one violation, and a dataset (`.nt`, `.nq`, `.trig`) that
+  repeated a triple of the shapes was given an error it did not cause.
+- **`sh:equals`, `sh:lessThan`, `sh:lessThanOrEquals` and `sh:closed` give
+  one result for a data triple two files have.** Each copy gave its own
+  result; the extra ones counted against the 25,000-result limit and could
+  hide real violations past it.
+- **Document symbols show a type written two times once** (`ex:Person`,
+  not `ex:Person, ex:Person`).
 
 ## 0.21.2 — 2026-12-01
 

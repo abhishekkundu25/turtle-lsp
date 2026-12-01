@@ -422,6 +422,27 @@ mod tests {
         Analysis::new(uri.into(), text, Arc::default(), true)
     }
 
+    /// A type written two times is shown once.
+    #[test]
+    fn a_type_written_two_times_is_shown_once() {
+        let a = analysis(
+            "file:///t/doc.ttl",
+            "@prefix ex: <http://example.org/> .\nex:alice a ex:Person .\nex:alice a ex:Person , ex:Agent .\n",
+        );
+        let details: Vec<Option<String>> = document_symbols(&a, Encoding::Utf16)
+            .into_iter()
+            .filter(|s| s.name == "ex:alice")
+            .map(|s| s.detail)
+            .collect();
+        assert_eq!(details.len(), 2, "{details:?}");
+        assert!(
+            details
+                .iter()
+                .all(|d| d.as_deref() == Some("ex:Person, ex:Agent")),
+            "{details:?}"
+        );
+    }
+
     fn comment_folds(text: &str) -> Vec<(u32, u32)> {
         folding_ranges(&analysis("file:///t/doc.ttl", text))
             .into_iter()

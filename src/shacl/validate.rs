@@ -225,13 +225,15 @@ fn prefixes(g: &Graph, node: Id) -> Vec<(String, String)> {
 /// triple).
 fn query_text<'a>(g: &Graph<'a>, node: Id, ask: bool) -> Option<(bool, &'a str, u32)> {
     let v = vocab::get();
-    g.out(node).find_map(|(i, t)| {
-        let is_ask = t.p == v.ask;
-        if t.p != v.select && !(ask && is_ask) {
-            return None;
-        }
-        g.term(t.o).literal().map(|l| (is_ask, l.0, i))
-    })
+    g.out(node)
+        .filter(|t| !g.is_repeat(t.0))
+        .find_map(|(i, t)| {
+            let is_ask = t.p == v.ask;
+            if t.p != v.select && !(ask && is_ask) {
+                return None;
+            }
+            g.term(t.o).literal().map(|l| (is_ask, l.0, i))
+        })
 }
 
 /// Prepares the query of `node`, or records why it cannot run.
@@ -707,7 +709,11 @@ impl Compiler<'_, '_> {
         }
         let g = self.g;
         let v = vocab::get();
-        let own: Vec<(u32, Iri, Id)> = g.out(shape.node).map(|(i, t)| (i, t.p, t.o)).collect();
+        let own: Vec<(u32, Iri, Id)> = g
+            .out(shape.node)
+            .filter(|t| !g.is_repeat(t.0))
+            .map(|(i, t)| (i, t.p, t.o))
+            .collect();
         for comp in &self.components {
             let mut bindings = Vec::new();
             let mut first = None;
@@ -1404,7 +1410,7 @@ impl Run<'_, '_, '_> {
             }
             C::Closed(allowed) => {
                 for &x in values {
-                    for (_, t) in g.out(x) {
+                    for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
                         if !allowed.contains(&t.p) {
                             emit(out, Some(t.o), Some(Path::Predicate(t.p)));
                         }
@@ -1746,7 +1752,10 @@ impl Run<'_, '_, '_> {
             if classes.insert(c) {
                 todo.extend(self.g.subjects(v.sub_class_of, c));
                 if self.among.is_none() {
-                    out.extend(self.g.subjects(v.rdf_type, c));
+                    // Every typing triple, a repeat too: the focus nodes
+                    // are kept once later, and this row can be long.
+                    let typed = self.g.incoming(c).filter(|t| t.1.p == v.rdf_type);
+                    out.extend(typed.map(|t| t.1.s));
                 }
             }
         }

@@ -598,6 +598,19 @@ impl Placer<'_, '_, '_> {
         self.docs[d as usize].0 != Source::External
     }
 
+    /// Triple `t`, or a copy of it in the workspace when `t` is not: the
+    /// copy validation kept of a repeated shape triple may be an import's.
+    fn shown_copy(&self, t: u32) -> u32 {
+        if self.in_workspace(self.g.origin(t).0) {
+            return t;
+        }
+        let c = *self.g.triple_at(t);
+        self.g
+            .out(c.s)
+            .find(|(u, x)| (x.p, x.o) == (c.p, c.o) && self.in_workspace(self.g.origin(*u).0))
+            .map_or(t, |u| u.0)
+    }
+
     /// The (document, triple) behind graph triple `t`.
     fn origin(&self, t: u32) -> (u32, &crate::syntax::Triple) {
         let (d, i) = self.g.origin(t);
@@ -612,10 +625,13 @@ impl Placer<'_, '_, '_> {
             Iri::intern(&format!("{SH}select")),
             Iri::intern(&format!("{SH}ask")),
         ];
-        let triple = f.triple.or_else(|| {
-            let (t, _) = self.g.out(f.node).find(|(_, t)| query.contains(&t.p))?;
-            Some(t)
-        });
+        let triple = f
+            .triple
+            .or_else(|| {
+                let mut query = self.g.out(f.node).filter(|(_, t)| query.contains(&t.p));
+                query.find(|t| !self.g.is_repeat(t.0)).map(|t| t.0)
+            })
+            .map(|t| self.shown_copy(t));
         let (d, span) = match triple {
             Some(t) => {
                 let (d, triple) = self.origin(t);
@@ -703,7 +719,7 @@ impl Placer<'_, '_, '_> {
             }
         }
         self.description(r.focus).or_else(|| {
-            let (d, tr) = self.origin(r.param);
+            let (d, tr) = self.origin(self.shown_copy(r.param));
             self.in_workspace(d).then_some((d, tr.p_span))
         })
     }
@@ -798,7 +814,7 @@ impl Placer<'_, '_, '_> {
             severity = DiagnosticSeverity::WARNING;
             message.push_str(&s.note);
         }
-        let (pd, ptr) = self.origin(r.param);
+        let (pd, ptr) = self.origin(self.shown_copy(r.param));
         let param_span = Span::new(ptr.p_span.start, ptr.o_span.end.max(ptr.p_span.end));
         let related = if self.in_workspace(pd)
             && let Some(uri) = navigation::uri(&self.doc(pd).uri)
@@ -1225,6 +1241,137 @@ mod tests {
         // On the focus node's description.
         assert_eq!(name.range.start.line, 2);
         assert!(!out.contains_key("file:///w/shapes.ttl"));
+    }
+
+    /// A shape triple two files have, or a dataset repeats, is one
+    /// constraint: one result, in the file of the first copy.
+    #[test]
+    fn a_shape_triple_two_files_have_is_one_constraint() {
+        let count = |docs: Vec<(Source, Arc<Analysis>)>| {
+            let out = run(&job(docs, 1000), &|| false).unwrap();
+            let mut all: Vec<String> = out
+                .iter()
+                .flat_map(|(uri, ds)| ds.iter().map(move |d| format!("{uri}: {}", d.message)))
+                .collect();
+            all.sort();
+            all
+        };
+        const XSD: &str = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        // Two shape files say the same `sh:datatype` (a literal focus node
+        // is placed on the constraint).
+        let a = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}{XSD}ex:S a sh:NodeShape ;\n  sh:targetNode \"hello\" ;\n  sh:datatype xsd:integer .\n"
+            ),
+        );
+        let b = analysis(
+            "file:///w/b.ttl",
+            &format!("{HEAD}{XSD}ex:S sh:datatype xsd:integer .\n"),
+        );
+        let found = count(vec![a, b]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/a.ttl"), "{found:?}");
+        // A dataset that repeats a constraint triple of the shapes.
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:property ex:Name .\nex:Name sh:path ex:name ; sh:minCount 1 .\nex:alice a ex:Person .\n"
+            ),
+        );
+        let dump = analysis(
+            "file:///w/dump.nt",
+            "<http://example.com/alice> <http://example.com/other> \"x\" .\n<http://example.com/Name> <http://www.w3.org/ns/shacl#minCount> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n",
+        );
+        let found = count(vec![shapes, dump]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/shapes.ttl"), "{found:?}");
+        // A dataset that repeats the message of a SPARQL constraint.
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:sparql ex:Check .\nex:Check a sh:SPARQLConstraint ;\n  sh:message \"Bad {{$this}}\" ;\n  sh:select \"SELECT $this WHERE {{ $this a <http://example.com/Person> }}\" .\nex:alice a ex:Person .\n"
+            ),
+        );
+        let dump = analysis(
+            "file:///w/dump.nt",
+            "<http://example.com/alice> <http://example.com/other> \"x\" .\n<http://example.com/Check> <http://www.w3.org/ns/shacl#message> \"Bad {$this}\" .\n",
+        );
+        let found = count(vec![shapes, dump]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("file:///w/shapes.ttl"), "{found:?}");
+    }
+
+    /// The diagnostics of a run, as `uri: message`, sorted.
+    fn found(docs: Vec<(Source, Arc<Analysis>)>) -> Vec<String> {
+        let out = run(&job(docs, 1000), &|| false).unwrap();
+        let mut all: Vec<String> = out
+            .iter()
+            .flat_map(|(uri, ds)| ds.iter().map(move |d| format!("{uri}: {}", d.message)))
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// A dataset that repeats a triple of the shapes: validation keeps the
+    /// shared graph's copy, so the dataset's results are the shared ones,
+    /// and a result placed on the constraint finds the dataset's copy when
+    /// the one kept is an import's.
+    #[test]
+    fn a_dataset_that_repeats_a_shape_triple() {
+        let shapes = |text: &str| analysis("file:///w/shapes.ttl", &format!("{HEAD}{text}"));
+        let dump = |text: &str| analysis("file:///w/dump.trig", &format!("{HEAD}{text}"));
+        // A custom component's parameter.
+        let component = "ex:S sh:targetNode ex:S ; ex:flag true .\nex:C a sh:ConstraintComponent ; sh:parameter [ sh:path ex:flag ] ;\n  sh:nodeValidator [ a sh:SPARQLSelectValidator ; sh:message \"Component failed\" ; sh:select \"SELECT $this WHERE {}\" ] .\n";
+        let got = found(vec![shapes(component), dump("ex:S ex:flag true .\n")]);
+        assert_eq!(got, ["file:///w/shapes.ttl: Component failed"]);
+        // A query that does not parse: one failure, on the shapes.
+        let query =
+            "ex:S sh:targetNode ex:S ; sh:sparql ex:Q .\nex:Q sh:select \"invalid query\" .\n";
+        let got = found(vec![
+            shapes(query),
+            dump("ex:Q sh:select \"invalid query\" .\n"),
+        ]);
+        assert_eq!(got.len(), 1, "{got:#?}");
+        assert!(got[0].starts_with("file:///w/shapes.ttl"), "{got:?}");
+        // A query that fails as it runs (`?failure`): one failure too.
+        let failing = "SELECT $this ?failure WHERE { $this a <http://example.com/P> . BIND(true AS ?failure) }";
+        let query = format!(
+            "ex:S sh:targetClass ex:P ; sh:sparql ex:Q .\nex:Q sh:select \"{failing}\" .\nex:a a ex:P .\n"
+        );
+        let repeat = format!("ex:a ex:other 1 .\nex:Q sh:select \"{failing}\" .\n");
+        let got = found(vec![shapes(&query), dump(&repeat)]);
+        assert_eq!(got.len(), 1, "{got:#?}");
+        assert!(got[0].starts_with("file:///w/shapes.ttl"), "{got:?}");
+        // An import's constraint that the dataset repeats, with a literal
+        // focus node: placed on the dataset's copy, and its related link
+        // points there too.
+        const XSD: &str = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        let (_, import) = analysis(
+            "file:///lib/constraint.ttl",
+            &format!("{HEAD}{XSD}ex:S sh:datatype xsd:integer .\n"),
+        );
+        let out = run(
+            &job(
+                vec![
+                    (Source::External, import),
+                    dump(&format!(
+                        "{XSD}ex:S sh:targetNode \"wrong\" ; sh:datatype xsd:integer .\n"
+                    )),
+                ],
+                1000,
+            ),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1, "{out:#?}");
+        let ds = &out["file:///w/dump.trig"];
+        assert_eq!(ds.len(), 1, "{ds:#?}");
+        let rel = &ds[0]
+            .related_information
+            .as_ref()
+            .expect("related_information points to the dataset's copy")[0];
+        assert_eq!(rel.location.uri.as_str(), "file:///w/dump.trig");
     }
 
     #[test]

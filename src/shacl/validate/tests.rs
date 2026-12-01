@@ -256,6 +256,67 @@ fn a_sparql_constraint_counts_a_triple_two_documents_have_once() {
     assert_eq!(count(&[&shapes.triples, &two.triples]), 1);
 }
 
+/// The results of `shapes` over `data` read as two documents, the data
+/// in both: their focus nodes, values and paths, one line each.
+fn results_twice(shapes: &str, data: &str) -> Vec<String> {
+    let doc = |body: &str| {
+        let p = parse(
+            &format!("{HEAD}{body}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    let (s, d) = (doc(shapes), doc(data));
+    let g = Graph::new(&[&s.triples, &d.triples, &d.triples]);
+    let r = validate_report(&g, &|| false, None, |_| true, now).unwrap();
+    let mut out: Vec<String> = r
+        .results
+        .iter()
+        .map(|x| {
+            format!(
+                "{:?} {:?} {:?} {}",
+                x.focus,
+                x.value,
+                x.path,
+                x.messages.len()
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A data triple two documents have is one value: `sh:equals`,
+/// `sh:lessThan` and `sh:closed` give one result for it, and a message
+/// two documents have is one message.
+#[test]
+fn a_triple_two_documents_have_gives_one_result() {
+    let one = |shapes: &str, data: &str| {
+        let r = results_twice(shapes, data);
+        assert_eq!(r.len(), 1, "{shapes}\n{r:#?}");
+        r
+    };
+    one(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:equals ex:q ] .",
+        "ex:a ex:q 0 .",
+    );
+    one(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:lessThan ex:q ] .",
+        "ex:a ex:p 1 ; ex:q 0 .",
+    );
+    one(
+        "ex:S sh:targetNode ex:a ; sh:closed true ; sh:property [ sh:path ex:p ] .",
+        "ex:a ex:p 1 ; ex:bad 0 .",
+    );
+    let r = one(
+        "ex:S sh:targetNode ex:a ; sh:nodeKind sh:Literal ; sh:message \"bad\" .",
+        "ex:S sh:message \"bad\" .",
+    );
+    assert!(r[0].ends_with(" 1"), "one message: {r:?}");
+}
+
 #[test]
 fn deactivated_sparql_constraint() {
     let body = "ex:S sh:targetNode ex:a ; sh:sparql [ sh:deactivated true ; sh:select \"SELECT $this WHERE { }\" ] .";
@@ -997,17 +1058,20 @@ fn the_depth_limit_is_reported_and_never_cached() {
     assert!(forward.iter().all(|f| backward.contains(f)), "{backward:?}");
 }
 
-/// ex:x against `sh:not ex:S1`, where ex:S1 to ex:S2999 are a `sh:node`
-/// chain, read as an overlay over itself: every shape has its sh:node
-/// twice. Past 64 levels nothing is cached, so the checks double with
-/// every level and no path step is ever taken.
+/// ex:x against `sh:not ex:S1`, where ex:S1 to ex:S2999 and ex:T1 to
+/// ex:T2999 are a `sh:node` ladder: ex:Si and ex:Ti each have both ex:Si+1
+/// and ex:Ti+1 as sh:node. Past 64 levels nothing is cached, so the checks
+/// double with every level and no path step is ever taken.
 fn doubled_node_chain(
     budget: Budget,
     cancel: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Option<Report> {
     let mut body = String::from("ex:S0 sh:targetNode ex:x ; sh:not ex:S1 .\n");
     for i in 1..3_000 {
-        body.push_str(&format!("ex:S{i} sh:node ex:S{} .\n", i + 1));
+        let j = i + 1;
+        body.push_str(&format!(
+            "ex:S{i} sh:node ex:S{j} , ex:T{j} .\nex:T{i} sh:node ex:S{j} , ex:T{j} .\n"
+        ));
     }
     let p = parse(
         &format!("{HEAD}{body}"),
@@ -1015,8 +1079,7 @@ fn doubled_node_chain(
         Syntax::Turtle,
     );
     assert!(p.errors.is_empty(), "{:?}", p.errors);
-    let base = Arc::new(Graph::new(&[&p.triples]));
-    let g = Graph::overlay(&base, &p.triples);
+    let g = Graph::new(&[&p.triples]);
     report_over(
         &g,
         Arc::new(cancel),
