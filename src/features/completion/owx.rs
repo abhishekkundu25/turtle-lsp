@@ -1044,6 +1044,8 @@ mod tests {
             format!("<Prefix name=\"skos\"IRI=\"{skos}\"/>"),
             // Chaos 777001, iteration 12747: no space before `name`.
             format!("<Prefix xml:space=\"preserve\"name=\"skos\" IRI=\"{skos}\"/>"),
+            // `name=` inside a value before the real `name`.
+            format!("<Prefix IRI=\"{skos}'name='ex'\" name=\"skos\"/>"),
             "<Prefix name=\"skos\" IRI=\"&skos;\"/>".to_string(),
         ] {
             let text = onto(&format!(
@@ -1067,13 +1069,13 @@ mod tests {
     }
 
     /// Chaos 46260681264, iteration 71930: the reader stops an axiom at its
-    /// first error, so an item that mends that error lets it read on, to an
-    /// error after the edit it had not reached. The nightly check allows
-    /// such errors: this is what it allows.
+    /// first error, so an item that mends that error lets it read on, to
+    /// errors after the edit it had not reached: one error becomes two. The
+    /// nightly check allows such errors: this is what it allows.
     #[test]
-    fn mending_an_error_uncovers_the_next_one_in_the_axiom() {
+    fn mending_an_error_uncovers_the_next_ones_in_the_axiom() {
         let text = onto(
-            "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>\n    <AbbreviatedIRI> |x=\"y\":Pu</AbbreviatedIRI>\n    <Literal nodeID=\"n\">s</Literal></AnnotationAssertion>",
+            "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>\n    <AbbreviatedIRI> |x=\"y\":Pu</AbbreviatedIRI>\n    <Literal nodeID=\"n\" IRI=\"i\">s</Literal></AnnotationAssertion>",
         );
         let before = errors(&text.replacen('|', "", 1));
         assert!(
@@ -1087,7 +1089,10 @@ mod tests {
             let after = at.accepted(&item);
             assert_eq!(
                 errors(&after),
-                ["<Literal> has no attribute nodeID"],
+                [
+                    "<Literal> has no attribute nodeID",
+                    "<Literal> has no attribute IRI"
+                ],
                 "{}: {after}",
                 item.label
             );
