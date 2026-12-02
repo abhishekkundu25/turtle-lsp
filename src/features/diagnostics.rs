@@ -316,10 +316,14 @@ pub(crate) enum Check {
     /// `skos-label-overlap`, and the opt-in `skos-broader-cycle` and
     /// `skos-orphan-concept` ([`crate::features::skos_structure`]).
     SkosStructure,
+    /// `incompatible-entity-types`, and the opt-in `non-http-iri`,
+    /// `inconsistent-separator` and `iri-outside-ontology-base`
+    /// ([`crate::features::iri_hygiene`]).
+    IriHygiene,
 }
 
 impl Check {
-    pub(crate) const ALL: [Check; 14] = [
+    pub(crate) const ALL: [Check; 15] = [
         Check::Syntax,
         Check::UndeclaredPrefix,
         Check::PrefixDeclarations,
@@ -334,6 +338,7 @@ impl Check {
         Check::MultipleLabels,
         Check::HouseStyle,
         Check::SkosStructure,
+        Check::IriHygiene,
     ];
 
     pub(crate) fn reads(self) -> Reads {
@@ -344,7 +349,8 @@ impl Check {
             Check::PrefixDeclarations
             | Check::UnusedPrefix
             | Check::JsonLd
-            | Check::SkosStructure => Reads::Document,
+            | Check::SkosStructure
+            | Check::IriHygiene => Reads::Document,
             Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle => Reads::Workspace,
         }
     }
@@ -395,7 +401,8 @@ impl Check {
             | Check::DuplicateLabel
             | Check::MultipleLabels
             | Check::HouseStyle
-            | Check::SkosStructure => true,
+            | Check::SkosStructure
+            | Check::IriHygiene => true,
             // Lints of Turtle prefixes or a JSON-LD context, which these
             // syntaxes have not, and the shape lint.
             Check::UndeclaredPrefix
@@ -422,7 +429,8 @@ impl Check {
             | Check::ShaclLint
             | Check::UndescribedTerms
             | Check::HouseStyle
-            | Check::SkosStructure => false,
+            | Check::SkosStructure
+            | Check::IriHygiene => false,
         }
     }
 }
@@ -551,6 +559,9 @@ pub(crate) fn diagnostics_kept(
                     opts.skos_cycles,
                     opts.skos_orphans,
                 ));
+            }
+            Check::IriHygiene => {
+                out.extend(crate::features::iri_hygiene::diagnostics(a, k, enc));
             }
             Check::UndescribedTerms | Check::HouseStyle => {}
             Check::TermUses
@@ -1621,6 +1632,7 @@ mod tests {
         let settings = crate::settings::Settings {
             lint_enable: (crate::features::curation::OPT_IN.iter())
                 .chain(crate::features::skos_structure::OPT_IN)
+                .chain(crate::features::iri_hygiene::OPT_IN)
                 .map(|c| c.to_string())
                 .collect(),
             ..Default::default()

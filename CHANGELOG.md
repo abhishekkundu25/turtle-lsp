@@ -4,6 +4,10 @@
 
 ### Added
 
+- **IRI hygiene checks.** `incompatible-entity-types` (on by default) warns on
+  an IRI typed as two kinds of entity that may not share one. `non-http-iri`,
+  `inconsistent-separator` and `iri-outside-ontology-base` are off until
+  `lint.enable` lists them.
 - **SKOS structure checks.** `skos-label-overlap` (on by default) warns on a
   concept that has one text, in one language, as two of `skos:prefLabel`,
   `skos:altLabel` and `skos:hiddenLabel`, which SKOS rule S13 makes disjoint.

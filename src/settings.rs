@@ -291,7 +291,8 @@ impl Settings {
         !listed(&self.lint_ignore)
             && (self.lint_undescribed_terms || code != crate::features::lint::CODE)
             && (!(crate::features::curation::OPT_IN.contains(&code)
-                || crate::features::skos_structure::OPT_IN.contains(&code))
+                || crate::features::skos_structure::OPT_IN.contains(&code)
+                || crate::features::iri_hygiene::OPT_IN.contains(&code))
                 || listed(&self.lint_enable))
     }
 
