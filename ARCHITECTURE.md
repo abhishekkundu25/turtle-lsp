@@ -36,7 +36,7 @@ say the rest.
 | `worker` | How background jobs run: `Spawn` (on a thread of their own, or inline in a host with no threads), `spawn_guarded`, which turns a panic into a message, and `Feed`, which brings their answers back to the main loop | `extensions`, `features`, `imports`, `jsonld`, `reasoning`, `server`, `workspace` |
 | `batch` | Files analysed as one workspace without the event loop | `cli`, the browser engine |
 | `cli` | `check`, `format`, `query`, `codes` and `explain` (not in the browser build) | `main` |
-| `clock` | The time the server's timers read | `extensions`, `features`, `query`, `reasoning`, `server`, the browser engine |
+| `clock` | The time the server's timers read | `extensions`, `features`, `query`, `reasoning`, `server`, `workspace`, the browser engine |
 | `ide` | `ide::Session`: every editor request over one workspace, routed by document kind | `extensions`, `server` |
 | `extensions` | The requests beyond the LSP standard (`turtle/graph`, "▶ Run query"): one router entry, one `experimental` capability builder, one off-thread answer | `server`; `features` (the Run query lens, `features::lens`) |
 | `layout` | What the Turtle and SPARQL formatters share: the layout options, the token document, the triple terms and the printer | `batch`, `features`, `ide`, `jsonld`, `query`, `sparql` |

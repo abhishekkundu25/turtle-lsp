@@ -89,8 +89,10 @@ Measured against 0.21.3 on the same machine
   string no longer look for embedded queries.
 - **Graphs with one large subject** (queries, SHACL): a 400,000-triple query
   went from 671 ms to 276 ms (a regression in 0.21.3).
-- **RDF/XML** builds each name's IRI once per parse (17% off the parse of a
-  20 MB ontology).
+- **RDF/XML** builds each name's IRI once per parse: a parse of a 20 MB
+  ontology makes 92,970 interner lookups, not 566,851. The gain end to end
+  is small (within the noise of a keystroke), because attribute values
+  still make most lookups.
 
 ## 0.21.3 — 2026-12-02
 
