@@ -258,12 +258,16 @@ fn a_cancel_stops_the_walk_back_from_a_dataset() {
 }
 
 /// Past the rows the walks of one dataset may read, the shape is validated
-/// on every focus node: also the shared one the walk would not reach.
+/// on every focus node: also the shared one the walk would not reach. A
+/// second shape with a different path does not start another walk once
+/// `READ_CAP` is reached.
 #[test]
 fn a_walk_past_its_rows_validates_every_focus_node() {
     let (mut shared, data) = class_with_instances(READ_CAP + 10);
     let extra = parse(
-        &format!("{HEAD}ex:b a ex:P ; ex:p ex:nope ."),
+        &format!(
+            "{HEAD}ex:S2 sh:targetClass ex:P ; sh:property ex:PS2 .\nex:PS2 sh:path ex:q ; sh:class ex:C .\nex:b a ex:P ; ex:p ex:nope .\n"
+        ),
         &PrefixMap::default(),
         Syntax::Turtle,
     );
@@ -278,6 +282,39 @@ fn a_walk_past_its_rows_validates_every_focus_node() {
         focus,
         [over.term(over.iri(Iri::intern("http://example.com/b")).unwrap())]
     );
+}
+
+/// The walk back polls the cancel check per frontier node, not only per
+/// row read: frontier nodes with no rows in the walked direction still
+/// stop on cancel.
+#[test]
+fn a_cancel_stops_the_walk_on_rowless_frontier_nodes() {
+    let n = POLL_EVERY as usize + 500;
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:class ex:C ] .\n",
+    );
+    let mut data = String::new();
+    for i in 0..n {
+        shared.push_str(&format!("ex:tag ex:has ex:o{i} .\n"));
+        data.push_str(&format!("ex:x ex:q ex:o{i} .\n"));
+    }
+    let parsed = |text: &str| {
+        let p = parse(
+            &format!("{HEAD}{text}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    let shared = parsed(&shared);
+    let data = parsed(&data);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    assert!(report.is_none());
+    assert_eq!(ROWS_WALKED.get(), 0, "stopped before reaching ex:x's rows");
 }
 
 #[test]
@@ -576,6 +613,121 @@ fn a_failure_row_in_a_nested_check_does_not_hide_a_later_violation() {
     // The second constraint is violated, so ex:I is, and sh:node ex:I is.
     let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
     assert_eq!(counts(&body), (1, 1));
+}
+
+/// A `?failure` row in a nested SPARQL check does not use up the sink's
+/// room of 1: a violation row later in the same query is still read and
+/// settles the verdict as Violates, matching a batched run.
+#[test]
+fn a_failure_row_in_a_nested_sparql_check_does_not_hide_its_own_violation() {
+    let inner = "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { { BIND(true AS ?failure) } UNION { BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .";
+    let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
+    assert_eq!(counts(&body), (1, 1));
+}
+
+/// At the top level, a `?failure` row does not use up room in the result
+/// budget: violations past the cap still fill the sink and set `capped`.
+#[test]
+fn a_failure_row_in_a_top_level_sparql_check_does_not_hide_the_cap() {
+    let body = "\
+ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value ?failure WHERE { { BIND(true AS ?failure) } UNION { $this <http://example.com/p> ?value . BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .
+ex:x ex:p ex:v1 , ex:v2 , ex:v3 , ex:v4 .
+";
+    let budget = Budget {
+        results: 3,
+        ..Budget::default()
+    };
+    let r = bounded(body, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped, r.failures.len()), (3, true, 1));
+    // Exactly 3 violations after a `?failure` row: all kept, not capped.
+    let exact = "\
+ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value ?failure WHERE { { BIND(true AS ?failure) } UNION { $this <http://example.com/p> ?value . BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .
+ex:x ex:p ex:v1 , ex:v2 , ex:v3 .
+";
+    let r = bounded(exact, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped, r.failures.len()), (3, false, 1));
+}
+
+/// Known results from the shared graph do not use up a dataset's SPARQL
+/// row room: new violations in the dataset past them are kept, and still
+/// cap once new violations exceed the limit.
+#[test]
+fn known_sparql_results_do_not_use_up_a_datasets_row_room() {
+    let shared = parse(
+        &format!(
+            "{HEAD}ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/p> ?value }} ORDER BY ?value\" ] .\nex:a ex:p ex:v1 , ex:v2 , ex:v3 .\n"
+        ),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(shared.errors.is_empty(), "{:?}", shared.errors);
+    let data = parse(
+        &format!("{HEAD}ex:a ex:p ex:v4 , ex:v5 .\n"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(data.errors.is_empty(), "{:?}", data.errors);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    RESULT_CAP.set(Some(3));
+    let base_report = validate_report(&base, &|| false, None, |_| true, now).unwrap();
+    assert_eq!((base_report.results.len(), base_report.capped), (3, false));
+    let known_values: FxHashSet<Option<Id>> = base_report.results.iter().map(|r| r.value).collect();
+    let known = |r: &ValidationResult| known_values.contains(&r.value);
+    let ds = validate_dataset(
+        &over,
+        &|| false,
+        &mentioned(&over),
+        Some(&known),
+        |_| true,
+        now,
+    )
+    .unwrap();
+    // Past the cap on new violations, `capped` is set.
+    let more_data = parse(
+        &format!("{HEAD}ex:a ex:p ex:v4 , ex:v5 , ex:v6 , ex:v7 .\n"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(more_data.errors.is_empty(), "{:?}", more_data.errors);
+    let over_more = Graph::overlay(&base, &more_data.triples);
+    let ds_capped = validate_dataset(
+        &over_more,
+        &|| false,
+        &mentioned(&over_more),
+        Some(&known),
+        |_| true,
+        now,
+    )
+    .unwrap();
+    RESULT_CAP.set(None);
+    assert!(!ds.capped);
+    let mut got: Vec<_> = ds
+        .results
+        .iter()
+        .map(|r| over.as_iri(r.value.unwrap()).unwrap().as_str())
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, ["http://example.com/v4", "http://example.com/v5"]);
+    assert_eq!((ds_capped.results.len(), ds_capped.capped), (3, true));
+}
+
+/// A SPARQL query that yields only skipped (`?failure`) rows spends steps
+/// and stops at the step budget rather than reading without limit.
+#[test]
+fn skipped_sparql_rows_spend_steps() {
+    let mut body = String::from(
+        "ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this (true AS ?failure) WHERE { $this <http://example.com/p> ?v }\" ] .\n",
+    );
+    for i in 0..500 {
+        body.push_str(&format!("ex:x ex:p {i} .\n"));
+    }
+    let budget = Budget {
+        steps: 50,
+        results: 3,
+    };
+    let r = bounded(&body, budget, || false).unwrap();
+    assert!(cut_by_steps(&r), "{:?}", r.failures);
 }
 
 /// The logical constraints read an unknown answer three ways: it settles

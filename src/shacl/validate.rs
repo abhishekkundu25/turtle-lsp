@@ -53,6 +53,7 @@ use spareval::QuerySolution;
 use spargebra::Query;
 use spargebra::term::{NamedNode, Term as RdfTerm, Variable};
 use std::cmp::Ordering;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -953,7 +954,7 @@ struct Run<'r, 'g, 'a> {
     memo_ids: usize,
     /// The graph as a SPARQL dataset, when the shapes use SPARQL.
     ix: Option<&'r Index<'g>>,
-    ev: sparql::Engine,
+    ev: &'r sparql::Engine,
     cancel: Cancel,
     /// `cancel` said so.
     stopped: bool,
@@ -1576,7 +1577,9 @@ impl Run<'_, '_, '_> {
     }
 
     /// Runs a SPARQL check on `focus`: a SELECT query once, an ASK query once
-    /// per value node. It reads no more solutions than `sink` has room for.
+    /// per value node. It stops once kept solutions fill `sink`; `?failure`
+    /// and already-known rows do not take room, and each row read spends a
+    /// step.
     fn sparql(
         &mut self,
         shape: &Shape,
@@ -1628,6 +1631,9 @@ impl Run<'_, '_, '_> {
                 run.stopped = true;
                 return;
             }
+            if run.halted() || sink.full() {
+                return;
+            }
             let room = sink.room();
             let mut bindings = base.clone();
             if let Some(x) = value {
@@ -1643,15 +1649,66 @@ impl Run<'_, '_, '_> {
                 None => run.batched(ix, shape, check, focus, &base[1..]),
                 Some(_) => None,
             };
+            if run.halted() {
+                return;
+            }
+            let mut kept = Vec::new();
+            let mut failed = false;
+            let mut known = 0;
+            // Rows are read until `kept` fills `sink`'s room (past that they
+            // are left unread and `sink` overflows as usual). `?failure` and
+            // already-known rows do not count toward `room`, and each row read
+            // spends a step so skipped rows cannot run without bound; results
+            // reach `sink` only if the query succeeds.
+            let mut take = |run: &mut Self, sol: &QuerySolution| -> ControlFlow<()> {
+                run.charge(1);
+                if run.halted() {
+                    return ControlFlow::Break(());
+                }
+                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true") {
+                    failed = true;
+                    return ControlFlow::Continue(());
+                }
+                let value = match sol.get("value") {
+                    Some(t) => ix.id(t),
+                    None => shape.path.is_none().then_some(focus),
+                };
+                let path = match sol.get("path") {
+                    Some(RdfTerm::NamedNode(n)) => Some(Path::Predicate(Iri::intern(n.as_str()))),
+                    _ => shape.path.clone(),
+                };
+                let computed = match sol.get("message") {
+                    Some(RdfTerm::Literal(l)) => {
+                        vec![(l.value().to_string(), l.language().map(Iri::intern))]
+                    }
+                    _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
+                };
+                let r = result(value, path, computed);
+                if sink.is_known(&r) {
+                    known += 1;
+                    return ControlFlow::Continue(());
+                }
+                kept.push(r);
+                if kept.len() == room {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
             let answer = match answer {
-                Some(rows) => Ok(Answer::Solutions {
-                    more: rows.len() > room,
-                    rows,
-                }),
+                Some(rows) => {
+                    for sol in &rows {
+                        if take(run, sol).is_break() {
+                            break;
+                        }
+                    }
+                    Ok(Answer::Solutions)
+                }
                 None => {
                     #[cfg(test)]
                     QUERIES_RUN.with(|c| c.set((c.get().0 + 1, c.get().1)));
-                    run.ev.run(ix, &check.query, bindings.clone(), room)
+                    let ev = run.ev;
+                    ev.run(ix, &check.query, bindings.clone(), |sol| take(run, &sol))
                 }
             };
             match answer {
@@ -1660,38 +1717,18 @@ impl Run<'_, '_, '_> {
                 Ok(Answer::Boolean(false)) => {
                     sink.push(result(value, shape.path.clone(), fill(&lookup_base)));
                 }
-                // Rows past those read (`more`) are left unread. Once the
-                // sink is full they are past its room too; before, a
-                // `?failure` row took a row's place, and that failure already
-                // makes the answer unknown: they do not fill the sink, so a
-                // nested check goes on to the shape's next constraint.
-                Ok(Answer::Solutions { rows, .. }) => {
-                    for sol in rows {
-                        if sink.full() {
-                            break;
-                        }
-                        if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true")
-                        {
-                            run.fail(check.source, "a solution bound ?failure to true".into());
-                            continue;
-                        }
-                        let value = match sol.get("value") {
-                            Some(t) => ix.id(t),
-                            None => shape.path.is_none().then_some(focus),
-                        };
-                        let path = match sol.get("path") {
-                            Some(RdfTerm::NamedNode(n)) => {
-                                Some(Path::Predicate(Iri::intern(n.as_str())))
-                            }
-                            _ => shape.path.clone(),
-                        };
-                        let computed = match sol.get("message") {
-                            Some(RdfTerm::Literal(l)) => {
-                                vec![(l.value().to_string(), l.language().map(Iri::intern))]
-                            }
-                            _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
-                        };
-                        sink.push(result(value, path, computed));
+                Ok(Answer::Solutions) => {
+                    if run.halted() {
+                        return;
+                    }
+                    if failed {
+                        run.fail(check.source, "a solution bound ?failure to true".into());
+                    }
+                    if known > 0 {
+                        sink.take_known(known);
+                    }
+                    for r in kept {
+                        sink.push_new(r);
                     }
                 }
             }
@@ -1770,30 +1807,39 @@ impl Run<'_, '_, '_> {
             Some(Ok((query, _))) => query,
         };
         let graph = NamedNode::new_unchecked(sparql::SHAPES_GRAPH);
-        match self.ev.run(
+        let before = out.len();
+        let mut count = 0;
+        let mut more = false;
+        let ev = self.ev;
+        match ev.run(
             ix,
             &query,
             vec![(Variable::new_unchecked("shapesGraph"), graph.into())],
-            MAX_TARGETS,
-        ) {
-            Ok(Answer::Solutions { rows, more }) => {
-                out.extend(
-                    rows.iter()
-                        .filter_map(|s| s.get("this").and_then(|t| ix.id(t))),
-                );
-                if more {
-                    self.fail_with(
-                        target,
-                        None,
-                        format!(
-                            "the target selects more than {MAX_TARGETS} nodes: the rest are not validated"
-                        ),
-                        FailureKind::Cut,
-                    );
+            |sol| {
+                if count == MAX_TARGETS {
+                    more = true;
+                    return ControlFlow::Break(());
                 }
-            }
+                count += 1;
+                if let Some(id) = sol.get("this").and_then(|t| ix.id(t)) {
+                    out.push(id);
+                }
+                ControlFlow::Continue(())
+            },
+        ) {
+            Ok(Answer::Solutions) if more => self.fail_with(
+                target,
+                None,
+                format!(
+                    "the target selects more than {MAX_TARGETS} nodes: the rest are not validated"
+                ),
+                FailureKind::Cut,
+            ),
             Ok(_) => {}
-            Err(why) => self.query_failed(target, why),
+            Err(why) => {
+                out.truncate(before);
+                self.query_failed(target, why);
+            }
         }
     }
 
@@ -2057,6 +2103,7 @@ fn report_known(
             .iter()
             .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
     let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)));
+    let ev = sparql::Engine::new(cancel.clone(), now);
     let mut run = Run {
         g,
         shapes: &shapes,
@@ -2067,7 +2114,7 @@ fn report_known(
         memo: FxHashMap::default(),
         memo_ids: 0,
         ix: ix.as_ref(),
-        ev: sparql::Engine::new(cancel.clone(), now),
+        ev: &ev,
         cancel,
         stopped: false,
         budget,

@@ -30,6 +30,7 @@ use spargebra::term::{
 };
 use spargebra::{Query, SparqlParser};
 use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -376,13 +377,10 @@ fn replace_path(text: &str, with: &str) -> String {
 /// The job's cancel check, polled while a query runs.
 pub(crate) type Cancel = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// What a query returned.
+/// What a query returned (a SELECT query's solutions were passed to its
+/// callback).
 pub(crate) enum Answer {
-    /// At most the `max` solutions asked for; `more` when there were more.
-    Solutions {
-        rows: Vec<QuerySolution>,
-        more: bool,
-    },
+    Solutions,
     Boolean(bool),
 }
 
@@ -468,14 +466,15 @@ impl Engine {
         (limited, Limit { by_cancel, token })
     }
 
-    /// Runs `query` over `ix` with `bindings` pre-bound, keeping at most
-    /// `max` solutions (it stops reading at the one after).
+    /// Runs `query` over `ix` with `bindings` pre-bound. For a SELECT query,
+    /// passes each solution to `each` until the query ends or `each` returns
+    /// [`ControlFlow::Break`].
     pub(crate) fn run(
         &self,
         ix: &Index,
         query: &Query,
         bindings: Vec<(Variable, Term)>,
-        max: usize,
+        mut each: impl FnMut(QuerySolution) -> ControlFlow<()>,
     ) -> Result<Answer, Fail> {
         if let Some(stopped) = self.stopped_before(query) {
             return Err(stopped);
@@ -500,16 +499,13 @@ impl Engine {
         let fail = |e: QueryEvaluationError| self.error(Some(query), e, &limit);
         match prepared.execute(ix).map_err(fail)? {
             QueryResults::Solutions(s) => {
-                let mut rows = Vec::new();
                 for sol in s {
-                    if rows.len() == max {
-                        self.kept(Some(query), &limit)?;
-                        return Ok(Answer::Solutions { rows, more: true });
+                    if each(sol.map_err(fail)?).is_break() {
+                        break;
                     }
-                    rows.push(sol.map_err(fail)?);
                 }
                 self.kept(Some(query), &limit)?;
-                Ok(Answer::Solutions { rows, more: false })
+                Ok(Answer::Solutions)
             }
             QueryResults::Boolean(b) => {
                 self.kept(Some(query), &limit)?;

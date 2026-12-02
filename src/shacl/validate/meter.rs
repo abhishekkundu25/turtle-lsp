@@ -61,14 +61,33 @@ impl<'o> Sink<'o> {
         Sink { known, ..self }
     }
 
-    pub(super) fn push(&mut self, r: ValidationResult) {
+    /// Whether `r` is already known from the shared graph's run.
+    pub(super) fn is_known(&self, r: &ValidationResult) -> bool {
+        self.known.is_some_and(|k| k(r))
+    }
+
+    /// Notes `n` known results taken.
+    pub(super) fn take_known(&mut self, n: usize) {
+        #[cfg(test)]
+        super::RESULTS_MADE.with(|c| c.set(c.get() + n));
+        self.met += n;
+    }
+
+    /// Pushes a result already checked not to be in `known`.
+    pub(super) fn push_new(&mut self, r: ValidationResult) {
         #[cfg(test)]
         super::RESULTS_MADE.with(|c| c.set(c.get() + 1));
-        if self.known.is_some_and(|k| k(&r)) {
-            self.met += 1;
-        } else if self.room > 0 {
+        if self.room > 0 {
             self.room -= 1;
             self.out.push(r);
+        }
+    }
+
+    pub(super) fn push(&mut self, r: ValidationResult) {
+        if self.is_known(&r) {
+            self.take_known(1);
+        } else {
+            self.push_new(r);
         }
     }
 

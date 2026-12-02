@@ -248,6 +248,9 @@ impl Run<'_, '_, '_> {
         {
             return w.walked.clone();
         }
+        if reaches.rows >= READ_CAP {
+            return None;
+        }
         let walked = self
             .walk(from, depth, steps, &mut reaches.rows)
             .map(|reached| {
@@ -298,8 +301,15 @@ impl Run<'_, '_, '_> {
             *rows <= READ_CAP && !run.halted()
         };
         for _ in 0..depth {
+            if frontier.is_empty() {
+                break;
+            }
             let mut next = Vec::new();
             for &(n, start) in &frontier {
+                self.poll(1);
+                if self.halted() {
+                    return None;
+                }
                 // A forward step into `n` is a triple with `n` as object.
                 if forward {
                     for (_, t) in g.incoming(n) {
