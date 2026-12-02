@@ -1854,10 +1854,15 @@ fn timing_rdfxml_parse() {
     let Some((base, text)) = corpus("obo-pato.rdf") else {
         return;
     };
+    let interns = INTERNS.with(std::cell::Cell::get);
     let started = Instant::now();
     let p = parse(&text, Some(&base));
     let took = started.elapsed();
-    eprintln!("obo-pato.rdf: {} triples in {took:?}", p.triples.len());
+    let interns = INTERNS.with(std::cell::Cell::get) - interns;
+    eprintln!(
+        "obo-pato.rdf: {} triples in {took:?}, {interns} interner lookups",
+        p.triples.len()
+    );
     assert!(p.errors.is_empty());
     assert!(took < Duration::from_millis(500), "{took:?}");
 }
@@ -1978,4 +1983,86 @@ fn real_xml_literals_are_inside_the_budget() {
     assert_eq!(p.errors, [], "{:?}", p.errors.first());
     let br = r#"<br xmlns="http://www.w3.org/1999/xhtml"></br>"#;
     assert_eq!(xml_literals(&p), [expected, br.repeat(brs)]);
+}
+
+/// The interner lookups one parse of `text` makes ([`INTERNS`]).
+fn interns(text: &str) -> (Parsed, usize) {
+    let before = INTERNS.with(std::cell::Cell::get);
+    let p = parse(text, None);
+    (p, INTERNS.with(std::cell::Cell::get) - before)
+}
+
+/// A name repeated in a document is interned once per parse: each
+/// distinct name IRI, and each prefix its uses record, takes one
+/// interner lookup however often it is written.
+#[test]
+fn a_repeated_name_is_interned_once_per_parse() {
+    // Blank subjects and literal objects: only names make IRIs.
+    let node = r#"<ex:C ex:q="a"><ex:p>1</ex:p><ex:p>2</ex:p></ex:C>"#;
+    for copies in [1, 100] {
+        let text = format!("{EX_HEAD}>{}</rdf:RDF>", node.repeat(copies));
+        let (p, n) = interns(&text);
+        assert_eq!(p.errors, [], "{:?}", p.errors);
+        assert_eq!(p.triples.len(), 4 * copies);
+        assert_eq!(p.prefix_uses.len(), 4 * copies);
+        // `ex:C`, `ex:q` and `ex:p`, and the prefix `ex`.
+        assert_eq!(n, 4, "{copies} copies");
+    }
+}
+
+/// One namespace under two prefixes, and a prefix bound again inside an
+/// element, in a sibling and on a later node element: each name has the
+/// IRI of the namespace in scope where it is written.
+#[test]
+fn a_name_has_the_namespace_in_scope_where_it_is_written() {
+    let text = concat!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:a="http://example.org/one/" xmlns:b="http://example.org/one/">"#,
+        r#"<rdf:Description rdf:about="http://example.org/s">"#,
+        r#"<a:p>1</a:p><b:p>2</b:p>"#,
+        r#"<a:p xmlns:a="http://example.org/two/">3</a:p>"#,
+        r#"<a:p xmlns:a="http://example.org/three/">4</a:p>"#,
+        r#"<a:p>5</a:p>"#,
+        r#"</rdf:Description>"#,
+        r#"<a:C xmlns:a="http://example.org/two/" rdf:about="http://example.org/t"><a:p>6</a:p></a:C>"#,
+        r#"<a:C rdf:about="http://example.org/u" b:q="7"/>"#,
+        r#"</rdf:RDF>"#,
+    );
+    let p = agrees(text, None);
+    let s = "<http://example.org/s>";
+    let rdf_type = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+    let mut want = vec![
+        format!(r#"{s} <http://example.org/one/p> "1""#),
+        format!(r#"{s} <http://example.org/one/p> "2""#),
+        format!(r#"{s} <http://example.org/two/p> "3""#),
+        format!(r#"{s} <http://example.org/three/p> "4""#),
+        format!(r#"{s} <http://example.org/one/p> "5""#),
+        format!(r#"<http://example.org/t> {rdf_type} <http://example.org/two/C>"#),
+        r#"<http://example.org/t> <http://example.org/two/p> "6""#.to_string(),
+        format!(r#"<http://example.org/u> {rdf_type} <http://example.org/one/C>"#),
+        r#"<http://example.org/u> <http://example.org/one/q> "7""#.to_string(),
+    ];
+    want.sort();
+    assert_eq!(lines_of(&p), want);
+}
+
+/// A name whose IRI is not absolute is reported at each use, and gives
+/// no triple.
+#[test]
+fn an_invalid_name_iri_is_reported_at_each_use() {
+    let text = concat!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rel="rel/">"#,
+        r#"<rdf:Description rdf:about="http://example.org/s"><rel:p>1</rel:p><rel:p>2</rel:p></rdf:Description>"#,
+        r#"</rdf:RDF>"#,
+    );
+    let p = parse(text, None);
+    assert_eq!(p.triples, [], "{:?}", p.triples);
+    assert_eq!(
+        errors_at(text, &p),
+        [("rdfxml-syntax", "rel:p"), ("rdfxml-syntax", "rel:p")]
+    );
+    assert!(
+        p.errors
+            .iter()
+            .all(|e| e.message.contains("not an absolute IRI"))
+    );
 }

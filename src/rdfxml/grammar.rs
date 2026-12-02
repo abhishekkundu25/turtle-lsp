@@ -181,6 +181,22 @@ const MIN_IRI_BYTES: usize = 1 << 20;
 const LITERAL_BYTES_PER_BYTE: usize = 16;
 const MIN_LITERAL_BYTES: usize = 1 << 20;
 
+#[cfg(test)]
+thread_local! {
+    /// The global-interner lookups (each a hash and a shard lock) this
+    /// thread's parses made through [`Grammar::intern`] (names, attribute
+    /// values, `rdf:li`) and for prefixes: a parse's interning cost
+    /// without a clock. The vocabulary and `xml:lang` are not counted.
+    static INTERNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `s` in the global interner, counted in [`INTERNS`] by tests.
+fn interned(s: &str) -> Iri {
+    #[cfg(test)]
+    INTERNS.with(|n| n.set(n.get() + 1));
+    Iri::intern(s)
+}
+
 /// Parse an RDF/XML document. `base` is the document's URL, against which
 /// relative IRIs resolve until an `xml:base` replaces it.
 pub(crate) fn parse(text: &str, base: Option<&str>) -> Parsed {
@@ -489,6 +505,14 @@ struct Grammar<'a> {
     made: FxHashSet<Iri>,
     iri_bytes: usize,
     iri_budget: usize,
+    /// The IRIs of the names this parse read, by namespace and local
+    /// name: a name written again is not built and interned again. Keyed
+    /// by the namespace's text, so a prefix bound again, or a scope that
+    /// ends, cannot give a name another namespace's IRI. A name past the
+    /// IRI budget is not kept.
+    name_iris: FxHashMap<Rc<str>, FxHashMap<&'a str, Iri>>,
+    /// The prefixes of this parse's [`PrefixUse`]s, interned.
+    prefixes: FxHashMap<&'a str, Iri>,
     /// The bytes written to XML literals by this parse: at most
     /// `literal_budget` ([`LITERAL_BYTES_PER_BYTE`]).
     literal_bytes: usize,
@@ -595,6 +619,8 @@ impl<'a> Grammar<'a> {
             made: FxHashSet::default(),
             iri_bytes: 0,
             iri_budget: text.len().saturating_mul(IRI_BYTES_PER_BYTE) + MIN_IRI_BYTES,
+            name_iris: FxHashMap::default(),
+            prefixes: FxHashMap::default(),
             literal_bytes: 0,
             literal_budget: text
                 .len()
@@ -815,7 +841,7 @@ impl<'a> Grammar<'a> {
     /// `span`.
     fn intern(&mut self, s: &str, span: Span) -> Option<Iri> {
         if self.iri_bytes + s.len() <= self.iri_budget {
-            let iri = Iri::intern(s);
+            let iri = interned(s);
             if self.made.insert(iri) {
                 self.iri_bytes += s.len();
             }
@@ -883,10 +909,20 @@ impl<'a> Grammar<'a> {
 
     /// The IRI a name stands for (namespace and local name), reported when
     /// it has none. Records no reference.
-    fn name_iri(&mut self, name: &Name<'_>) -> Option<Iri> {
+    fn name_iri(&mut self, name: &Name<'a>) -> Option<Iri> {
         match &name.ns {
             Ns::Bound(ns) => {
-                let iri = self.intern(&format!("{ns}{}", name.local()), name.span)?;
+                let local = name.local();
+                let known = self.name_iris.get(&**ns).and_then(|m| m.get(local));
+                let iri = match known {
+                    Some(&iri) => iri,
+                    None => {
+                        let iri = self.intern(&format!("{ns}{local}"), name.span)?;
+                        let names = self.name_iris.entry(Rc::clone(ns)).or_default();
+                        names.insert(local, iri);
+                        iri
+                    }
+                };
                 self.check_absolute(iri, name.span);
                 Some(iri)
             }
@@ -900,8 +936,9 @@ impl<'a> Grammar<'a> {
             Ns::Unknown => {
                 let prefix = name.prefix().unwrap_or("");
                 if !name.entity {
+                    let iri = self.prefix(prefix);
                     self.out.prefix_uses.push(PrefixUse {
-                        name: Iri::intern(prefix),
+                        name: iri,
                         span: name.span,
                         resolved: false,
                     });
@@ -912,13 +949,19 @@ impl<'a> Grammar<'a> {
         }
     }
 
+    /// The prefix `p`, interned once per parse.
+    fn prefix(&mut self, p: &'a str) -> Iri {
+        *self.prefixes.entry(p).or_insert_with(|| interned(p))
+    }
+
     /// Record the reference a name makes to `iri`.
-    fn name_ref(&mut self, name: &Name<'_>, iri: Iri, role: Role) {
+    fn name_ref(&mut self, name: &Name<'a>, iri: Iri, role: Role) {
         match name.prefix_len {
             // A name read from an entity is not at its span.
             Some(prefix_len) if !name.entity => {
+                let prefix = self.prefix(name.prefix().unwrap_or(""));
                 self.out.prefix_uses.push(PrefixUse {
-                    name: Iri::intern(name.prefix().unwrap_or("")),
+                    name: prefix,
                     span: name.span,
                     resolved: true,
                 });
@@ -1108,7 +1151,7 @@ impl<'a> Grammar<'a> {
     }
 
     /// Property attributes and `rdf:type` on `subject`.
-    fn property_attrs(&mut self, subject: &Node, a: &Attrs<'_, '_>, env: &Env) {
+    fn property_attrs(&mut self, subject: &Node, a: &Attrs<'_, 'a>, env: &Env) {
         for &(p, attr) in &a.props {
             self.name_ref(&attr.name, p, Role::Predicate);
             self.record_name(&attr.name, p, false);
