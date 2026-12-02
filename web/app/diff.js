@@ -16,13 +16,14 @@ const base = (path) => path.split("/").pop()
  * @param {{ request(method: string, params: object): Promise<any> }} o.client the language server
  * @param {HTMLElement} o.mount the element the view covers (the editor area)
  * @param {(message: string) => void} o.toast
- * @param {() => object} o.options the editor options of the editor groups
+ * @param {() => object} o.options the editor options of the editor groups (read-only in a tab that does not own the workspace)
+ * @param {() => boolean} o.writable whether this tab may change the file (else it says why)
  * @param {(editor: object) => void} [o.setup] called with each side's editor (to apply the settings)
  * @param {() => void} [o.onClose] called after the view closes (to give the focus back)
  * @returns {{ compareWithSaved(path: string, file: { model: object, disk?: string | null }): void,
  *   previewFormatting(path: string, file: { model: object }): Promise<void>, close(): void, isOpen(): boolean }}
  */
-export function createDiff({ monaco, client, mount, toast, options, setup, onClose }) {
+export function createDiff({ monaco, client, mount, toast, options, writable, setup, onClose }) {
   const page = document.createElement("section")
   page.className = "dif"
   page.hidden = true
@@ -63,8 +64,9 @@ export function createDiff({ monaco, client, mount, toast, options, setup, onClo
     const host = document.createElement("div")
     host.className = "dif-editor"
     page.querySelector(".dif-host").append(host)
+    const opts = options()
     const diff = monaco.editor.createDiffEditor(host, {
-      ...options(),
+      ...opts,
       model: undefined,
       inlayHints: { enabled: "off" },
       "semanticHighlighting.enabled": false,
@@ -74,7 +76,7 @@ export function createDiff({ monaco, client, mount, toast, options, setup, onClo
       useInlineViewWhenSpaceIsLimited: true,
       renderSideBySideInlineBreakpoint: 900,
       originalEditable: false,
-      readOnly: !editable,
+      readOnly: !editable || opts.readOnly,
       renderMarginRevertIcon: false,
     })
     diff.setModel({ original, modified })
@@ -150,6 +152,7 @@ export function createDiff({ monaco, client, mount, toast, options, setup, onClo
       temp: [formatted],
       editable: false,
       apply() {
+        if (!writable()) return
         // Never write the formatting of an older text over newer edits.
         if (model.getVersionId() !== version) {
           close()

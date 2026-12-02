@@ -48,7 +48,6 @@ const W = {
   panel: true,
   editing: null, // { mode: "newFile" | "newFolder" | "rename", dir, path }
   folded: new Set(), // files whose problems are folded in the Problems panel
-  readOnly: false, // another tab owns the workspace: this one shows it and writes nothing
 }
 for (const key of ["tabs", "active"]) {
   Object.defineProperty(W, key, { get: () => W.groups[W.g][key], set: (v) => (W.groups[W.g][key] = v) })
@@ -59,7 +58,8 @@ const pathByUri = new Map()
 
 // What the browser keeps of the workspace (workspace-store.js): the files
 // touched since the last write, and the layout when it changed. A cursor
-// move or a diagnostics publish is neither.
+// move or a diagnostics publish is neither. It also holds whether this tab
+// may change the workspace (`ws.ownership`): another tab may own it.
 const ws = createWorkspaceStore({
   delay: SAVE_DELAY_MS,
   source: {
@@ -77,15 +77,21 @@ const ws = createWorkspaceStore({
     }),
   },
   // `body[data-saved]`: "true" once everything is written, "false" while a
-  // change waits or is being written, "error" when storage refuses, "readonly"
+  // change waits or is being written, "error" when storage refuses,
+  // "conflict" when another tab changed files this one changed too, "readonly"
   // in a tab that does not own the workspace.
   onState(state) {
     document.body.dataset.saved = state === "clean" ? "true" : state === "pending" || state === "saving" ? "false" : state
-    if (state === "clean") $("status-storage").textContent = "Kept in this browser"
-    else if (state === "error") $("status-storage").textContent = "Not kept: this browser refuses storage"
-    else if (state === "readonly") $("status-storage").textContent = "Read-only: open in another tab"
+    const status = { clean: "Kept in this browser", error: "Not kept: this browser refuses storage", conflict: "Not kept: changed in another tab", readonly: "Read-only: open in another tab" }[state]
+    if (status) $("status-storage").textContent = status
+    if (state === "conflict") toast(`Not kept here: ${notKept()}. Download or export them to keep a copy.`, "Export", exportZip)
   },
-  onConflict: (paths) => toast(`${paths.length} file${paths.length === 1 ? " was" : "s were"} changed in another tab and not saved here: ${paths.join(", ")}`),
+  // Only an owner's editors take typing; the diff view (whose file side can
+  // be edited) closes when this tab stops owning the workspace.
+  onOwnership(o) {
+    for (const g of W.groups) g.editor.updateOptions({ readOnly: o !== "owner" })
+    if (o !== "owner") diff?.close()
+  },
 })
 let restoring = false // the workspace is being read back: nothing to write
 const touch = (path) => (graphChanged(), restoring || ws.touch(path))
@@ -93,9 +99,14 @@ const touchLayout = () => restoring || ws.touchLayout()
 
 // A change to the workspace in a tab that does not own it is refused.
 function writable() {
-  if (!W.readOnly) return true
-  readOnlyNotice()
+  if (ws.writable) return true
+  if (ws.ownership === "reader") readOnlyNotice()
   return false
+}
+// Why the workspace is not kept in this browser.
+function notKept() {
+  const c = ws.conflicts
+  return ws.state === "conflict" ? `${c.join(", ")} ${c.length === 1 ? "was" : "were"} changed in another tab` : "this browser refuses storage"
 }
 
 // The folder opened in place that `path` is in, if any.
@@ -177,7 +188,8 @@ function removeFile(path, { keepGroups = false } = {}) {
 
 // Move every file (and kept folder) at or under `from` to `to`.
 // A file moved within a folder opened in place is new on disk at its new
-// path (saving writes it there; the old file stays). Each editor group keeps
+// path (saving writes it there; the old file stays); one whose folder opened
+// in place moves with it is still the same file on disk. Each editor group keeps
 // its tabs, in place, and its active file, even a group showing only moved
 // files.
 function movePath(from, to) {
@@ -186,9 +198,10 @@ function movePath(from, to) {
     if (!under(p, from)) continue
     const dest = to + p.slice(from.length)
     const text = f.model.getValue()
+    const root = rootOf(p)
     const was = W.groups.map((g) => ({ g, tab: g.tabs.indexOf(p), active: g.active === p }))
     removeFile(p, { keepGroups: true })
-    addFile(dest, text)
+    addFile(dest, text, { disk: root && under(root.root, from) ? f.disk : undefined })
     for (const { g, tab, active } of was) {
       if (tab >= 0) g.tabs.splice(Math.min(tab, g.tabs.length), 0, dest)
       if (active) reopen.set(g, dest)
@@ -220,7 +233,7 @@ function moveInto(path, dir) {
 
 function deletePath(path) {
   if (!writable()) return
-  const removed = [...W.files].filter(([p]) => under(p, path)).map(([p, f]) => ({ path: p, text: f.model.getValue() }))
+  const removed = [...W.files].filter(([p]) => under(p, path)).map(([p, f]) => ({ path: p, text: f.model.getValue(), disk: f.disk }))
   const folders = [...W.folders].filter((d) => under(d, path))
   const roots = [...W.roots].filter(([r]) => under(r, path))
   for (const { path: p } of removed) removeFile(p)
@@ -231,7 +244,7 @@ function deletePath(path) {
   toast(`Deleted ${nameOf(path)}`, "Undo", () => {
     for (const d of folders) W.folders.add(d)
     for (const [r, handle] of roots) W.roots.set(r, handle)
-    for (const f of removed) addFile(f.path, f.text)
+    for (const f of removed) addFile(f.path, f.text, { disk: f.disk })
     changed({ tree: true, layout: true })
   })
 }
@@ -493,7 +506,7 @@ async function closeTab(id, { group = W.g, quiet = false, force = false, keepGro
 function editorOptions() {
   return {
     model: null,
-    readOnly: W.readOnly,
+    readOnly: !ws.writable,
     // Monaco's default ("editable") hides the squiggles in a read-only tab.
     renderValidationDecorations: "on",
     automaticLayout: true,
@@ -692,39 +705,80 @@ async function openInPlace() {
 }
 
 // The handle of `path` inside its folder opened in place, made if missing.
+// Refused in a tab that does not own the workspace.
 async function fileHandle(path, { create = false } = {}) {
   const r = rootOf(path)
   if (!r) return null
+  const refused = () => {
+    if (!ws.writable) throw new Error("another tab edits this workspace")
+  }
+  refused()
   const mode = { mode: "readwrite" }
   // After a reload the browser asks again, once, on this user action.
   if ((await r.handle.queryPermission?.(mode)) !== "granted" && (await r.handle.requestPermission?.(mode)) !== "granted") {
     throw new Error("the browser did not allow writing to the folder")
   }
+  refused()
   const parts = path.slice(r.root.length + 1).split("/")
   let dir = r.handle
   for (const d of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(d, { create })
   return dir.getFileHandle(parts.at(-1), { create })
 }
 
+// The text of `path` on disk now; null when there is no such file.
+async function diskText(path) {
+  try {
+    return await (await (await fileHandle(path)).getFile()).text()
+  } catch (e) {
+    if (e.name === "NotFoundError") return null
+    throw e
+  }
+}
+
+// Write `path` to its file on disk: the one place that writes to disk.
+// Only while this tab owns the workspace (checked again after each wait), and
+// only over the text the editor last read or wrote there (`f.disk`; a new
+// file must not exist yet): a change another program made is asked about
+// first. Whether it wrote.
+async function writeDisk(path) {
+  const f = W.files.get(path)
+  const owns = () => ws.writable && W.files.get(path) === f
+  if (!f || !owns()) return false
+  const now = await diskText(path)
+  if (!owns()) return false
+  if (now !== f.disk) {
+    const name = nameOf(path)
+    const what = f.disk === null ? `${name} already exists on disk` : now === null ? `${name} was deleted on disk` : `${name} changed on disk since it was opened`
+    const answer = await ask(what, "Another program changed it. Overwrite replaces the file on disk with the text in the editor.", ["Compare", "Overwrite", "Cancel"])
+    if (answer === "Compare") diff.compareWithSaved(path, { model: f.model, disk: now ?? "" })
+    if (answer !== "Overwrite" || !owns()) return false
+  }
+  const text = f.model.getValue()
+  const version = f.model.getAlternativeVersionId()
+  const w = await (await fileHandle(path, { create: true })).createWritable()
+  if (!owns()) return (await w.abort(), false)
+  await w.write(text)
+  if (!owns()) return (await w.abort(), false)
+  await w.close()
+  setDisk(f, text, version)
+  return true
+}
+
 // Save `path` to disk; whether it was. Files not opened in place are kept in
-// the browser as they are typed.
+// the browser as they are typed: Save waits until they are.
 async function save(path = shownFile(), { quiet = false } = {}) {
   const f = W.files.get(path)
-  if (!f) return false
+  if (!f || !writable()) return false
   // A save is a save for the server too (SHACL validates on save).
   const saved = () => client.notify("textDocument/didSave", { textDocument: { uri: f.model.uri.toString() } })
   if (!rootOf(path)) {
+    const kept = await ws.flush()
     saved()
-    if (!quiet) toast("Kept in this browser: files are saved here as you type. Download or export them to keep a copy.")
-    return true
+    if (!quiet) toast(kept ? "Kept in this browser: files are saved here as you type. Download or export them to keep a copy." : `Not kept: ${notKept()}. Download or export the files to keep a copy.`)
+    return kept
   }
   try {
-    const text = f.model.getValue()
-    const version = f.model.getAlternativeVersionId()
-    const w = await (await fileHandle(path, { create: true })).createWritable()
-    await w.write(text)
-    await w.close()
-    setDisk(f, text, version)
+    if (!(await writeDisk(path))) return false
     saved()
     changed({ tabs: true })
     if (!quiet) toast(`Saved ${path} to disk`)
@@ -736,6 +790,7 @@ async function save(path = shownFile(), { quiet = false } = {}) {
 }
 
 async function saveAll() {
+  if (!writable()) return
   const paths = [...W.files.keys()].filter(dirty)
   let n = 0
   for (const p of paths) if (await save(p, { quiet: true })) n++
@@ -759,6 +814,7 @@ async function revert(path = shownFile()) {
 
 // Don't Save: drop the unsaved changes (a file never saved goes away).
 async function discard(path) {
+  if (!writable()) return
   const f = W.files.get(path)
   if (f?.disk === null) return removeFile(path)
   if (f) (f.model.pushEditOperations([], [{ range: f.model.getFullModelRange(), text: f.disk }], () => null), setDisk(f, f.disk))
@@ -1123,9 +1179,9 @@ function intro(show = true) {
   else editor?.focus()
 }
 // A tab that does not own the workspace says so, and can take it over.
-let ownership
+let claimed // this tab's claim on the workspace (claim in workspace-store.js)
 function readOnlyNotice(show = true, moved = false) {
-  if (show && !W.readOnly) return
+  if (show && ws.ownership !== "reader") return
   $("readonly").hidden = !show
   if (!show) return editor?.focus()
   $("readonly-title").textContent = moved ? "Editing moved to another tab" : "Open in another tab"
@@ -1281,10 +1337,11 @@ function wire() {
   $("panel-toggle").addEventListener("click", () => togglePanel())
   $("status-problems").addEventListener("click", () => togglePanel())
   $("status-labels").addEventListener("click", toggleLabels)
-  $("status-storage").addEventListener("click", () => (W.readOnly ? readOnlyNotice() : intro()))
+  $("status-storage").addEventListener("click", () => (ws.ownership === "reader" ? readOnlyNotice() : intro()))
   $("readonly").addEventListener("click", (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act
-    if (act === "here") (readOnlyNotice(false), ownership.ask())
+    // The owner refuses when it cannot keep its changes: it keeps the workspace.
+    if (act === "here") (readOnlyNotice(false), claimed.ask().then((taken) => taken || toast("The other tab could not keep its changes in this browser, so it keeps the workspace. This tab stays read-only.")))
     else if (act === "read" || e.target === $("readonly")) readOnlyNotice(false)
   })
   $("readonly").addEventListener("keydown", (e) => e.key === "Escape" && (e.stopPropagation(), readOnlyNotice(false)))
@@ -1298,7 +1355,7 @@ function wire() {
   $("act-explorer").addEventListener("click", () => showView("explorer"))
   $("act-outline").addEventListener("click", () => showView("outline"))
   $("act-search").addEventListener("click", () => showView("search"))
-  search = createSearch({ monaco, container: $("view-search"), files: () => [...W.files].map(([path, f]) => ({ path, model: f.model })), reveal, toast })
+  search = createSearch({ monaco, container: $("view-search"), files: () => [...W.files].map(([path, f]) => ({ path, model: f.model })), reveal, toast, writable })
   $("act-hierarchy").addEventListener("click", () => showView("hierarchy"))
   hierarchy = createHierarchy({
     container: $("view-hierarchy"),
@@ -1503,26 +1560,29 @@ async function takeOver() {
   const kept = await ws.load()
   if (kept) settings.replace(keptSettings(kept))
   if (kept?.files) restoreWorkspace(kept)
-  W.readOnly = false
   ws.setReadOnly(false)
-  for (const g of W.groups) g.editor.updateOptions({ readOnly: false })
-  document.body.dataset.saved = "true"
-  $("status-storage").textContent = "Kept in this browser"
   changed({ tree: true, tabs: true, problems: true, status: true })
   readOnlyNotice(false)
   toast("You can edit here now.")
 }
 
-// Another tab takes the workspace: write what is waiting if it asked first
-// (it reads the workspace after), then write nothing.
+// Another tab takes the workspace; whether this tab gave it up. Asked first,
+// this tab stops taking edits and writes everything waiting (the other tab
+// reads the workspace after); when that fails it keeps the workspace and
+// says why. Not asked (the other tab took it), it only stops writing, and
+// says what it had not kept.
 async function handOver({ asked }) {
-  if (asked) await ws.flush()
-  W.readOnly = true
+  if (asked && !(await ws.release())) {
+    ask("This tab keeps the workspace", `Another tab asked to edit it, but the changes here could not be kept: ${notKept()}. Download the file or export the workspace to keep a copy.`, ["Export Workspace as Zip", "Download File", "Close"]).then((b) =>
+      b === "Export Workspace as Zip" ? exportZip() : b === "Download File" ? downloadFile() : null
+    )
+    return false
+  }
   ws.setReadOnly(true)
-  for (const g of W.groups) g.editor.updateOptions({ readOnly: true })
-  document.body.dataset.saved = "readonly"
-  $("status-storage").textContent = "Read-only: open in another tab"
   readOnlyNotice(true, true)
+  const lost = ws.unsaved
+  if (lost.length) toast(`Not kept in this browser: ${lost.join(", ")}. Download or export them to keep a copy.`, "Export", exportZip)
+  return true
 }
 
 // The language server's worker, started before Monaco loads so the engine
@@ -1584,10 +1644,9 @@ async function main() {
   theme = createTheme({ monaco })
 
   // One tab owns the workspace; another one shows it and writes nothing.
-  ownership = await claim({ onOwn: takeOver, onLose: handOver })
-  W.readOnly = !ownership.owner
-  ws.setReadOnly(W.readOnly)
-  document.body.dataset.saved = W.readOnly ? "readonly" : "true"
+  claimed = await claim({ onOwn: takeOver, onLose: handOver })
+  ws.setReadOnly(!claimed.owner)
+  document.body.dataset.saved = claimed.owner ? "true" : "readonly"
   // Settings go to the server before the first file opens.
   const kept = await ws.load()
   vim = createVim({
@@ -1596,7 +1655,7 @@ async function main() {
     commands: { save: () => save(), saveAll: () => saveAll(), close: () => W.active && closeTab(W.active), open: (path) => W.files.has(path) && (openTab(path), true) },
   })
   settings = createSettings({ monaco, client, mount: document.querySelector(".center"), opener: $("act-settings"), saved: keptSettings(kept), onChange: () => changed({ status: true, layout: true }), onClose: () => editor?.focus(), effects: { "editor.vimMode": (v) => vim.set(v), "workbench.colorTheme": (v) => theme.set(v), "turtle.query.reasoning": (v) => queries?.showInferred(v) } })
-  diff = createDiff({ monaco, client, mount: document.querySelector(".center"), toast, options: editorOptions, setup: (ed) => settings.applyTo(ed), onClose: () => editor?.focus() })
+  diff = createDiff({ monaco, client, mount: document.querySelector(".center"), toast, options: editorOptions, writable, setup: (ed) => settings.applyTo(ed), onClose: () => editor?.focus() })
 
   // Cross-file navigation (definition, references) opens the file in a tab.
   monaco.editor.registerEditorOpener({
@@ -1638,10 +1697,7 @@ async function main() {
   addEventListener("beforeunload", (e) => {
     if ([...W.files.keys()].some(dirty)) e.preventDefault()
   })
-  if (W.readOnly) {
-    $("status-storage").textContent = "Read-only: open in another tab"
-    readOnlyNotice()
-  }
+  if (!claimed.owner) readOnlyNotice()
   if (kept?.files) restoreWorkspace(kept)
   else resetWorkspace(WORKSPACE)
   changed({ tree: true, tabs: true, problems: true, status: true })
