@@ -1822,16 +1822,28 @@ impl<'a> P<'a> {
             Some(&hit) => hit,
             None => {
                 let (name, local) = (&text[..colon], &text[colon + 1..]);
+                let mut cacheable = true;
                 let entry = match self.prefixes.get(name) {
                     Some(ns) => {
                         self.buf.clear();
                         self.buf.push_str(ns);
                         unescape_local(local, &mut self.buf);
+                        // An escape can make the expansion an invalid IRI.
+                        // Report it as the `<…>` form does, and do not cache
+                        // it, so each use is reported.
+                        if local.contains('\\')
+                            && let Err(e) = oxiri::Iri::parse(&*self.buf)
+                        {
+                            self.warning(span, format!("Invalid IRI: {e}"));
+                            cacheable = false;
+                        }
                         (Iri::intern(name), Iri::intern(&self.buf), true)
                     }
                     None => (Iri::intern(name), Iri::intern(text), false),
                 };
-                self.pname_cache.insert(text, entry);
+                if cacheable {
+                    self.pname_cache.insert(text, entry);
+                }
                 entry
             }
         };
@@ -1867,7 +1879,13 @@ impl<'a> P<'a> {
         match &self.base {
             // An absolute IRI without dot segments resolves to itself: check it
             // and skip building the resolved copy.
-            Some(_) if has_scheme(&raw) && !raw.contains("/.") && !raw.contains(":.") => {
+            // A line-based syntax keeps every absolute IRI as written, dot
+            // segments included.
+            Some(_)
+                if has_scheme(&raw)
+                    && (self.out.syntax.is_line_based()
+                        || (!raw.contains("/.") && !raw.contains(":."))) =>
+            {
                 if let Err(e) = oxiri::Iri::parse(&*raw) {
                     self.warning(Span::new(t.start, t.end), format!("Invalid IRI: {e}"));
                 }

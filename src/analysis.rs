@@ -1223,6 +1223,14 @@ mod tests {
     }
 
     #[test]
+    fn a_line_based_syntax_keeps_dot_segments_in_an_absolute_iri() {
+        for iri in ["http://e/a/../b", "http://e/a/./b"] {
+            let a = doc("file:///w/a.nt", &format!("<{iri}> <urn:p> \"x\" .\n"));
+            assert_eq!(iris(&a)[0], iri);
+        }
+    }
+
+    #[test]
     fn the_first_english_label_wins() {
         let a = doc(
             "file:///w/a.ttl",

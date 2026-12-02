@@ -878,3 +878,14 @@ fn a_graph_only_parse_has_the_same_graph_and_nothing_else() {
         assert_eq!(keys(&syntax.tokens(text)), keys(&full.tokens), "{syntax:?}");
     }
 }
+
+#[test]
+fn an_escape_that_makes_an_invalid_iri_is_reported_each_time() {
+    let r = p("@prefix ex: <http://e/> .\nex:a\\% ex:p ex:b\\% .\nex:c\\% ex:p ex:ok\\_x .\n");
+    let invalid = r
+        .errors
+        .iter()
+        .filter(|e| e.message().starts_with("Invalid IRI"))
+        .count();
+    assert_eq!(invalid, 3, "{:?}", messages(&r));
+}
