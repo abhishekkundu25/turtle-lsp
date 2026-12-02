@@ -344,7 +344,7 @@ impl<'a> Graph<'a> {
             }
             Node::Literal { .. } | Node::Triple(_) => Term::Value(n),
         };
-        let scope = if matches!(n, Node::Triple(_)) && has_blank(n) {
+        let scope = if matches!(n, Node::Triple(_)) && first_blank(n).is_some() {
             // Count the blank nodes inside, so the next document's start after them.
             let mut b = 0;
             blank_max(n, &mut b);
@@ -497,7 +497,7 @@ impl<'a> Graph<'a> {
                     if row.len() < 2 {
                         continue;
                     }
-                    seen.clear();
+                    clear_small(&mut seen);
                     for &t in row {
                         let x = &self.triples[t as usize];
                         if !seen.insert((x.p, x.o)) {
@@ -519,11 +519,7 @@ impl<'a> Graph<'a> {
                         continue;
                     }
                     if own.len() >= 2 {
-                        if seen.capacity() > 256 {
-                            seen = FxHashSet::default();
-                        } else {
-                            seen.clear();
-                        }
+                        clear_small(&mut seen);
                     }
                     let mut base_row: Option<FxHashSet<(Iri, Id)>> = None;
                     for &at in own {
@@ -596,11 +592,33 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn id(&self, t: Term<'a>) -> Option<Id> {
         // Lookups by content: triple terms with blank nodes are per document.
-        let key = (t, u32::MAX);
-        self.ids
-            .get(&key)
-            .or_else(|| self.base.as_ref()?.ids.get(&key))
-            .copied()
+        self.find(t, u32::MAX)
+    }
+
+    /// The id of `t` scoped by `scope` (as `ids` keys it), the overlay's or
+    /// the base's. `t` may borrow for less than the graph.
+    fn find(&self, t: Term<'_>, scope: u32) -> Option<Id> {
+        fn get<'g>(g: &Graph<'g>, key: &(Term<'g>, u32)) -> Option<Id> {
+            g.ids
+                .get(key)
+                .or_else(|| g.base.as_ref()?.ids.get(key))
+                .copied()
+        }
+        get(self, &(t, scope))
+    }
+
+    /// The id of triple term `n`, found by content. The blank nodes in `n`
+    /// carry their numbers in the graph ([`Term::Blank`]), as
+    /// [`Graph::term_blank_base`] gives them.
+    pub(crate) fn triple_term(&self, n: &Node) -> Option<Id> {
+        let Some(b) = first_blank(n) else {
+            return self.find(Term::Value(n), u32::MAX);
+        };
+        // The graph keeps a document's triple term with the document's own
+        // numbers, scoped by the number they are offset by.
+        let (_, local) = self.blank_origin(b);
+        let base = b - local;
+        self.find(Term::Value(&unshift(n, base)?), base)
     }
 
     pub(crate) fn iri(&self, i: Iri) -> Option<Id> {
@@ -727,13 +745,36 @@ impl<'a> Graph<'a> {
     }
 }
 
-/// Whether a triple term contains a blank node (anywhere inside).
-fn has_blank(n: &Node) -> bool {
-    match n {
-        Node::Triple(t) => has_blank(&t.0) || has_blank(&t.2),
-        Node::Blank(_) => true,
-        _ => false,
+/// Empties `set` for reuse, and drops its storage past 256 entries: clearing
+/// costs in proportion to the capacity, so one large use would make each
+/// later small one pay for it again.
+pub(crate) fn clear_small<T>(set: &mut FxHashSet<T>) {
+    if set.capacity() > 256 {
+        *set = FxHashSet::default();
+    } else {
+        set.clear();
     }
+}
+
+/// The number of the first blank node in `n`, inside a triple term too.
+fn first_blank(n: &Node) -> Option<u32> {
+    match n {
+        Node::Triple(t) => first_blank(&t.0).or_else(|| first_blank(&t.2)),
+        Node::Blank(BlankId(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// `n` with `base` taken from the number of each blank node inside; `None`
+/// when one is below it.
+fn unshift(n: &Node, base: u32) -> Option<Node> {
+    Some(match n {
+        Node::Triple(t) => {
+            Node::Triple(Box::new((unshift(&t.0, base)?, t.1, unshift(&t.2, base)?)))
+        }
+        Node::Blank(BlankId(b)) => Node::Blank(BlankId(b.checked_sub(base)?)),
+        _ => n.clone(),
+    })
 }
 
 /// Raise `max` to one past the number of each blank node in `n`, inside a
@@ -1035,5 +1076,42 @@ mod tests {
         );
         // An undeclared prefix stays out here as well.
         assert!(over.numbered().all(|t| !shown(&over, t.1).contains("nope")));
+    }
+
+    /// A6-5: one subject with many triples, then many subjects with two
+    /// each. Marking the small rows' repeats must not pay for the large
+    /// row's set again on each one: it takes about as long as with the large
+    /// row last.
+    #[test]
+    fn timing_small_rows_after_a_large_one_mark_repeats_quickly() {
+        let hub: String = (0..200_000)
+            .map(|i| format!("ex:hub ex:p ex:o{i} .\n"))
+            .collect();
+        let small: String = (0..100_000)
+            .map(|i| format!("ex:s{i} ex:p ex:a , ex:b .\n"))
+            .collect();
+        let build = |body: String| {
+            let text = format!("@prefix ex: <http://e/> .\n{body}");
+            let p = parse(&text, &PrefixMap::default(), Syntax::Turtle);
+            (0..3)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    let g = Graph::new(&[&p.triples]);
+                    let took = start.elapsed();
+                    assert_eq!(g.len(), 400_000);
+                    assert!(!g.has_repeats());
+                    took
+                })
+                .min()
+                .unwrap()
+        };
+        let first = build(format!("{hub}{small}"));
+        let last = build(format!("{small}{hub}"));
+        // About 12 ms either way here; 210 ms first when each small row
+        // cleared the large set.
+        assert!(
+            first < last * 3 + std::time::Duration::from_millis(10),
+            "large row first {first:?}, last {last:?}"
+        );
     }
 }

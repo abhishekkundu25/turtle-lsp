@@ -143,7 +143,7 @@ pub(crate) fn is_english(lang: Option<Iri>) -> bool {
 fn once_each(map: &mut IriMap<Vec<Iri>>) {
     let mut seen = rustc_hash::FxHashSet::default();
     for v in map.values_mut().filter(|v| v.len() > 1) {
-        seen.clear();
+        crate::rdf::graph::clear_small(&mut seen);
         v.retain(|i| seen.insert(*i));
     }
 }

@@ -5,7 +5,7 @@
 //! named graph.
 
 use super::graph::{GTriple, Graph, Id, Term as GTerm};
-use crate::syntax::{Direction, Iri, Node};
+use crate::syntax::{BlankId, Direction, Iri, Node};
 use oxrdf::{LiteralRef, NamedNodeRef};
 use spareval::{InternalQuad, QueryableDataset};
 use spargebra::term::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
@@ -78,24 +78,9 @@ impl<'a> Index<'a> {
                 .strip_prefix('g')
                 .and_then(|n| n.parse().ok())
                 .and_then(|n| self.g.id(GTerm::Blank(n))),
-            Term::Literal(l) => {
-                let lang = match l.language() {
-                    Some(l) => Iri::get(l).map(Some),
-                    None => Some(None),
-                };
-                let dir = l.direction().map(|d| {
-                    if Some(d) == directions()[Direction::Rtl as usize].direction() {
-                        Direction::Rtl
-                    } else {
-                        Direction::Ltr
-                    }
-                });
-                match (Iri::get(l.datatype().as_str()), lang) {
-                    (Some(dt), Some(lang)) => self.g.literal(&(l.value(), dt, lang, dir)),
-                    _ => None,
-                }
-            }
-            _ => None,
+            Term::Literal(l) => literal_parts(l)
+                .and_then(|(dt, lang, dir)| self.g.literal(&(l.value(), dt, lang, dir))),
+            Term::Triple(_) => graph_node(t).and_then(|n| self.g.triple_term(&n)),
         };
         found.map_or_else(|| STerm::Other(Box::new(t.clone())), STerm::Id)
     }
@@ -153,6 +138,54 @@ impl<'a> Index<'a> {
                 }),
         ))
     }
+}
+
+/// `l`'s datatype, language tag and base direction as the graph names them;
+/// `None` when an IRI among them is one no graph has.
+fn literal_parts(l: &Literal) -> Option<(Iri, Option<Iri>, Option<Direction>)> {
+    let lang = match l.language() {
+        Some(l) => Some(Iri::get(l)?),
+        None => None,
+    };
+    let dir = l.direction().map(|d| {
+        if Some(d) == directions()[Direction::Rtl as usize].direction() {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        }
+    });
+    Some((Iri::get(l.datatype().as_str())?, lang, dir))
+}
+
+/// `t` as a graph node, its blank nodes numbered as the graph numbers them
+/// ([`node_term`] the other way); `None` when the graph has none of it.
+fn graph_node(t: &Term) -> Option<Node> {
+    let blank = |b: &BlankNode| {
+        Some(Node::Blank(BlankId(
+            b.as_str().strip_prefix('g')?.parse().ok()?,
+        )))
+    };
+    Some(match t {
+        Term::NamedNode(n) => Node::Iri(Iri::get(n.as_str())?),
+        Term::BlankNode(b) => blank(b)?,
+        Term::Literal(l) => {
+            let (datatype, lang, dir) = literal_parts(l)?;
+            Node::Literal {
+                value: l.value().into(),
+                datatype,
+                lang,
+                dir,
+            }
+        }
+        Term::Triple(t) => {
+            let s = match &t.subject {
+                NamedOrBlankNode::NamedNode(n) => Node::Iri(Iri::get(n.as_str())?),
+                NamedOrBlankNode::BlankNode(b) => blank(b)?,
+            };
+            let o = graph_node(&t.object)?;
+            Node::Triple(Box::new((s, Iri::get(t.predicate.as_str())?, o)))
+        }
+    })
 }
 
 /// The name of blank node number `n` of a graph ([`GTerm::Blank`]).
@@ -314,5 +347,31 @@ mod review_tests {
             walked <= base_terms + 5 * 10,
             "{walked} terms walked, {base_terms} shared"
         );
+    }
+
+    /// A triple term as the evaluator gives it back is found again as the
+    /// same term, over an overlay too: in the base or the overlay, with
+    /// or without a blank node, the same text in two documents staying two
+    /// terms.
+    #[test]
+    fn a_triple_term_is_found_again_by_its_content() {
+        let doc = |t: &str| parse(t, &PrefixMap::default(), Syntax::Turtle);
+        let text = "@prefix ex: <http://e.org/> .\n\
+                    ex:s ex:r <<( _:x ex:q 1 )>> , <<( ex:a ex:b \"c\"@en )>> .\n";
+        let (a, b) = (doc(text), doc(text));
+        let base = Arc::new(Graph::new(&[&a.triples]));
+        let over = Graph::overlay(&base, &b.triples);
+        for g in [&*base, &over] {
+            let ix = Index::new(g, None);
+            let triples: Vec<Id> = g
+                .terms()
+                .filter(|t| matches!(t.1, GTerm::Value(Node::Triple(_))))
+                .map(|t| t.0)
+                .collect();
+            assert_eq!(triples.len(), if g.documents() == 1 { 2 } else { 3 });
+            for id in triples {
+                assert_eq!(ix.id(&ix.term(id)), Some(id), "{:?}", ix.term(id));
+            }
+        }
     }
 }

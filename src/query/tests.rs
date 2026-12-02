@@ -1805,6 +1805,64 @@ mod dataset {
     }
 
     #[test]
+    fn a_constant_triple_term_matches_the_same_term_in_the_data() {
+        let d = doc(
+            "file:///d.ttl",
+            "ex:s ex:p <<( ex:a ex:b ex:c )>> , <<( ex:a ex:b 1 )>> .\n",
+        );
+        assert!(ask(&[&d], "ASK { ex:s ex:p <<( ex:a ex:b ex:c )>> }"));
+        assert!(ask(&[&d], "ASK { ex:s ex:p <<( ex:a ex:b 1 )>> }"));
+        assert!(!ask(&[&d], "ASK { ex:s ex:p <<( ex:a ex:b ex:d )>> }"));
+        assert!(!ask(&[&d], "ASK { ex:s ex:p <<( ex:a ex:b 2 )>> }"));
+    }
+
+    #[test]
+    fn a_triple_term_from_values_or_triple_joins_the_data() {
+        let d = doc(
+            "file:///d.ttl",
+            "ex:s ex:p <<( ex:a ex:b ex:c )>> .\nex:t ex:p <<( ex:a ex:b 1 )>> .\n",
+        );
+        let values = rows(
+            &[&d],
+            "SELECT ?s WHERE { VALUES ?t { <<( ex:a ex:b ex:c )>> } ?s ex:p ?t }",
+        );
+        assert_eq!(values.len(), 1, "{values:?}");
+        let triple = rows(
+            &[&d],
+            "SELECT ?s WHERE { BIND(TRIPLE(ex:a, ex:b, 1) AS ?t) ?s ex:p ?t }",
+        );
+        assert_eq!(triple.len(), 1, "{triple:?}");
+    }
+
+    /// A triple term with a blank node, taken apart and built again, is the
+    /// term of its own document, not the same text in another one.
+    #[test]
+    fn a_triple_term_with_a_blank_node_built_again_is_its_documents_own() {
+        let a = doc("file:///a.ttl", "ex:t ex:r <<( _:x ex:q 1 )>> .\n");
+        let b = doc("file:///b.ttl", "ex:u ex:r <<( _:x ex:q 1 )>> .\n");
+        let r = rows(
+            &[&a, &b],
+            "SELECT ?t ?u WHERE { ?t ex:r ?tt . \
+             BIND(TRIPLE(SUBJECT(?tt), ex:q, 1) AS ?again) ?u ex:r ?again } ORDER BY ?t",
+        );
+        let local = |t: &Option<Term>| match t {
+            Some(Term::NamedNode(n)) => n.as_str().rsplit('/').next().unwrap().to_string(),
+            other => panic!("{other:?}"),
+        };
+        let shown: Vec<_> = r
+            .iter()
+            .map(|row| (local(&row[0]), local(&row[1])))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("t".to_string(), "t".to_string()),
+                ("u".to_string(), "u".to_string())
+            ]
+        );
+    }
+
+    #[test]
     fn a_relative_iri_is_the_absolute_one_in_query_results() {
         let a = doc("file:///w/a.ttl", "<#me> ex:p 1 .\n");
         let b = doc("file:///w/b.ttl", "<#me> ex:p 2 .\n");
