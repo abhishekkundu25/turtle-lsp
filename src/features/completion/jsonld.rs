@@ -28,6 +28,7 @@ use super::{
     namespace_terms, prefix_candidates, prefixed_terms,
 };
 use crate::analysis::{Analysis, Encoding};
+use crate::features::prefixes::Scope;
 use crate::jsonld::context::{ActiveContext, is_keyword};
 use crate::jsonld::context_edit::{MEMBER, context_edit};
 use crate::jsonld::json::{self, TokenKind};
@@ -101,7 +102,7 @@ pub(super) fn complete(
         Place::Key => Slot::Predicate,
         Place::Type => Slot::Class,
     };
-    let prefixes = context_prefixes(ctx);
+    let prefixes = Scope::at(a, offset as u32);
 
     let mut cands: Vec<Candidate> = Vec::new();
     let mut incomplete = false;
@@ -135,7 +136,7 @@ pub(super) fn complete(
         if !typed.starts_with('@') {
             prefix_candidates(&mut cands, typed, &prefixes, "@context", false);
             if !typed.is_empty() {
-                for (p, ns) in &prefixes {
+                for (p, ns) in prefixes.iter() {
                     cands.extend(namespace_terms(
                         k,
                         ns,
@@ -151,8 +152,14 @@ pub(super) fn complete(
     }
     // One item per IRI, the first way of writing it (terms, then
     // vocab-relative names, then compact IRIs), and only what fits the slot.
+    // A prefix is added only under a name no term has: a second member of
+    // that name would be a duplicate key, and the compact IRI would not
+    // read back.
     let mut seen: FxHashSet<String> = FxHashSet::default();
     cands.retain(|c| {
+        if c.import.as_ref().is_some_and(|(p, _)| prefixes.taken(p)) {
+            return false;
+        }
         let Some(iri) = &c.iri else { return true };
         fits(place, c.kind, iri, k) && seen.insert(iri.clone())
     });
@@ -302,15 +309,6 @@ fn fits(place: Place, kind: CompletionItemKind, iri: &str, k: &Knowledge) -> boo
                     && Iri::get(iri).is_some_and(|i| !k.instances(&i).is_empty()))
         }
     }
-}
-
-/// The context's prefixes: terms usable as the prefix of a compact IRI.
-fn context_prefixes(ctx: &ActiveContext) -> PrefixMap {
-    ctx.terms()
-        .filter(|(_, d)| d.prefix && !d.reverse)
-        .filter_map(|(t, d)| Some((t.to_string(), d.iri.as_deref()?.to_string())))
-        .filter(|(_, ns)| !is_keyword(ns) && !ns.starts_with("_:"))
-        .collect()
 }
 
 /// The `@type` values of the object `span` itself (not of objects inside it).
@@ -765,6 +763,47 @@ mod tests {
             edit(r#"{ "@context": { "a": "b" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
             r#"{ "@context": { "a": "b" }, "y": { "@context": { "p": "n", "c": "d" }, "x" } }"#
         );
+    }
+
+    /// A prefix is added only under a name no term of the context has: a
+    /// second `foaf` member would be a duplicate key, and the compact IRI
+    /// would not read back. Whether typed as a compact IRI, a prefix or a
+    /// local name.
+    #[test]
+    fn a_prefix_is_not_added_under_a_term_s_name() {
+        use crate::knowledge::Knowledge;
+        use std::sync::Arc;
+        let added = |marked: &str| -> Vec<String> {
+            let offset = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+            let pos = a.position(Encoding::Utf16, offset as u32);
+            let items =
+                match super::super::complete(&a, &Knowledge::default(), Encoding::Utf16, pos) {
+                    CompletionResponse::List(l) => l.items,
+                    CompletionResponse::Array(items) => items,
+                };
+            items
+                .into_iter()
+                .flat_map(|i| i.additional_text_edits.unwrap_or_default())
+                .map(|e| e.new_text)
+                .collect()
+        };
+        let context = r#"{"@context":{"foaf":{"@id":"urn:field","@prefix":false}},"#;
+        for typed in [
+            r#""foaf:na|":"Ada"}"#,
+            r#""foa|":"Ada"}"#,
+            r#""nam|":"Ada"}"#,
+        ] {
+            let edits = added(&format!("{context}{typed}"));
+            assert!(
+                edits.iter().all(|e| !e.contains("\"foaf\"")),
+                "{typed}: {edits:?}"
+            );
+        }
+        // Not a term: the prefix is added.
+        let edits = added(r#"{"@context":{"ex":"urn:ex:"},"foaf:na|":"Ada"}"#);
+        assert!(edits.iter().any(|e| e.contains("\"foaf\"")), "{edits:?}");
     }
 
     /// A `//` comment or an unclosed string, which run to the end of their

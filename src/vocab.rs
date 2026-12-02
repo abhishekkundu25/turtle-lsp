@@ -110,8 +110,16 @@ impl Vocabularies {
     /// Split an IRI into (vocabulary, local name) if it falls in a known
     /// namespace (the longest one, see [`split_namespace`]).
     pub(crate) fn lookup<'a>(&self, iri: &'a str) -> Option<(&Vocabulary, &'a str)> {
+        self.split(iri).map(|(v, _, local)| (v, local))
+    }
+
+    /// [`Vocabularies::lookup`], with the namespace as `iri` has it: the
+    /// vocabulary's, or another spelling of it (`https://schema.org/` for
+    /// schema.org's `http://schema.org/`). To write a name for `iri`,
+    /// declare this one: it and the local name are `iri`.
+    pub(crate) fn split<'a>(&self, iri: &'a str) -> Option<(&Vocabulary, &'a str, &'a str)> {
         let (ns, local) = split_namespace(iri);
-        self.by_namespace(ns).map(|v| (v, local))
+        self.by_namespace(ns).map(|v| (v, ns, local))
     }
 }
 
@@ -698,6 +706,12 @@ mod tests {
         let (v, local) = VOCABS.lookup("https://schema.org/Person").unwrap();
         assert_eq!((v.prefix, local), ("schema", "Person"));
         assert!(v.term(local).is_some());
+        // The namespace the IRI has, not the vocabulary's.
+        let (_, ns, _) = VOCABS.split("https://schema.org/Person").unwrap();
+        assert_eq!(
+            (v.namespace, ns),
+            ("http://schema.org/", "https://schema.org/")
+        );
         assert_eq!(
             VOCABS.by_namespace("https://schema.org/").unwrap().prefix,
             "schema"

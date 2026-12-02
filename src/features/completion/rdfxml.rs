@@ -719,11 +719,11 @@ fn qname(iri: &str, prefixes: &PrefixMap, default: Option<&str>) -> Written {
     if let Some(name) = bare.or(named) {
         return Some((name, None));
     }
-    let (v, l) = VOCABS.lookup(iri)?;
+    let (v, ns, l) = VOCABS.split(iri)?;
     (!prefixes.contains_key(v.prefix) && is_nc_name(l)).then(|| {
         (
             format!("{}:{l}", v.prefix),
-            Some((v.prefix.to_string(), v.namespace.to_string())),
+            Some((v.prefix.to_string(), ns.to_string())),
         )
     })
 }
@@ -1141,6 +1141,22 @@ mod tests {
         assert!(!has(&labels, "skos:prefLabel"), "{labels:?}");
         let labels = super::tests::at(&other.replace("<skos:prefL", "<prefL")).labels();
         assert!(!has(&labels, "skos:prefLabel"), "{labels:?}");
+    }
+
+    /// A ranked term in a vocabulary's other spelling of its namespace
+    /// declares that spelling: the name reads back as the term's IRI.
+    #[test]
+    fn a_ranked_term_declares_the_namespace_its_iri_has() {
+        let other = "<https://schema.org/knowsAbout> <http://www.w3.org/2000/01/rdf-schema#domain> <http://example.org/Pump> .\n";
+        let at = at_with(
+            &onto("  <ex:Pump rdf:about=\"http://example.org/p1\">\n    <|\n"),
+            &[("file:///w/other.ttl", other)],
+        );
+        let item = at.item("schema:knowsAbout");
+        assert_eq!(
+            added(&item),
+            ["\n         xmlns:schema=\"https://schema.org/\""]
+        );
     }
 
     /// Story 23: a local name that is no XML name is left out of names.

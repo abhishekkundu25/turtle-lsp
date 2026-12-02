@@ -114,10 +114,13 @@ pub(crate) fn vocabulary_terms<'a, K, D>(
                     .or_insert_with(|| v.suggest(local).map(|t| t.local.as_str()));
                 if let Some(s) = suggestion {
                     msg.push_str(&format!(". Did you mean '{s}'?"));
+                    // The namespace as the use has it, which may be another
+                    // spelling of the vocabulary's: the rest of the IRI.
+                    let ns = &u.iri[..u.iri.len() - local.len()];
                     let replacement = match (u.prefix, u.bare) {
                         (Some(p), _) => format!("{p}:{s}"),
-                        (None, Some(written)) => bare_replacement(&u.iri, written, v.namespace, s),
-                        (None, None) => format!("<{}{s}>", v.namespace),
+                        (None, Some(written)) => bare_replacement(&u.iri, written, ns, s),
+                        (None, None) => format!("<{ns}{s}>"),
                     };
                     let was = text.get(u.span.start as usize..u.span.end as usize);
                     FixData::Replace {
@@ -927,6 +930,33 @@ mod tests {
                 d("unknown-term", S::WARNING, "a2", None),
                 d("unknown-term", S::WARNING, "commnt", Some("comment")),
             ]
+        );
+    }
+
+    /// The fix for a misspelt term keeps the namespace the term is written
+    /// in: the vocabulary's other spelling of it (`https://schema.org/`)
+    /// stays.
+    #[test]
+    fn an_unknown_term_fix_keeps_the_namespace_written() {
+        let text = "<http://ex.org/x> a <https://schema.org/Persn> .\n";
+        let a = Analysis::new("file:///x/a.ttl".into(), text, Arc::default(), false);
+        let fixes: Vec<_> = diagnostics(&a, &Knowledge::default(), Encoding::Utf8)
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("unknown-term".into())))
+            .filter_map(|d| d.data?["replace"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(fixes, ["<https://schema.org/Person>"]);
+        // In JSON-LD, a word under that `@vocab` stays a word.
+        let text =
+            r#"{"@context":{"@vocab":"https://schema.org/"},"@id":"http://ex.org/x","nmae":"y"}"#;
+        assert_eq!(
+            jsonld(text),
+            [d(
+                "unknown-term",
+                DiagnosticSeverity::WARNING,
+                "nmae",
+                Some("name")
+            )]
         );
     }
 

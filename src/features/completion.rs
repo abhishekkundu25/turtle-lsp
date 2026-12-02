@@ -598,35 +598,41 @@ pub(crate) fn local_name_candidates_where(
     }
     let lower = typed.to_lowercase();
     let mut seen_ns = FxHashSet::default();
-    let in_scope = prefixes
-        .iter()
-        .filter_map(|(p, ns)| VOCABS.by_namespace(ns).map(|v| (p.clone(), v, None)));
+    // Each with the namespace its prefix stands for: the vocabulary's, or
+    // another spelling of it.
+    let in_scope = prefixes.iter().filter_map(|(p, ns)| {
+        VOCABS
+            .by_namespace(ns)
+            .map(|v| (p.clone(), ns.as_str(), v, None))
+    });
     let common = COMMON.iter().filter_map(|p| VOCABS.by_prefix(p)).map(|v| {
         (
             v.prefix.to_string(),
+            v.namespace,
             v,
             Some((v.prefix.to_string(), v.namespace.to_string())),
         )
     });
-    for (pfx, v, import) in in_scope.chain(common) {
+    for (pfx, ns, v, import) in in_scope.chain(common) {
         // A common vocabulary already bound under another name is covered by in_scope.
         if !seen_ns.insert(v.namespace) || (import.is_some() && prefixes.contains_key(&pfx)) {
             continue;
         }
         for t in v.terms().iter().filter(|t| {
             t.local.to_lowercase().starts_with(&lower)
-                && fits(&format!("{}{}", v.namespace, t.local), Some(t.kind))
+                && fits(&format!("{ns}{}", t.local), Some(t.kind))
         }) {
+            let iri = format!("{ns}{}", t.local);
             cands.push(Candidate {
                 tier: ranking::NONE,
                 label: format!("{pfx}:{}", t.local),
                 kind: term_item_kind(t.kind),
                 detail: if t.label.is_empty() {
-                    format!("{}{}", v.namespace, t.local)
+                    iri.clone()
                 } else {
                     t.label.clone()
                 },
-                iri: Some(format!("{}{}", v.namespace, t.local)),
+                iri: Some(iri),
                 rank: rank(slot, t.kind) + 2 + u8::from(t.deprecated) * 5,
                 import: import.clone(),
             });
@@ -845,13 +851,13 @@ fn written(iri: &str, prefixes: &PrefixMap) -> (String, Option<(String, String)>
     if let Some(short) = shorten(iri, prefixes) {
         return (short, None);
     }
-    if let Some((v, local)) = VOCABS.lookup(iri)
+    if let Some((v, ns, local)) = VOCABS.split(iri)
         && !prefixes.contains_key(v.prefix)
         && is_pn_local(local)
     {
         return (
             format!("{}:{local}", v.prefix),
-            Some((v.prefix.to_string(), v.namespace.to_string())),
+            Some((v.prefix.to_string(), ns.to_string())),
         );
     }
     (format!("<{iri}>"), None)
@@ -1071,6 +1077,48 @@ mod tests {
             })
             .collect();
         assert_eq!(added, ["a http://e/a/", "b http://e/b/", "a http://e/a/"]);
+    }
+
+    /// An item's label, read with the prefixes in scope and the one it
+    /// adds, is its IRI: the namespace the IRI has, not its vocabulary's
+    /// other spelling of it.
+    #[test]
+    fn a_completion_writes_the_namespace_its_iri_has() {
+        // Ranked: the only value the shape allows is the https spelling.
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                    @prefix ex: <http://example.org/> .\n\
+                    ex:S a sh:NodeShape ; sh:targetClass ex:C ;\n\
+                    \x20 sh:property [ sh:path ex:p ; sh:in ( <https://schema.org/Person> ) ] .\n\
+                    ex:x a ex:C ; ex:p \n";
+        let items = items_at(text, "ex:C ; ex:p ");
+        let person = items
+            .iter()
+            .find(|i| i.data == Some(json!({ "iri": "https://schema.org/Person" })))
+            .expect("the allowed value");
+        assert_eq!(person.label, "schema:Person");
+        let added = person.additional_text_edits.as_ref().expect("a prefix");
+        assert_eq!(
+            added[0].new_text,
+            "@prefix schema: <https://schema.org/> .\n"
+        );
+    }
+
+    /// Under a prefix declared as a vocabulary's other spelling of its
+    /// namespace, a term is that prefix's: its IRI is in that spelling,
+    /// found by local name or after the prefix.
+    #[test]
+    fn a_term_under_another_spelling_of_its_namespace_has_that_iri() {
+        let text = "@prefix s: <https://schema.org/> .\n<http://e/x> a Perso";
+        for needle in ["a Perso", "a s:Perso"] {
+            let text = text.replace("a Perso", needle);
+            let items = items_at(&text, needle);
+            let person = items.iter().find(|i| i.label == "s:Person").unwrap();
+            assert_eq!(
+                person.data,
+                Some(json!({ "iri": "https://schema.org/Person" })),
+                "{needle}"
+            );
+        }
     }
 
     #[test]

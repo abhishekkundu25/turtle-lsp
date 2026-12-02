@@ -2,6 +2,7 @@
 //! the edits that declare a prefix.
 
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
+use crate::jsonld::context::ActiveContext;
 use crate::jsonld::source::{DefId, UseKind};
 use crate::syntax::lexer::Kind;
 use crate::syntax::names::{header_end, insertion_point, newline, shorten, turtle_token_edits};
@@ -13,13 +14,18 @@ use std::sync::Arc;
 
 /// The prefixes in scope at a position of a document.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Scope(PrefixMap);
+pub(crate) struct Scope(
+    PrefixMap,
+    /// In JSON-LD, the active context there, whose terms hold names that
+    /// are no prefixes too.
+    Option<ActiveContext>,
+);
 
 impl Scope {
     /// The external prefixes (prefixes.ttl and settings) alone, before any
     /// declaration of the document.
     fn outside(a: &Analysis) -> Scope {
-        Scope((*a.external).clone())
+        Scope((*a.external).clone(), None)
     }
 
     /// Prefixes in scope at `offset`: the external ones, then the
@@ -33,6 +39,7 @@ impl Scope {
                     for (term, iri) in ctx.prefix_terms() {
                         scope.0.insert(term.to_string(), iri.to_string());
                     }
+                    scope.1 = Some(ctx.clone());
                 }
             }
             // RDF/XML records no declarations: its XML namespaces are not
@@ -60,7 +67,7 @@ impl Scope {
     /// Prefixes in scope at `offset` of a query: the external ones, then
     /// the `PREFIX` lines that end before it.
     pub(crate) fn in_query(q: &SparqlAnalysis, offset: u32) -> Scope {
-        let mut scope = Scope((*q.external).clone());
+        let mut scope = Scope((*q.external).clone(), None);
         for p in q
             .doc
             .structure()
@@ -77,6 +84,13 @@ impl Scope {
     /// Every prefix of the document: the scope at its end.
     pub(crate) fn whole(a: &Analysis) -> Scope {
         Scope::at(a, u32::MAX)
+    }
+
+    /// Whether a prefix declared as `name` here would take a name in use:
+    /// a prefix's, or in JSON-LD any term's of the active context (a
+    /// second definition of it would be a duplicate key).
+    pub(crate) fn taken(&self, name: &str) -> bool {
+        self.0.contains_key(name) || self.1.as_ref().is_some_and(|c| c.term(name).is_some())
     }
 
     /// `iri` as a prefixed name of this scope, else `<iri>`. Does not escape:
