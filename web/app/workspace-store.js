@@ -163,9 +163,6 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
   async function write() {
     const paths = [...dirty]
     const withLayout = layoutDirty
-    dirty.clear()
-    layoutDirty = false
-    first = 0
     const put = []
     const del = []
     for (const path of paths) {
@@ -173,12 +170,26 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
       if (f) put.push({ path, text: f.text, disk: f.disk, rev: revs.get(path) ?? 0 })
       else if (revs.has(path)) del.push({ path, rev: revs.get(path) })
     }
+    const req = { put, del, layout: withLayout ? source.layout() : undefined }
+    dirty.clear()
+    layoutDirty = false
+    first = 0
     for (const p of paths) sending.add(p)
-    writing = db.write({ put, del, layout: withLayout ? source.layout() : undefined }, name, version)
-    update()
-    const result = await writing
-    writing = null
-    for (const p of paths) sending.delete(p)
+    let result
+    try {
+      writing = db.write(req, name, version)
+      update()
+      result = await writing
+    } finally {
+      writing = null
+      for (const p of paths) sending.delete(p)
+      if (!result) {
+        failed = true
+        for (const p of paths) dirty.add(p)
+        layoutDirty ||= withLayout
+        update()
+      }
+    }
     failed = !result.ok
     if (!result.ok) for (const p of paths) dirty.add(p)
     else if (result.conflicts.length) for (const p of paths) conflicts.add(p)

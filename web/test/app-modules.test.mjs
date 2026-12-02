@@ -14,6 +14,7 @@ import { lineStarts, offsetOf, positionAt, lineAt, applyEdits, replaceSpans, wor
 import { dirOf, nameOf, join, under, uriOf, ROOT } from "../app/paths.js"
 import { KNOWN, LIMITS, admit, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
 import { languageOf, READ_ONLY, COMPLETED } from "../app/editor-lsp.js"
+import { createWorkspaceStore } from "../app/workspace-store.js"
 import { resolveIn, listen } from "./static-server.mjs"
 import { wanted, checkBudget, copyMonaco, WASM_GZIP_BUDGET } from "../build.mjs"
 
@@ -707,4 +708,37 @@ test("the query carries its time limit, read as the engine reads the settings, a
   } finally {
     watchdog.graceMs = grace
   }
+})
+
+test("workspace store: a throw while building a write leaves nothing stuck in sending or saving", async () => {
+  let fail = true
+  const store = createWorkspaceStore({
+    name: "throw-test",
+    delay: 10_000,
+    source: {
+      file: () => ({ text: "a" }),
+      layout: () => {
+        if (fail) throw new Error("boom")
+        return {}
+      },
+    },
+  })
+  store.touch("a.ttl")
+  store.touchLayout()
+  await assert.rejects(store.flush(), /boom/)
+  assert.equal(store.state, "pending")
+  assert.deepEqual(store.unsaved, ["a.ttl"])
+  // Loading clears dirty changes; nothing stayed stuck in sending.
+  await store.load()
+  assert.deepEqual(store.unsaved, [])
+  assert.equal(store.state, "clean")
+  // After a throw, dirty paths and layout stay pending so the next flush tries again.
+  store.touch("a.ttl")
+  store.touchLayout()
+  await assert.rejects(store.flush(), /boom/)
+  fail = false
+  // Without IndexedDB in Node, db.write refuses and returns ok: false, proving flush actually ran.
+  assert.equal(await store.flush(), false)
+  assert.equal(store.state, "error")
+  assert.deepEqual(store.unsaved, ["a.ttl"])
 })
