@@ -78,7 +78,7 @@ Measured against 0.21.3 on the same machine
   file went from 3.1 ms to 0.07 ms of line tracking, and a Replace All of
   10,000 changes from 16 s to 5 ms. A lone CR now ends a line there too, as
   in the engine.
-- **Code lenses** resolve 9 to 27 times faster beside 1,000 SPARQL files:
+- **Code lenses** resolve 9 to 28 times faster beside 1,000 SPARQL files:
   they read the SPARQL file list without checking the disk each time.
 - **Semantic tokens for the visible range** of a 100,000-triple file: 1.2 ms
   to 0.1 ms.
@@ -89,10 +89,11 @@ Measured against 0.21.3 on the same machine
   string no longer look for embedded queries.
 - **Graphs with one large subject** (queries, SHACL): a 400,000-triple query
   went from 671 ms to 276 ms (a regression in 0.21.3).
-- **RDF/XML** builds each name's IRI once per parse: a parse of a 20 MB
-  ontology makes 92,970 interner lookups, not 566,851. The gain end to end
-  is small (within the noise of a keystroke), because attribute values
-  still make most lookups.
+- **RDF/XML and OWL/XML:** each name's IRI is built once per parse (a 20 MB
+  ontology makes 92,970 interner lookups, not 566,851), and the XML scanner
+  skips text with nothing to act on: a keystroke in a 2.4 MB RDF/XML file
+  15.5 ms to 13.5 ms, completion in large RDF/XML and OWL/XML files about
+  15% faster.
 
 ## 0.21.3 — 2026-12-02
 

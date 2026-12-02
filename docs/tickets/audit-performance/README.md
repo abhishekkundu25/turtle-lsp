@@ -54,33 +54,50 @@ Lock files in **bold**. Integration branch: `fix/audit-essentials`.
 
 Measured 2 December 2026 on darwin-arm64, 12 cores. Baseline: the shipped
 profile (fat LTO) build of `e45b2821`; fix: the shipped profile build of
-`b10be57b`. **The machine was not quiet:** the load average stayed at 1.6
-to 2.2 during every run (desktop apps and the agent host, no build or test
+`b10be57b` (targeted runs) and `35a0c176` (the table). **The machine was not quiet:** the load average stayed at 1.2
+to 4.0 during every run (desktop apps and the agent host, no build or test
 of this work); the waits for a load under 1 timed out. The spreads below
 are tight, so the comparisons hold, but treat absolute times as loaded.
 
-**`bench/perf.mjs`**, 5 alternating runs per binary (`--only
-big-rdfxml,big-trig,requests-100k,typed-completion,lens-resolve,big-file,editing`);
-each cell is the median of the 5 runs' p50 (min-max of the 5), ms:
+**`bench/perf.mjs`, every scenario** (`--only` all 21 but `big-file-peak`),
+5 alternating runs per binary, fix = `35a0c176`, load 1.2 to 4.0; each cell
+is the median of the 5 runs' p50 (min-max of the 5), ms:
 
 | Row | Finding | n | Baseline | Fix | Gain |
 |---|---|---|---|---|---|
-| `lens-resolve-walk` | A8-14 | 100 | 2.7 (2.6-2.7) | 0.1 (0.1-0.1) | 27x |
-| `lens-resolve-watched` | A8-14 | 100 | 0.9 (0.9-0.9) | 0.1 (0.1-0.1) | 9x |
-| `semantic-tokens-range-100k` | A3-13 | 20 | 1.2 (1.2-1.2) | 0.1 (0.1-0.1) | 12x |
-| `big-trig-keystroke` | A1-9 | 20 | 12.5 (12.4-12.8) | 4.7 (4.6-4.8) | 2.7x |
-| `typed-sparql-word` | A2-14 (SPARQL) | 20 | 4.8 (4.7-4.9) | 2.1 (2.1-2.2) | 2.3x |
-| `typed-jsonld-word` | A2-15 | 20 | 11.4 (11.3-11.5) | 6.2 (6.1-6.3) | 1.8x |
-| `typed-jsonld-prefixed` | A2-15 | 20 | 5.4 (5.3-5.5) | 3.0 (2.9-3.2) | 1.8x |
-| `typed-object-word` | A2-14 | 20 | 5.3 (5.3-5.4) | 4.1 (4.0-4.1) | 1.3x |
+| `lens-resolve-walk` | A8-14 | 100 | 2.8 (2.7-2.8) | 0.1 (0.1-0.1) | 28.0x |
+| `lens-resolve-watched` | A8-14 | 100 | 0.9 (0.9-0.9) | 0.1 (0.1-0.1) | 9.0x |
+| `semantic-tokens-range-100k` | A3-13 | 20 | 1.2 (1.2-1.2) | 0.1 (0.1-0.1) | 12.0x |
+| `big-trig-keystroke` | A1-9 | 20 | 12.7 (12.6-12.9) | 4.8 (4.8-4.9) | 2.6x |
+| `typed-sparql-word` | A2-14 (SPARQL) | 20 | 4.9 (4.7-5.1) | 2.1 (2.1-2.2) | 2.3x |
+| `typed-jsonld-word` | A2-15 | 20 | 12.1 (11.8-16.4) | 6.5 (6.4-6.7) | 1.9x |
+| `typed-jsonld-prefixed` | A2-15 | 20 | 5.8 (5.6-8.1) | 3.1 (3-3.1) | 1.9x |
+| `typed-object-word` | A2-14 | 20 | 5.4 (5.4-5.7) | 4.1 (4.1-4.2) | 1.3x |
 | `completion-100k` | A2-12 | 20 | 0.3 (0.3-0.3) | 0.2 (0.2-0.2) | 1.5x |
-| `embedded-completion-100k` | A2-12 | 20 | 1.3 (1.2-1.3) | 1.1 (1.1-1.2) | 1.2x |
-| `hover-100k` | A2-12 | 20 | 0.1 | 0.1 | at the 0.1 ms resolution |
-| `big-rdfxml-keystroke` | A4-2 | 20 | 15.3 (15.1-15.4) | 14.7 (14.5-15.5) | 4%, inside the spread |
-| `big-file-keystroke` (guard) | — | 20 | 4.8 (4.7-4.9) | 4.8 (4.7-4.8) | same |
-| `keystroke` (guard, editing) | — | 25 | 1.5 (1.5-1.5) | 1.5 (1.5-1.6) | same |
+| `embedded-completion-100k` | A2-12 | 20 | 1.3 (1.2-1.3) | 1.1 (1.1-1.2) | 1.2x, inside the spread |
+| `hover-100k` | A2-12 | 20 | 0.1 (0.1-0.1) | 0.1 (0-0.1) | same, inside the spread |
+| `big-rdfxml-keystroke` | A4-2 + scanner | 20 | 15.5 (15.3-15.6) | 13.5 (13.4-13.5) | 13% faster |
+| `big-rdfxml-open` | A4-2 + scanner | 1 | 22.3 (22.1-22.9) | 20.4 (20.2-20.4) | 9% faster |
+| `owx-completion` | scanner (35a0c176) | 20 | 6.7 (6.6-6.7) | 5.7 (5.7-5.7) | 1.2x |
+| `rdfxml-completion` | scanner (35a0c176) | 20 | 6.5 (6.4-6.5) | 5.5 (5.5-5.6) | 1.2x |
+| `big-owlxml-keystroke` | scanner (35a0c176) | 20 | 5.6 (5.5-5.6) | 5.2 (5.2-5.2) | 7% faster |
+| `shacl-save` | (guard) SHACL | 20 | 11.7 (11.6-12.1) | 11.5 (10.3-12) | 2% faster, inside the spread |
+| `trig-shacl-save` | (guard) SHACL datasets | 20 | 4.6 (4.6-4.7) | 4.7 (4.7-4.7) | 2% slower, inside the spread |
+| `check-workspace` | (guard) CLI check | 10 | 50.3 (49.7-50.7) | 50.5 (50.3-50.7) | 0% slower, inside the spread |
+| `jsonld-keystroke` | (guard) JSON-LD | 25 | 5 (4.9-5) | 5.1 (5-5.4) | 2% slower, inside the spread |
+| `jsonld-open` | (guard) JSON-LD | 20 | 6.8 (6.7-7) | 6.9 (6.8-7) | 1% slower, inside the spread |
+| `big-file-keystroke` | (guard) | 20 | 4.9 (4.8-4.9) | 4.8 (4.8-4.9) | 2% faster, inside the spread |
+| `keystroke` | (guard) editing | 25 | 1.5 (1.5-1.6) | 1.5 (1.5-1.6) | same, inside the spread |
+| `symbols-100k` | (guard) | 20 | 38.6 (38.2-39.1) | 39.7 (39.6-40.5) | 3% slower |
 
-Every other row of those scenarios is within its spread.
+Every other row of all 21 scenarios is within its spread, or faster. `symbols-100k`
+is slower only inside the full run: run alone, 4 alternating runs each, it
+is 38.0-38.9 ms (base) against 37.8-38.3 ms (fix); the slice that checked
+it found the same server instruction count (399.2M against 399.0M) and a
+time that follows the binary of the scenarios run before it, a run-order
+effect in the Node client. An earlier full comparison on `8919c231` found
+XML completion 7-10% and the OWL/XML keystroke 5% slower, from the stricter
+XML scanner (5ff42b93); 35a0c176 fixed that (table above).
 `--only big-file-peak`: 54.4 B (format) and 41.7 B (check) committed per input
 byte on both builds, under the budget of 64.
 
@@ -102,7 +119,8 @@ median (min-max), ms:
 
 **What limits each number:**
 
-- **A4-2 is small end to end.** The parse itself gained 17% on PATO (81-84
+- **A4-2 alone is small end to end** (the 13% on `big-rdfxml-keystroke` above
+is A4-2 plus the scanner fast path of 35a0c176). The parse itself gained 17% on PATO (81-84
   to 66-68 ms, interleaved test binaries, slice 02's count: interner lookups
   566,851 to 92,970). What remains is attribute values: 92,895 of the 92,970
   lookups are `rdf:resource`, `rdf:about` and `rdf:datatype` values, which
@@ -125,11 +143,13 @@ median (min-max), ms:
 
 ## Phase 2 full validation
 
-On `b10be57b`, with nothing of this work running, CI build profile, each
-run under 120 s: fmt, clippy, `check-vendor.sh` clean; lib 1,577 passed and
-62 `timing_` passed one at a time; integration tests 132 passed; doc test
-passed; Node tests and `test:latency` 936 passed; every browser test file
-passed after b10be57b (the first run found the clock panic above); VS Code 155 passed
-and `test:web` 13 of 13 passed, rerun after b10be57b (in the first run, on the
-build with the clock panic, one VS Code Node test and `test:web` failed; the
-log did not keep which Node test).
+On `35a0c176` (the final code), with nothing of this work running, CI build
+profile, each run under 120 s, 118 runs, none non-zero: fmt, clippy,
+`check-vendor.sh` clean; lib 1,579 passed and 62 `timing_` passed one at a
+time; integration tests 132 passed (corpus present); doc test passed; Node
+tests and `test:latency` 936 passed; browser tests 283 passed; VS Code 155
+passed and `test:web` passed.
+
+The first phase 2 run (on `d0475576`) failed: the clock panic above crashed
+the engine in the browser tests, one VS Code Node test and `test:web`.
+b10be57b fixed it.
