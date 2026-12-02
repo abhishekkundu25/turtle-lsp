@@ -199,7 +199,7 @@ pub(crate) fn effective<'a>(pf: &'a Analysis, name: &str) -> Option<&'a PrefixDe
 /// The names of `a`'s declared prefixes that a prefixed name uses (a
 /// declaration's own name is no use). A statement skipped by error
 /// recovery records no uses, but its prefixed names still keep their
-/// prefixes: after a syntax error, every prefixed-name token counts.
+/// prefixes ([`recovered_names`]).
 pub(crate) fn used_names(a: &Analysis) -> FxHashSet<&str> {
     let declared: FxHashSet<&str> = a.parsed.prefixes.iter().map(|p| p.name.as_str()).collect();
     let mut used: FxHashSet<&str> = FxHashSet::default();
@@ -216,29 +216,65 @@ pub(crate) fn used_names(a: &Analysis) -> FxHashSet<&str> {
             return used;
         }
     }
-    // Without a syntax error nothing is skipped, so the recorded uses are
-    // all of them.
-    if a.parsed
+    recovered_names(a, |_, n| {
+        if declared.contains(n) {
+            used.insert(n);
+        }
+    });
+    used
+}
+
+/// The spans of `a`'s prefixed names written with prefix `name`, in text
+/// order: its recorded uses, and those of the statements error recovery
+/// skipped ([`recovered_names`]).
+pub(crate) fn uses_of(a: &Analysis, name: &str) -> Vec<Span> {
+    let mut spans: Vec<Span> = a
+        .parsed
+        .prefix_uses
+        .iter()
+        .filter(|u| *u.name == *name)
+        .map(|u| u.span)
+        .collect();
+    let recovered = recovered_names(a, |span, n| {
+        if n == name {
+            spans.push(span);
+        }
+    });
+    if recovered {
+        spans.sort_by_key(|s| s.start);
+        spans.dedup();
+    }
+    spans
+}
+
+/// After a syntax error, calls `f` with each prefixed-name token of `a`
+/// but a declaration's own name, and its prefix: a statement skipped by
+/// error recovery records no uses, but its prefixed names are among these.
+/// Without a syntax error nothing is skipped, the recorded uses are all of
+/// them, and `f` is never called: false.
+fn recovered_names<'a>(a: &'a Analysis, mut f: impl FnMut(Span, &'a str)) -> bool {
+    if !a
+        .parsed
         .errors
         .iter()
         .any(|e| e.severity == Severity::Error)
     {
-        let tokens = a.tokens_or_lexed();
-        let names: FxHashSet<u32> = a
-            .parsed
-            .prefixes
-            .iter()
-            .map(|p| p.name_span.start)
-            .collect();
-        used.extend(
-            tokens
-                .iter()
-                .filter(|t| t.kind == Kind::PName && !names.contains(&t.start))
-                .filter_map(|t| a.text[t.start as usize..t.end as usize].split(':').next())
-                .filter(|n| declared.contains(n)),
-        );
+        return false;
     }
-    used
+    let names: FxHashSet<u32> = a
+        .parsed
+        .prefixes
+        .iter()
+        .map(|p| p.name_span.start)
+        .collect();
+    for t in a.tokens_or_lexed().iter() {
+        if t.kind == Kind::PName && !names.contains(&t.start) {
+            let text = &a.text[t.start as usize..t.end as usize];
+            let prefix = text.split(':').next().unwrap_or(text);
+            f(Span::new(t.start, t.end), prefix);
+        }
+    }
+    true
 }
 
 /// How reasoning names an IRI in a document, in hover and in diagnostics

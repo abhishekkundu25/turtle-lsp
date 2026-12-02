@@ -252,6 +252,10 @@ impl Session<'_> {
             })
             .transpose();
         let file = self.prefix_file_for(u);
+        let shared = a
+            .offset(enc, pos)
+            .and_then(|offset| navigation::shared_prefix_at(a, offset, file.as_deref()))
+            .map(|(old, source)| (old, uri_to_path(&source.uri)));
         let roots = self.ws.roots().to_vec();
         let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
         let mut file_of = |uri: &str| {
@@ -270,6 +274,13 @@ impl Session<'_> {
         if let Some((old, new_iri)) = term? {
             let docs = self.ws.sparql_documents();
             sparql_features::rdf_term_rename(&old, &new_iri, &docs, enc, &mut edit)?;
+        }
+        // A prefix a prefixes.ttl declares: the queries taking it from there.
+        if let Some((old, Some(source))) = shared {
+            let mut docs = self.ws.sparql_documents();
+            docs.retain(|q| file_of(&q.uri).as_ref() == Some(&source));
+            let new = new_name.trim_end_matches(':');
+            sparql_features::rdf_prefix_rename(&old, new, &docs, enc, &mut edit)?;
         }
         Ok(edit)
     }
