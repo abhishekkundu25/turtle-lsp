@@ -53,6 +53,12 @@ pub struct Analysis {
     pub parsed: Parsed,
     /// The parse's tokens, when it kept them; else filled on first use.
     tokens: OnceLock<Vec<Token>>,
+    /// The triples whose object is a SHACL query literal, sorted by the
+    /// literal's start; see [`Analysis::query_literals`].
+    query_literals: OnceLock<Vec<u32>>,
+    /// What semantic tokens read from all the triples; see
+    /// [`Analysis::semantic_facts`].
+    semantic_facts: OnceLock<SemanticFacts>,
     /// JSON-LD only: what processing dropped silently, and the references
     /// that are context terms, for the JSON-LD lints (empty otherwise).
     pub dropped: Vec<crate::jsonld::Dropped>,
@@ -89,6 +95,15 @@ pub struct Analysis {
 pub(crate) struct EmbeddedQuery {
     pub(crate) prefixes: Vec<(String, String)>,
     pub(crate) query: Arc<SparqlAnalysis>,
+}
+
+/// What semantic tokens read from the whole document, for any range: a
+/// schema link anywhere says what a term in view is.
+pub(crate) struct SemanticFacts {
+    /// The start offsets of the IRI objects of `rdf:type`, sorted.
+    pub(crate) type_objects: Vec<u32>,
+    /// The token type the schema links imply for an IRI.
+    pub(crate) implied: IriMap<u32>,
 }
 
 /// Which predicate feeds which index: `types`, `supers`, the label index
@@ -386,6 +401,8 @@ impl Analysis {
             types,
             supers,
             embedded_queries: Mutex::default(),
+            query_literals: OnceLock::new(),
+            semantic_facts: OnceLock::new(),
         }
     }
 
@@ -400,6 +417,23 @@ impl Analysis {
                 all
             })
             .as_slice()
+    }
+
+    /// The triples whose object is a query literal, sorted by the literal's
+    /// start: what `find` gives on the first call (`features::embedded`
+    /// finds them), the same list after.
+    pub(crate) fn query_literals(&self, find: impl FnOnce(&Parsed) -> Vec<u32>) -> &[u32] {
+        self.query_literals.get_or_init(|| find(&self.parsed))
+    }
+
+    /// The facts semantic tokens read from all the triples: what `make`
+    /// gives on the first call (`features::semantic` makes them), the same
+    /// facts after.
+    pub(crate) fn semantic_facts(
+        &self,
+        make: impl FnOnce(&Parsed) -> SemanticFacts,
+    ) -> &SemanticFacts {
+        self.semantic_facts.get_or_init(|| make(&self.parsed))
     }
 
     /// [`Analysis::tokens`] when they are in memory, else lexed into a

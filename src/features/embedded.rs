@@ -22,6 +22,28 @@ use std::sync::{Arc, OnceLock};
 thread_local! {
     /// Queries this thread has parsed for the features, to tell a cached one.
     static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Passes this thread has made over a document's triples to find its
+    /// query literals.
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Searches this thread has made for the query literal at an offset.
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Subject indexes this thread has built for a document's queries.
+    static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count(c: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
+    c.with(|c| c.set(c.get() + 1));
+}
+
+/// This thread's (scans, lookups, subject indexes) so far.
+#[cfg(test)]
+pub(crate) fn counts() -> (usize, usize, usize) {
+    (
+        SCANS.with(|c| c.get()),
+        LOOKUPS.with(|c| c.get()),
+        INDEXED.with(|c| c.get()),
+    )
 }
 
 struct V {
@@ -68,6 +90,8 @@ pub(crate) struct Index<'a> {
 
 impl<'a> Index<'a> {
     pub(crate) fn new(triples: &'a [Triple]) -> Self {
+        #[cfg(test)]
+        count(&INDEXED);
         let mut by_subject: FxHashMap<&Node, Vec<u32>> = FxHashMap::default();
         for (i, t) in triples.iter().enumerate() {
             by_subject.entry(&t.s).or_default().push(i as u32);
@@ -163,17 +187,18 @@ fn declarations(a: &Analysis, k: &Knowledge, node: &Node) -> Vec<(String, String
 pub(crate) struct Queries<'a> {
     a: &'a Analysis,
     k: &'a Knowledge,
-    /// The triples whose object is a query literal, in document order.
-    pub(crate) triples: Vec<usize>,
-    pub(crate) ix: Index<'a>,
+    /// The triples whose object is a query literal, by the literal's start.
+    pub(crate) triples: &'a [u32],
+    /// Built when prefixes are asked for.
+    ix: std::cell::OnceCell<Index<'a>>,
     declared: FxHashMap<&'a Node, Vec<(String, String)>>,
 }
 
 impl<'a> Queries<'a> {
-    /// `None` when the document has no query literal (the common case,
-    /// which costs one pass over the triples).
+    /// `None` when the document has no query literal (the common case; the
+    /// literals are found once per analysis).
     pub(crate) fn new(a: &'a Analysis, k: &'a Knowledge) -> Option<Self> {
-        let triples = query_triples(a);
+        let triples = query_literals(a);
         if triples.is_empty() {
             return None;
         }
@@ -181,9 +206,14 @@ impl<'a> Queries<'a> {
             a,
             k,
             triples,
-            ix: Index::new(&a.parsed.triples),
+            ix: std::cell::OnceCell::new(),
             declared: FxHashMap::default(),
         })
+    }
+
+    /// The document's triples by subject, built on first use.
+    pub(crate) fn index(&self) -> &Index<'a> {
+        self.ix.get_or_init(|| Index::new(&self.a.parsed.triples))
     }
 
     /// The literal of triple `i`.
@@ -200,6 +230,7 @@ impl<'a> Queries<'a> {
         let Queries {
             a, k, ix, declared, ..
         } = self;
+        let ix = ix.get_or_init(|| Index::new(&a.parsed.triples));
         let mut out = Vec::new();
         let mut unresolved = false;
         for p in ix.objects(s, v().prefixes) {
@@ -258,17 +289,25 @@ impl<'a> Queries<'a> {
     }
 }
 
-/// The triples whose object is a query literal.
-fn query_triples(a: &Analysis) -> Vec<usize> {
-    let v = v();
-    let forms = [v.select, v.ask, v.construct, v.update];
-    a.parsed
-        .triples
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| forms.contains(&t.p) && matches!(t.o, Node::Literal { .. }))
-        .map(|(i, _)| i)
-        .collect()
+/// The triples whose object is a query literal, sorted by the literal's
+/// start (the parse can list a nested node's triples before its parent's).
+fn query_literals(a: &Analysis) -> &[u32] {
+    a.query_literals(|p| {
+        #[cfg(test)]
+        count(&SCANS);
+        let v = v();
+        let forms = [v.select, v.ask, v.construct, v.update];
+        let mut out: Vec<u32> = p
+            .triples
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| forms.contains(&t.p) && matches!(t.o, Node::Literal { .. }))
+            .map(|(i, _)| i as u32)
+            .collect();
+        out.sort_by_key(|&i| p.triples[i as usize].o_span.start);
+        out.shrink_to_fit();
+        out
+    })
 }
 
 fn lit_of(a: &Analysis, i: usize) -> Option<Lit<'_>> {
@@ -438,14 +477,26 @@ fn at<'a>(a: &'a Analysis, k: &'a Knowledge, offset: u32) -> Option<Embedded<'a>
     Queries::new(a, k)?.embed(i)
 }
 
-/// The triple whose query literal holds document offset `offset`.
+/// The triple whose query literal holds document offset `offset`: the
+/// string token at `offset` first (most offsets are in none), then the query
+/// literal that starts last before it.
 fn holding(a: &Analysis, offset: u32) -> Option<usize> {
     if !embeds(a) {
         return None;
     }
-    query_triples(a)
-        .into_iter()
-        .find(|&i| lit_of(a, i).is_some_and(|l| l.holds(offset)))
+    let tokens = a.tokens();
+    let i = tokens.partition_point(|t| t.start < offset);
+    let t = tokens.get(i.checked_sub(1)?)?;
+    if t.kind != lexer::Kind::String || offset >= t.end {
+        return None;
+    }
+    #[cfg(test)]
+    count(&LOOKUPS);
+    let triples = &a.parsed.triples;
+    let queries = query_literals(a);
+    let j = queries.partition_point(|&q| triples[q as usize].o_span.start <= offset);
+    let q = *queries.get(j.checked_sub(1)?)? as usize;
+    lit_of(a, q).filter(|l| l.holds(offset)).map(|_| q)
 }
 
 /// Whether document offset `offset` is inside a query literal.
@@ -462,11 +513,13 @@ pub(crate) fn semantic_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32, o
     let Some(mut qs) = Queries::new(a, k) else {
         return;
     };
-    for i in qs.triples.clone() {
-        let t = &a.parsed.triples[i];
-        if t.o_span.end <= from || t.o_span.start > to {
-            continue;
-        }
+    // The literals are in text order and do not overlap.
+    let triples = &a.parsed.triples;
+    let span = |i: u32| triples[i as usize].o_span;
+    let first = qs.triples.partition_point(|&i| span(i).end <= from);
+    let last = qs.triples.partition_point(|&i| span(i).start <= to);
+    for n in first..last.max(first) {
+        let i = qs.triples[n] as usize;
         let Some(e) = qs.embed(i) else {
             continue;
         };
@@ -656,6 +709,79 @@ mod tests {
             let took = t.elapsed();
             assert!(out.len() > 12_000, "{}", out.len());
             assert!(took.as_millis() < 100, "{sep:?}: {took:?}");
+        }
+    }
+
+    /// A completion or hover in Turtle looked for a query literal in every
+    /// triple first, two passes per request, and a query hit built a subject
+    /// index of the whole document (A2-12). Now the token at the cursor says
+    /// whether it is in a string at all; the query literals are found in one
+    /// pass per analysis and searched; the index is built for prefixes only.
+    #[test]
+    fn a_request_outside_a_query_makes_no_pass_over_the_triples() {
+        let text = format!(
+            "{}ex:x <http://www.w3.org/2000/01/rdf-schema#label> \"plain text\" .\n",
+            shapes(40)
+        );
+        let a = analysis(&text);
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let (s0, l0, i0) = counts();
+        let since = || {
+            let (s, l, i) = counts();
+            (s - s0, l - l0, i - i0)
+        };
+        let ask = |offset: u32| {
+            (
+                completion(&a, &k, Encoding::Utf16, offset).is_some(),
+                hover(&a, &k, Encoding::Utf16, offset).is_some(),
+            )
+        };
+        // On a name: not in a string, so not in a query.
+        let name = text.rfind("ex:x").unwrap() as u32 + 3;
+        assert_eq!(ask(name), (false, false));
+        assert_eq!(since(), (0, 0, 0), "on a name");
+        // In a label: one pass finds the query literals, once per analysis,
+        // and each request searches them once.
+        let label = text.find("plain").unwrap() as u32 + 2;
+        assert_eq!(ask(label), (false, false));
+        assert_eq!(since(), (1, 2, 0), "in a label, the first time");
+        assert_eq!(ask(label), (false, false));
+        assert_eq!(since(), (1, 4, 0), "in a label, again: no pass");
+        // In a query: one search each, and the index for its prefixes.
+        let query = (text.find("$this ex:p7").unwrap() + "$this ex:p".len()) as u32;
+        assert_eq!(ask(query), (true, true));
+        // Each request still builds the subject index: the cached parse is
+        // keyed by the query's prefixes, which its `sh:prefixes` give.
+        assert_eq!(since(), (1, 6, 2), "in a query");
+    }
+
+    /// The search finds the literal a walk over every query literal finds,
+    /// at every offset: around tags and datatypes, long quotes, escapes,
+    /// nested nodes and an unterminated query.
+    #[test]
+    fn holding_finds_what_a_walk_over_every_query_finds() {
+        let body = format!(
+            "{HEAD}ex:x <http://www.w3.org/2000/01/rdf-schema#label> \"a \\\"label\\\"\"@en .\n\
+             ex:S sh:sparql [ sh:select \"\"\"SELECT $this\nWHERE {{ $this ex:p \"x\" }}\"\"\" ;\n\
+               sh:message [ sh:ask 'ASK {{ ?s ex:p \\'a\\u00e9\\' }}' ] ] .\n\
+             ex:T sh:select \"SELECT * {{ }}\"@en, \"ASK {{}}\"^^ex:q ; sh:update \"\" .\n"
+        );
+        for text in [
+            body.clone(),
+            format!("{body}ex:U sh:select \"SELECT ?unended"),
+        ] {
+            let a = analysis(&text);
+            let mut held = 0;
+            for offset in 0..=text.len() as u32 {
+                let walk = query_literals(&a)
+                    .iter()
+                    .map(|&i| i as usize)
+                    .find(|&i| lit_of(&a, i).is_some_and(|l| l.holds(offset)));
+                assert_eq!(holding(&a, offset), walk, "{offset} in {text:?}");
+                held += usize::from(walk.is_some());
+            }
+            assert!(held > 60, "{held}");
         }
     }
 
