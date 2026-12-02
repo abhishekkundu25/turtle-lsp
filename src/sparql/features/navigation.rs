@@ -5,7 +5,7 @@
 
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, uri};
-use crate::features::prefixes::{Scope, effective};
+use crate::features::prefixes::effective;
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, PrefixSource, TermRef, VarOcc};
 use crate::syntax::Span;
@@ -71,11 +71,6 @@ pub(super) fn prefix_of<'a>(q: &'a SparqlAnalysis, r: &TermRef) -> Option<&'a st
 /// The occurrences of the variable `v` in its scope, in text order.
 pub(super) fn occurrences<'a>(q: &'a SparqlAnalysis, v: &VarOcc) -> Vec<&'a VarOcc> {
     q.doc.structure().var_occurrences(v.span.start)
-}
-
-/// The prefixes in effect at `offset`: [`Scope::in_query`].
-pub(super) fn scope_at(q: &SparqlAnalysis, offset: u32) -> Scope {
-    Scope::in_query(q, offset)
 }
 
 /// `None` when the document's URI is not one ([`uri`]).

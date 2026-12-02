@@ -5,9 +5,10 @@
 //! `@prefix` or touches `owl:imports`.
 
 use super::edits::add_prefix;
-use super::navigation::{prefix_of, scope_at};
+use super::navigation::prefix_of;
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::SOURCE;
+use crate::features::prefixes::Scope;
 use crate::features::quickfix::{FixData, candidate_title, prefix_candidates, removal};
 use crate::features::refactor::{
     Directive, expand_iri, line_content_end, organise_block, wanted, workspace_edit,
@@ -160,7 +161,7 @@ pub(crate) fn code_actions(
             let at = |new_text: String| text_edits(q, enc, vec![(r.span, new_text)]);
             match r.form {
                 Form::Iri => {
-                    if let Some(pname) = shorten(iri, &scope_at(q, r.span.start))
+                    if let Some(pname) = shorten(iri, &Scope::in_query(q, r.span.start))
                         && let Some(edits) = at(pname.clone())
                     {
                         let title = format!("Shorten IRI to {pname}");
@@ -275,7 +276,7 @@ fn shortenable(q: &SparqlAnalysis) -> Vec<(Span, String)> {
         .filter_map(|r| {
             Some((
                 r.span,
-                shorten(r.iri.as_deref()?, &scope_at(q, r.span.start))?,
+                shorten(r.iri.as_deref()?, &Scope::in_query(q, r.span.start))?,
             ))
         })
         .collect()

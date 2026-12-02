@@ -5,9 +5,10 @@
 //! term rename started in an RDF document.
 
 use super::actions::text_edits;
-use super::navigation::{Target, occurrences, prefix_of, scope_at, target_at, with_others};
+use super::navigation::{Target, occurrences, prefix_of, target_at, with_others};
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, edited_uri, shown};
+use crate::features::prefixes::Scope;
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, PrefixSource, VarOcc};
 use crate::syntax::Span;
@@ -63,7 +64,7 @@ pub(crate) fn rename(
                 .as_deref()
                 .filter(|_| r.form != Form::A)
                 .ok_or("nothing to rename here")?;
-            let new_iri = rdf::renamed_iri(old, new_name, &scope_at(q, r.span.start))?;
+            let new_iri = rdf::renamed_iri(old, new_name, &Scope::in_query(q, r.span.start))?;
             rdf::rename_term(k, enc, old, &new_iri, rdfxml, &mut changes)?;
             sparql_term_edits(&with_others(q, others), old, &new_iri, enc, &mut changes)?;
         }
@@ -240,7 +241,7 @@ fn sparql_term_edits(
             .filter(|r| r.form != Form::A && r.iri.as_deref() == Some(old))
             .map(|r| {
                 let short = match r.form {
-                    Form::PName { .. } => shorten(new_iri, &scope_at(d, r.span.start)),
+                    Form::PName { .. } => shorten(new_iri, &Scope::in_query(d, r.span.start)),
                     _ => None,
                 };
                 (r.span, short.unwrap_or_else(|| format!("<{new_iri}>")))
