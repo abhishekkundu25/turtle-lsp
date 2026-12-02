@@ -250,7 +250,7 @@ pub(crate) struct Workspace {
     /// [`Workspace::sparql_documents`] lists the folders again on each call.
     rescan_sparql: bool,
     /// When the SPARQL files were last checked against the disk.
-    sparql_checked: Option<std::time::Instant>,
+    sparql_checked: Option<crate::clock::Instant>,
     /// Analyze open documents without keeping their tokens (see
     /// [`Workspace::set_keep_tokens`]).
     drop_tokens: bool,

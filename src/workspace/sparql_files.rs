@@ -6,12 +6,13 @@ use super::{
     scan_roots_matching, stamp_of,
 };
 use crate::analysis::SparqlAnalysis;
+use crate::clock::Instant;
 use crate::syntax::{PrefixMap, Syntax};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long [`SparqlFreshness::Cached`] trusts the file list without a
 /// watcher before it lists the folders again.
@@ -110,9 +111,9 @@ impl Workspace {
         let trusted = freshness == SparqlFreshness::Cached
             && self.sparql_files.is_some()
             && (!self.rescan_sparql
-                || self
-                    .sparql_checked
-                    .is_some_and(|t| t.elapsed() < CACHED_INTERVAL));
+                || self.sparql_checked.is_some_and(|t| {
+                    Instant::now().saturating_duration_since(t) < CACHED_INTERVAL
+                }));
         if !trusted {
             self.refresh_sparql_files();
         }
