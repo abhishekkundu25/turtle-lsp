@@ -423,6 +423,18 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "An ontology header has no licence (off by default)",
     ),
     (
+        "skos-label-overlap",
+        "A concept has the same text as two of its prefLabel, altLabel and hiddenLabel",
+    ),
+    (
+        "skos-broader-cycle",
+        "skos:broader makes a concept its own ancestor (off by default)",
+    ),
+    (
+        "skos-orphan-concept",
+        "A skos:Concept has no broader or narrower concept and is no top concept (off by default)",
+    ),
+    (
         "unresolved-import",
         "An owl:imports target could not be loaded",
     ),

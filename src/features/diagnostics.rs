@@ -304,10 +304,13 @@ pub(crate) enum Check {
     MultipleLabels,
     /// The opt-in curation checks ([`crate::features::curation::OPT_IN`]).
     HouseStyle,
+    /// `skos-label-overlap`, and the opt-in `skos-broader-cycle` and
+    /// `skos-orphan-concept` ([`crate::features::skos_structure`]).
+    SkosStructure,
 }
 
 impl Check {
-    pub(crate) const ALL: [Check; 13] = [
+    pub(crate) const ALL: [Check; 14] = [
         Check::Syntax,
         Check::UndeclaredPrefix,
         Check::PrefixDeclarations,
@@ -321,6 +324,7 @@ impl Check {
         Check::DuplicateLabel,
         Check::MultipleLabels,
         Check::HouseStyle,
+        Check::SkosStructure,
     ];
 
     pub(crate) fn reads(self) -> Reads {
@@ -328,7 +332,10 @@ impl Check {
             Check::Syntax | Check::Literals | Check::LabelWhitespace => Reads::Statement,
             Check::MultipleLabels => Reads::Subject,
             Check::UndeclaredPrefix | Check::TermUses | Check::DuplicateLabel => Reads::Index,
-            Check::PrefixDeclarations | Check::UnusedPrefix | Check::JsonLd => Reads::Document,
+            Check::PrefixDeclarations
+            | Check::UnusedPrefix
+            | Check::JsonLd
+            | Check::SkosStructure => Reads::Document,
             Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle => Reads::Workspace,
         }
     }
@@ -378,7 +385,8 @@ impl Check {
             Check::LabelWhitespace
             | Check::DuplicateLabel
             | Check::MultipleLabels
-            | Check::HouseStyle => true,
+            | Check::HouseStyle
+            | Check::SkosStructure => true,
             // Lints of Turtle prefixes or a JSON-LD context, which these
             // syntaxes have not, and the shape lint.
             Check::UndeclaredPrefix
@@ -404,7 +412,8 @@ impl Check {
             | Check::JsonLd
             | Check::ShaclLint
             | Check::UndescribedTerms
-            | Check::HouseStyle => false,
+            | Check::HouseStyle
+            | Check::SkosStructure => false,
         }
     }
 }
@@ -524,6 +533,9 @@ pub(crate) fn diagnostics_kept(
             }
             Check::HouseStyle if opts.house_style => {
                 out.extend(crate::features::curation::house_style(a, k, enc));
+            }
+            Check::SkosStructure => {
+                out.extend(crate::features::skos_structure::diagnostics(a, k, enc));
             }
             Check::UndescribedTerms | Check::HouseStyle => {}
             Check::TermUses
@@ -1591,6 +1603,7 @@ mod tests {
         // Through the composer, with every lint enabled.
         let settings = crate::settings::Settings {
             lint_enable: (crate::features::curation::OPT_IN.iter())
+                .chain(crate::features::skos_structure::OPT_IN)
                 .map(|c| c.to_string())
                 .collect(),
             ..Default::default()

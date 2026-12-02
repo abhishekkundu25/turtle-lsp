@@ -17,6 +17,7 @@ pub mod refactor;
 pub mod semantic;
 pub(crate) mod shacl_lint;
 pub mod shacl_validate;
+pub(crate) mod skos_structure;
 pub mod symbols;
 
 use crate::syntax::{Family, Syntax};
@@ -295,6 +296,7 @@ mod syntax_table {
             DuplicateLabel      yes       yes       yes       yes       yes       yes       yes       yes\n\
             MultipleLabels      yes       yes       yes       yes       yes       yes       yes       yes\n\
             HouseStyle          yes       yes       yes       yes       yes       yes       yes       yes\n\
+            SkosStructure       yes       yes       yes       yes       yes       yes       yes       yes\n\
             ";
         assert_eq!(got, want, "\n{got}");
     }

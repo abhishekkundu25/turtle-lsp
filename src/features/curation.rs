@@ -86,6 +86,21 @@ fn vocab() -> &'static Vocab {
     })
 }
 
+/// The prefixes a message about `a` writes IRIs with: its own, or a JSON-LD
+/// context's.
+pub(crate) fn prefixes_of(a: &Analysis) -> PrefixMap {
+    match a.parsed.syntax {
+        Syntax::JsonLd => crate::features::lint::jsonld_prefixes(a),
+        Syntax::Turtle
+        | Syntax::TriG
+        | Syntax::NTriples
+        | Syntax::NQuads
+        | Syntax::RdfXml
+        | Syntax::OwlFunctional
+        | Syntax::OwlXml => a.prefix_map(),
+    }
+}
+
 /// How many other terms a message names before "and N more".
 const NAMED: usize = 3;
 
@@ -138,16 +153,7 @@ impl<'a> Checks<'a> {
     /// `iri` as the document can write it: a prefixed name, else `<iri>`.
     fn name(&mut self, iri: &str) -> String {
         let a = self.a;
-        let prefixes = self.prefixes.get_or_insert_with(|| match a.parsed.syntax {
-            Syntax::JsonLd => crate::features::lint::jsonld_prefixes(a),
-            Syntax::Turtle
-            | Syntax::TriG
-            | Syntax::NTriples
-            | Syntax::NQuads
-            | Syntax::RdfXml
-            | Syntax::OwlFunctional
-            | Syntax::OwlXml => a.prefix_map(),
-        });
+        let prefixes = self.prefixes.get_or_insert_with(|| prefixes_of(a));
         shorten(iri, prefixes).unwrap_or_else(|| format!("<{iri}>"))
     }
 

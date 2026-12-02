@@ -145,7 +145,8 @@ impl Kept {
             | Check::JsonLd
             | Check::ShaclLint
             | Check::UndescribedTerms
-            | Check::HouseStyle => Box::new(std::iter::empty()),
+            | Check::HouseStyle
+            | Check::SkosStructure => Box::new(std::iter::empty()),
         }
     }
 
