@@ -1613,6 +1613,25 @@ fn an_edit_is_spliced_unless_the_setting_is_off() {
 }
 
 #[test]
+fn an_edit_late_in_a_long_trig_graph_block_is_spliced() {
+    let uri = "file:///w/a.trig";
+    let mut text = String::from("@prefix ex: <http://e/> .\nex:g {\n");
+    for i in 0..100 {
+        text.push_str(&format!("  ex:s{i} ex:p \"v{i}\" .\n"));
+    }
+    text.push_str("}\n");
+    let mut ws = Workspace::default();
+    ws.set_check_incremental(true);
+    ws.open_doc(uri.into(), text.clone(), 1);
+    ws.analysis(uri);
+    ws.take_parse_log();
+    let at = after(&text, "\"v90");
+    ws.change_doc(uri, 2, vec![ranged(at, at, "x")], Encoding::Utf16);
+    assert_as_fresh(&mut ws, uri, "late edit");
+    assert_eq!(paths(&mut ws), [(ParsePath::Spliced, None)]);
+}
+
+#[test]
 fn change_doc_reanalyzes_and_ignores_documents_that_are_not_open() {
     let mut ws = Workspace::default();
     let uri = "file:///w/a.ttl";

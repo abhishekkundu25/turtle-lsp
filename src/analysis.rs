@@ -864,6 +864,25 @@ fn clamped(text: &str, start: usize, end: usize, col: u32) -> u32 {
     off as u32
 }
 
+/// The byte column of UTF-16 column `col` on a line, given its characters
+/// with their byte offsets: each multi-byte character the column passes adds
+/// the bytes it has beyond its UTF-16 length. It stops at the first
+/// character at or past the column, so it reads no more than the column's
+/// worth of the line.
+fn utf16_to_bytes(chars: impl Iterator<Item = (usize, char)>, mut col: u32) -> Option<u32> {
+    for (at, c) in chars {
+        if col <= at as u32 {
+            break;
+        }
+        let bytes = c.len_utf8() as u32;
+        if bytes == 1 {
+            continue;
+        }
+        col = col.checked_add(bytes - c.len_utf16() as u32)?;
+    }
+    Some(col)
+}
+
 /// Where the lines of a text being edited start, kept current through each
 /// edit: a batch of edits converts its positions without indexing the text
 /// again per edit. Lines end at `\n`, `\r\n` and a lone `\r`.
@@ -890,20 +909,7 @@ impl LineStarts {
             Encoding::Utf8 => pos.character,
             // As [`LineIndex`] converts it: each multi-byte character the column
             // passes adds the bytes it has beyond its UTF-16 length.
-            Encoding::Utf16 => {
-                let mut col = pos.character;
-                for (at, c) in text[start..end].char_indices() {
-                    let bytes = c.len_utf8() as u32;
-                    if bytes == 1 {
-                        continue;
-                    }
-                    if col <= at as u32 {
-                        break;
-                    }
-                    col = col.checked_add(bytes - c.len_utf16() as u32)?;
-                }
-                col
-            }
+            Encoding::Utf16 => utf16_to_bytes(text[start..end].char_indices(), pos.character)?,
         };
         Some(clamped(text, start, end, col))
     }
@@ -1082,6 +1088,21 @@ fn same_lines(got: &Analysis, want: &Analysis) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_utf16_column_on_a_long_ascii_line_reads_no_more_than_the_column() {
+        let line = "a".repeat(100_000);
+        let visited = std::cell::Cell::new(0usize);
+        let chars = line
+            .char_indices()
+            .inspect(|_| visited.set(visited.get() + 1));
+        assert_eq!(utf16_to_bytes(chars, 5), Some(5));
+        // The column's characters and the one that ends the walk.
+        assert!(visited.get() <= 6, "visited {}", visited.get());
+        // Past a two-byte character the column moves on by its extra byte.
+        let line = "é".to_string() + &"a".repeat(100_000);
+        assert_eq!(utf16_to_bytes(line.char_indices(), 3), Some(4));
+    }
     use super::*;
 
     #[test]
