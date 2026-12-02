@@ -141,22 +141,32 @@ test("a new client session forgets the editor's documents: the replay is the dis
   assert.deepEqual(editorOpen(l), [whole(A, 4, EDITED)])
 })
 
-test("an edit computed by the server carries the client's version, or null when the client does not have the document", () => {
+test("an edit computed by the server carries the client's version for the server version it was computed for", () => {
+  const l = new Layers()
+  l.diskChanged(A, DISK) // server v1
+  editorOpen(l, EDITED, 5) // server v2, client v5
+  l.didChange(A, 6, [{ text: DISK }]) // server v3, client v6
+  const edit = (version) => ({ documentChanges: [{ textDocument: { uri: A, version }, edits: [] }, { kind: "create", uri: "vscode-test-web://mount/c.ttl" }] })
+  assert.deepEqual(l.forClient({ edit: edit(3) }), { edit: edit(6) })
+  // `changes` has no versions and is left as it is.
+  const changes = { changes: { [A]: [] } }
+  assert.deepEqual(l.forClient(changes), changes)
+})
+
+test("an edit computed for an older text is refused with ContentModified, never given a null version", () => {
   const l = new Layers()
   const B = "vscode-test-web://mount/b.ttl"
   l.diskChanged(A, DISK)
   l.diskChanged(B, DISK)
-  editorOpen(l, EDITED, 5)
-  l.didChange(A, 6, [{ text: DISK }])
-  const edit = (a, b) => ({
-    documentChanges: [
-      { textDocument: { uri: A, version: a }, edits: [] },
-      { textDocument: { uri: B, version: b }, edits: [] },
-      { kind: "create", uri: "vscode-test-web://mount/c.ttl" },
-    ],
-  })
-  assert.deepEqual(l.forClient({ edit: edit(4, 1) }), { edit: edit(6, null) })
-  // `changes` has no versions and is left as it is.
-  const changes = { changes: { [A]: [] } }
-  assert.deepEqual(l.forClient(changes), changes)
+  editorOpen(l, EDITED, 5) // server v2, client v5
+  l.didChange(A, 6, [{ text: DISK }]) // server v3, client v6
+  const edit = (uri, version) => ({ documentChanges: [{ textDocument: { uri, version }, edits: [] }] })
+  const stale = { code: -32801, name: "StaleEdit" }
+  assert.throws(() => l.forClient(edit(A, 2)), stale) // computed for client v5
+  assert.throws(() => l.forClient(edit(A, 1)), stale) // computed for the disk text
+  assert.throws(() => l.forClient(edit(B, 1)), stale) // the client does not have B open
+  // The client closes it: its last version is gone.
+  l.didClose(A) // the texts are equal: nothing is sent, but the client has closed it
+  assert.throws(() => l.forClient(edit(A, 3)), stale)
+  assert.throws(() => l.forClient(edit(A, 4)), stale)
 })
