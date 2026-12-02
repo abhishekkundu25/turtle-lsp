@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.22.0 — 2026-12-02
 
 Fixes from a repo-wide audit of 0.21.3, one shared fix per cause
 ([docs/specs/audit-essentials.md](docs/specs/audit-essentials.md)).
