@@ -203,11 +203,14 @@ pub(super) fn complete(
             new_text: new_text.replace(MEMBER, &member),
         }
     });
-    if !cur.quoted {
-        for item in &mut items {
-            if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
-                e.new_text = format!("\"{}\"", e.new_text);
-            }
+    // The label is the name; the edit writes it as JSON.
+    for item in &mut items {
+        if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
+            e.new_text = if cur.quoted {
+                json::escape(&e.new_text)
+            } else {
+                json::quoted(&e.new_text)
+            };
         }
     }
     CompletionResponse::List(CompletionList {
@@ -665,6 +668,44 @@ mod tests {
         assert_eq!(
             place(r#"{ "a": 1, |/* c */"#),
             (Some(Place::Key), "".into(), false)
+        );
+    }
+
+    /// A term is written as a JSON string: escaped between the quotes typed,
+    /// quoted for a bare word. The label stays the term's name.
+    #[test]
+    fn a_term_is_inserted_as_json() {
+        use crate::knowledge::Knowledge;
+        use std::sync::Arc;
+        let accept = |marked: &str| {
+            let offset = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+            let pos = a.position(Encoding::Utf16, offset as u32);
+            let k = Knowledge::default();
+            let items = match super::super::complete_in(&a, &k, Encoding::Utf16, pos, true) {
+                CompletionResponse::List(l) => l.items,
+                CompletionResponse::Array(items) => items,
+            };
+            let item = items
+                .into_iter()
+                .find(|i| i.label == "a\"b")
+                .expect("the term");
+            assert_eq!(item.filter_text.as_deref(), Some("a\"b"));
+            let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+                panic!("no edit")
+            };
+            let from = a.offset(Encoding::Utf16, e.range.start).unwrap() as usize;
+            let to = a.offset(Encoding::Utf16, e.range.end).unwrap() as usize;
+            format!("{}{}{}", &text[..from], e.new_text, &text[to..])
+        };
+        assert_eq!(
+            accept(r#"{"@context":{"a\"b":"urn:property"},"a|":1}"#),
+            r#"{"@context":{"a\"b":"urn:property"},"a\"b":1}"#
+        );
+        assert_eq!(
+            accept(r#"{"@context":{"a\"b":"urn:property"},a|"#),
+            r#"{"@context":{"a\"b":"urn:property"},"a\"b""#
         );
     }
 

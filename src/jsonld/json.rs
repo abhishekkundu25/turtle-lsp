@@ -48,6 +48,7 @@
 
 use crate::syntax::{Severity, Span, SyntaxError};
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 /// A parsed JSON document.
 #[derive(Clone, Debug, Default)]
@@ -527,6 +528,182 @@ pub(crate) fn string_end(b: &[u8], open: usize) -> (usize, bool) {
     }
 }
 
+/// What is wrong with an escape [`step`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// A backslash that ends the string.
+    Incomplete,
+    /// A backslash before a character that starts no escape; read as that
+    /// character.
+    Invalid,
+    /// `\u` without 4 hex digits; read as U+FFFD.
+    Hex,
+    /// A `\u` surrogate with no partner; read as U+FFFD.
+    LoneSurrogate,
+}
+
+/// An escape, read by [`step`].
+#[derive(Clone, Copy, Debug)]
+struct Escape {
+    /// What it reads as; `None` for an incomplete one.
+    ch: Option<char>,
+    /// Where the text after it starts.
+    end: usize,
+    fault: Option<Fault>,
+}
+
+/// The escape whose backslash is at `at` in `raw`, the text of a string
+/// between its quotes: the one reading of escapes, for the parser,
+/// [`value`] and [`source_offset`]. A surrogate pair is one escape.
+fn step(raw: &str, at: usize) -> Escape {
+    let b = raw.as_bytes();
+    let to = b.len();
+    let read = |ch: char, end: usize, fault: Option<Fault>| Escape {
+        ch: Some(ch),
+        end,
+        fault,
+    };
+    let Some(&c) = b.get(at + 1) else {
+        return Escape {
+            ch: None,
+            end: to,
+            fault: Some(Fault::Incomplete),
+        };
+    };
+    let simple = match c {
+        b'"' => '"',
+        b'\\' => '\\',
+        b'/' => '/',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'u' => {
+            let digits = at + 2;
+            let Some(hi) = hex4(b, digits, to) else {
+                let n = b[digits..]
+                    .iter()
+                    .take(4)
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .count();
+                return read('\u{fffd}', digits + n, Some(Fault::Hex));
+            };
+            let next = digits + 4;
+            let ch = match hi {
+                0xD800..=0xDBFF => {
+                    let lo = (b.get(next..next + 2) == Some(b"\\u"))
+                        .then(|| hex4(b, next + 2, to))
+                        .flatten()
+                        .filter(|lo| (0xDC00..=0xDFFF).contains(lo));
+                    if let Some(lo) = lo {
+                        let c = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                        return read(char::from_u32(c).unwrap_or('\u{fffd}'), next + 6, None);
+                    }
+                    None
+                }
+                0xDC00..=0xDFFF => None,
+                _ => char::from_u32(hi),
+            };
+            return match ch {
+                Some(ch) => read(ch, next, None),
+                None => read('\u{fffd}', next, Some(Fault::LoneSurrogate)),
+            };
+        }
+        _ => {
+            let ch = raw[at + 1..].chars().next().unwrap_or('\u{fffd}');
+            return read(ch, at + 1 + ch.len_utf8(), Some(Fault::Invalid));
+        }
+    };
+    read(simple, at + 2, None)
+}
+
+/// A piece of the text of a string, from [`parts`].
+enum Part<'a> {
+    /// Text as written, with no backslash.
+    Text(&'a str),
+    Escape(Escape),
+}
+
+/// The pieces of `raw` (the text of a string between its quotes) in order,
+/// each with where it starts.
+fn parts(raw: &str) -> impl Iterator<Item = (usize, Part<'_>)> {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let at = i;
+        let rest = raw.get(at..).filter(|r| !r.is_empty())?;
+        if rest.starts_with('\\') {
+            let e = step(raw, at);
+            i = e.end;
+            Some((at, Part::Escape(e)))
+        } else {
+            let n = rest.find('\\').unwrap_or(rest.len());
+            i = at + n;
+            Some((at, Part::Text(&rest[..n])))
+        }
+    })
+}
+
+/// The value of the string whose text between the quotes is `raw`, read as
+/// the parser reads it (without its diagnostics).
+pub(crate) fn value(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('\\') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    for (_, part) in parts(raw) {
+        match part {
+            Part::Text(s) => out.push_str(s),
+            Part::Escape(e) => out.extend(e.ch),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Where byte `decoded` of [`value`]`(raw)` is written in `raw`: at an
+/// escape's character, the start of the escape. `None` inside a character
+/// an escape wrote, or past the end.
+pub(crate) fn source_offset(raw: &str, decoded: usize) -> Option<usize> {
+    let mut d = 0;
+    for (at, part) in parts(raw) {
+        if d == decoded {
+            return Some(at);
+        }
+        let n = match part {
+            Part::Text(s) if decoded < d + s.len() => return Some(at + decoded - d),
+            Part::Text(s) => s.len(),
+            Part::Escape(e) => e.ch.map_or(0, char::len_utf8),
+        };
+        if decoded < d + n {
+            return None;
+        }
+        d += n;
+    }
+    (d == decoded).then_some(raw.len())
+}
+
+/// `text` escaped for the inside of a JSON string: a quote, a backslash
+/// and the control characters.
+pub(crate) fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `text` as a JSON string, with its quotes.
+pub(crate) fn quoted(text: &str) -> String {
+    format!("\"{}\"", escape(text))
+}
+
 struct Parser<'a> {
     text: &'a str,
     b: &'a [u8],
@@ -802,101 +979,43 @@ impl<'a> Parser<'a> {
     }
 
     /// The string `t` with its escapes decoded; invalid escapes are errors
-    /// at the escape.
+    /// at the escape, and a lone surrogate a warning.
     fn decode(&mut self, t: Lexed) -> Box<str> {
         let K::Str { escaped, closed } = t.kind else {
             return self.slice(t).into();
         };
         let from = t.start as usize + 1;
-        let to = t.end as usize - usize::from(closed);
-        let (text, b) = (self.text, self.b);
+        let raw = &self.text[from..t.end as usize - usize::from(closed)];
         if !escaped {
-            return text[from..to].into();
+            return raw.into();
         }
-        let mut out = String::with_capacity(to - from);
-        let mut i = from;
-        while let Some(n) = b[i..to].iter().position(|&c| c == b'\\') {
-            let at = i + n;
-            out.push_str(&text[i..at]);
-            let Some(&c) = b[..to].get(at + 1) else {
-                self.error(Span::new(at as u32, at as u32 + 1), "Incomplete escape");
-                i = to;
-                break;
-            };
-            i = at + 2;
-            let simple = match c {
-                b'"' => Some('"'),
-                b'\\' => Some('\\'),
-                b'/' => Some('/'),
-                b'b' => Some('\u{8}'),
-                b'f' => Some('\u{c}'),
-                b'n' => Some('\n'),
-                b'r' => Some('\r'),
-                b't' => Some('\t'),
-                _ => None,
-            };
-            if let Some(ch) = simple {
-                out.push(ch);
-            } else if c == b'u' {
-                i = self.unicode_escape(at, to, &mut out);
-            } else {
-                let ch = text[at + 1..].chars().next().unwrap_or('\u{fffd}');
-                i = at + 1 + ch.len_utf8();
-                let span = Span::new(at as u32, i as u32);
-                self.error(span, format!("Invalid escape `\\{ch}`"));
-                out.push(ch);
-            }
-        }
-        out.push_str(&text[i..to]);
-        out.into()
-    }
-
-    /// The `\uXXXX` escape at `at` (a surrogate pair takes two), pushed to
-    /// `out`; returns where the text continues.
-    fn unicode_escape(&mut self, at: usize, to: usize, out: &mut String) -> usize {
-        let b = self.b;
-        let digits = at + 2;
-        let Some(hi) = hex4(b, digits, to) else {
-            let n = b[digits..to]
-                .iter()
-                .take(4)
-                .take_while(|c| c.is_ascii_hexdigit())
-                .count();
-            let span = Span::new(at as u32, (digits + n) as u32);
-            self.error(span, "Invalid `\\u` escape: expected 4 hex digits");
-            out.push('\u{fffd}');
-            return digits + n;
-        };
-        let next = digits + 4;
-        let ch = match hi {
-            0xD800..=0xDBFF => {
-                let lo = (b.get(next..next + 2) == Some(b"\\u"))
-                    .then(|| hex4(b, next + 2, to))
-                    .flatten()
-                    .filter(|lo| (0xDC00..=0xDFFF).contains(lo));
-                if let Some(lo) = lo {
-                    let c = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
-                    out.push(char::from_u32(c).unwrap_or('\u{fffd}'));
-                    return next + 6;
+        let mut out = String::with_capacity(raw.len());
+        for (at, part) in parts(raw) {
+            let e = match part {
+                Part::Text(s) => {
+                    out.push_str(s);
+                    continue;
                 }
-                None
-            }
-            0xDC00..=0xDFFF => None,
-            _ => char::from_u32(hi),
-        };
-        match ch {
-            Some(c) => out.push(c),
-            None => {
-                let span = Span::new(at as u32, next as u32);
-                self.warn(
+                Part::Escape(e) => e,
+            };
+            out.extend(e.ch);
+            let Some(fault) = e.fault else { continue };
+            let span = Span::new((from + at) as u32, (from + e.end) as u32);
+            match fault {
+                Fault::Incomplete => self.error(span, "Incomplete escape"),
+                Fault::Invalid => {
+                    let ch = e.ch.unwrap_or('\u{fffd}');
+                    self.error(span, format!("Invalid escape `\\{ch}`"));
+                }
+                Fault::Hex => self.error(span, "Invalid `\\u` escape: expected 4 hex digits"),
+                Fault::LoneSurrogate => self.warn(
                     span,
                     "json-lone-surrogate",
                     "Unpaired surrogate in a `\\u` escape; it is read as U+FFFD",
-                );
-                out.push('\u{fffd}');
+                ),
             }
         }
-        next
+        out.into()
     }
 
     fn describe(&self, t: Lexed) -> String {

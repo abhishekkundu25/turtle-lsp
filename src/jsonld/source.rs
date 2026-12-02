@@ -507,9 +507,11 @@ impl Builder {
 }
 
 /// The context objects of one `@context` value (or of the `@context` of a
-/// term definition in it), with the terms each defines.
+/// term definition in it), with the terms each defines, and its `null`s:
+/// a `null` resets the context, so nothing before it is in force after it.
 struct Level<'j> {
-    frames: Vec<Frame<'j>>,
+    /// `None` for a `null`.
+    frames: Vec<Option<Frame<'j>>>,
     /// The frame being read: later ones of the array are not yet applied.
     current: usize,
 }
@@ -562,26 +564,37 @@ struct Walk<'b, 'j> {
     levels: Vec<Level<'j>>,
 }
 
-impl<'j> Walk<'_, 'j> {
-    /// The context `v`: an object, an array of contexts, or something that
-    /// holds no strings of this document (a URL, `null`).
+impl<'b, 'j> Walk<'b, 'j> {
+    /// The context `v`: an object, an array of contexts (objects, `null`s
+    /// and URLs), or something that holds no strings of this document (a
+    /// URL, `null`).
     fn context(&mut self, v: &'j Json) {
-        let objects: Vec<&'j Object> = match &v.value {
-            Value::Object(o) => vec![o],
-            Value::Array(a) => a.items.iter().filter_map(Json::as_object).collect(),
+        let objects: Vec<Option<&'j Object>> = match &v.value {
+            Value::Object(o) => vec![Some(o)],
+            Value::Array(a) => a
+                .items
+                .iter()
+                .filter_map(|i| match &i.value {
+                    Value::Object(o) => Some(Some(o)),
+                    Value::Null => Some(None),
+                    _ => None,
+                })
+                .collect(),
             _ => return,
         };
-        if objects.is_empty() {
+        if objects.iter().all(Option::is_none) {
             return;
         }
         self.levels.push(Level {
-            frames: objects.iter().map(|&o| Frame::new(o)).collect(),
+            frames: objects.iter().map(|o| o.map(Frame::new)).collect(),
             current: 0,
         });
         let at = self.levels.len() - 1;
         for (i, o) in objects.iter().enumerate() {
-            self.levels[at].current = i;
-            self.object(o);
+            if let Some(o) = o {
+                self.levels[at].current = i;
+                self.object(o);
+            }
         }
         self.levels.pop();
     }
@@ -670,7 +683,10 @@ impl<'j> Walk<'_, 'j> {
     /// the context object around it, else the ones before it in the same
     /// array and those around that (all of them: a term-scoped context is
     /// applied after its whole context), else what the contexts processed
-    /// before this value, and the URLs in it, defined. Known limit: the
+    /// before this value, and the URLs in it, defined. A `null` before the
+    /// string ends the search: in the value's own array, only what the
+    /// value defines after it is in force; in a term's context, nothing
+    /// around it. Known limit: the
     /// contexts of the URLs of an array are only seen through the context
     /// the whole value gives, so a term a URL defines and a *later* object
     /// of the same array defines again is not found for the strings between
@@ -682,23 +698,41 @@ impl<'j> Walk<'_, 'j> {
             } else {
                 level.frames.len().saturating_sub(1)
             };
-            if let Some(key) = level.frames[..=top]
-                .iter()
-                .rev()
-                .find_map(|f| f.key_of(word))
-            {
-                return Target::Written(key);
+            for frame in level.frames[..=top].iter().rev() {
+                match frame {
+                    Some(f) => {
+                        if let Some(key) = f.key_of(word) {
+                            return Target::Written(key);
+                        }
+                    }
+                    None if n == 0 => return self.after_reset(word),
+                    None => return Target::None,
+                }
             }
         }
         // A definition this value writes that was not found above comes
         // after the string: it is not in force there.
-        let after = self.after.term(word).filter(|d| {
-            !(d.source.is_none() && d.span.is_some_and(|s| self.value.contains(s.start)))
-        });
-        match after.or_else(|| self.before.term(word)) {
+        match self.defined_after(word).or_else(|| self.before.term(word)) {
             Some(d) => Target::Def(self.builder.define(word, d)),
             None => Target::None,
         }
+    }
+
+    /// [`Walk::resolve`] past a `null` of the value's own array: what the
+    /// value defines after it, never what was before the value.
+    fn after_reset(&mut self, word: &str) -> Target {
+        match self.defined_after(word) {
+            Some(d) => Target::Def(self.builder.define(word, d)),
+            None => Target::None,
+        }
+    }
+
+    /// The definition of `word` the whole value gives, unless the value
+    /// writes it after the string: then it is not in force there.
+    fn defined_after(&self, word: &str) -> Option<&'b TermDefinition> {
+        self.after.term(word).filter(|d| {
+            !(d.source.is_none() && d.span.is_some_and(|s| self.value.contains(s.start)))
+        })
     }
 }
 
@@ -981,6 +1015,27 @@ mod tests {
         let text = r#"{"@context": ["ctx.jsonld", {"a": "shared"}]}"#;
         let got = strings(text);
         assert_eq!(got[1].2.as_deref().map(|s| &s[..6]), Some("shared"));
+    }
+
+    #[test]
+    fn a_null_context_ends_what_a_context_string_can_name() {
+        let prefix = |text: &str| {
+            let got = strings(text);
+            got.iter().find(|g| g.0 == "p:k").unwrap().3.clone()
+        };
+        // A node's own context resets the one around it: `p:k` is an
+        // absolute IRI there, not a compact one with the outer `p`.
+        let text = r#"{"@context":{"p":"https://example.org/"},"urn:child":{"@context":[null,{"q":"p:k"}],"q":1}}"#;
+        assert_eq!(prefix(text), None);
+        // In one array: a `null` ends what came before it, not after it.
+        let text = r#"{"@context":[{"p":"https://example.org/"},null,{"q":"p:k"}],"q":1}"#;
+        assert_eq!(prefix(text), None);
+        let text = r#"{"@context":[null,{"p":"https://example.org/"},{"q":"p:k"}],"q":1}"#;
+        let p = text.find("\"p\"").unwrap() + 1;
+        assert_eq!(prefix(text), Some(format!("p@{p}")));
+        // A term-scoped context: a reset there hides the outer `p` too.
+        let text = r#"{"@context":{"p":"https://example.org/","t":{"@id":"urn:t","@context":[null,{"q":"p:k"}]}},"t":{"q":1}}"#;
+        assert_eq!(prefix(text), None);
     }
 
     #[test]

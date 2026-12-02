@@ -22,9 +22,11 @@
 //!
 //! Each rewritten form is checked by expanding it again in the active
 //! context of the use: a form that would not give the new IRI (or that is a
-//! term, which would bring the term's coercions) is not written. When no
-//! form passes, or the context cannot be trusted (the old form does not
-//! expand to the old IRI in it), the new IRI is written absolute.
+//! term, which would bring the term's coercions) is not written. Where the
+//! context cannot be trusted (the old form does not expand to the old IRI
+//! in it), only the absolute IRI is tried. When no form passes, the rename
+//! is refused. Strings are compared as JSON reads them, escapes decoded,
+//! and written with [`json::escape`].
 
 use super::context::{ActiveContext, ContextCache, Processor, TermDefinition, expand_iri};
 use super::json::{self, Json, Value};
@@ -32,8 +34,8 @@ use super::source::{ContextString, DefId, Definition, Origin, SourceIndex, Use, 
 use super::{NoNetwork, expand};
 use crate::syntax::Span;
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 /// The JSON tree of a text, parsed when first needed and once for a whole
@@ -68,20 +70,12 @@ pub(crate) struct Edit {
     pub(crate) text: String,
 }
 
-/// `s` escaped for the inside of a JSON string.
-pub(crate) fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
+/// The value of the string whose text between the quotes is at `span`.
+fn value_at(text: &str, span: Span) -> Cow<'_, str> {
+    json::value(
+        text.get(span.start as usize..span.end as usize)
+            .unwrap_or_default(),
+    )
 }
 
 /// The text at `span`, when it is written without escapes (so it is the
@@ -138,11 +132,12 @@ pub(crate) fn iri_edits(
             | UseKind::VocabRelative
             | UseKind::Absolute
             | UseKind::Relative => {
-                let written = rewrite_use(ix.context_at(u.span.start), raw(text, u.span), u, new);
+                let written = value_at(text, u.span);
+                let written = rewrite_use(ix.context_at(u.span.start), &written, u, new)?;
                 edits.push(Edit {
                     origin: Origin::Document,
                     span: u.span,
-                    text: json_escape(&written),
+                    text: json::escape(&written),
                 });
             }
             UseKind::Keyword | UseKind::Alias { .. } | UseKind::BlankNode => {}
@@ -157,27 +152,23 @@ pub(crate) fn iri_edits(
         .map(|e| (e.span, e.text.as_str()))
         .collect();
     if let Some(root) = tree.root() {
-        check_duplicate_keys(text, root, &here)?;
+        check_duplicate_keys(root, &here)?;
     }
     Ok(edits)
 }
 
-/// `Err` when `edits` would make a key of a JSON object of `root` (the tree
-/// of `text`) equal to another key of that object, as written.
-fn check_duplicate_keys(text: &str, root: &Json, edits: &[(Span, &str)]) -> Result<(), String> {
-    fn walk(text: &str, v: &Json, edits: &FxHashMap<Span, &str>) -> Result<(), String> {
+/// `Err` when `edits` (each the inside of a JSON string, escaped) would
+/// make a key of a JSON object of `root` equal to another key of that
+/// object, as JSON reads them: with their escapes decoded.
+fn check_duplicate_keys(root: &Json, edits: &[(Span, &str)]) -> Result<(), String> {
+    fn walk(v: &Json, edits: &FxHashMap<Span, &str>) -> Result<(), String> {
         match &v.value {
             Value::Object(o) => {
-                let mut keys: Vec<(&str, bool)> = Vec::with_capacity(o.members.len());
+                let mut keys: Vec<(Cow<str>, bool)> = Vec::with_capacity(o.members.len());
                 for m in &o.members {
-                    let span = m.key_inner;
-                    keys.push(match edits.get(&span) {
-                        Some(t) => (t, true),
-                        None => (
-                            text.get(span.start as usize..span.end as usize)
-                                .unwrap_or(""),
-                            false,
-                        ),
+                    keys.push(match edits.get(&m.key_inner) {
+                        Some(t) => (json::value(t), true),
+                        None => (Cow::Borrowed(&*m.key), false),
                     });
                 }
                 if keys.iter().any(|(_, changed)| *changed) {
@@ -185,18 +176,17 @@ fn check_duplicate_keys(text: &str, root: &Json, edits: &[(Span, &str)]) -> Resu
                     for (k, _) in &keys {
                         *count.entry(k).or_default() += 1;
                     }
-                    if let Some((k, _)) = keys.iter().find(|(k, changed)| *changed && count[k] > 1)
+                    if let Some((k, _)) =
+                        keys.iter().find(|(k, changed)| *changed && count[&**k] > 1)
                     {
                         return Err(format!(
                             "the rename would write the key \"{k}\" twice in one object"
                         ));
                     }
                 }
-                o.members
-                    .iter()
-                    .try_for_each(|m| walk(text, &m.value, edits))
+                o.members.iter().try_for_each(|m| walk(&m.value, edits))
             }
-            Value::Array(a) => a.items.iter().try_for_each(|i| walk(text, i, edits)),
+            Value::Array(a) => a.items.iter().try_for_each(|i| walk(i, edits)),
             _ => Ok(()),
         }
     }
@@ -204,7 +194,7 @@ fn check_duplicate_keys(text: &str, root: &Json, edits: &[(Span, &str)]) -> Resu
         return Ok(());
     }
     let by_span: FxHashMap<Span, &str> = edits.iter().copied().collect();
-    walk(text, root, &by_span)
+    walk(root, &by_span)
 }
 
 /// The IRI-expansion flags (document-relative, `@vocab`) a use of `role`
@@ -218,26 +208,37 @@ fn flags(role: UseRole) -> &'static [(bool, bool)] {
     }
 }
 
-/// How use `u` (written `written`, in `ctx`) writes `new`.
-fn rewrite_use(ctx: Option<&ActiveContext>, written: Option<&str>, u: &Use, new: &str) -> String {
-    let (Some(ctx), Some(written)) = (ctx, written) else {
-        return new.to_string();
+/// How use `u` (whose string reads `written`, in `ctx`) writes `new`: a
+/// form that reads back as `new` there. `Err` when none does.
+fn rewrite_use(
+    ctx: Option<&ActiveContext>,
+    written: &str,
+    u: &Use,
+    new: &str,
+) -> Result<String, String> {
+    let old = u.iri.as_deref().unwrap_or_default();
+    let refused =
+        || format!("<{new}> can't be written where <{old}> is used: it reads as another IRI there");
+    let Some(ctx) = ctx else {
+        return Err(format!("the context of a use of <{old}> is not known"));
     };
-    // The flags under which the use, as written, gives its IRI in `ctx`;
-    // none: `ctx` is not the context it was expanded in.
-    let flags: Vec<(bool, bool)> = flags(u.role)
-        .iter()
-        .copied()
-        .filter(|&(d, v)| expand_iri(ctx, written, d, v).as_deref() == u.iri.as_deref())
-        .collect();
-    if flags.is_empty() {
-        return new.to_string();
-    }
-    let gives = |c: &str| {
+    let gives = |flags: &[(bool, bool)], c: &str| {
         flags
             .iter()
             .all(|&(d, v)| expand_iri(ctx, c, d, v).as_deref() == Some(new))
     };
+    // The flags under which the use, as written, gives its IRI in `ctx`.
+    let trusted: Vec<(bool, bool)> = flags(u.role)
+        .iter()
+        .copied()
+        .filter(|&(d, v)| expand_iri(ctx, written, d, v).as_deref() == u.iri.as_deref())
+        .collect();
+    if trusted.is_empty() {
+        // `ctx` is not the context the use was expanded in: the absolute
+        // IRI, when it reads back under each flag the use may have had.
+        let absolute = ctx.term(new).is_none() && gives(flags(u.role), new);
+        return absolute.then(|| new.to_string()).ok_or_else(refused);
+    }
     let forms = match u.kind {
         UseKind::Compact { prefix_len, .. } => {
             compact_forms(ctx, new, written.get(..prefix_len as usize))
@@ -250,24 +251,23 @@ fn rewrite_use(ctx: Option<&ActiveContext>, written: Option<&str>, u: &Use, new:
         UseKind::Relative => relative_forms(ctx.base(), new, written),
         _ => Vec::new(),
     };
-    pick(ctx, new, forms, gives)
+    pick(ctx, new, forms, |c| gives(&trusted, c)).ok_or_else(refused)
 }
 
 /// The first of `forms`, then the absolute IRI, then a compact IRI, that
-/// `gives` the new IRI and is not a term of `ctx`; else the absolute IRI.
+/// `gives` the new IRI and is not a term of `ctx`; `None` when none does.
 fn pick(
     ctx: &ActiveContext,
     new: &str,
     forms: Vec<String>,
     gives: impl Fn(&str) -> bool,
-) -> String {
+) -> Option<String> {
     let ok = |c: &str| ctx.term(c).is_none() && gives(c);
     forms
         .into_iter()
         .chain([new.to_string()])
         .chain(compact_forms(ctx, new, None))
         .find(|c| ok(c))
-        .unwrap_or_else(|| new.to_string())
 }
 
 /// `new` as compact IRIs with the prefix terms of `ctx`: `preferred` first,
@@ -394,7 +394,7 @@ fn definition_edits(
             out.push(Edit {
                 origin: Origin::Document,
                 span,
-                text: json_escape(&key),
+                text: json::escape(&key),
             });
         }
     }
@@ -408,16 +408,20 @@ fn definition_edits(
         };
         // As written, it still gives the old IRI (a context file may have
         // changed since the document was read).
-        let Some(written) = raw(&source, span).filter(|w| gives(w, old)) else {
+        let written = value_at(&source, span);
+        if !gives(&written, old) {
             return fail(
                 "its definition no longer reads as the old IRI (has the context changed?)",
             );
+        }
+        let forms = definition_forms(ctx, &written, new);
+        let Some(iri) = pick(ctx, new, forms, |c| gives(c, new)) else {
+            return fail("no way of writing it reads as the new IRI in its context");
         };
-        let forms = definition_forms(ctx, written, new);
         out.push(Edit {
             origin: d.origin.clone(),
             span,
-            text: json_escape(&pick(ctx, new, forms, |c| gives(c, new))),
+            text: json::escape(&iri),
         });
     }
     edits.extend(out);
@@ -567,10 +571,7 @@ pub(crate) fn term_edits(
         {
             return Err(format!("'{}' is already a term here", r.new));
         }
-        if ix.uses.iter().any(|u| {
-            text.get(u.span.start as usize..u.span.end as usize)
-                .is_some_and(taken)
-        }) {
+        if ix.uses.iter().any(|u| taken(&value_at(text, u.span))) {
             return Err(format!("'{}' is already used in this document", r.new));
         }
         for u in &ix.uses {
@@ -634,7 +635,7 @@ pub(crate) fn term_edits(
     edits.dedup_by_key(|(s, _)| *s);
     let renames: Vec<(Span, &str)> = edits.iter().map(|(s, t)| (*s, t.as_str())).collect();
     if let Some(root) = tree.root() {
-        check_duplicate_keys(text, root, &renames)?;
+        check_duplicate_keys(root, &renames)?;
     }
     Ok(edits)
 }
@@ -645,7 +646,9 @@ pub(crate) fn term_edits(
 /// for a prefix, at the start of a compact IRI (there, or as a key), where
 /// they name the definition `id`. A same-named term of another context, or
 /// of the same context in another place of the array, is not this one and
-/// stays as it is.
+/// stays as it is. Strings are compared as JSON reads them; a string that
+/// is the term is written again whole, and a prefix to where its escapes
+/// end. `Err` when a string reads as the new name or with it as a prefix.
 fn context_refs(
     r: &TermRename,
     text: &str,
@@ -655,9 +658,10 @@ fn context_refs(
     let (term, new) = (r.term, r.new);
     let mut refs = Vec::new();
     for c in strings {
-        let Some(s) = text.get(c.span.start as usize..c.span.end as usize) else {
+        let Some(raw) = text.get(c.span.start as usize..c.span.end as usize) else {
             continue;
         };
+        let s = json::value(raw);
         let after = |name: &str| {
             s.strip_prefix(name)
                 .and_then(|rest| rest.strip_prefix(':'))
@@ -670,25 +674,16 @@ fn context_refs(
         if s == new || after(new).is_some() {
             return Err(format!("'{new}' is already used in a context"));
         }
-        let (target, span) = if c.role.names_a_term() && s == term {
-            (c.term, c.span)
-        } else if r.prefix && after(term).is_some() {
-            (
-                c.prefix,
-                Span::new(c.span.start, c.span.start + term.len() as u32),
-            )
-        } else {
-            continue;
-        };
-        if id.is_none() || target != id {
-            continue;
-        }
-        if raw(text, span) == Some(term) {
-            refs.push(span);
-        } else {
-            return Err(format!(
-                "'{term}' is written with escapes in a context; rename it by hand"
-            ));
+        let Some(id) = id else { continue };
+        if c.role.names_a_term() && c.term == Some(id) {
+            refs.push(c.span);
+        } else if r.prefix && c.prefix == Some(id) && after(term).is_some() {
+            let Some(end) = json::source_offset(raw, term.len()) else {
+                return Err(format!(
+                    "'{term}' is written with escapes in a context; rename it by hand"
+                ));
+            };
+            refs.push(Span::new(c.span.start, c.span.start + end as u32));
         }
     }
     Ok(refs)
@@ -1294,10 +1289,116 @@ mod tests {
         let rename = [(Span::new(key, key + 1), "@id")];
         let tree = Tree::new(text);
         let root = tree.root().unwrap();
-        assert!(check_duplicate_keys(text, root, &rename).is_err());
+        assert!(check_duplicate_keys(root, &rename).is_err());
         // The same edit where no key is repeated.
         let rename = [(Span::new(key, key + 1), "q")];
-        assert!(check_duplicate_keys(text, root, &rename).is_ok());
+        assert!(check_duplicate_keys(root, &rename).is_ok());
+    }
+
+    #[test]
+    fn keys_that_differ_only_by_their_escapes_are_the_same_key() {
+        for text in [
+            r#"{"@id":"urn:s","urn:old":1,"urn:new":2}"#,
+            r#"{"@id":"urn:s","urn:old":1,"urn:\u006eew":2}"#,
+            r#"{"@id":"urn:s","urn:old":1,"urn\u003anew":2}"#,
+        ] {
+            assert!(
+                try_rename_iri(text, "urn:old", "urn:new").is_err(),
+                "{text}"
+            );
+        }
+        // An escaped key that stays different is no clash.
+        let text = r#"{"@id":"urn:s","urn:old":1,"urn:\u006eext":2}"#;
+        assert!(try_rename_iri(text, "urn:old", "urn:new").is_ok());
+    }
+
+    #[test]
+    fn a_context_string_with_escapes_follows_the_term_it_names() {
+        // The whole string is the term: it is written again, escapes and all.
+        let text = r#"{"@context":{"p":"urn:prop","q":"\u0070"},"@id":"urn:s","p":1,"q":2}"#;
+        let after = rename_term(text, "p", "r").unwrap();
+        assert_eq!(
+            after,
+            r#"{"@context":{"r":"urn:prop","q":"r"},"@id":"urn:s","r":1,"q":2}"#
+        );
+        let text = r#"{"@context":{"p":"urn:prop","q":"p"},"@id":"urn:s","p":1,"q":2}"#;
+        assert!(rename_term(text, "p", "r").is_ok());
+        // The prefix of a compact IRI: its escapes are kept after it.
+        let text =
+            r#"{"@context":{"p":"https://example.org/","q":"\u0070:\u006b"},"@id":"urn:s","q":1}"#;
+        let after = rename_term(text, "p", "r").unwrap();
+        assert_eq!(
+            after,
+            r#"{"@context":{"r":"https://example.org/","q":"r:\u006b"},"@id":"urn:s","q":1}"#
+        );
+        // A context string that reads as a compact IRI with the new name
+        // would change its IRI.
+        let text =
+            r#"{"@context":{"p":"https://example.org/","q":"\u0072:x"},"@id":"urn:s","q":1}"#;
+        assert!(rename_term(text, "p", "r").is_err());
+    }
+
+    #[test]
+    fn a_use_that_reads_as_the_new_name_is_a_clash() {
+        let text = r#"{"@context":{"@vocab":"https://example.org/","p":"urn:prop"},"@id":"urn:s","p":1,"urn:x":{"\u0072":2}}"#;
+        let e = rename_term(text, "p", "r").unwrap_err();
+        assert!(e.contains("already used"), "{e}");
+    }
+
+    #[test]
+    fn an_iri_rename_writes_only_a_spelling_that_reads_back_as_the_new_iri() {
+        // `urn:new` is a compact IRI here: no spelling gives the new IRI.
+        let text = r#"{"@context":{"urn":"https://example.org/"},"https://example.net/old":1}"#;
+        let e = try_rename_iri(text, "https://example.net/old", "urn:new");
+        assert!(e.is_err(), "{e:?}");
+        // The same in a term's definition.
+        let text =
+            r#"{"@context":{"urn":"https://example.org/","t":"https://example.net/old"},"t":1}"#;
+        let e = try_rename_iri(text, "https://example.net/old", "urn:new");
+        assert!(e.is_err(), "{e:?}");
+        // A new IRI that is a term of the context: a term brings its own
+        // mapping, and the IRI written absolute would read as the term.
+        let text = r#"{"@context":{"urn:new":{"@type":"@id"}},"@id":"urn:s","https://example.net/old":"x"}"#;
+        let e = try_rename_iri(text, "https://example.net/old", "urn:new");
+        assert!(e.is_err(), "{e:?}");
+        // Where the new IRI reads back, the rename is made.
+        let text = r#"{"@context":{"ex":"https://example.org/"},"@id":"urn:s","https://example.net/old":1}"#;
+        let edits = try_rename_iri(text, "https://example.net/old", "urn:new").unwrap();
+        assert_eq!(edits[0].text, "urn:new");
+        // A use written with escapes is checked as it reads.
+        let text = r#"{"@context":{"urn":"https://example.org/"},"https:\/\/example.net\/old":1}"#;
+        let e = try_rename_iri(text, "https://example.net/old", "urn:new");
+        assert!(e.is_err(), "{e:?}");
+        // A context that is not the one the use was expanded in (an `@type`
+        // value is read before the type's own context): the absolute IRI,
+        // when it reads back there too.
+        let text = r#"{"@context":{"ex":"https://ex.example/","T":{"@id":"ex:T","@context":{"ex":"https://other.example/","urn":"https://x.example/"}}},
+  "@id":"urn:s","@type":["T","ex:U"],"ex:p":1}"#;
+        let ix = parse_document(text, Some(BASE), &NoNetwork::default()).index;
+        let ctx = ix.context_at(text.find("ex:U").unwrap() as u32).unwrap();
+        let read = expand_iri(ctx, "ex:U", true, true);
+        assert_eq!(read.as_deref(), Some("https://other.example/U"));
+        let (after, _) = rename_iri(text, CTX, "https://ex.example/U", "https://ex.example/V");
+        assert!(after.contains(r#"["T","https://ex.example/V"]"#), "{after}");
+        assert!(try_rename_iri(text, "https://ex.example/U", "urn:V").is_err());
+    }
+
+    #[test]
+    fn a_use_or_definition_with_escapes_keeps_its_form() {
+        let text = r#"{"@context":{"ex":"https://ex.example/"},"@id":"ex:s","ex:a\/b":1}"#;
+        let (after, _) = rename_iri(text, CTX, "https://ex.example/a/b", "https://ex.example/c");
+        assert!(after.contains(r#""ex:c":1"#), "{after}");
+        let text = r#"{"@context":{"t":"https:\/\/example.net\/old"},"@id":"urn:s","t":1}"#;
+        let (after, _) = rename_iri(
+            text,
+            CTX,
+            "https://example.net/old",
+            "https://example.net/new",
+        );
+        assert!(
+            after.contains(r#""t":"https://example.net/new""#),
+            "{after}"
+        );
     }
 
     // ---- the corpus ----
