@@ -84,23 +84,56 @@ pub(crate) fn declarable_namespace(iri: &str) -> Option<&str> {
 /// `prefix:local` for `iri` using the longest namespace in `scope` whose local
 /// part is a PN_LOCAL as is (no backslash escapes needed) and whose prefix
 /// name is a PN_PREFIX. Ties go to the shorter prefix name, then the smaller.
+/// The choice of [`Shortener::split`], made without sorting `scope` first.
 pub(crate) fn shorten(iri: &str, scope: &PrefixMap) -> Option<String> {
     scope
         .iter()
-        .filter(|(name, ns)| {
-            let (name, ns): (&str, &str) = (name, ns);
-            !ns.is_empty()
-                && iri.starts_with(ns)
-                && is_pn_prefix(name)
-                && is_pn_local(&iri[ns.len()..])
-        })
-        .min_by(|(n1, ns1), (n2, ns2)| {
-            ns2.len()
-                .cmp(&ns1.len())
-                .then(n1.len().cmp(&n2.len()))
-                .then(n1.cmp(n2))
-        })
+        .map(|(name, ns)| (name.as_str(), ns.as_str()))
+        .filter(|&(name, ns)| writes(ns, iri) && is_pn_prefix(name))
+        .min_by(shorten_order)
         .map(|(name, ns)| format!("{name}:{}", &iri[ns.len()..]))
+}
+
+/// Whether `iri` is in the non-empty namespace `ns` with a local part that
+/// is a PN_LOCAL as is.
+fn writes(ns: &str, iri: &str) -> bool {
+    !ns.is_empty() && iri.starts_with(ns) && is_pn_local(&iri[ns.len()..])
+}
+
+/// The order in which [`shorten`] prefers (name, namespace) pairs: the
+/// longest namespace, then the shorter name, then the smaller.
+fn shorten_order(a: &(&str, &str), b: &(&str, &str)) -> std::cmp::Ordering {
+    let ((n1, ns1), (n2, ns2)) = (a, b);
+    ns2.len()
+        .cmp(&ns1.len())
+        .then(n1.len().cmp(&n2.len()))
+        .then(n1.cmp(n2))
+}
+
+/// [`shorten`] for many IRIs under one scope: the PN_PREFIX names sorted
+/// once in its order, so that each IRI takes the first that writes it, and
+/// the split borrowed, so that a label is built only when one is wanted.
+pub(crate) struct Shortener<'a> {
+    /// (name, namespace), in [`shorten_order`].
+    names: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> Shortener<'a> {
+    pub(crate) fn new(scope: &'a PrefixMap) -> Shortener<'a> {
+        let mut names: Vec<(&str, &str)> = scope
+            .iter()
+            .map(|(name, ns)| (name.as_str(), ns.as_str()))
+            .filter(|&(name, ns)| !ns.is_empty() && is_pn_prefix(name))
+            .collect();
+        names.sort_unstable_by(shorten_order);
+        Shortener { names }
+    }
+
+    /// The prefix name and the local name [`shorten`] writes `iri` with.
+    pub(crate) fn split<'i>(&self, iri: &'i str) -> Option<(&'a str, &'i str)> {
+        let &(name, ns) = self.names.iter().find(|(_, ns)| writes(ns, iri))?;
+        Some((name, &iri[ns.len()..]))
+    }
 }
 
 /// The Turtle lexer's (kind, span) of each token of `text`, for [`token_edits`].
@@ -509,6 +542,70 @@ mod tests {
                 shorten("http://e.org/ns/x", &scope).as_deref(),
                 Some("long:x")
             );
+        }
+    }
+
+    #[test]
+    fn shorten_takes_the_longest_namespace_that_leaves_a_pn_local() {
+        let scope = map(&[
+            ("ex", "http://example.org/"),
+            ("d", "http://example.org/d"),
+            ("obo", "http://purl.obolibrary.org/obo/"),
+            ("go", "http://purl.obolibrary.org/obo/GO_"),
+        ]);
+        let short = |iri: &str| shorten(iri, &scope);
+        // A colon is part of a local name; an OBO name keeps its `GO_`
+        // namespace.
+        assert_eq!(short("http://example.org/a:b").as_deref(), Some("ex:a:b"));
+        assert_eq!(
+            short("http://purl.obolibrary.org/obo/GO_0001").as_deref(),
+            Some("go:0001")
+        );
+        assert_eq!(
+            short("http://purl.obolibrary.org/obo/BFO_1").as_deref(),
+            Some("obo:BFO_1")
+        );
+        // The longest namespace leaves `-x`, no PN_LOCAL: the next one writes it.
+        assert_eq!(short("http://example.org/d-x").as_deref(), Some("ex:d-x"));
+        assert_eq!(short("http://example.org/dx").as_deref(), Some("d:x"));
+        assert_eq!(short("http://example.org/d").as_deref(), Some("d:"));
+        assert_eq!(short("http://other.org/x"), None);
+    }
+
+    /// The shortener splits each IRI as [`shorten`] writes it, whatever
+    /// the map's order.
+    #[test]
+    fn the_shortener_splits_as_shorten_writes() {
+        let pairs = [
+            ("ex", "http://example.org/"),
+            ("e", "http://example.org/"),
+            ("d", "http://example.org/d"),
+            ("dd", "http://example.org/d"),
+            ("go", "http://purl.obolibrary.org/obo/GO_"),
+            ("obo", "http://purl.obolibrary.org/obo/"),
+            ("1x", "http://example.org/d"),
+            ("none", ""),
+        ];
+        let iris = [
+            "http://example.org/a:b",
+            "http://example.org/d-x",
+            "http://example.org/dx",
+            "http://example.org/d",
+            "http://example.org/",
+            "http://purl.obolibrary.org/obo/GO_0001",
+            "http://purl.obolibrary.org/obo/BFO_1",
+            "http://example.org/a b",
+            "http://other.org/x",
+        ];
+        for rot in 0..pairs.len() {
+            let mut rotated = pairs.to_vec();
+            rotated.rotate_left(rot);
+            let scope: PrefixMap = map(&rotated);
+            let shortener = Shortener::new(&scope);
+            for iri in iris {
+                let split = shortener.split(iri).map(|(n, l)| format!("{n}:{l}"));
+                assert_eq!(split, shorten(iri, &scope), "{iri}");
+            }
         }
     }
 

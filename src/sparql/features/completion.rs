@@ -116,12 +116,19 @@ pub(crate) fn completion_at(
         if let Context::Group(s, _) = ctx {
             slot = s;
         }
-        let Some(c) = rdf::prefixed_terms(k, pfx, local, slot, &prefixes) else {
+        // Ranked first: the list is cut around what the ranking moves up.
+        ranked = rank(q, k, start as u32, slot, typed, &prefixes);
+        let promoted = |i: Iri| ranked.iris.contains_key(&i);
+        let best = rdf::Best {
+            typed,
+            promoted: &promoted,
+        };
+        let Some(c) = rdf::prefixed_terms(k, pfx, local, slot, &prefixes, Some(best), &rdf::any)
+        else {
             return empty();
         };
         cands = c;
         incomplete = false;
-        ranked = rank(q, k, start as u32, slot, typed, &prefixes);
     } else {
         match context(q, start as u32) {
             Context::Top(words) => keywords(&mut cands, &words, typed),
@@ -139,9 +146,14 @@ pub(crate) fn completion_at(
                 slot = s;
                 keywords(&mut cands, &words, typed);
                 rdf::prefix_candidates(&mut cands, typed, &prefixes, "PREFIX", true);
-                rdf::described_candidates(&mut cands, typed, slot, k, &prefixes);
-                rdf::local_name_candidates(&mut cands, typed, slot, &prefixes);
                 ranked = rank(q, k, start as u32, slot, typed, &prefixes);
+                let promoted = |i: Iri| ranked.iris.contains_key(&i);
+                let best = rdf::Best {
+                    typed,
+                    promoted: &promoted,
+                };
+                rdf::described_candidates(&mut cands, typed, slot, k, &prefixes, Some(best));
+                rdf::local_name_candidates(&mut cands, typed, slot, &prefixes, &rdf::any);
             }
         }
     }
@@ -872,5 +884,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Completion listed every matching term of the workspace (40,000, a
+    /// label each) to keep 200, and ranked them after. It ranks first and
+    /// builds labels for the terms kept: at most [`rdf::LIMIT`] + 1 per list.
+    #[test]
+    fn labels_are_built_only_for_the_terms_kept() {
+        let k = crate::features::completion::tests::knowledge_of_widgets(40_000);
+        for typed in ["{ ex:p| }", "{ ?s ex:p| }", "{ ?s ex:p1 p| }", "{ p| }"] {
+            let marked = format!("PREFIX ex: <http://example.org/>\nSELECT * WHERE {typed}\n");
+            let at = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let q =
+                SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
+            let pos = q.position(Encoding::Utf16, at as u32);
+            let before = rdf::labels_built();
+            let Some(CompletionResponse::List(list)) = completion_at(&q, &k, Encoding::Utf16, pos)
+            else {
+                panic!("a list")
+            };
+            let labels = rdf::labels_built() - before;
+            assert!(labels <= rdf::LIMIT + 1, "{typed}: {labels} labels");
+            assert_eq!(list.items.len(), rdf::LIMIT, "{typed}");
+        }
+    }
+
+    /// A property far down a long list, moved up by its `rdfs:domain`,
+    /// comes first.
+    #[test]
+    fn a_long_list_keeps_what_the_ranking_moves_up() {
+        use crate::analysis::Analysis;
+        let mut k = crate::features::completion::tests::knowledge_of_widgets(40_000);
+        let domain = "@prefix ex: <http://example.org/> .\n\
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+            ex:p39999 rdfs:domain ex:Widget .\n";
+        let a = Analysis::new("file:///w/domain.ttl".into(), domain, Arc::default(), true);
+        k.set("file:///w/domain.ttl", Source::Disk, Arc::new(a));
+        let marked =
+            "PREFIX ex: <http://example.org/>\nSELECT * WHERE { ?s a ex:Widget . ?s ex:p| }\n";
+        let at = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let q = SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
+        let pos = q.position(Encoding::Utf16, at as u32);
+        let Some(CompletionResponse::List(list)) = completion_at(&q, &k, Encoding::Utf16, pos)
+        else {
+            panic!("a list")
+        };
+        assert_eq!(list.items[0].label, "ex:p39999");
+        assert_eq!(list.items.len(), rdf::LIMIT);
     }
 }

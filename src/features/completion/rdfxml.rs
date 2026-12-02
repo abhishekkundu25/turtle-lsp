@@ -29,8 +29,8 @@
 
 use super::ranking::{self, Ranking, Subject};
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates_where,
-    local_of, namespace_terms_best, rank, starts_with_lowercase, term_item_kind,
+    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
+    local_of, namespace_terms, rank, starts_with_lowercase, term_item_kind,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
@@ -365,7 +365,7 @@ fn elements(
                 )
             });
         }
-        cands = namespace_terms_best(k, &ns, local, slot, &label, import, Some(best), &fits);
+        cands = namespace_terms(k, &ns, local, slot, &label, import, Some(best), &fits);
     } else {
         incomplete = true;
         if node.is_none()
@@ -397,7 +397,7 @@ fn elements(
                 None => l.to_string(),
             };
             let fits = |iri: &str, vocab: Option<TermKind>| in_ns(ns, iri, vocab);
-            cands.extend(namespace_terms_best(
+            cands.extend(namespace_terms(
                 k,
                 ns,
                 typed,
@@ -413,7 +413,7 @@ fn elements(
                 .lookup(iri)
                 .is_some_and(|(_, l)| is_nc_name(l) && fits(k, slot, iri, vocab))
         };
-        local_name_candidates_where(&mut cands, typed, slot, prefixes, &fits);
+        local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
     }
     let kind = match node {
         None => CompletionItemKind::CLASS,
@@ -508,7 +508,7 @@ fn values(
         Some((name, ns)) => {
             let label = |l: &str| format!("&{name};{l}");
             let local = &typed[name.len() + 2..];
-            namespace_terms_best(k, ns, local, slot, &label, None, Some(best), &fits)
+            namespace_terms(k, ns, local, slot, &label, None, Some(best), &fits)
         }
         None => {
             // The bundled vocabularies' terms once something is typed (but

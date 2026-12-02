@@ -38,14 +38,33 @@ use super::prefixes::{Scope, declaration_edit};
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
 use crate::syntax::lexer::Kind;
-use crate::syntax::names::{is_pn_chars, is_pn_local};
+use crate::syntax::names::{Shortener, is_pn_chars, is_pn_local};
 use crate::syntax::{Iri, PrefixMap, RDF_TYPE, Role, Span, Syntax};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
 
-const LIMIT: usize = 200;
+pub(crate) const LIMIT: usize = 200;
+
+#[cfg(test)]
+thread_local! {
+    /// Labels this thread has built for workspace terms: a cut list builds
+    /// those it keeps, a full one all that match.
+    static LABELLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a label built for a workspace term (see [`LABELLED`]).
+fn labelled() {
+    #[cfg(test)]
+    LABELLED.with(|c| c.set(c.get() + 1));
+}
+
+/// The labels this thread has built for workspace terms so far.
+#[cfg(test)]
+pub(crate) fn labels_built() -> usize {
+    LABELLED.with(|c| c.get())
+}
 /// Vocabularies searched by local name even when their prefix is not declared.
 const COMMON: &[&str] = &[
     "rdf", "rdfs", "owl", "xsd", "skos", "sh", "dcterms", "foaf", "schema", "prov",
@@ -165,13 +184,14 @@ pub(crate) fn complete_in(
     };
 
     if let Some(colon) = typed.find(':') {
-        match prefixed_terms_best(
+        match prefixed_terms(
             k,
             &typed[..colon],
             &typed[colon + 1..],
             slot,
             &prefixes,
             Some(best),
+            &any,
         ) {
             Some(c) => cands = c,
             None => return CompletionResponse::Array(vec![]),
@@ -199,9 +219,9 @@ pub(crate) fn complete_in(
                 ));
             }
         }
-        described_candidates_best(&mut cands, typed, slot, k, &prefixes, Some(best));
+        described_candidates(&mut cands, typed, slot, k, &prefixes, Some(best));
         if !typed.starts_with('@') {
-            local_name_candidates(&mut cands, typed, slot, &prefixes);
+            local_name_candidates(&mut cands, typed, slot, &prefixes, &any);
         }
     }
 
@@ -223,24 +243,11 @@ fn term_item_kind(kind: TermKind) -> CompletionItemKind {
     }
 }
 
-/// The terms of the namespace `pfx` stands for whose local name matches
-/// `local`: the bundled vocabulary's, then those the workspace defines or
-/// uses. `None` when `pfx` is neither declared nor a well-known prefix (a
-/// well-known one is added on accept).
-pub(crate) fn prefixed_terms(
-    k: &Knowledge,
-    pfx: &str,
-    local: &str,
-    slot: Slot,
-    prefixes: &PrefixMap,
-) -> Option<Vec<Candidate>> {
-    prefixed_terms_best(k, pfx, local, slot, prefixes, None)
-}
-
 /// What a completion keeps of a long list of candidates: the best
 /// [`LIMIT`] + 1 (one more than it shows, to tell it cut some), by the order
 /// [`finish`] sorts in, and every candidate `promoted` says the ranking will
-/// move up, which that order does not know. `typed` is what was typed.
+/// move up, which that order does not know. `typed` is what was typed, as
+/// [`finish`] gets it.
 #[derive(Clone, Copy)]
 pub(crate) struct Best<'a> {
     pub(crate) typed: &'a str,
@@ -249,29 +256,21 @@ pub(crate) struct Best<'a> {
 
 /// Whether a term may be offered: its IRI, and its kind in the bundled
 /// vocabulary when it is one of its terms. A filter runs before a long list
-/// is cut ([`Best`]), so that the terms it keeps fill the list.
+/// is cut ([`Best`]), so that the terms it keeps fill the list. Each list
+/// calls it once per term, after its own checks, so a filter may record
+/// what it accepts (JSON-LD keeps the first spelling of each IRI so).
 pub(crate) type Fits<'a> = &'a dyn Fn(&str, Option<TermKind>) -> bool;
 
 /// Every term fits.
-fn any(_: &str, _: Option<TermKind>) -> bool {
+pub(crate) fn any(_: &str, _: Option<TermKind>) -> bool {
     true
 }
 
-/// [`prefixed_terms`], building candidates only for the `best` ones when
-/// given (the others cannot be among the first [`LIMIT`] after sorting).
-pub(crate) fn prefixed_terms_best(
-    k: &Knowledge,
-    pfx: &str,
-    local: &str,
-    slot: Slot,
-    prefixes: &PrefixMap,
-    best: Option<Best>,
-) -> Option<Vec<Candidate>> {
-    prefixed_terms_where(k, pfx, local, slot, prefixes, best, &any)
-}
-
-/// [`prefixed_terms_best`], of the terms that `fits` keeps.
-pub(crate) fn prefixed_terms_where(
+/// The terms of the namespace `pfx` stands for whose local name matches
+/// `local` and that `fits` keeps, as [`namespace_terms`] lists them. `None`
+/// when `pfx` is neither declared nor a well-known prefix (a well-known one
+/// is added on accept).
+pub(crate) fn prefixed_terms(
     k: &Knowledge,
     pfx: &str,
     local: &str,
@@ -290,7 +289,7 @@ pub(crate) fn prefixed_terms_where(
             )
         }
     };
-    Some(namespace_terms_best(
+    Some(namespace_terms(
         k,
         &ns,
         local,
@@ -302,24 +301,12 @@ pub(crate) fn prefixed_terms_where(
     ))
 }
 
-/// The terms of namespace `ns` whose local name matches `local`, labelled
-/// `label(local name)`: the bundled vocabulary's, then those the workspace
-/// defines or uses.
-pub(crate) fn namespace_terms(
-    k: &Knowledge,
-    ns: &str,
-    local: &str,
-    slot: Slot,
-    label: &dyn Fn(&str) -> String,
-    import: Option<(String, String)>,
-) -> Vec<Candidate> {
-    namespace_terms_best(k, ns, local, slot, label, import, None, &any)
-}
-
-/// [`namespace_terms`], building candidates only for the `best` ones when
-/// given, of the terms that `fits` keeps.
+/// The terms of namespace `ns` whose local name matches `local` and that
+/// `fits` keeps, labelled `label(local name)`: the bundled vocabulary's,
+/// then those the workspace defines or uses, of those only the `best` when
+/// given (the others cannot be among the first [`LIMIT`] after sorting).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn namespace_terms_best(
+pub(crate) fn namespace_terms(
     k: &Knowledge,
     ns: &str,
     local: &str,
@@ -332,7 +319,7 @@ pub(crate) fn namespace_terms_best(
     namespace_terms_where(k, ns, local, slot, label, import, best, fits, &is_pn_local)
 }
 
-/// [`namespace_terms_best`], checking each workspace local name with
+/// [`namespace_terms`], checking each workspace local name with
 /// `valid_local` instead of Turtle's `PN_LOCAL`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn namespace_terms_where(
@@ -372,10 +359,17 @@ pub(crate) fn namespace_terms_where(
             });
         }
     }
-    // Terms the workspace defines or uses in this namespace.
-    let mut rows: Vec<(Iri, TermKind)> = Vec::new();
+    // Terms the workspace defines or uses in this namespace, each with its
+    // local name and [`finish`]'s key for it: rank, whether its label
+    // starts with what was typed, the label's length.
+    let affix = label("");
+    // The cut needs the labels to be `label(local name)` with something
+    // fixed before the local name; it keeps them all otherwise.
+    let best = best.filter(|_| label("zz") == format!("{affix}zz"));
+    let lower = best.map(|b| lower_typed(b.typed)).unwrap_or_default();
+    let mut rows = Vec::new();
     for iri in k.terms_in(ns) {
-        let Some(l) = iri.strip_prefix(ns) else {
+        let Some(l) = iri.as_str().strip_prefix(ns) else {
             continue;
         };
         if l.is_empty() || seen.contains(l) || !valid_local(l) || !fuzzy(local, l) {
@@ -384,14 +378,16 @@ pub(crate) fn namespace_terms_where(
         if !fits(&iri, None) {
             continue;
         }
-        rows.push((iri, guess_kind(k, &iri)));
+        let kind = guess_kind(k, &iri);
+        let starts = best.is_some() && label_starts_with(&affix, l, &lower);
+        rows.push(((rank(slot, kind), !starts, l.len()), l, iri, kind));
     }
     if let Some(best) = best {
-        keep_best(&mut rows, ns, slot, label, best);
+        keep_best_by(&mut rows, best, |r| r.2, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     }
-    for (iri, kind) in rows {
-        let l = iri.strip_prefix(ns).unwrap_or_default();
+    for (_, l, iri, kind) in rows {
         let name = k.label(&iri);
+        labelled();
         cands.push(Candidate {
             tier: ranking::NONE,
             label: label(l),
@@ -409,51 +405,37 @@ pub(crate) fn namespace_terms_where(
     cands
 }
 
-/// Drops from `rows` (workspace terms of `ns`) those that [`finish`] would
-/// cut: all but the best [`LIMIT`] + 1 by its order, and those `best` says
-/// are promoted. Keeps all of them when the label is not `label(local name)`
-/// with something fixed before the local name.
-fn keep_best(
-    rows: &mut Vec<(Iri, TermKind)>,
-    ns: &str,
-    slot: Slot,
-    label: &dyn Fn(&str) -> String,
+/// Whether the label `affix` + `l` starts with `lower` where [`finish`]
+/// compares it: after its first colon.
+fn label_starts_with(affix: &str, l: &str, lower: &str) -> bool {
+    match affix.split_once(':') {
+        Some((_, "")) => starts_with_lowercase(l, lower),
+        None if affix.is_empty() || l.contains(':') => starts_with_lowercase(local_of(l), lower),
+        _ => starts_with_lowercase(local_of(&format!("{affix}{l}")), lower),
+    }
+}
+
+/// Drops from `rows`, one long list of candidates, those [`finish`] would
+/// cut: all but the best [`LIMIT`] + 1 by `order` (its order on them) and
+/// those `best` says are promoted, which come first.
+fn keep_best_by<R>(
+    rows: &mut Vec<R>,
     best: Best,
+    iri: impl Fn(&R) -> Iri,
+    order: impl Fn(&R, &R) -> std::cmp::Ordering,
 ) {
     if rows.len() <= LIMIT + 1 {
         return;
     }
-    let affix = label("");
-    if label("zz") != format!("{affix}zz") {
-        return;
-    }
-    let lower = lower_typed(best.typed);
-    let key = |&(iri, kind): &(Iri, TermKind)| {
-        let l = iri.strip_prefix(ns).unwrap_or_default();
-        // The local name of the label: after the first colon of the label.
-        let shown = if affix.contains(':') { l } else { local_of(l) };
-        (
-            ranking::NONE,
-            rank(slot, kind),
-            !starts_with_lowercase(shown, &lower),
-            affix.len() + l.len(),
-        )
-    };
-    let (promoted, rest): (Vec<_>, Vec<_>) = std::mem::take(rows)
+    let (mut kept, mut rest): (Vec<R>, Vec<R>) = std::mem::take(rows)
         .into_iter()
-        .partition(|r| (best.promoted)(r.0));
-    let mut keyed: Vec<_> = rest.into_iter().map(|r| (key(&r), r)).collect();
-    let order = |a: &((u8, u8, bool, usize), (Iri, TermKind)),
-                 b: &((u8, u8, bool, usize), (Iri, TermKind))| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.0.strip_prefix(ns).cmp(&b.1.0.strip_prefix(ns)))
-    };
-    if keyed.len() > LIMIT + 1 {
-        keyed.select_nth_unstable_by(LIMIT + 1, order);
-        keyed.truncate(LIMIT + 1);
+        .partition(|r| (best.promoted)(iri(r)));
+    if rest.len() > LIMIT + 1 {
+        rest.select_nth_unstable_by(LIMIT + 1, order);
+        rest.truncate(LIMIT + 1);
     }
-    rows.extend(promoted);
-    rows.extend(keyed.into_iter().map(|(_, r)| r));
+    kept.append(&mut rest);
+    *rows = kept;
 }
 
 /// The lower-cased last part of what was typed, as [`finish`] compares.
@@ -503,20 +485,9 @@ pub(crate) fn prefix_candidates(
 
 /// Resources described in the workspace whose local name matches `typed`,
 /// written with the document's prefixes (subject, object and class slots,
-/// once something is typed).
+/// once something is typed), of those only the `best` when given. The
+/// local name is matched as split, before a label is built.
 pub(crate) fn described_candidates(
-    cands: &mut Vec<Candidate>,
-    typed: &str,
-    slot: Slot,
-    k: &Knowledge,
-    prefixes: &PrefixMap,
-) {
-    described_candidates_best(cands, typed, slot, k, prefixes, None)
-}
-
-/// [`described_candidates`], building candidates only for the `best` ones
-/// when given.
-pub(crate) fn described_candidates_best(
     cands: &mut Vec<Candidate>,
     typed: &str,
     slot: Slot,
@@ -527,66 +498,51 @@ pub(crate) fn described_candidates_best(
     if typed.is_empty() || !matches!(slot, Slot::Subject | Slot::Object | Slot::Class) {
         return;
     }
-    let mut rows: Vec<(String, Iri)> = Vec::new();
+    let shortener = Shortener::new(prefixes);
+    let lower = best.map(|b| lower_typed(b.typed)).unwrap_or_default();
+    // Each with [`finish`]'s key: all are the same tier and rank, so whether
+    // the local name starts with what was typed, and the label's length.
+    let mut rows: Vec<((bool, usize), &str, &'static str, Iri)> = Vec::new();
     for iri in k.described_terms() {
-        if let Some(short) = shorten(&iri, prefixes) {
-            let local = short.split_once(':').map_or("", |x| x.1);
-            if fuzzy(typed, local) {
-                rows.push((short, iri));
-            }
+        if let Some((name, local)) = shortener.split(iri.as_str())
+            && fuzzy(typed, local)
+        {
+            let starts = best.is_some() && starts_with_lowercase(local, &lower);
+            rows.push(((!starts, name.len() + 1 + local.len()), name, local, iri));
         }
     }
-    if let Some(best) = best
-        && rows.len() > LIMIT + 1
-    {
-        // All of them are the same tier and rank: the order is that of the
-        // names, but for those the ranking moves up.
-        let lower = lower_typed(best.typed);
-        let key = |r: &(String, Iri)| (!starts_with_lowercase(local_of(&r.0), &lower), r.0.len());
-        let (promoted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut rows)
-            .into_iter()
-            .partition(|r| (best.promoted)(r.1));
-        let mut keyed: Vec<_> = rest.into_iter().map(|r| (key(&r), r)).collect();
-        if keyed.len() > LIMIT + 1 {
-            let order = |a: &((bool, usize), (String, Iri)), b: &((bool, usize), (String, Iri))| {
-                a.0.cmp(&b.0).then_with(|| a.1.0.cmp(&b.1.0))
-            };
-            keyed.select_nth_unstable_by(LIMIT + 1, order);
-            keyed.truncate(LIMIT + 1);
-        }
-        rows.extend(promoted);
-        rows.extend(keyed.into_iter().map(|(_, r)| r));
+    if let Some(best) = best {
+        // Ties go by the label `name:local`, compared as one string.
+        keep_best_by(
+            &mut rows,
+            best,
+            |r| r.3,
+            |a, b| {
+                a.0.cmp(&b.0).then_with(|| {
+                    let x = a.1.bytes().chain(*b":").chain(a.2.bytes());
+                    x.cmp(b.1.bytes().chain(*b":").chain(b.2.bytes()))
+                })
+            },
+        );
     }
-    let mut seen = FxHashSet::default();
-    for (short, iri) in rows {
-        if seen.insert(iri) {
-            cands.push(Candidate {
-                tier: ranking::NONE,
-                label: short,
-                kind: CompletionItemKind::REFERENCE,
-                detail: k.label(&iri).unwrap_or(&iri).to_string(),
-                iri: Some(iri.to_string()),
-                rank: 3,
-                import: None,
-            });
-        }
+    for (_, name, local, iri) in rows {
+        labelled();
+        cands.push(Candidate {
+            tier: ranking::NONE,
+            label: format!("{name}:{local}"),
+            kind: CompletionItemKind::REFERENCE,
+            detail: k.label(&iri).unwrap_or(&iri).to_string(),
+            iri: Some(iri.to_string()),
+            rank: 3,
+            import: None,
+        });
     }
 }
 
-/// Vocabulary terms by local name ("Pers" -> foaf:Person), from namespaces in
-/// scope plus the common vocabularies (those add their prefix on accept);
-/// from two characters typed.
+/// Vocabulary terms by local name ("Pers" -> foaf:Person) that `fits`
+/// keeps, from namespaces in scope plus the common vocabularies (those add
+/// their prefix on accept); from two characters typed.
 pub(crate) fn local_name_candidates(
-    cands: &mut Vec<Candidate>,
-    typed: &str,
-    slot: Slot,
-    prefixes: &PrefixMap,
-) {
-    local_name_candidates_where(cands, typed, slot, prefixes, &any)
-}
-
-/// [`local_name_candidates`], of the terms that `fits` keeps.
-pub(crate) fn local_name_candidates_where(
     cands: &mut Vec<Candidate>,
     typed: &str,
     slot: Slot,
@@ -983,7 +939,7 @@ pub(crate) fn fuzzy(query: &str, cand: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::knowledge::Source;
     use std::sync::Arc;
@@ -1381,7 +1337,9 @@ mod tests {
         }
     }
 
-    fn knowledge_of_widgets(n: usize) -> Knowledge {
+    /// `n` described terms `ex:p0`, `ex:p1`, ...: every seventh a class, the
+    /// next a property, the others widgets (instances of `ex:Widget`).
+    pub(crate) fn knowledge_of_widgets(n: usize) -> Knowledge {
         let mut k = Knowledge::default();
         for f in 0..n.div_ceil(500) {
             let mut t = String::from(
@@ -1409,13 +1367,36 @@ mod tests {
 
     /// Building a candidate for each of 40,000 terms to keep 200 of them was
     /// most of the cost. Only the best (and those the ranking moves up) are
-    /// built; the items are the ones a full build gives.
+    /// built; the items are the ones a full build gives. Written with nested
+    /// namespaces, a local name holding `:`, a name that is no PN_PREFIX and
+    /// a namespace whose remainder is no PN_LOCAL (the next one writes it).
     #[test]
     fn a_long_list_is_cut_to_what_would_be_shown_anyway() {
-        let k = knowledge_of_widgets(6000);
-        let prefixes: PrefixMap = [("ex".to_string(), "http://example.org/".to_string())]
-            .into_iter()
-            .collect();
+        let mut k = knowledge_of_widgets(6000);
+        let mut t = String::from("@prefix ex: <http://example.org/> .\n");
+        for i in 0..400 {
+            t.push_str(&format!(
+                "ex:p7:x{i} a ex:Widget .\nex:p3-x{i} a ex:Widget .\n"
+            ));
+        }
+        let a = Arc::new(Analysis::new(
+            "file:///w/more.ttl".into(),
+            &t,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        k.set("file:///w/more.ttl", Source::Disk, a);
+        let prefixes: PrefixMap = [
+            ("ex", "http://example.org/"),
+            ("ex2", "http://example.org/"),
+            ("e1", "http://example.org/p1"),
+            ("e7", "http://example.org/p7:"),
+            ("d3", "http://example.org/p3"),
+            ("1x", "http://example.org/p2"),
+        ]
+        .into_iter()
+        .map(|(p, ns)| (p.to_string(), ns.to_string()))
+        .collect();
         let ranked = || {
             let mut r = ranking::Ranking::default();
             // Terms far down the plain order, moved up by the ranking.
@@ -1436,10 +1417,11 @@ mod tests {
             r
         };
         for slot in [Slot::Predicate, Slot::Object, Slot::Subject, Slot::Class] {
-            for typed in ["ex:p", "ex:P1", "ex:p59", "ex:zz"] {
+            for typed in ["ex:p", "ex:P1", "ex:p59", "ex:zz", "ex:p7:x", "e7:x1"] {
                 let (pfx, local) = typed.split_once(':').unwrap();
-                let show = |cands: Vec<Candidate>| {
-                    let mut cands = cands;
+                let show = |best: Option<Best>| {
+                    let mut cands =
+                        prefixed_terms(&k, pfx, local, slot, &prefixes, best, &any).unwrap();
                     let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
                     let items: Vec<String> = cands
                         .into_iter()
@@ -1447,22 +1429,47 @@ mod tests {
                         .collect();
                     (items, incomplete)
                 };
-                let whole = show(prefixed_terms(&k, pfx, local, slot, &prefixes).unwrap());
                 let r = ranked();
                 let promoted = |i: Iri| r.iris.contains_key(&i);
                 let best = Best {
                     typed,
                     promoted: &promoted,
                 };
-                let cut =
-                    show(prefixed_terms_best(&k, pfx, local, slot, &prefixes, Some(best)).unwrap());
-                assert_eq!(cut, whole, "{slot:?} {typed}");
+                assert_eq!(show(Some(best)), show(None), "{slot:?} {typed}");
+            }
+            // Labelled with an XML entity, as RDF/XML writes them: no colon,
+            // so the label is what is compared with what was typed.
+            for typed in ["&ex;p", "&ex;P59", "&ex;zz"] {
+                let local = &typed[4..];
+                let terms = |best: Option<Best>| {
+                    let label = |l: &str| format!("&ex;{l}");
+                    let mut cands = namespace_terms(
+                        &k,
+                        "http://example.org/",
+                        local,
+                        slot,
+                        &label,
+                        None,
+                        best,
+                        &any,
+                    );
+                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
+                    let items: Vec<String> = cands.into_iter().map(|c| c.label).collect();
+                    (items, incomplete)
+                };
+                let r = ranked();
+                let promoted = |i: Iri| r.iris.contains_key(&i);
+                let best = Best {
+                    typed,
+                    promoted: &promoted,
+                };
+                assert_eq!(terms(Some(best)), terms(None), "{slot:?} {typed}");
             }
             // Without a prefix: the resources described, written with the prefixes in scope.
-            for typed in ["p", "p1", "P59", "zz"] {
+            for typed in ["p", "p1", "P59", "zz", "x1", "x"] {
                 let show = |best: Option<Best>| {
                     let mut cands = Vec::new();
-                    described_candidates_best(&mut cands, typed, slot, &k, &prefixes, best);
+                    described_candidates(&mut cands, typed, slot, &k, &prefixes, best);
                     let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
                     let items: Vec<String> = cands
                         .into_iter()
@@ -1476,7 +1483,21 @@ mod tests {
                     typed,
                     promoted: &promoted,
                 };
-                assert_eq!(show(Some(best)), show(None), "{slot:?} {typed}");
+                let (cut, whole) = (show(Some(best)), show(None));
+                assert_eq!(cut, whole, "{slot:?} {typed}");
+                if typed == "x1" && slot == Slot::Subject {
+                    // Each written as `shorten` writes it.
+                    let labels: Vec<&str> = whole
+                        .0
+                        .iter()
+                        .map(|i| i.split('|').next().unwrap())
+                        .collect();
+                    for (label, iri) in [("e7:x1", "p7:x1"), ("ex:p3-x1", "p3-x1")] {
+                        assert!(labels.contains(&label), "{label} not in {labels:?}");
+                        let iri = format!("http://example.org/{iri}");
+                        assert_eq!(shorten(&iri, &prefixes).as_deref(), Some(label));
+                    }
+                }
             }
         }
     }
@@ -1496,14 +1517,14 @@ mod tests {
             promoted: &promoted,
         };
         let cands =
-            prefixed_terms_best(&k, "ex", "p", Slot::Predicate, &prefixes, Some(best)).unwrap();
+            prefixed_terms(&k, "ex", "p", Slot::Predicate, &prefixes, Some(best), &any).unwrap();
         assert!(cands.len() <= LIMIT + 1, "{}", cands.len());
         let mut cands = Vec::new();
         let best = Best {
             typed: "p",
             promoted: &promoted,
         };
-        described_candidates_best(&mut cands, "p", Slot::Subject, &k, &prefixes, Some(best));
+        described_candidates(&mut cands, "p", Slot::Subject, &k, &prefixes, Some(best));
         assert!(cands.len() <= LIMIT + 1, "{}", cands.len());
         // And the whole answer is the 200 items.
         let text = "@prefix ex: <http://example.org/> .\n\nex:p";
@@ -1519,5 +1540,34 @@ mod tests {
         };
         assert_eq!(list.items.len(), LIMIT);
         assert!(list.is_incomplete);
+    }
+
+    /// The labels completion builds for workspace terms, over `text` at its
+    /// `|`, and the number of items.
+    pub(crate) fn labels_for(k: &Knowledge, uri: &str, marked: &str) -> (usize, usize) {
+        let at = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let a = Analysis::new(uri.into(), &text, Arc::new(PrefixMap::default()), true);
+        let pos = a.position(Encoding::Utf16, at as u32);
+        let before = labels_built();
+        let n = match complete_in(&a, k, Encoding::Utf16, pos, false) {
+            CompletionResponse::List(l) => l.items.len(),
+            CompletionResponse::Array(items) => items.len(),
+        };
+        (labels_built() - before, n)
+    }
+
+    /// An unqualified name shortened all 40,000 described terms (a label
+    /// each) to keep 201. Labels are built for the terms kept: at most
+    /// [`LIMIT`] + 1 per list, and those the ranking moves up.
+    #[test]
+    fn labels_are_built_only_for_the_terms_kept() {
+        let k = knowledge_of_widgets(40_000);
+        let head = "@prefix ex: <http://example.org/> .\n\n";
+        for typed in ["ex:p|", "p|", "ex:p1 ex:p2 p|", "ex:p1 a p|"] {
+            let (labels, items) = labels_for(&k, "file:///w/doc.ttl", &format!("{head}{typed}"));
+            assert!(labels <= LIMIT + 1, "{typed}: {labels} labels");
+            assert_eq!(items, LIMIT, "{typed}");
+        }
     }
 }
