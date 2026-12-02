@@ -1283,6 +1283,41 @@ scenario("trig-shacl", "200 TriG datasets and one shape: didSave validation and 
   })
 })
 
+// A dataset that states a subclass of a target class, or a triple of a shape,
+// can change the results of every focus node, the shared ones too: it is
+// validated on all of them, the others only on the nodes they reach.
+scenario("trig-shacl-widen", "TriG datasets over shared data, two of which state a subclass or a shape triple: didSave validation and typing", async () => {
+  const datasets = scaled(50)
+  const people = scaled(10000)
+  const per = 50
+  const trig = (f, extra = "") => {
+    let out = `${header}\nex:g${f} {\n${extra}`
+    for (let i = 0; i < per; i++) out += `  ex:d${f}_${i} a foaf:Person ;\n      foaf:name "Person ${i}" .\n`
+    return out + "}\n"
+  }
+  await withDir("turtle-bench-trig-widen-", async (ws) => {
+    let shared = header
+    for (let i = 0; i < people; i++) shared += `ex:p${i} a foaf:Person ; foaf:name "Person ${i}" ; foaf:knows ex:p${(i + 1) % people} .\n`
+    fs.writeFileSync(path.join(ws, "people.ttl"), shared)
+    fs.writeFileSync(path.join(ws, "shapes.ttl"), personShape())
+    fs.writeFileSync(path.join(ws, "data0.trig"), trig(0, "  ex:Student rdfs:subClassOf foaf:Person .\n"))
+    fs.writeFileSync(path.join(ws, "data1.trig"), trig(1, '  ex:PersonShape rdfs:comment "a person" .\n'))
+    for (let f = 2; f < datasets; f++) fs.writeFileSync(path.join(ws, `data${f}.trig`), trig(f))
+    await withServer(ws, async (s) => {
+      const file = path.join(ws, "data0.trig")
+      const doc = fs.readFileSync(file, "utf8")
+      const u = uriOf(file)
+      s.open(u, doc, "trig")
+      await s.diagnosticsFor(u, WAIT)
+      await shaclRounds(s, u, doc, (t, k) => t.replace(`"Person ${k}"`, `"Person ${k}x"`), {
+        id: "trig-shacl-widen",
+        label: `${datasets} TriG datasets over ${people * 3} shared triples, 2 that widen`,
+        saves: 10,
+      })
+    })
+  })
+})
+
 scenario("document-symbol-rss", "memory after documentSymbol on a 100,000-triple file", async () => {
   const subjects = scaled(25000)
   const doc = bigDoc(subjects)

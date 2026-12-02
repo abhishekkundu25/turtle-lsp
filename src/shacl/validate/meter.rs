@@ -39,25 +39,42 @@ impl Values {
 pub(super) struct Sink<'o> {
     out: &'o mut Vec<ValidationResult>,
     room: usize,
+    /// Results known already (a dataset's, from the shared graph's run):
+    /// taken, but neither kept nor counted against the room.
+    known: Option<&'o dyn Fn(&ValidationResult) -> bool>,
+    /// The known results taken.
+    met: usize,
 }
 
 impl<'o> Sink<'o> {
     pub(super) fn new(out: &'o mut Vec<ValidationResult>, room: usize) -> Sink<'o> {
-        Sink { out, room }
+        Sink {
+            out,
+            room,
+            known: None,
+            met: 0,
+        }
+    }
+
+    /// The sink, leaving out the results `known` names.
+    pub(super) fn known(self, known: Option<&'o dyn Fn(&ValidationResult) -> bool>) -> Sink<'o> {
+        Sink { known, ..self }
     }
 
     pub(super) fn push(&mut self, r: ValidationResult) {
         #[cfg(test)]
         super::RESULTS_MADE.with(|c| c.set(c.get() + 1));
-        if self.room > 0 {
+        if self.known.is_some_and(|k| k(&r)) {
+            self.met += 1;
+        } else if self.room > 0 {
             self.room -= 1;
             self.out.push(r);
         }
     }
 
-    /// The results in its output so far.
+    /// The results taken so far.
     pub(super) fn taken(&self) -> usize {
-        self.out.len()
+        self.out.len() + self.met
     }
 
     /// The results it takes still.
@@ -68,11 +85,6 @@ impl<'o> Sink<'o> {
     /// It takes no more: the check stops.
     pub(super) fn full(&self) -> bool {
         self.room == 0
-    }
-
-    /// A source had more results than the room: as if it filled it.
-    pub(super) fn overflow(&mut self) {
-        self.room = 0;
     }
 }
 

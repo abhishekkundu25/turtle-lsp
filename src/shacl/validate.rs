@@ -903,8 +903,11 @@ pub(crate) struct Budget {
 
 impl Default for Budget {
     fn default() -> Self {
+        let results = 25_000;
+        #[cfg(test)]
+        let results = RESULT_CAP.get().unwrap_or(results);
         Budget {
-            results: 25_000,
+            results,
             steps: 40_000_000,
         }
     }
@@ -925,6 +928,10 @@ thread_local! {
     static QUERIES_RUN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// Results made, taken by a sink or not.
     static RESULTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The results a default [`Budget`] keeps, when set.
+    pub(crate) static RESULT_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Rows read by the walks back from a dataset's nodes.
+    static ROWS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Nodes looked at to find the subclasses of a class.
     static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1653,8 +1660,16 @@ impl Run<'_, '_, '_> {
                 Ok(Answer::Boolean(false)) => {
                     sink.push(result(value, shape.path.clone(), fill(&lookup_base)));
                 }
-                Ok(Answer::Solutions { rows, more }) => {
-                    for sol in rows.into_iter().take(room) {
+                // Rows past those read (`more`) are left unread. Once the
+                // sink is full they are past its room too; before, a
+                // `?failure` row took a row's place, and that failure already
+                // makes the answer unknown: they do not fill the sink, so a
+                // nested check goes on to the shape's next constraint.
+                Ok(Answer::Solutions { rows, .. }) => {
+                    for sol in rows {
+                        if sink.full() {
+                            break;
+                        }
                         if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true")
                         {
                             run.fail(check.source, "a solution bound ?failure to true".into());
@@ -1677,9 +1692,6 @@ impl Run<'_, '_, '_> {
                             _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
                         };
                         sink.push(result(value, path, computed));
-                    }
-                    if more {
-                        sink.overflow();
                     }
                 }
             }
@@ -1976,6 +1988,30 @@ pub fn validate_report(
     )
 }
 
+/// [`validate_report`] of a dataset read over a shared graph
+/// ([`Graph::overlay`]) among `among`, the nodes it mentions, leaving out
+/// the results `known` names (those the shared graph's run found): they do
+/// not count toward the result limit.
+pub(crate) fn validate_dataset(
+    g: &Graph,
+    cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
+    among: &[Id],
+    known: Option<&dyn Fn(&ValidationResult) -> bool>,
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(
+        g,
+        Arc::new(cancelled.clone()),
+        Some(among),
+        MIN_BATCH,
+        Budget::default(),
+        known,
+        json,
+        now,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn report_over(
     g: &Graph,
@@ -1983,6 +2019,20 @@ fn report_over(
     among: Option<&[Id]>,
     min_batch: usize,
     budget: Budget,
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(g, cancel, among, min_batch, budget, None, json, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn report_known(
+    g: &Graph,
+    cancel: Cancel,
+    among: Option<&[Id]>,
+    min_batch: usize,
+    budget: Budget,
+    known: Option<&dyn Fn(&ValidationResult) -> bool>,
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
@@ -2050,6 +2100,14 @@ fn report_over(
             Some(added) => run.scope(added, si, root, &mut reaches),
             None => None,
         };
+        // The walk back from the dataset's nodes halted part way: its scope
+        // is not one.
+        if run.stopped {
+            return None;
+        }
+        if run.exhausted {
+            break;
+        }
         run.among = scope.as_ref().map(|s| s.nodes.clone());
         let keep = |id: Id| {
             scope
@@ -2067,8 +2125,8 @@ fn report_over(
             }
             let before = out.len();
             // Room for one more result than the budget keeps, to tell that
-            // there are more.
-            let mut sink = Sink::new(&mut out, budget.results + 1 - before);
+            // there are more. A known result takes none.
+            let mut sink = Sink::new(&mut out, budget.results + 1 - before).known(known);
             run.check(si, focus, &mut sink);
             capped = sink.full();
             if run.stopped {

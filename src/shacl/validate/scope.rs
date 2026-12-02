@@ -19,6 +19,10 @@ use std::rc::Rc;
 /// shape keeps every focus node.
 pub(super) const WALK_CAP: usize = 16_384;
 
+/// The most rows the walks back from one dataset's nodes read in all; past
+/// that each shape that walks keeps every focus node.
+pub(super) const READ_CAP: usize = 8 * WALK_CAP;
+
 /// What a dataset read over a shared graph adds.
 pub(super) struct Added<'r> {
     /// The nodes its triples mention, sorted.
@@ -54,7 +58,7 @@ impl<'r> Added<'r> {
 /// each of them past the dataset's own nodes, the one it was reached from.
 pub(super) struct Scope {
     pub(super) nodes: Rc<[Id]>,
-    pub(super) reached_from: FxHashMap<Id, Id>,
+    pub(super) reached_from: Rc<FxHashMap<Id, Id>>,
 }
 
 /// What a check of a shape reads around its focus node.
@@ -97,11 +101,26 @@ fn path_len(p: &Path, inv: bool, steps: &mut FxHashSet<(Iri, bool)>) -> Option<u
     }
 }
 
-/// The reach of each shape asked for, kept.
+/// What a walk back from a dataset's nodes found: the focus nodes it
+/// reached and where from, `None` past a cap.
+type Walked = Option<(Rc<[Id]>, Rc<FxHashMap<Id, Id>>)>;
+
+/// A walk back from a dataset's nodes, by the depth and steps it took.
+struct Walk {
+    depth: usize,
+    steps: FxHashSet<(Iri, bool)>,
+    walked: Walked,
+}
+
+/// The reach of each shape asked for, and for one dataset, the walk back
+/// from its nodes for each depth and steps asked for: kept.
 #[derive(Default)]
 pub(super) struct Reaches {
     known: FxHashMap<ShapeIx, Option<Rc<Reach>>>,
     stack: Vec<ShapeIx>,
+    walks: Vec<Walk>,
+    /// The rows those walks read.
+    rows: usize,
 }
 
 impl Reaches {
@@ -185,49 +204,6 @@ impl Reaches {
     }
 }
 
-/// The nodes up to `depth` steps back along `steps` from `from`, each with
-/// the node of `from` it was reached from; `None` past [`WALK_CAP`].
-fn walk(
-    g: &Graph,
-    from: &[Id],
-    depth: usize,
-    steps: &FxHashSet<(Iri, bool)>,
-) -> Option<FxHashMap<Id, Id>> {
-    let forward = steps.iter().any(|s| !s.1);
-    let backward = steps.iter().any(|s| s.1);
-    let mut reached: FxHashMap<Id, Id> = FxHashMap::default();
-    let mut frontier: Vec<(Id, Id)> = from.iter().map(|&n| (n, n)).collect();
-    let mut add = |n: Id, start: Id, next: &mut Vec<(Id, Id)>| {
-        if from.binary_search(&n).is_err() && !reached.contains_key(&n) {
-            reached.insert(n, start);
-            next.push((n, start));
-        }
-        reached.len() <= WALK_CAP
-    };
-    for _ in 0..depth {
-        let mut next = Vec::new();
-        for &(n, start) in &frontier {
-            // A forward step into `n` is a triple with `n` as object.
-            if forward {
-                for (_, t) in g.incoming(n) {
-                    if steps.contains(&(t.p, false)) && !add(t.s, start, &mut next) {
-                        return None;
-                    }
-                }
-            }
-            if backward {
-                for (_, t) in g.out(n) {
-                    if steps.contains(&(t.p, true)) && !add(t.o, start, &mut next) {
-                        return None;
-                    }
-                }
-            }
-        }
-        frontier = next;
-    }
-    Some(reached)
-}
-
 impl Run<'_, '_, '_> {
     /// The focus nodes the dataset can change for root shape `si`; `None`
     /// when it can change any.
@@ -245,17 +221,110 @@ impl Run<'_, '_, '_> {
         if added.subclasses && (reach.class || self.class_targets(root)) {
             return None;
         }
-        let reached_from = match reach.depth {
-            None | Some(0) => FxHashMap::default(),
-            Some(d) => walk(self.g, added.nodes, d, &reach.steps)?,
+        let (nodes, reached_from) = match reach.depth {
+            None | Some(0) => (Rc::from(added.nodes), Rc::default()),
+            Some(d) => self.walked(reaches, added.nodes, d, &reach.steps)?,
         };
-        let mut nodes = added.nodes.to_vec();
-        nodes.extend(reached_from.keys());
-        nodes.sort_unstable();
         Some(Scope {
-            nodes: nodes.into(),
+            nodes,
             reached_from,
         })
+    }
+
+    /// The walk back `depth` steps along `steps` from `from`, the dataset's
+    /// nodes, as kept in `reaches` or made now. A walk stopped because
+    /// validation halted is not kept.
+    fn walked(
+        &mut self,
+        reaches: &mut Reaches,
+        from: &[Id],
+        depth: usize,
+        steps: &FxHashSet<(Iri, bool)>,
+    ) -> Walked {
+        if let Some(w) = reaches
+            .walks
+            .iter()
+            .find(|w| w.depth == depth && w.steps == *steps)
+        {
+            return w.walked.clone();
+        }
+        let walked = self
+            .walk(from, depth, steps, &mut reaches.rows)
+            .map(|reached| {
+                let mut nodes = from.to_vec();
+                nodes.extend(reached.keys());
+                nodes.sort_unstable();
+                (Rc::from(nodes), Rc::new(reached))
+            });
+        if self.halted() {
+            return None;
+        }
+        reaches.walks.push(Walk {
+            depth,
+            steps: steps.clone(),
+            walked: walked.clone(),
+        });
+        walked
+    }
+
+    /// The nodes up to `depth` steps back along `steps` from `from`, each
+    /// with the node of `from` it was reached from. Each row read is a step
+    /// and counts in `rows`; `None` past [`WALK_CAP`] nodes, past
+    /// [`READ_CAP`] rows, or once validation halts.
+    fn walk(
+        &mut self,
+        from: &[Id],
+        depth: usize,
+        steps: &FxHashSet<(Iri, bool)>,
+        rows: &mut usize,
+    ) -> Option<FxHashMap<Id, Id>> {
+        let g = self.g;
+        let forward = steps.iter().any(|s| !s.1);
+        let backward = steps.iter().any(|s| s.1);
+        let mut reached: FxHashMap<Id, Id> = FxHashMap::default();
+        let mut frontier: Vec<(Id, Id)> = from.iter().map(|&n| (n, n)).collect();
+        let mut add = |n: Id, start: Id, next: &mut Vec<(Id, Id)>| {
+            if from.binary_search(&n).is_err() && !reached.contains_key(&n) {
+                reached.insert(n, start);
+                next.push((n, start));
+            }
+            reached.len() <= WALK_CAP
+        };
+        let mut read = |run: &mut Self| {
+            #[cfg(test)]
+            super::ROWS_WALKED.with(|c| c.set(c.get() + 1));
+            *rows += 1;
+            run.charge(1);
+            *rows <= READ_CAP && !run.halted()
+        };
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for &(n, start) in &frontier {
+                // A forward step into `n` is a triple with `n` as object.
+                if forward {
+                    for (_, t) in g.incoming(n) {
+                        if !read(self) {
+                            return None;
+                        }
+                        if steps.contains(&(t.p, false)) && !add(t.s, start, &mut next) {
+                            return None;
+                        }
+                    }
+                }
+                if backward {
+                    for (_, t) in g.out(n) {
+                        if !read(self) {
+                            return None;
+                        }
+                        if steps.contains(&(t.p, true)) && !add(t.o, start, &mut next) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            frontier = next;
+        }
+        Some(reached)
     }
 
     /// Whether shape `s` targets the instances of a class.

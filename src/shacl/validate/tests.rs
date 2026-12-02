@@ -1,5 +1,5 @@
 use super::meter::POLL_EVERY;
-use super::scope::WALK_CAP;
+use super::scope::{READ_CAP, WALK_CAP};
 use super::*;
 use crate::syntax::{PrefixMap, Syntax, parse};
 use std::sync::LazyLock;
@@ -211,6 +211,73 @@ fn a_walk_past_its_cap_validates_every_focus_node() {
     let (among, all) = dataset_results(&shared, "ex:boss ex:email \"b\" .");
     assert_eq!(all.len(), WALK_CAP + 10);
     assert_eq!(among, all);
+}
+
+/// A shared graph with `n` instances of `ex:C` and a shape whose
+/// `sh:class ex:C` reads one step from its focus node, and a dataset that
+/// mentions `ex:C`: the walk back from it reads `ex:C`'s `n` rows.
+fn class_with_instances(n: usize) -> (crate::syntax::Parsed, crate::syntax::Parsed) {
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:p ; sh:class ex:C ] .\nex:a a ex:P ; ex:p ex:i0 .\n",
+    );
+    for i in 0..n {
+        shared.push_str(&format!("ex:i{i} a ex:C .\n"));
+    }
+    let parsed = |text: &str| {
+        let p = parse(
+            &format!("{HEAD}{text}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    (parsed(&shared), parsed("ex:C ex:note 1 ."))
+}
+
+/// The nodes `g`'s own triples mention.
+fn mentioned(g: &Graph) -> Vec<Id> {
+    let mut mine: Vec<Id> = g.added().flat_map(|(_, t)| [t.s, t.o]).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    mine
+}
+
+/// The walk back from a dataset's nodes polls the cancel check: a cancel
+/// stops it within a poll's rows, not at the end of a node's rows.
+#[test]
+fn a_cancel_stops_the_walk_back_from_a_dataset() {
+    let (shared, data) = class_with_instances(100_000);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    let read = ROWS_WALKED.get();
+    assert!(read <= POLL_EVERY as usize, "{read} rows read");
+    assert!(report.is_none());
+}
+
+/// Past the rows the walks of one dataset may read, the shape is validated
+/// on every focus node: also the shared one the walk would not reach.
+#[test]
+fn a_walk_past_its_rows_validates_every_focus_node() {
+    let (mut shared, data) = class_with_instances(READ_CAP + 10);
+    let extra = parse(
+        &format!("{HEAD}ex:b a ex:P ; ex:p ex:nope ."),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    shared.triples.extend(extra.triples);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let r = validate_report(&over, &|| false, Some(&mentioned(&over)), |_| true, now).unwrap();
+    assert!(ROWS_WALKED.get() <= READ_CAP + 1, "{}", ROWS_WALKED.get());
+    let focus: Vec<_> = r.results.iter().map(|r| over.term(r.focus)).collect();
+    assert_eq!(
+        focus,
+        [over.term(over.iri(Iri::intern("http://example.com/b")).unwrap())]
+    );
 }
 
 #[test]
@@ -497,6 +564,18 @@ fn a_failed_nested_check_is_unknown_not_conforming() {
         );
         assert_eq!(counts(&property), (0, 1), "{inner}");
     }
+}
+
+/// A nested check that asks only whether there is a result does not stop
+/// at a `?failure` row that leaves a second row unread: the shape's later
+/// constraint still runs, and its violation is a known answer. (SPARQL
+/// constraints run after the core ones, so the later one is SPARQL too.)
+#[test]
+fn a_failure_row_in_a_nested_check_does_not_hide_a_later_violation() {
+    let inner = "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { { BIND(true AS ?failure) } UNION { BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .\nex:I sh:sparql [ sh:select \"SELECT $this WHERE { }\" ] .";
+    // The second constraint is violated, so ex:I is, and sh:node ex:I is.
+    let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
+    assert_eq!(counts(&body), (1, 1));
 }
 
 /// The logical constraints read an unknown answer three ways: it settles

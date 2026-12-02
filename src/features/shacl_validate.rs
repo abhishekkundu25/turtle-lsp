@@ -42,6 +42,7 @@ use crate::jsonld::json;
 use crate::knowledge::Source;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::shacl::sparql::{Cancel, TIMED_OUT};
+use crate::shacl::validate::validate_dataset;
 use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult, validate_report};
 use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, XSD};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -266,7 +267,7 @@ where
     let soften = Soften::new(job);
     let soften = soften.as_ref();
     // The shared graph, its results placed in the Turtle documents.
-    let mut shared_results = FxHashSet::default();
+    let mut shared_results = SharedResults::default();
     let mut spent = 0;
     validate_unit(
         job,
@@ -451,10 +452,20 @@ impl<'j> Shared<'j> {
     }
 }
 
+/// The results of the shared graph's run, by key.
+#[derive(Default)]
+struct SharedResults<'j> {
+    keys: FxHashSet<ResultKey<'j>>,
+    /// That run found all of them: it stopped at neither the result limit
+    /// nor the step limit.
+    complete: bool,
+}
+
 /// Validate the shared graph, or with a `dataset` that dataset read together
 /// with it (an overlay: the shared graph is not rebuilt). With a dataset,
 /// only focus nodes it can change are validated, results in `shared_results`
-/// are dropped and the rest are placed in the dataset when it mentions their
+/// are dropped (and, when it holds all of the shared graph's, do not count
+/// toward the dataset's result limit) and the rest are placed in the dataset when it mentions their
 /// focus node or a node that reached it (a shape validated on every focus
 /// node can have a result on a shared node it does not reach: that one is
 /// placed on the focus node); without, results are added to `shared_results`. The run reads at most [`Job::max_triples`] triples in
@@ -468,7 +479,7 @@ fn validate_unit<'j>(
     spent: &mut u64,
     soften: Option<&Soften>,
     cancelled: &Cancel,
-    shared_results: &mut FxHashSet<ResultKey<'j>>,
+    shared_results: &mut SharedResults<'j>,
     out: &mut ByUri,
 ) -> Option<()> {
     let workspace = |s: Source| s != Source::External;
@@ -511,9 +522,18 @@ fn validate_unit<'j>(
             let mut mine: Vec<Id> = g.added().flat_map(|(_, t)| [t.s, t.o]).collect();
             mine.sort_unstable();
             mine.dedup();
-            validate_report(g, &forward(cancelled), Some(&mine), json::valid, elapsed)?
+            let known =
+                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, &docs, r));
+            let known: Option<&dyn Fn(&ValidationResult) -> bool> =
+                shared_results.complete.then_some(&known);
+            validate_dataset(g, &forward(cancelled), &mine, known, json::valid, elapsed)?
         }
-        None => validate_report(g, &forward(cancelled), None, json::valid, elapsed)?,
+        None => {
+            let report = validate_report(g, &forward(cancelled), None, json::valid, elapsed)?;
+            shared_results.complete =
+                !report.capped && !report.failures.iter().any(|f| f.kind == FailureKind::Cut);
+            report
+        }
     };
     let mut place = Placer {
         g,
@@ -531,11 +551,11 @@ fn validate_unit<'j>(
         }
         let key = result_key(g, &docs, r);
         if dataset.is_some() {
-            if shared_results.contains(&key) {
+            if shared_results.keys.contains(&key) {
                 continue;
             }
         } else {
-            shared_results.insert(key);
+            shared_results.keys.insert(key);
         }
         if let Some((uri, d)) = place.diagnostic(r) {
             out.entry(uri).or_default().push(d);
@@ -1630,6 +1650,45 @@ mod tests {
         assert_eq!(focus.location.uri.as_str(), "file:///w/data.ttl");
         assert_eq!(focus.location.range.start.line, 2);
         assert!(focus.message.contains("ex:alice"), "{}", focus.message);
+    }
+
+    /// A dataset validated on every focus node (a closure path has no
+    /// scope) finds the shared results again: they do not use up its result
+    /// limit, and its own violation past them is shown.
+    #[test]
+    fn shared_results_do_not_use_up_a_datasets_result_limit() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:P ;\n  sh:property [ sh:path [ sh:oneOrMorePath ex:knows ] ; sh:maxCount 5 ] ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:age ; sh:maxCount 0 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:a a ex:P .\nex:b a ex:P .\nex:c a ex:P .\n"),
+        );
+        // A violation on the last shared focus node, after its shared one.
+        let dataset = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{\n  ex:c ex:age 1 .\n}}\n"),
+        );
+        // The shared results are exactly the limit.
+        crate::shacl::validate::RESULT_CAP.set(Some(3));
+        let out = run(&job(vec![shapes, data, dataset], 1000), &|| false);
+        crate::shacl::validate::RESULT_CAP.set(None);
+        let out = out.unwrap();
+        let messages = |uri: &str| -> Vec<String> {
+            out.get(uri)
+                .into_iter()
+                .flatten()
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        assert_eq!(messages("file:///w/data.ttl").len(), 3, "{out:#?}");
+        assert_eq!(
+            messages("file:///w/g.trig"),
+            ["ex:age of ex:c: expected at most 0 value(s)"]
+        );
     }
 
     #[test]
