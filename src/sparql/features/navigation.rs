@@ -5,9 +5,10 @@
 
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, uri};
+use crate::features::prefixes::{Scope, effective};
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, PrefixSource, TermRef, VarOcc};
-use crate::syntax::{PrefixMap, Span};
+use crate::syntax::Span;
 use lsp_types::*;
 use std::sync::Arc;
 
@@ -72,23 +73,9 @@ pub(super) fn occurrences<'a>(q: &'a SparqlAnalysis, v: &VarOcc) -> Vec<&'a VarO
     q.doc.structure().var_occurrences(v.span.start)
 }
 
-/// The prefixes in effect at `offset`: the external ones, then the `PREFIX`
-/// lines before it.
-pub(super) fn scope_at(q: &SparqlAnalysis, offset: u32) -> PrefixMap {
-    let mut m = (*q.external).clone();
-    for p in q
-        .doc
-        .structure()
-        .prefixes
-        .iter()
-        .take_while(|p| p.span.end <= offset)
-    {
-        m.insert(
-            p.name.clone(),
-            p.resolved.clone().unwrap_or_else(|| p.iri.clone()),
-        );
-    }
-    m
+/// The prefixes in effect at `offset`: [`Scope::in_query`].
+pub(super) fn scope_at(q: &SparqlAnalysis, offset: u32) -> Scope {
+    Scope::in_query(q, offset)
 }
 
 /// `None` when the document's URI is not one ([`uri`]).
@@ -136,19 +123,23 @@ pub(crate) fn definition(
             .into_iter()
             .collect(),
         Some(Target::Prefix { name, span }) => {
-            // The declaration in effect for a prefixed name, else the first.
+            // The `PREFIX` line under the cursor, else the one in effect for
+            // the prefixed name, else the prefixes.ttl's.
             let r = st.refs.iter().find(|r| r.span.start == span.start);
-            let decl = match r.and_then(|r| r.prefix) {
-                Some(PrefixSource::Declared(i)) => st.prefixes.get(i as usize),
-                _ => None,
-            }
-            .or_else(|| st.prefixes.iter().find(|p| p.name == name));
+            let decl = st
+                .prefixes
+                .iter()
+                .find(|p| p.name_span.contains(offset))
+                .or_else(|| match r?.prefix? {
+                    PrefixSource::Declared(i) => st.prefixes.get(i as usize),
+                    PrefixSource::External | PrefixSource::Undeclared => None,
+                });
             if let Some(p) = decl {
                 return loc(q, enc, p.name_span).into_iter().collect();
             }
             prefix_file
                 .and_then(|pf| {
-                    let p = pf.parsed.prefixes.iter().find(|p| p.name == name)?;
+                    let p = effective(&pf, &name)?;
                     Some(Location {
                         uri: uri(&pf.uri)?,
                         range: pf.range(enc, p.name_span),

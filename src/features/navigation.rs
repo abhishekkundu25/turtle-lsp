@@ -2,7 +2,7 @@
 //! Cursor on the prefix part of `ex:a` (or a prefix declaration) works on the
 //! prefix instead.
 
-use super::prefixes::{Scope, declaration_at};
+use super::prefixes::{Binding, Scope, Sweep, binding};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
@@ -181,26 +181,23 @@ pub fn definition(
     }
     match target_at(a, offset) {
         Some((Target::Prefix(name), _)) => {
-            // The declaration under the cursor, else the one in scope there.
+            // The declaration under the cursor, else the binding there.
             if let Some(p) = a
                 .parsed
                 .prefixes
                 .iter()
                 .find(|p| p.name_span.contains(offset))
-                .or_else(|| declaration_at(a, &name, offset))
             {
                 return loc(a, enc, p.name_span).into_iter().collect();
             }
-            prefix_file
-                .and_then(|pf| {
-                    pf.parsed
-                        .prefixes
-                        .iter()
-                        .find(|p| p.name == name)
-                        .and_then(|p| loc(&pf, enc, p.name_span))
-                })
-                .into_iter()
-                .collect()
+            let pf = prefix_file.as_deref();
+            match binding(a, &name, offset, pf) {
+                Some(Binding::Declared(p)) => loc(a, enc, p.name_span),
+                Some(Binding::PrefixFile(p)) => pf.and_then(|pf| loc(pf, enc, p.name_span)),
+                Some(Binding::Context(_) | Binding::Setting) | None => None,
+            }
+            .into_iter()
+            .collect()
         }
         Some((Target::Iri(iri), _)) => descriptions(k, enc, &iri, &a.uri),
         None => vec![],
@@ -698,25 +695,27 @@ pub fn rename(
 }
 
 /// [`renamed_iri`] for a rename started at `offset` of `a`, with the
-/// prefixes in scope there: in JSON-LD, the prefix terms of the context
-/// there; in RDF/XML, the namespaces in scope (`""` the default one); in an
-/// OWL document, its prefixes ([`written_at`]).
+/// prefixes in scope there ([`Scope::at`]: in JSON-LD, the prefix terms of
+/// the context there); in RDF/XML, the namespaces in scope (`""` the
+/// default one); in an OWL document, its prefixes ([`written_at`]).
 pub(crate) fn renamed_iri_at(
     a: &Analysis,
     offset: u32,
     old: &str,
     new_name: &str,
 ) -> Result<String, String> {
-    let prefixes = match a.parsed.syntax {
-        Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => match written_at(a, offset) {
-            Ok(Some(u)) => u.prefixes,
-            Ok(None) | Err(_) => PrefixMap::default(),
-        },
-        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            jsonld::prefixes_at(a, offset)
+    match a.parsed.syntax {
+        Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => {
+            let prefixes = match written_at(a, offset) {
+                Ok(Some(u)) => u.prefixes,
+                Ok(None) | Err(_) => PrefixMap::default(),
+            };
+            renamed_iri(old, new_name, &prefixes)
         }
-    };
-    renamed_iri(old, new_name, &prefixes)
+        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+            renamed_iri(old, new_name, &Scope::at(a, offset))
+        }
+    }
 }
 
 /// The IRI term `old` is renamed to, from `new_name` as the user typed it,
@@ -888,16 +887,12 @@ pub(crate) fn rename_term(
         uses.sort_by_key(|(s, _)| s.start);
         uses.dedup_by_key(|(s, _)| *s);
         // Each prefixed name is written with the prefixes in scope at it.
-        let mut scope = Scope::outside(other);
-        let mut decls = other.parsed.prefixes.iter().peekable();
+        let mut scope = Sweep::new(other);
         let mut reps = Vec::new();
         for (span, form) in uses {
-            while let Some(p) = decls.next_if(|p| p.span.end <= span.start) {
-                scope.insert(p.name.clone(), p.iri.to_string());
-            }
             let text = match form {
                 Form::Iri => format!("<{new_iri}>"),
-                _ => scope.write(new_iri),
+                _ => scope.at(span.start).write(new_iri),
             };
             reps.push((span, text));
         }
@@ -989,6 +984,68 @@ mod tests {
             let err = renamed_iri(old, empty, &prefixes).unwrap_err();
             assert_eq!(err, "the new name is empty", "{empty:?}");
         }
+    }
+
+    /// A new name is read with the declarations above the cursor, not with
+    /// one that comes later in the file.
+    #[test]
+    fn a_new_name_reads_with_the_prefixes_in_scope_at_the_cursor() {
+        let text = "@prefix p: <http://one/> .\np:s p:l p:old .\n@prefix p: <http://two/> .\n";
+        assert_eq!(
+            renamed(text, "old", "p:new", ("", "")),
+            "@prefix p: <http://one/> .\np:s p:l p:new .\n@prefix p: <http://two/> .\n"
+        );
+    }
+
+    /// Go to definition on a prefix from a prefixes.ttl that declares it
+    /// twice lands on the declaration that holds: the last one.
+    #[test]
+    fn definition_of_a_shared_prefix_is_its_last_declaration() {
+        let pf_text = "@prefix ex: <urn:one:> .\n@prefix ex: <urn:two:> .\n";
+        let pf = Arc::new(Analysis::new(
+            "file:///w/prefixes.ttl".into(),
+            pf_text,
+            Arc::default(),
+            false,
+        ));
+        let external = Arc::new(PrefixMap::from_iter([(
+            "ex".to_string(),
+            "urn:two:".to_string(),
+        )]));
+        let k = Knowledge::default();
+        let text = "ex:a ex:b ex:c .\n";
+        let a = Analysis::new("file:///w/a.ttl".into(), text, external.clone(), true);
+        let at = a.position(Encoding::Utf8, 1);
+        let found = definition(&a, &k, Encoding::Utf8, at, Some(pf.clone()));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].uri.as_str().ends_with("/prefixes.ttl"));
+        assert_eq!(found[0].range.start, Position::new(1, 8));
+        // The same from a query.
+        let query = "SELECT * WHERE { ?s ex:p ?o }\n";
+        let q = crate::analysis::SparqlAnalysis::new("file:///w/q.rq".into(), query, external);
+        let at = q.position(Encoding::Utf8, query.find("ex:p").unwrap() as u32 + 1);
+        let found = crate::sparql::features::definition(&q, &k, Encoding::Utf8, at, Some(pf));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].range.start, Position::new(1, 8));
+    }
+
+    /// In a query, go to definition on the name of a `PREFIX` line stays on
+    /// it, and a prefixed name goes to the line that holds for it.
+    #[test]
+    fn definition_in_a_query_finds_the_prefix_line_in_scope() {
+        let query = "PREFIX ex: <http://one/>\nINSERT DATA { ex:a ex:b ex:c } ;\nPREFIX ex: <http://two/>\nINSERT DATA { ex:d ex:e ex:f }\n";
+        let q =
+            crate::analysis::SparqlAnalysis::new("file:///w/q.ru".into(), query, Arc::default());
+        let k = Knowledge::default();
+        let line_of = |needle: &str| {
+            let at = q.position(Encoding::Utf8, query.find(needle).unwrap() as u32 + 1);
+            let found = crate::sparql::features::definition(&q, &k, Encoding::Utf8, at, None);
+            assert_eq!(found.len(), 1, "{needle}: {found:?}");
+            found[0].range.start.line
+        };
+        assert_eq!(line_of("ex:a"), 0);
+        assert_eq!(line_of("ex: <http://two/>"), 2);
+        assert_eq!(line_of("ex:d"), 2);
     }
 
     /// A new name reads the same from every kind of document: only the

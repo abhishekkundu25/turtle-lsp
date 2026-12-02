@@ -9,7 +9,6 @@ use super::quickfix::{FixData, PrefixCandidate, add_prefix_note, prefix_candidat
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld;
 use crate::knowledge::Knowledge;
-use crate::syntax::lexer::Kind;
 use crate::syntax::{Family, Form, Iri, Ref, Role, Severity, Span, Syntax, SyntaxError};
 use crate::vocab::VOCABS;
 use crate::workspace::{PREFIX_FILE, file_uri_name};
@@ -656,43 +655,7 @@ fn unused_prefixes(a: &Analysis, mk: &Mk, out: &mut Vec<Diagnostic>) {
     if file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE) {
         return;
     }
-    let declared: FxHashSet<&str> = a.parsed.prefixes.iter().map(|p| p.name.as_str()).collect();
-    if declared.is_empty() {
-        return;
-    }
-    // Most documents use every prefix they declare, and early: stop at
-    // the use that leaves none unused.
-    let mut used: FxHashSet<&str> = FxHashSet::default();
-    for u in &a.parsed.prefix_uses {
-        if declared.contains(u.name.as_str())
-            && used.insert(u.name.as_str())
-            && used.len() == declared.len()
-        {
-            return;
-        }
-    }
-    // A statement skipped by error recovery records no uses; its prefixed
-    // names still keep their prefix. Without a syntax error nothing is
-    // skipped, so the recorded uses are all of them.
-    if a.parsed
-        .errors
-        .iter()
-        .any(|e| e.severity == Severity::Error)
-    {
-        let tokens = a.tokens_or_lexed();
-        let names: FxHashSet<u32> = a
-            .parsed
-            .prefixes
-            .iter()
-            .map(|p| p.name_span.start)
-            .collect();
-        used.extend(
-            tokens
-                .iter()
-                .filter(|t| t.kind == Kind::PName && !names.contains(&t.start))
-                .filter_map(|t| a.text[t.start as usize..t.end as usize].split(':').next()),
-        );
-    }
+    let used = super::prefixes::used_names(a);
     for p in a
         .parsed
         .prefixes

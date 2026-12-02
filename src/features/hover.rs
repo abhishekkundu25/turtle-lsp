@@ -1,7 +1,8 @@
 //! Hover: what a term is, where it is described, and its label/comment.
 
-use super::prefixes::{Naming, Scope, declaration_at};
+use super::prefixes::{Binding, Naming, Scope, binding};
 use crate::analysis::{Analysis, Encoding};
+use crate::jsonld::source::Origin as DefOrigin;
 use crate::knowledge::Knowledge;
 use crate::reasoning::{HOVER_WAIT, Inferred, Names, NoProof, Origin, Shared, Shown, Types};
 use crate::syntax::names::shorten;
@@ -78,18 +79,24 @@ fn hover_with(
             // Cursor on the prefix part: describe the prefix.
             if offset <= r.span.start + prefix_len {
                 let name = a
-                    .parsed
-                    .prefix_uses
-                    .iter()
-                    .find(|u| u.span == r.span)
-                    .map(|u| u.name.to_string())
-                    .unwrap_or_default();
-                // The declaration in scope, as go-to-definition finds it.
-                let (ns, origin) = match declaration_at(a, &name, offset) {
-                    Some(p) => (p.iri.to_string(), "declared in this file"),
-                    None => (
-                        a.external.get(&name).cloned().unwrap_or_default(),
-                        "from the project prefixes",
+                    .text
+                    .get(r.span.start as usize..(r.span.start + prefix_len) as usize)?;
+                // The binding in scope, as go-to-definition finds it.
+                let (ns, origin) = match binding(a, name, offset, None)? {
+                    Binding::Declared(p) => (p.iri.to_string(), "declared in this file".into()),
+                    Binding::Context(id) => {
+                        let d = a.source_index.definition(id);
+                        let origin = match &d.origin {
+                            DefOrigin::Document => "from the `@context` in this file".into(),
+                            DefOrigin::File(url) | DefOrigin::Remote(url) => {
+                                format!("from the `@context` of {url}")
+                            }
+                        };
+                        (d.iri.as_deref()?.to_string(), origin)
+                    }
+                    Binding::PrefixFile(_) | Binding::Setting => (
+                        a.external.get(name)?.clone(),
+                        "from the project prefixes".into(),
                     ),
                 };
                 return Some(md(
@@ -359,6 +366,27 @@ pub(crate) fn md(value: String, range: Range) -> Hover {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// The prefix part of a JSON-LD compact IRI shows the prefix term of
+    /// the context that holds there.
+    #[test]
+    fn hover_on_a_jsonld_prefix_shows_its_context_term() {
+        let text = r#"{"@context":{"ex":"http://example.org/"},"ex:label":"x"}"#;
+        let a = Analysis::new("file:///w/a.jsonld".into(), text, Arc::default(), true);
+        let k = Knowledge::default();
+        let at = a.position(Encoding::Utf8, text.find("ex:label").unwrap() as u32 + 1);
+        let Some(Hover {
+            contents: HoverContents::Markup(m),
+            ..
+        }) = hover(&a, &k, Encoding::Utf8, at)
+        else {
+            panic!("no hover");
+        };
+        assert_eq!(
+            m.value,
+            "**ex:** → `<http://example.org/>`  \n_from the `@context` in this file_"
+        );
+    }
 
     #[test]
     fn hover_names_the_url_a_cached_import_came_from() {

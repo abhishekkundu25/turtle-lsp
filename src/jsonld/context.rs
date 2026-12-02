@@ -727,6 +727,18 @@ impl ActiveContext {
         self.terms.iter()
     }
 
+    /// The terms a compact IRI takes as its prefix (IRI Expansion, §4.3
+    /// step 6.4) whose IRI mapping is an IRI, each with that IRI, in no
+    /// particular order: a term with the prefix flag, other than `_` (`_:`
+    /// starts a blank node identifier), mapped to neither a keyword nor a
+    /// blank node identifier.
+    pub(crate) fn prefix_terms(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.terms().filter_map(|(term, d)| {
+            let iri = d.iri.as_deref().filter(|_| d.prefix && term != "_")?;
+            (!iri.starts_with('@') && !is_blank_node(iri)).then_some((term, iri))
+        })
+    }
+
     /// The base IRI relative IRIs resolve against.
     pub(crate) fn base(&self) -> Option<&str> {
         self.base.as_deref()

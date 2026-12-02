@@ -101,7 +101,7 @@ pub(crate) fn completion_at(
     }
     let typed = &text[start..offset];
     let replace = q.range(enc, Span::new(start as u32, end as u32));
-    let prefixes = q.prefix_map();
+    let prefixes = crate::features::prefixes::Scope::in_query(q, start as u32);
     let st = q.doc.structure();
 
     let mut cands: Vec<Candidate> = Vec::new();
@@ -771,6 +771,17 @@ mod tests {
             &offered(&format!("{EX}SELECT * WHERE {{ ?s ex:p ?o }} HAVING (c|")),
             &["COUNT", "CONCAT"],
         );
+    }
+
+    /// Between two `PREFIX ex:` lines, `ex:` completes with the first: the
+    /// one in scope there.
+    #[test]
+    fn prefixed_names_complete_with_the_prefix_line_in_scope() {
+        let got = offered(
+            "PREFIX ex: <http://e/>\nINSERT DATA { ex:acme ex:| } ;\n\
+             PREFIX ex: <http://other/>\nINSERT DATA { ex:a ex:b ex:c }\n",
+        );
+        assert!(got.iter().any(|l| l == "ex:worksFor"), "{got:?}");
     }
 
     #[test]

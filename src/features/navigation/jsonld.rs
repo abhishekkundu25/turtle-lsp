@@ -5,12 +5,11 @@
 //! [`SourceIndex`]: crate::jsonld::SourceIndex
 
 use crate::analysis::{Analysis, Encoding};
-use crate::jsonld::context::is_keyword;
 use crate::jsonld::json::{self, TokenKind};
 use crate::jsonld::rename;
 use crate::jsonld::source::{DefId, Definition, Origin, UseKind};
 use crate::knowledge::{Knowledge, Source};
-use crate::syntax::{PrefixMap, Span, Syntax};
+use crate::syntax::{Span, Syntax};
 use crate::workspace::{normalize_uri, uri_to_path};
 use lsp_types::{Location, TextEdit, Uri};
 use std::collections::HashMap;
@@ -106,20 +105,6 @@ pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>
     }
     let text = crate::workspace::read_text(&uri_to_path(&uri)?)?;
     Some((uri, Arc::from(text)))
-}
-
-/// The prefixes a new name typed at `offset` may use: the document's (and
-/// the settings'), and in JSON-LD the prefix terms of the active context.
-pub(crate) fn prefixes_at(a: &Analysis, offset: u32) -> PrefixMap {
-    let mut m = a.prefix_map();
-    if let Some(ctx) = a.source_index.context_at(offset) {
-        for (t, d) in ctx.terms() {
-            if let Some(iri) = d.iri.as_deref().filter(|i| d.prefix && !is_keyword(i)) {
-                m.entry(t.to_string()).or_insert_with(|| iri.to_string());
-            }
-        }
-    }
-    m
 }
 
 /// Collects text edits by document URI, each range once.
@@ -334,6 +319,7 @@ pub(crate) fn term_rename(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::syntax::PrefixMap;
     use crate::workspace::{Workspace, path_to_uri};
     use std::path::PathBuf;
 

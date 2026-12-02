@@ -801,19 +801,6 @@ impl SparqlAnalysis {
         &self.uri
     }
 
-    /// All prefixes in scope at the end of the document: external, then the
-    /// `PREFIX` lines (a later line for the same name wins).
-    pub(crate) fn prefix_map(&self) -> PrefixMap {
-        let mut m = (*self.external).clone();
-        for p in &self.doc.structure().prefixes {
-            m.insert(
-                p.name.clone(),
-                p.resolved.clone().unwrap_or_else(|| p.iri.clone()),
-            );
-        }
-        m
-    }
-
     pub fn position(&self, enc: Encoding, offset: u32) -> Position {
         position_in(&self.lines, self.text(), enc, offset)
     }

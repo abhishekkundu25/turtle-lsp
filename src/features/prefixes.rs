@@ -1,10 +1,13 @@
-//! The prefixes in scope at an offset and the edits that declare a prefix.
+//! The prefixes in scope at an offset, where each binding comes from, and
+//! the edits that declare a prefix.
 
-use crate::analysis::{Analysis, Encoding};
+use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
+use crate::jsonld::source::{DefId, UseKind};
 use crate::syntax::lexer::Kind;
 use crate::syntax::names::{header_end, insertion_point, newline, shorten, turtle_token_edits};
-use crate::syntax::{PrefixDecl, PrefixMap, Span, Syntax};
+use crate::syntax::{PrefixDecl, PrefixMap, Severity, Span, Syntax};
 use lsp_types::{Range, TextEdit};
+use rustc_hash::FxHashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -15,21 +18,58 @@ pub(crate) struct Scope(PrefixMap);
 impl Scope {
     /// The external prefixes (prefixes.ttl and settings) alone, before any
     /// declaration of the document.
-    pub(crate) fn outside(a: &Analysis) -> Scope {
+    fn outside(a: &Analysis) -> Scope {
         Scope((*a.external).clone())
     }
 
-    /// Prefixes in scope at `offset`: external ones, then the declarations
-    /// that end before it.
+    /// Prefixes in scope at `offset`: the external ones, then the
+    /// document's own, which win: in JSON-LD the prefix terms of the
+    /// active context there, elsewhere the declarations that end before it.
     pub(crate) fn at(a: &Analysis, offset: u32) -> Scope {
         let mut scope = Scope::outside(a);
-        for p in a
-            .parsed
+        match a.parsed.syntax {
+            Syntax::JsonLd => {
+                if let Some(ctx) = a.source_index.context_at(offset) {
+                    for (term, iri) in ctx.prefix_terms() {
+                        scope.0.insert(term.to_string(), iri.to_string());
+                    }
+                }
+            }
+            // RDF/XML records no declarations: its XML namespaces are not
+            // prefixes.
+            Syntax::Turtle
+            | Syntax::TriG
+            | Syntax::NTriples
+            | Syntax::NQuads
+            | Syntax::RdfXml
+            | Syntax::OwlFunctional
+            | Syntax::OwlXml => {
+                for p in a
+                    .parsed
+                    .prefixes
+                    .iter()
+                    .take_while(|p| p.span.end <= offset)
+                {
+                    scope.0.insert(p.name.clone(), p.iri.to_string());
+                }
+            }
+        }
+        scope
+    }
+
+    /// Prefixes in scope at `offset` of a query: the external ones, then
+    /// the `PREFIX` lines that end before it.
+    pub(crate) fn in_query(q: &SparqlAnalysis, offset: u32) -> Scope {
+        let mut scope = Scope((*q.external).clone());
+        for p in q
+            .doc
+            .structure()
             .prefixes
             .iter()
             .take_while(|p| p.span.end <= offset)
         {
-            scope.0.insert(p.name.clone(), p.iri.to_string());
+            let iri = p.resolved.clone().unwrap_or_else(|| p.iri.clone());
+            scope.0.insert(p.name.clone(), iri);
         }
         scope
     }
@@ -44,6 +84,161 @@ impl Scope {
     pub(crate) fn write(&self, iri: &str) -> String {
         shorten(iri, &self.0).unwrap_or_else(|| format!("<{iri}>"))
     }
+}
+
+/// [`Scope::at`] for a pass over a document in text order: the scope at
+/// each offset asked, for offsets that never decrease, kept up to date
+/// rather than built anew.
+pub(crate) struct Sweep<'a> {
+    a: &'a Analysis,
+    scope: Scope,
+    /// The declarations applied so far.
+    applied: usize,
+}
+
+impl<'a> Sweep<'a> {
+    pub(crate) fn new(a: &'a Analysis) -> Sweep<'a> {
+        Sweep {
+            a,
+            scope: Scope::outside(a),
+            applied: 0,
+        }
+    }
+
+    /// The scope at `offset`, no less than the offset asked before.
+    pub(crate) fn at(&mut self, offset: u32) -> &Scope {
+        match self.a.parsed.syntax {
+            Syntax::JsonLd => self.scope = Scope::at(self.a, offset),
+            Syntax::Turtle
+            | Syntax::TriG
+            | Syntax::NTriples
+            | Syntax::NQuads
+            | Syntax::RdfXml
+            | Syntax::OwlFunctional
+            | Syntax::OwlXml => {
+                let decls = &self.a.parsed.prefixes;
+                while let Some(p) = decls.get(self.applied).filter(|p| p.span.end <= offset) {
+                    self.scope.0.insert(p.name.clone(), p.iri.to_string());
+                    self.applied += 1;
+                }
+            }
+        }
+        &self.scope
+    }
+}
+
+/// Where the binding of a prefix name at an offset of a document comes
+/// from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Binding<'a> {
+    /// A declaration of the document.
+    Declared(&'a PrefixDecl),
+    /// A prefix term of a JSON-LD context, by its definition in the
+    /// document's source index.
+    Context(DefId),
+    /// The prefixes.ttl the document takes its prefixes from: the
+    /// declaration of it that holds ([`effective`]).
+    PrefixFile(&'a PrefixDecl),
+    /// The `prefixes` setting.
+    Setting,
+}
+
+/// The binding of prefix `name` at `offset` of `a`: the last declaration of
+/// it that ends before `offset`; else, for a prefix from outside the
+/// document, the declaration in `pf`, the prefixes.ttl `a` takes its
+/// prefixes from, which overrides the setting (without `pf`, every outside
+/// prefix is the setting's). In JSON-LD, the prefix term the compact IRI
+/// at `offset` is written with. `None` for a prefix not bound there.
+pub(crate) fn binding<'a>(
+    a: &'a Analysis,
+    name: &str,
+    offset: u32,
+    pf: Option<&'a Analysis>,
+) -> Option<Binding<'a>> {
+    match a.parsed.syntax {
+        Syntax::JsonLd => match a.source_index.use_at(offset)?.kind {
+            UseKind::Compact { prefix, .. } if *a.source_index.definition(prefix).term == *name => {
+                Some(Binding::Context(prefix))
+            }
+            _ => None,
+        },
+        Syntax::Turtle
+        | Syntax::TriG
+        | Syntax::NTriples
+        | Syntax::NQuads
+        | Syntax::RdfXml
+        | Syntax::OwlFunctional
+        | Syntax::OwlXml => {
+            let own = a
+                .parsed
+                .prefixes
+                .iter()
+                .rev()
+                .find(|p| p.name == name && p.span.end <= offset);
+            if let Some(p) = own {
+                return Some(Binding::Declared(p));
+            }
+            if !a.external.contains_key(name) {
+                return None;
+            }
+            Some(match pf.and_then(|pf| effective(pf, name)) {
+                Some(p) => Binding::PrefixFile(p),
+                None => Binding::Setting,
+            })
+        }
+    }
+}
+
+/// The declaration of `name` in `pf`, a prefixes.ttl, that holds for the
+/// documents taking their prefixes from it: the last one, as the workspace
+/// reads the file.
+pub(crate) fn effective<'a>(pf: &'a Analysis, name: &str) -> Option<&'a PrefixDecl> {
+    pf.parsed.prefixes.iter().rfind(|p| p.name == name)
+}
+
+/// The names of `a`'s declared prefixes that a prefixed name uses (a
+/// declaration's own name is no use). A statement skipped by error
+/// recovery records no uses, but its prefixed names still keep their
+/// prefixes: after a syntax error, every prefixed-name token counts.
+pub(crate) fn used_names(a: &Analysis) -> FxHashSet<&str> {
+    let declared: FxHashSet<&str> = a.parsed.prefixes.iter().map(|p| p.name.as_str()).collect();
+    let mut used: FxHashSet<&str> = FxHashSet::default();
+    if declared.is_empty() {
+        return used;
+    }
+    // Most documents use every prefix they declare, and early: stop at
+    // the use that leaves none unused.
+    for u in &a.parsed.prefix_uses {
+        if declared.contains(u.name.as_str())
+            && used.insert(u.name.as_str())
+            && used.len() == declared.len()
+        {
+            return used;
+        }
+    }
+    // Without a syntax error nothing is skipped, so the recorded uses are
+    // all of them.
+    if a.parsed
+        .errors
+        .iter()
+        .any(|e| e.severity == Severity::Error)
+    {
+        let tokens = a.tokens_or_lexed();
+        let names: FxHashSet<u32> = a
+            .parsed
+            .prefixes
+            .iter()
+            .map(|p| p.name_span.start)
+            .collect();
+        used.extend(
+            tokens
+                .iter()
+                .filter(|t| t.kind == Kind::PName && !names.contains(&t.start))
+                .filter_map(|t| a.text[t.start as usize..t.end as usize].split(':').next())
+                .filter(|n| declared.contains(n)),
+        );
+    }
+    used
 }
 
 /// How reasoning names an IRI in a document, in hover and in diagnostics
@@ -117,35 +312,13 @@ impl Naming {
 fn context_prefixes(index: &crate::jsonld::SourceIndex, offset: u32) -> PrefixMap {
     let mut out = PrefixMap::default();
     for ctx in index.context_at(offset).into_iter().chain(index.contexts()) {
-        for (term, d) in ctx.terms() {
-            let Some(iri) = d.iri.as_deref() else {
-                continue;
-            };
-            if d.prefix
-                && !term.contains(':')
-                && !iri.starts_with(['@', '_'])
-                && !out.contains_key(term)
-            {
+        for (term, iri) in ctx.prefix_terms() {
+            if !out.contains_key(term) {
                 out.insert(term.to_string(), iri.to_string());
             }
         }
     }
     out
-}
-
-/// The declaration of prefix `name` in scope at `offset`: the last one ending
-/// before it. `None` when the prefix comes from outside the document, or is
-/// not declared yet there.
-pub(crate) fn declaration_at<'a>(
-    a: &'a Analysis,
-    name: &str,
-    offset: u32,
-) -> Option<&'a PrefixDecl> {
-    a.parsed
-        .prefixes
-        .iter()
-        .rev()
-        .find(|p| p.name == name && p.span.end <= offset)
 }
 
 impl Deref for Scope {
@@ -327,11 +500,89 @@ mod tests {
         assert_eq!(last.get("a").map(String::as_str), Some("http://a2/"));
         assert!(last.contains_key("b"));
         assert_eq!(Scope::whole(&a).len(), 2);
+        // The sweep gives the same scopes, in one pass.
+        let mut sweep = Sweep::new(&a);
+        for o in [0, at("a:x"), at("a:y"), u32::MAX] {
+            assert_eq!(**sweep.at(o), *Scope::at(&a, o), "{o}");
+        }
+    }
+
+    #[test]
+    fn a_binding_names_where_the_prefix_comes_from() {
+        let text = "ex:a ex:p ex:o .\n@prefix ex: <http://one/> .\nex:b ex:p ex:o .\n@prefix ex: <http://two/> .\n";
+        let external = PrefixMap::from_iter([
+            ("ex".to_string(), "urn:shared:".to_string()),
+            ("set".to_string(), "urn:set:".to_string()),
+        ]);
+        let a = Analysis::new("file:///t/doc.ttl".into(), text, Arc::new(external), true);
+        let pf = analysis("@prefix ex: <urn:old:> .\n@prefix ex: <urn:shared:> .\n");
+        let at = |needle: &str| text.find(needle).unwrap() as u32;
+        let declared = |b: Option<Binding>| match b {
+            Some(Binding::Declared(p)) => p.iri.to_string(),
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            declaration_at(&a, "a", at("a:y")).map(|p| p.iri.to_string()),
-            Some("http://a2/".into())
+            declared(binding(&a, "ex", at("ex:b"), Some(&pf))),
+            "http://one/"
         );
-        assert!(declaration_at(&a, "b", at("a:x")).is_none());
+        assert_eq!(declared(binding(&a, "ex", u32::MAX, None)), "http://two/");
+        // Before the first declaration: the prefixes.ttl's last one.
+        match binding(&a, "ex", at("ex:a"), Some(&pf)) {
+            Some(Binding::PrefixFile(p)) => assert_eq!(&*p.iri, "urn:shared:"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(binding(&a, "ex", 0, None), Some(Binding::Setting)));
+        assert!(matches!(
+            binding(&a, "set", 0, Some(&pf)),
+            Some(Binding::Setting)
+        ));
+        assert!(binding(&a, "nope", u32::MAX, Some(&pf)).is_none());
+        assert_eq!(effective(&pf, "ex").map(|p| p.span.start), Some(25));
+    }
+
+    #[test]
+    fn a_jsonld_scope_holds_the_prefix_terms_of_the_context_there() {
+        let text = r#"{"@context":{"ex":"http://example.org/","b":"_:b","name":"http://example.org/name","no":{"@id":"http://no/","@prefix":false}},"ex:label":{"@context":{"ex":"http://inner/"},"ex:x":"y"}}"#;
+        let a = Analysis::new("file:///t/doc.jsonld".into(), text, Arc::default(), true);
+        let at = |needle: &str| text.find(needle).unwrap() as u32 + 1;
+        let outer = Scope::at(&a, at("ex:label"));
+        assert_eq!(
+            outer.iter().collect::<Vec<_>>(),
+            [(&"ex".to_string(), &"http://example.org/".to_string())]
+        );
+        let inner = Scope::at(&a, at("ex:x"));
+        assert_eq!(inner.get("ex").map(String::as_str), Some("http://inner/"));
+        let mut sweep = Sweep::new(&a);
+        assert_eq!(**sweep.at(at("ex:label")), *outer);
+        assert_eq!(**sweep.at(at("ex:x")), *inner);
+        match binding(&a, "ex", at("ex:x"), None) {
+            Some(Binding::Context(id)) => {
+                assert_eq!(
+                    a.source_index.definition(id).iri.as_deref(),
+                    Some("http://inner/")
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(binding(&a, "no", at("ex:x"), None).is_none());
+    }
+
+    #[test]
+    fn used_names_count_the_prefixed_names_of_a_skipped_statement() {
+        let used = |text: &str| {
+            let a = analysis(text);
+            let mut names: Vec<String> = used_names(&a).into_iter().map(String::from).collect();
+            names.sort();
+            names
+        };
+        let decls =
+            "@prefix a: <http://a/> .\n@prefix b: <http://b/> .\n@prefix c: <http://c/> .\n";
+        assert_eq!(used(&format!("{decls}a:x a:p b:o .\n")), ["a", "b"]);
+        assert_eq!(
+            used(&format!("{decls}a:x a:p b:o .\n.c:s) d:p a:o .\n")),
+            ["a", "b", "c"]
+        );
+        assert!(used("a:x a:p a:o .\n").is_empty());
     }
 
     /// The text after inserting the declaration of `ex:` for the first use.

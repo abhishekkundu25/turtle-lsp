@@ -1,7 +1,7 @@
 //! Refactorings: organise the prefix block, shorten and expand IRIs, and
 //! extract a prefix for a namespace. Every edit keeps the graph the same.
 
-use super::prefixes::{Scope, declaration_edit, declaration_point};
+use super::prefixes::{Scope, Sweep, declaration_edit, declaration_point, used_names};
 use crate::analysis::{Analysis, Encoding};
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{
@@ -197,14 +197,10 @@ fn ref_in(a: &Analysis, start: u32, end: u32) -> Option<&Ref> {
 /// Calls `f` with every `<...>` ref that a prefix in scope at its position
 /// shortens, and its prefixed name, until `f` returns false.
 fn each_shortenable(a: &Analysis, mut f: impl FnMut(&Ref, String) -> bool) {
-    let mut scope = Scope::outside(a);
-    let mut decls = a.parsed.prefixes.iter().peekable();
+    let mut scope = Sweep::new(a);
     for r in a.parsed.refs.iter().filter(|r| r.form == Form::Iri) {
-        while let Some(p) = decls.next_if(|p| p.span.end <= r.span.start) {
-            scope.insert(p.name.clone(), p.iri.to_string());
-        }
         if written_absolute(a, r)
-            && let Some(pname) = shorten(&r.iri, &scope)
+            && let Some(pname) = shorten(&r.iri, scope.at(r.span.start))
             && !f(r, pname)
         {
             return;
@@ -462,7 +458,7 @@ fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
             span: d.span,
         })
         .collect();
-    let used: FxHashSet<&str> = a.parsed.prefix_uses.iter().map(|u| &*u.name).collect();
+    let used = used_names(a);
     let keep_unused = file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE);
     let (span, new_text) = organise_block(
         text,
@@ -963,6 +959,20 @@ mod tests {
             format!(
                 "@prefix a: <http://a/> .\n@prefix b: <http://b/> . # bee\nPREFIX c: <http://c/>\n{use_all}"
             )
+        );
+    }
+
+    /// A statement under repair records no uses: its prefixed names still
+    /// keep their declarations.
+    #[test]
+    fn organise_keeps_a_prefix_a_broken_statement_uses() {
+        let text = "@prefix dct: <http://purl.org/dc/terms/> .\n.ex:a) dct:title \"x\" .\n";
+        let a = analysis("file:///t/doc.ttl", text);
+        let edit = organise(&a, Encoding::Utf16);
+        assert!(
+            edit.as_ref()
+                .is_none_or(|e| e.new_text.contains("@prefix dct:")),
+            "{edit:?}"
         );
     }
 
