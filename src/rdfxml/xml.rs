@@ -38,8 +38,13 @@
 //! anyway is reported and read the way it reads it: a second root element,
 //! a duplicate attribute (also two names with one namespace and local name,
 //! Namespaces in XML 6.3), an XML declaration that is not first (after a
-//! byte order mark at most, 2.8), and an empty prefixed namespace in XML
-//! 1.0 (Namespaces in XML 1.0, 3: an undeclaration, as XML 1.1 reads it).
+//! byte order mark at most, 2.8) or is malformed (no version, its
+//! pseudo-attributes out of order, unknown or not apart, a value XML does
+//! not have), an empty prefixed namespace in XML 1.0 (Namespaces in XML
+//! 1.0, 3: an undeclaration, as XML 1.1 reads it), an element or attribute
+//! name that is no `QName` (Namespaces in XML 1.0, 4: `p:a:b`, `xmlns:`;
+//! resolved at its first colon), a control character in text or an
+//! attribute value (2.2), and `]]>` in text (2.4).
 //! A declaration Namespaces in XML reserves (3: `xml` to another
 //! namespace, another prefix or the default to `xml`'s or `xmlns`'s, any
 //! `xmlns:xmlns`) is reported and not applied.
@@ -350,14 +355,94 @@ pub(crate) struct Scanner<'a> {
     comments: Vec<Span>,
 }
 
-/// The value of the pseudo-attribute `name` in an XML declaration's
-/// `body`, as written between its quotes.
-fn pseudo_attr<'b>(body: &'b str, name: &str) -> Option<&'b str> {
-    let i = body.find(name)?;
-    let rest = body[i + name.len()..].trim_start();
-    let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
-    let q = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    rest[1..].split(q).next()
+/// A pseudo-attribute of an XML declaration: its name, the name's offset
+/// and its value.
+type Pseudo<'b> = (&'b str, usize, &'b str);
+
+/// What is wrong in an XML declaration: from, to (offsets) and what.
+type Fault = (usize, usize, &'static str);
+
+/// The pseudo-attributes of an XML declaration, from `xml` to before its
+/// `?>` (XML 1.0, 2.8, 2.9 and 4.3.3): `version`, then `encoding` and
+/// `standalone` if written, each after white space, as `name = "value"`.
+/// Those read before the first fault, and the fault.
+fn pseudo_attrs(body: &str) -> (Vec<Pseudo<'_>>, Option<Fault>) {
+    const NAMES: [&str; 3] = ["version", "encoding", "standalone"];
+    let b = body.as_bytes();
+    let mut out: Vec<Pseudo<'_>> = Vec::new();
+    let mut i = "xml".len();
+    loop {
+        let spaced = b.get(i).is_some_and(|&c| is_space(c));
+        while b.get(i).is_some_and(|&c| is_space(c)) {
+            i += 1;
+        }
+        if i == b.len() {
+            return (out, None);
+        }
+        let at = i;
+        let end = b[at..]
+            .iter()
+            .position(|&c| ends_name(c))
+            .map_or(b.len(), |p| at + p);
+        let name = &body[at..end];
+        let to = end.max(at + body[at..].chars().next().map_or(1, char::len_utf8));
+        let rank = NAMES.iter().position(|n| *n == name);
+        let last = out
+            .last()
+            .and_then(|p| NAMES.iter().position(|n| *n == p.0));
+        let fault = match rank {
+            _ if !spaced => Some("no space before the pseudo-attribute"),
+            None => Some("not version, encoding or standalone"),
+            Some(r) if r > 0 && last.is_none() => Some("the XML declaration starts with version"),
+            Some(r) if last.is_some_and(|l| r <= l) => {
+                Some("not in the order version, encoding, standalone")
+            }
+            _ => None,
+        };
+        if let Some(m) = fault {
+            return (out, Some((at, to, m)));
+        }
+        i = end;
+        while b.get(i).is_some_and(|&c| is_space(c)) {
+            i += 1;
+        }
+        if b.get(i) != Some(&b'=') {
+            return (out, Some((at, to, "the pseudo-attribute has no `=`")));
+        }
+        i += 1;
+        while b.get(i).is_some_and(|&c| is_space(c)) {
+            i += 1;
+        }
+        let close = b
+            .get(i)
+            .filter(|&&q| matches!(q, b'"' | b'\''))
+            .and_then(|&q| b[i + 1..].iter().position(|&c| c == q))
+            .map(|p| i + 1 + p);
+        let Some(close) = close else {
+            return (
+                out,
+                Some((at, to, "the pseudo-attribute value is not quoted")),
+            );
+        };
+        let value = &body[i + 1..close];
+        let good = match name {
+            // `1.` and digits.
+            "version" => value
+                .strip_prefix("1.")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())),
+            // Any name but UTF-8's is reported by the caller.
+            "encoding" => true,
+            _ => matches!(value, "yes" | "no"),
+        };
+        if !good {
+            return (
+                out,
+                Some((i + 1, close, "not a value this pseudo-attribute takes")),
+            );
+        }
+        out.push((name, at, value));
+        i = close + 1;
+    }
 }
 
 pub(super) fn is_space(c: u8) -> bool {
@@ -392,6 +477,15 @@ pub(crate) fn is_name(s: &str) -> bool {
 /// An XML `NCName`: a name without a colon.
 pub(crate) fn is_nc_name(s: &str) -> bool {
     is_name(s) && !s.contains(':')
+}
+
+/// A `QName` (Namespaces in XML 1.0, 4): an `NCName`, or two joined by a
+/// colon.
+fn is_qname(s: &str) -> bool {
+    match s.split_once(':') {
+        Some((prefix, local)) => is_nc_name(prefix) && is_nc_name(local),
+        None => is_nc_name(s),
+    }
 }
 
 /// A character XML allows in a document.
@@ -1067,17 +1161,31 @@ impl<'a> Scanner<'a> {
             0
         };
         let first = start == bom && self.frames.is_empty();
+        let (attrs, fault) = pseudo_attrs(body.strip_suffix("?>").unwrap_or(body));
+        let at = start + 2;
         if !first {
             self.error(
                 self.span(start, start + 5),
                 "the XML declaration is not at the start of the document",
             );
-        } else if let Some(v) = pseudo_attr(body, "version") {
-            self.xml11 = v == "1.1";
+        } else if let Some((from, to, message)) = fault {
+            // Unclosed, it is reported as such.
+            if body.ends_with("?>") {
+                self.error(self.span(at + from, at + to), message);
+            }
+        } else if attrs.is_empty() {
+            self.error(
+                self.span(start, start + 5),
+                "the XML declaration has no version",
+            );
         }
-        if let Some(i) = body.find("encoding")
-            && let Some(value) = pseudo_attr(&body[i..], "encoding")
-        {
+        for &(name, i, value) in &attrs {
+            if name == "version" && first {
+                self.xml11 = value == "1.1";
+            }
+            if name != "encoding" {
+                continue;
+            }
             let value = value.to_ascii_lowercase();
             let utf8 = matches!(
                 value.as_str(),
@@ -1358,18 +1466,32 @@ impl<'a> Scanner<'a> {
 
     /// The text of `start..end` with its references expanded, and, for an
     /// attribute value, normalized. Errors are reported at each bad
-    /// reference, which is kept as written.
+    /// reference, which is kept as written, and at each control character
+    /// and, in text, each `]]>` (XML 1.0, 2.2 and 2.4), which are kept too.
     fn decode(&mut self, start: usize, end: usize, mode: Mode) -> (Cow<'a, str>, Refs) {
         let raw: &'a str = &self.text[start..end];
         self.lead = None;
         // Line ends are normalized in the document; a replacement text
         // already is, and a `\r` in it comes from a character reference.
         let document = self.frames.is_empty();
-        let plain = !raw.bytes().any(|c| {
-            c == b'&'
-                || (c == b'\r' && document)
-                || (mode == Mode::Attr && matches!(c, b'\t' | b'\n' | b'\r'))
-        });
+        let b = raw.as_bytes();
+        let mut plain = true;
+        for (i, &c) in b.iter().enumerate() {
+            match c {
+                b'&' => plain = false,
+                b'\r' if document => plain = false,
+                b'\t' | b'\n' | b'\r' => plain &= mode == Mode::Text,
+                ..0x20 => self.error(
+                    self.span(start + i, start + i + 1),
+                    "a control character is not an XML character",
+                ),
+                b'>' if mode == Mode::Text && b[..i].ends_with(b"]]") => self.error(
+                    self.span(start + i - 2, start + i + 1),
+                    "`]]>` in text (write `]]&gt;`)",
+                ),
+                _ => {}
+            }
+        }
         if plain {
             return (Cow::Borrowed(raw), Refs::None);
         }
@@ -1505,8 +1627,11 @@ impl<'a> Scanner<'a> {
         let start = self.pos;
         self.pos += 1;
         let (raw, name_span) = self.read_name();
-        if !is_name(raw) {
-            self.error(name_span, "not an XML name");
+        if !is_qname(raw) {
+            self.error(
+                name_span,
+                "not an XML qualified name (`name` or `prefix:name`)",
+            );
         }
         let mut attrs: Vec<(&'a str, Span, Value<'a>, Span)> = Vec::new();
         let mut seen: rustc_hash::FxHashSet<&'a str> = Default::default();
@@ -1543,8 +1668,8 @@ impl<'a> Scanner<'a> {
             if !spaced {
                 self.error(aspan, "no space before the attribute");
             }
-            if !is_name(aname) {
-                self.error(aspan, "not an XML name");
+            if !is_qname(aname) {
+                self.error(aspan, "not an XML qualified name (`name` or `prefix:name`)");
             }
             self.skip_space();
             if self.peek() != Some(b'=') {

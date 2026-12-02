@@ -65,8 +65,16 @@
 //! On these, `oxrdfxml` reads the text without error and this parser
 //! reports one (pinned by `oxrdfxml_reads_what_this_parser_reports`):
 //! `rdf:bagID`; `rdf:annotation` with `rdf:annotationNodeID`, or either on
-//! `parseType="Collection"`; an empty prefixed namespace in XML 1.0; an
-//! XML declaration after white space.
+//! `parseType="Collection"`; `rdf:datatype` with `rdf:resource`,
+//! `rdf:nodeID`, `rdf:type`, a property attribute or a node element
+//! (7.2.16); `rdf:resource`, `rdf:datatype`, `rdf:parseType`,
+//! `rdf:annotation` or `rdf:annotationNodeID` on a node element (7.2.11);
+//! an empty prefixed namespace in XML 1.0; an XML declaration after white
+//! space, without a version, with its pseudo-attributes out of order,
+//! unknown or not apart, or with a version or standalone value XML does
+//! not have; a name with two colons, or none after `xmlns:`; `]]>` or a
+//! control character in text, or a control character in an attribute
+//! value.
 //!
 //! Recovery: an RDF/XML error (code `rdfxml-syntax`) is reported at the
 //! attribute or name that causes it, and the element is read as far as it
@@ -74,7 +82,11 @@
 //! its content is read; of two attributes that cannot go together, the
 //! first in the order `rdf:about`, `rdf:ID`, `rdf:nodeID` (`rdf:resource`,
 //! `rdf:nodeID`, and `rdf:annotation`, `rdf:annotationNodeID`, on a
-//! property element) is kept; an IRI that does not
+//! property element) is kept; a node element's own attribute that only a
+//! property element takes is left out, and `rdf:datatype` is left out
+//! where the property element has another object, as `oxrdfxml` reads
+//! them (but for `rdf:type`, whose object is a blank node, as above); an
+//! IRI that does not
 //! resolve, or is not absolute, is kept as written in its reference, and a
 //! triple that names it (as subject, predicate, object or datatype) is
 //! dropped, as Turtle and `oxrdfxml` drop it. The IRIs one parse makes are
@@ -692,6 +704,19 @@ impl<'a> Grammar<'a> {
         }
     }
 
+    /// Report each attribute given: `what` cannot be on `place`.
+    fn refuse<'t>(
+        &mut self,
+        place: &str,
+        attrs: impl IntoIterator<Item = (Option<&'t Attr<'t>>, &'static str)>,
+    ) {
+        for (attr, what) in attrs {
+            if let Some(attr) = attr {
+                self.error(attr.name.span, format!("{what} cannot be on {place}"));
+            }
+        }
+    }
+
     fn env(&self) -> &Env {
         self.stack.last().map_or(&self.doc, State::env)
     }
@@ -1127,7 +1152,10 @@ impl<'a> Grammar<'a> {
             None | Some(State::Rdf { .. }) => self.node_elt(tag, &a, env, true),
             Some(State::Node { .. }) => self.prop_elt(tag, &a, env),
             Some(State::Prop { .. } | State::Collection { .. } | State::TripleProp { .. }) => {
-                if let Some(State::Prop { object, .. }) = self.stack.last() {
+                if let Some(State::Prop {
+                    object, datatype, ..
+                }) = self.stack.last()
+                {
                     let taken = match object {
                         Object::Node(..) => true,
                         Object::Text(t) => !xml::is_whitespace(t),
@@ -1137,6 +1165,13 @@ impl<'a> Grammar<'a> {
                         self.error(
                             tag.name.span,
                             "a property element holds one object: text, a resource or one node element",
+                        );
+                    } else if datatype.is_some() {
+                        // Read as `oxrdfxml` reads it: the object, without
+                        // the datatype.
+                        self.error(
+                            tag.name.span,
+                            "a property element with rdf:datatype holds text, not a node element",
                         );
                     }
                 }
@@ -1184,6 +1219,17 @@ impl<'a> Grammar<'a> {
                 self.error(y.name.span, format!("{what} cannot be on one node element"));
             }
         }
+        // Read without them: `rdf:resource` names no subject.
+        self.refuse(
+            "a node element",
+            [
+                (a.resource, "rdf:resource"),
+                (a.datatype, "rdf:datatype"),
+                (a.parse_type, "rdf:parseType"),
+                (a.annotation, "rdf:annotation"),
+                (a.annotation_node, "rdf:annotationNodeID"),
+            ],
+        );
         let subject_span;
         let mut names = None;
         let subject = if let Some(attr) = a.about {
@@ -1312,25 +1358,17 @@ impl<'a> Grammar<'a> {
             annotation_node = None;
         }
         if parse_type == ParseType::Collection {
-            for (attr, what) in [
-                (a.annotation, "rdf:annotation"),
-                (annotation_node.take(), "rdf:annotationNodeID"),
-            ] {
-                if let Some(attr) = attr {
-                    self.error(
-                        attr.name.span,
-                        format!(
-                            "{what} cannot be on a property element with rdf:parseType=\"Collection\""
-                        ),
-                    );
-                }
-            }
+            self.refuse(
+                "a property element with rdf:parseType=\"Collection\"",
+                [
+                    (a.annotation, "rdf:annotation"),
+                    (annotation_node.take(), "rdf:annotationNodeID"),
+                ],
+            );
             annotation = None;
         }
         let annotation_node = annotation_node.map(|attr| (self.node_id(attr), attr.value.span));
-        if let Some(attr) = a.about {
-            self.error(attr.name.span, "rdf:about cannot be on a property element");
-        }
+        self.refuse("a property element", [(a.about, "rdf:about")]);
         let prop = Prop {
             p,
             subject,
@@ -1339,26 +1377,21 @@ impl<'a> Grammar<'a> {
             annotation_node,
             tag: tag.span,
         };
+        // What gives the object a node, which neither a parse type nor
+        // a datatype (a literal, 7.2.16) takes.
+        let objects = [
+            (a.resource, "rdf:resource"),
+            (a.node_id, "rdf:nodeID"),
+            (a.type_, "rdf:type"),
+            (a.props.first().map(|p| p.1), "property attributes"),
+        ];
         if parse_type != ParseType::Default {
-            for (attr, what) in [
-                (a.resource, "rdf:resource"),
-                (a.node_id, "rdf:nodeID"),
-                (a.datatype, "rdf:datatype"),
-                (a.type_, "rdf:type"),
-            ] {
-                if let Some(attr) = attr {
-                    self.error(
-                        attr.name.span,
-                        format!("{what} cannot be on a property element with rdf:parseType"),
-                    );
-                }
-            }
-            if let Some((_, attr)) = a.props.first() {
-                self.error(
-                    attr.name.span,
-                    "property attributes cannot be on a property element with rdf:parseType",
-                );
-            }
+            self.refuse(
+                "a property element with rdf:parseType",
+                objects.into_iter().chain([(a.datatype, "rdf:datatype")]),
+            );
+        } else if a.datatype.is_some() {
+            self.refuse("a property element with rdf:datatype", objects);
         }
         let state = match parse_type {
             ParseType::Default => {

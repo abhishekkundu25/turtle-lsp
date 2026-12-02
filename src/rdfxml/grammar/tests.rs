@@ -735,12 +735,144 @@ fn oxrdfxml_reads_what_this_parser_reports() {
             ),
             vec![("xml-syntax", "<?xml")],
         ),
+        (
+            "rdf:datatype with an object attribute (RDF/XML 7.2.16, 7.2.21)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/s"><ex:p rdf:datatype="urn:T" rdf:resource="urn:o"/><ex:p rdf:datatype="urn:T" rdf:nodeID="b"/><ex:p rdf:datatype="urn:T" rdf:type="urn:C"/><ex:p rdf:datatype="urn:T" ex:q="v"/></rdf:Description></rdf:RDF>"#
+            ),
+            vec![
+                ("rdfxml-syntax", "rdf:resource"),
+                ("rdfxml-syntax", "rdf:nodeID"),
+                ("rdfxml-syntax", "rdf:type"),
+                ("rdfxml-syntax", "ex:q"),
+            ],
+        ),
+        (
+            "a node element in a property element with rdf:datatype (RDF/XML 7.2.16)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/s"><ex:p rdf:datatype="urn:T"><rdf:Description rdf:about="urn:x"/></ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("rdfxml-syntax", "rdf:Description")],
+        ),
+        (
+            "rdf:resource on a node element (RDF/XML 7.2.11)",
+            r#"<owl:Class xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" rdf:resource="urn:x"/>"#.to_string(),
+            vec![("rdfxml-syntax", "rdf:resource")],
+        ),
+        (
+            "property element attributes on a node element (RDF/XML 7.2.11)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="urn:s" rdf:datatype="urn:T" rdf:parseType="Resource" rdf:annotation="urn:a" rdf:annotationNodeID="a"><ex:p>x</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![
+                ("rdfxml-syntax", "rdf:datatype"),
+                ("rdfxml-syntax", "rdf:parseType"),
+                ("rdfxml-syntax", "rdf:annotation"),
+                ("rdfxml-syntax", "rdf:annotationNodeID"),
+            ],
+        ),
+        (
+            "an element name with two colons (Namespaces in XML 1.0, 4)",
+            r#"<p:a:b xmlns:p="urn:ex:"/>"#.to_string(),
+            vec![("xml-syntax", "p:a:b")],
+        ),
+        (
+            "attribute names with two colons or none after them (Namespaces in XML 1.0, 4)",
+            r#"<p:C xmlns:p="urn:ex:" xmlns:a:b="urn:y" xmlns:="urn:z" p:q:r="v"/>"#.to_string(),
+            vec![
+                ("xml-syntax", "xmlns:a:b"),
+                ("xml-syntax", "xmlns:"),
+                ("xml-syntax", "p:q:r"),
+            ],
+        ),
+        (
+            "`]]>` in text (XML 1.0, 2.4)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>a]]>b</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "]]>")],
+        ),
+        (
+            "a control character in text and in an attribute value (XML 1.0, 2.2)",
+            format!(
+                "{head}<rdf:Description rdf:about=\"http://example.org/s\" ex:q=\"a\u{1}b\"><ex:p>a\u{8}b</ex:p></rdf:Description></rdf:RDF>"
+            ),
+            vec![("xml-syntax", "\u{1}"), ("xml-syntax", "\u{8}")],
+        ),
+        (
+            "an XML declaration without a version (XML 1.0, 2.8)",
+            format!(
+                r#"<?xml?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "<?xml")],
+        ),
+        (
+            "an XML declaration whose name only ends in `version` (XML 1.0, 2.8)",
+            format!(
+                r#"<?xml myversion="1.0"?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "myversion")],
+        ),
+        (
+            "an XML declaration with no space between its attributes (XML 1.0, 2.8)",
+            format!(
+                r#"<?xml version="1.0"encoding="UTF-8"?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "encoding")],
+        ),
+        (
+            "an XML declaration with its encoding first (XML 1.0, 2.8)",
+            format!(
+                r#"<?xml encoding="UTF-8" version="1.0"?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "encoding")],
+        ),
+        (
+            "an XML declaration with an unknown attribute (XML 1.0, 2.8)",
+            format!(
+                r#"<?xml version="1.0" foo="1"?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "foo")],
+        ),
+        (
+            "an XML declaration with version 2.0 and standalone \"maybe\" (XML 1.0, 2.8, 2.9)",
+            format!(
+                r#"<?xml version="2.0" standalone="maybe"?>{head}<rdf:Description rdf:about="http://example.org/s"><ex:p>v</ex:p></rdf:Description></rdf:RDF>"#
+            ),
+            vec![("xml-syntax", "2.0")],
+        ),
     ];
     for (name, text, errors) in cases {
         theirs(&text, None).unwrap_or_else(|e| panic!("{name}: oxrdfxml: {e}"));
         let p = parse(&text, None);
         spans_hold(&text, &p);
         assert_eq!(errors_at(&text, &p), errors, "{name}");
+    }
+}
+
+/// Names that are no QName and malformed XML declarations, which
+/// `oxrdfxml` rejects too, are reported; `]]>` in an attribute value and
+/// `]]&gt;` in text are XML, and the declaration takes white space around
+/// `=` and before `?>`.
+#[test]
+fn malformed_names_and_declarations_are_errors() {
+    let body = r#"<rdf:Description rdf:about="http://example.org/s"><ex:p>a]]&gt;b</ex:p><ex:r ex:q="a]]>b"/></rdf:Description></rdf:RDF>"#;
+    for (text, errors) in [
+        (r#"<ex: xmlns="urn:ex:"/>"#.to_string(), vec!["ex:"]),
+        (r#"<:a xmlns="urn:ex:"/>"#.to_string(), vec![":a"]),
+        (
+            format!(r#"<?xml version "1.0"?>{EX_HEAD}>{body}"#),
+            vec!["version"],
+        ),
+        (
+            format!(r#"<?xml version = '1.1' encoding="utf-8" standalone='no' ?>{EX_HEAD}>{body}"#),
+            vec![],
+        ),
+    ] {
+        let p = parse(&text, None);
+        spans_hold(&text, &p);
+        let want: Vec<_> = errors.into_iter().map(|e| ("xml-syntax", e)).collect();
+        assert_eq!(errors_at(&text, &p), want, "{text}");
     }
 }
 
