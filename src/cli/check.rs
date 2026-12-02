@@ -6,7 +6,6 @@ use super::output::{self, CheckedFile, Format, Summary};
 use crate::batch::{self, Columns, Disk, Options, Problem};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 use serde_json::json;
-use std::collections::HashMap;
 use std::io::Write;
 
 /// The SHACL run was skipped: shown as a warning, so a check never passes
@@ -52,17 +51,16 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
 
     if a.fix {
         let outcome = batch::fix_all_on_disk(&batch, &settings, a.unsafe_fixes, &disk);
-        let index: HashMap<&str, usize> = batch
+        // The outcome holds the files that are not context, in input order.
+        let fixed_indices: Vec<usize> = batch
             .iter()
             .enumerate()
-            .map(|(i, f)| (f.name.as_str(), i))
+            .filter(|(_, f)| !f.context)
+            .map(|(i, _)| i)
             .collect();
         let (mut changed, mut unwritten) = (0, 0);
         let mut new_texts = Vec::new();
-        for fixed in outcome.files {
-            let Some(&i) = index.get(fixed.name.as_str()) else {
-                continue;
-            };
+        for (fixed, i) in outcome.files.into_iter().zip(fixed_indices) {
             if batch[i].text == fixed.text {
                 continue;
             }

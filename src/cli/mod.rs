@@ -106,7 +106,7 @@ says which key turns a code on or off.
 
 Exit codes: 0 clean, 1 errors or too many warnings, 2 the tool failed or
 did not cover everything: a file could not be read or written (--fix), a
-file was skipped, or the scan stopped at its limit.
+file or folder was skipped, or the scan stopped at its limit.
 
 With --format json, a failure that leaves no report prints
 {\"version\": 1, \"error\": {\"message\": M}} on one line on stdout, M

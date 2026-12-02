@@ -207,8 +207,10 @@ pub struct Fix {
     /// literal value ([`VALUE_CODES`]): applying it does not change what the
     /// data means.
     pub(crate) safe: bool,
-    /// The edits, by file name, in input order of the files.
-    pub edits: Vec<(String, Vec<TextEdit>)>,
+    /// The edits per file, in input order of the files: the file's index in
+    /// the input, its name, and its edits. Files are told apart by index; two
+    /// can share a name.
+    pub edits: Vec<(usize, String, Vec<TextEdit>)>,
 }
 
 /// The formatter's verdict on a file.
@@ -320,8 +322,8 @@ fn analyse_in(
     if opts.columns == Columns::CodePoints {
         let held = files.iter().map(|f| input.held(&f.uri)).collect();
         let lines = LineIndexes::with_held(files, held);
-        for report in &mut out {
-            to_code_points(report, files, &lines);
+        for (i, report) in out.iter_mut().enumerate() {
+            to_code_points(report, i, &lines);
         }
     }
     Report {
@@ -476,7 +478,7 @@ fn fix_all_in(
                 else {
                     continue;
                 };
-                let Some(edits) = edits_of(&fix, &files, &lines, enc) else {
+                let Some(edits) = edits_of(&fix, &lines, enc) else {
                     continue;
                 };
                 if edits
@@ -770,7 +772,7 @@ impl<'a> Input<'a> {
                 safe: preferred && !changes_data,
                 edits: edits
                     .into_iter()
-                    .map(|(i, list)| (self.names[i].0.clone(), list))
+                    .map(|(i, list)| (i, self.names[i].0.clone(), list))
                     .collect(),
             });
         }
@@ -972,13 +974,12 @@ impl<'a> LineIndexes<'a> {
 /// positions in `enc`.
 fn edits_of(
     fix: &Fix,
-    files: &[BatchFile],
     lines: &LineIndexes,
     enc: Encoding,
 ) -> Option<Vec<(usize, usize, usize, String)>> {
     let mut out = Vec::new();
-    for (name, list) in &fix.edits {
-        let i = files.iter().position(|f| f.name == *name)?;
+    for (i, _, list) in &fix.edits {
+        let i = *i;
         for e in list {
             let s = lines.offset(i, enc, e.range.start);
             let end = lines.offset(i, enc, e.range.end);
@@ -988,11 +989,10 @@ fn edits_of(
     Some(out)
 }
 
-/// Convert a report's UTF-8 columns to code points. Edits convert against
+/// Convert the UTF-8 columns of the report of file `own` to code points. Edits convert against
 /// the file they edit. Each file's line starts are found once: a large file
 /// can have thousands of problems.
-fn to_code_points(report: &mut FileReport, files: &[BatchFile], lines: &LineIndexes) {
-    let index_of = |name: &str| files.iter().position(|f| f.name == name);
+fn to_code_points(report: &mut FileReport, own: usize, lines: &LineIndexes) {
     let convert = |file: Option<usize>, r: Range| -> Option<Range> {
         let i = file?;
         Some(Range::new(
@@ -1000,15 +1000,15 @@ fn to_code_points(report: &mut FileReport, files: &[BatchFile], lines: &LineInde
             lines.code_point_position(i, r.end),
         ))
     };
-    let own = index_of(&report.name);
+    let own = Some(own);
     for p in &mut report.problems {
         let Some(r) = convert(own, p.diagnostic.range) else {
             return;
         };
         p.diagnostic.range = r;
         for fix in &mut p.fixes {
-            for (name, list) in &mut fix.edits {
-                let file = index_of(name);
+            for (file, _, list) in &mut fix.edits {
+                let file = Some(*file);
                 for e in list {
                     if let Some(r) = convert(file, e.range) {
                         e.range = r;
@@ -1099,8 +1099,8 @@ mod tests {
             .find(|x| x.preferred)
             .expect("a preferred fix");
         assert!(fix.safe, "{fix:?}");
-        assert_eq!(fix.edits[0].0, "a.ttl");
-        assert!(fix.edits[0].1[0].new_text.contains("rdfs:"));
+        assert_eq!(fix.edits[0].1, "a.ttl");
+        assert!(fix.edits[0].2[0].new_text.contains("rdfs:"));
     }
 
     #[test]
@@ -1115,7 +1115,7 @@ mod tests {
         let fix = &p.fixes[0];
         assert!(fix.preferred && !fix.safe, "{fix:?}");
         // The edit changes only what differs: `rdfs:lab|l` gains its `e`.
-        assert_eq!(fix.edits[0].1[0].new_text, "e");
+        assert_eq!(fix.edits[0].2[0].new_text, "e");
     }
 
     #[test]
@@ -1188,7 +1188,7 @@ mod tests {
                 .clone();
             (
                 p.diagnostic.range.start,
-                p.fixes[0].edits[0].1[0].range.start,
+                p.fixes[0].edits[0].2[0].range.start,
             )
         };
         let (d8, e8) = col(Columns::Utf8);
@@ -1354,8 +1354,8 @@ mod tests {
         let held = report(&files, &opts(Columns::CodePoints));
         let mut fresh = report(&files, &opts(Columns::Utf8));
         let lines = LineIndexes::new(&files);
-        for r in &mut fresh.files {
-            to_code_points(r, &files, &lines);
+        for (i, r) in fresh.files.iter_mut().enumerate() {
+            to_code_points(r, i, &lines);
         }
         let fixed = |r: &FileReport| r.problems.iter().any(|p| !p.fixes.is_empty());
         assert!(fixed(&held.files[0]));
@@ -1453,13 +1453,33 @@ mod tests {
         assert!(!fixed.contains("unused:"), "{fixed:?}");
     }
 
+    /// Two files can share a name (shown paths of different folders, or paths
+    /// that are not UTF-8); each keeps its own text.
+    #[test]
+    fn files_with_the_same_name_are_fixed_each_in_its_own_text() {
+        let a = "@prefix ex: <http://e/> .\n@prefix u: <http://u/> .\nex:s ex:p ex:o .\n";
+        let b = "@prefix ex: <http://e/> .\n@prefix v: <http://v/> .\nex:t ex:p ex:o .\n";
+        let mut second = file("a.ttl", b);
+        second.uri = work_uri("other/a.ttl");
+        let out = fix_all(&[file("a.ttl", a), second], &Settings::default(), false);
+        assert_eq!(out.applied, 2);
+        assert_eq!(
+            out.files[0].text,
+            "@prefix ex: <http://e/> .\nex:s ex:p ex:o .\n"
+        );
+        assert_eq!(
+            out.files[1].text,
+            "@prefix ex: <http://e/> .\nex:t ex:p ex:o .\n"
+        );
+    }
+
     #[test]
     fn an_edit_is_placed_by_the_documents_own_line_conversion() {
         let fix = |edits: Vec<TextEdit>| Fix {
             title: String::new(),
             preferred: true,
             safe: true,
-            edits: vec![("a.ttl".to_string(), edits)],
+            edits: vec![(0, "a.ttl".to_string(), edits)],
         };
         let insert = |line, character, new_text: &str| TextEdit {
             range: Range::new(
@@ -1470,7 +1490,7 @@ mod tests {
         };
         let files = [file("a.ttl", "ab\r\ncd\r\n")];
         let lines = LineIndexes::new(&files);
-        let at = |edit| edits_of(&fix(vec![edit]), &files, &lines, Encoding::Utf16).unwrap()[0].1;
+        let at = |edit| edits_of(&fix(vec![edit]), &lines, Encoding::Utf16).unwrap()[0].1;
         // A column past the end of a CRLF line stops before the line break.
         assert_eq!(at(insert(0, 99, "x")), 2);
         assert_eq!(at(insert(1, 1, "x")), 5);

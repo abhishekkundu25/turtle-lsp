@@ -567,6 +567,28 @@ fn a_scan_lists_the_files_it_left_out_for_size() {
     assert!(!scan.truncated);
 }
 
+/// A folder the scan cannot read is listed, not passed over.
+#[cfg(unix)]
+#[test]
+fn a_scan_lists_the_folders_it_could_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new("scan-unreadable");
+    let ok = write(&root.0, "ok.ttl", TTL);
+    write(&root.0, "locked/a.ttl", TTL);
+    let locked = root.0.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let scan = scan_roots_matching(std::slice::from_ref(&root.0), is_rdf_file);
+    let readable = std::fs::read_dir(&locked).is_ok();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return; // running as root: nothing is unreadable
+    }
+    assert_eq!(scan.paths, [ok]);
+    assert_eq!(scan.unreadable.len(), 1);
+    assert_eq!(scan.unreadable[0].0, locked);
+    assert!(!scan.unreadable[0].1.is_empty());
+}
+
 #[test]
 fn a_file_changed_on_disk_is_indexed_only_where_the_scan_would() {
     let root = TempDir::new("reindex");

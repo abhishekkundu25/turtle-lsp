@@ -10,7 +10,7 @@ use crate::workspace::{
 };
 use rayon::prelude::*;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -300,16 +300,19 @@ pub(crate) fn load_lenient(
     }
     let mut truncated: BTreeSet<PathBuf> = BTreeSet::new();
     let mut too_large: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut unreadable: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut scan = |dir: &Path, wanted: fn(&Path) -> bool| -> Vec<PathBuf> {
         let Scan {
             paths,
             truncated: cut,
             too_large: big,
+            unreadable: bad,
         } = scan_roots_capped(std::slice::from_ref(&dir.to_path_buf()), wanted, cap);
         if cut {
             truncated.insert(dir.to_path_buf());
         }
         too_large.extend(big);
+        unreadable.extend(bad);
         paths
     };
     // The root is walked once, for the context and for the named files under it.
@@ -367,6 +370,13 @@ pub(crate) fn load_lenient(
             "turtle-lsp: warning: {}: larger than {} MB, skipped",
             shown(path, &cwd),
             MAX_FILE_BYTES / (1024 * 1024)
+        );
+    }
+    for (path, error) in &unreadable {
+        incomplete = true;
+        eprintln!(
+            "turtle-lsp: warning: {}: cannot be read: {error}; skipped",
+            shown(path, &cwd)
         );
     }
     let jobs: Vec<(PathBuf, bool)> = reported

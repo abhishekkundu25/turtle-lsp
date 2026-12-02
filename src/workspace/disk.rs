@@ -522,6 +522,9 @@ pub(crate) struct Scan {
     /// Matching files over [`MAX_FILE_BYTES`], left out. Not complete when
     /// the scan was `truncated`.
     pub(crate) too_large: Vec<PathBuf>,
+    /// Folders and entries the scan could not look into (the path and the
+    /// error), left out.
+    pub(crate) unreadable: Vec<(PathBuf, String)>,
 }
 
 impl IntoIterator for Scan {
@@ -549,17 +552,34 @@ pub(crate) fn scan_roots_capped(
     max_files: usize,
 ) -> Scan {
     /// The files and folders in `dir` by name: (name, path, is a folder).
-    /// Links and what cannot be read are left out.
-    fn entries(dir: &Path) -> std::vec::IntoIter<(std::ffi::OsString, PathBuf, bool)> {
-        let mut out: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let ft = e.file_type().ok()?;
-                (ft.is_dir() || ft.is_file()).then(|| (e.file_name(), e.path(), ft.is_dir()))
-            })
-            .collect();
+    /// Links are left out, and so is what cannot be read: that goes to
+    /// `unreadable`.
+    fn entries(
+        dir: &Path,
+        unreadable: &mut Vec<(PathBuf, String)>,
+    ) -> std::vec::IntoIter<(std::ffi::OsString, PathBuf, bool)> {
+        let mut out = Vec::new();
+        match std::fs::read_dir(dir) {
+            Err(e) => unreadable.push((dir.to_path_buf(), e.to_string())),
+            Ok(read) => {
+                for entry in read {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            unreadable.push((dir.to_path_buf(), e.to_string()));
+                            continue;
+                        }
+                    };
+                    match entry.file_type() {
+                        Ok(ft) if ft.is_dir() || ft.is_file() => {
+                            out.push((entry.file_name(), entry.path(), ft.is_dir()));
+                        }
+                        Ok(_) => {}
+                        Err(e) => unreadable.push((entry.path(), e.to_string())),
+                    }
+                }
+            }
+        }
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out.into_iter()
     }
@@ -570,7 +590,7 @@ pub(crate) fn scan_roots_capped(
     roots.dedup();
     let mut seen: rustc_hash::FxHashSet<PathBuf> = rustc_hash::FxHashSet::default();
     'roots: for root in roots {
-        let mut stack = vec![entries(&root)];
+        let mut stack = vec![entries(&root, &mut scan.unreadable)];
         while let Some(top) = stack.last_mut() {
             let Some((name, path, is_dir)) = top.next() else {
                 stack.pop();
@@ -578,11 +598,15 @@ pub(crate) fn scan_roots_capped(
             };
             if is_dir {
                 if !skipped_dir(&name.to_string_lossy()) {
-                    stack.push(entries(&path));
+                    stack.push(entries(&path, &mut scan.unreadable));
                 }
             } else if wanted(&path) {
-                let Ok(meta) = std::fs::metadata(&path) else {
-                    continue;
+                let meta = match std::fs::metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(e) => {
+                        scan.unreadable.push((path, e.to_string()));
+                        continue;
+                    }
                 };
                 if meta.len() > MAX_FILE_BYTES {
                     scan.too_large.push(path);

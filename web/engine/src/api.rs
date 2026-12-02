@@ -174,7 +174,7 @@ fn fix_json(fix: &batch::Fix) -> Value {
     let edits: serde_json::Map<String, Value> = fix
         .edits
         .iter()
-        .map(|(name, list)| (name.clone(), json!(list)))
+        .map(|(_, name, list)| (name.clone(), json!(list)))
         .collect();
     json!({ "title": fix.title, "preferred": fix.preferred, "edits": edits })
 }

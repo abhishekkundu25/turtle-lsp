@@ -291,8 +291,7 @@ where
         )?;
     }
     for list in out.values_mut() {
-        let mut seen = FxHashSet::default();
-        list.retain(|d| seen.insert((d.range.start, d.range.end, d.message.clone())));
+        dedup_keeping_most_severe(list);
         if list.len() > MAX_PER_DOC {
             // The most severe first, so an error is not what goes unshown;
             // within a severity, in the order found.
@@ -309,6 +308,33 @@ where
         }
     }
     Some(out)
+}
+
+/// Drops the repeats of a diagnostic (the same range and message). The one
+/// kept is the most severe of them, in the place of the first, with the
+/// related information of all.
+fn dedup_keeping_most_severe(list: &mut Vec<Diagnostic>) {
+    let mut at: FxHashMap<(Position, Position, String), usize> = FxHashMap::default();
+    let mut out: Vec<Diagnostic> = Vec::with_capacity(list.len());
+    for d in list.drain(..) {
+        let key = (d.range.start, d.range.end, d.message.clone());
+        let Some(&i) = at.get(&key) else {
+            at.insert(key, out.len());
+            out.push(d);
+            continue;
+        };
+        let kept = &mut out[i];
+        if severity_rank(d.severity) < severity_rank(kept.severity) {
+            kept.severity = d.severity;
+        }
+        for info in d.related_information.into_iter().flatten() {
+            let own = kept.related_information.get_or_insert_with(Vec::new);
+            if !own.contains(&info) {
+                own.push(info);
+            }
+        }
+    }
+    *list = out;
 }
 
 /// Errors first.
@@ -1288,6 +1314,23 @@ mod tests {
             d.last().unwrap().message,
             "510 more SHACL results in this file are not shown"
         );
+    }
+
+    /// A warning and a violation with the same range and message are one
+    /// result, and it is the violation.
+    #[test]
+    fn equal_results_keep_the_most_severe() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:W sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:message \"needs p\" ; sh:severity sh:Warning ] .\nex:E sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:message \"needs p\" ] .\n"
+            ),
+        );
+        let data = analysis("file:///w/data.ttl", &format!("{HEAD}ex:a a ex:T .\n"));
+        let out = run(&job(vec![shapes, data], 100_000), &|| false).unwrap();
+        let d = &out["file:///w/data.ttl"];
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
     }
 
     #[test]

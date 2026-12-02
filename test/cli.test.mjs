@@ -469,6 +469,46 @@ test("check: a name that is a folder or cannot be read is an io error, not an ab
   }
 })
 
+test("check: a warning and a violation with the same range and message exit 1", (t) => {
+  const shape = (name, extra) =>
+    `ex:${name} sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:message "needs a name" ${extra}] .\n`
+  const ws = workspace(t, {
+    "prefixes.ttl": PREFIXES,
+    "shapes.ttl": shape("WarnShape", "; sh:severity sh:Warning ") + shape("ErrShape", "") + "ex:Person a rdfs:Class .\nex:name a rdf:Property .\n",
+    "data.ttl": "ex:bob a ex:Person .\n",
+  })
+  const r = run(ws, ["check"])
+  assert.equal(r.code, 1, r.out + r.err)
+  assert.match(r.err, /1 error, 0 warnings/)
+})
+
+test("check: a folder that cannot be read is named and exits 2", (t) => {
+  if (root) return t.skip("root can read it")
+  const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": CLEAN, "locked/b.ttl": CLEAN })
+  fs.chmodSync(path.join(ws, "locked"), 0o000)
+  let r
+  try {
+    r = run(ws, ["check"])
+  } finally {
+    fs.chmodSync(path.join(ws, "locked"), 0o755)
+  }
+  assert.equal(r.code, 2, r.err)
+  assert.match(r.err, /warning: locked: cannot be read: .*; skipped/)
+})
+
+test("a non-UTF-8 argument is a usage error (exit 2)", (t) => {
+  if (process.platform === "win32") return t.skip("no raw bytes in arguments")
+  const ws = workspace(t, { "a.ttl": CLEAN })
+  const r = spawnSync("sh", ["-c", 'exec "$0" check "$(printf \'\\377.ttl\')"', serverPath], {
+    cwd: ws,
+    encoding: "utf8",
+    timeout: 60000,
+    env: { ...process.env, TURTLE_LSP_CACHE_DIR: path.join(ws, ".cache"), NO_COLOR: "1" },
+  })
+  assert.equal(r.status, 2, r.stderr)
+  assert.match(r.stderr, /not valid UTF-8/)
+})
+
 test("query: 200 nested REGEX( in a FILTER is a syntax error at once", (t) => {
   // Each level doubled spargebra's parse before its grammar was left-factored.
   const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": CLEAN })
