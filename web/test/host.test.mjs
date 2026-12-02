@@ -7,7 +7,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createEngine } from "../app/engine.js"
-import { EmbeddedServer, plan } from "../app/lsp-host.js"
+import { EmbeddedServer, plan, track } from "../app/lsp-host.js"
+import { work } from "../app/text.js"
 import { LspClient, currentSettings } from "../app/editor-lsp.js"
 
 const wasm = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app", "engine.wasm"))
@@ -51,7 +52,10 @@ test("ranged edits are kept, and a crash restarts the server with the documents 
   await assert.rejects(host.request("textDocument/hover", { textDocument: { uri: URI }, position: { line: 0, character: 1 } }), /unreachable/)
   assert.equal(crashes.length, 1)
   await host.settle()
-  // The fresh server has the edited text: same diagnostics, and answers again.
+  // The fresh server has the edited text, and nothing the host keeps beside it.
+  const replayed = engine.calls.flatMap((c) => c.payload.messages ?? []).filter((m) => m.method === "textDocument/didOpen").at(-1)
+  assert.deepEqual(replayed.params.textDocument, { uri: URI, languageId: "turtle", version: 3, text: want })
+  // Same diagnostics, and it answers again.
   assert.deepEqual(host.diagnostics(URI).map((d) => [d.range.start.line, d.message]), before)
   assert.ok(before.some(([line]) => line === 3), JSON.stringify(before))
   const fmt = await host.request("textDocument/formatting", { textDocument: { uri: URI }, options: { tabSize: 4, insertSpaces: true } })
@@ -272,6 +276,119 @@ test("a document's lines end with \\n, \\r\\n or \\r when edits are applied to t
   assert.equal(host.open.get(URI).text, "# a\r\n# B\r# C\n# D\r\n")
 })
 
+// How a ranged change applied before the host kept line starts: each
+// position found by scanning the text from its start. The reference the
+// tracked text is checked against.
+function spliced(text, range, insert) {
+  const lineStart = (line) => {
+    if (line === 0) return 0
+    const eol = /\r\n?|\n/g
+    for (let l = 1, m; (m = eol.exec(text)); l++) if (l === line) return m.index + m[0].length
+    return -1
+  }
+  const at = ({ line, character }) => {
+    const i = lineStart(line)
+    return i < 0 ? text.length : Math.min(text.length, i + character)
+  }
+  return text.slice(0, at(range.start)) + insert + text.slice(at(range.end))
+}
+const applied = (text, changes) => changes.reduce((t, c) => (c.range ? spliced(t, c.range, c.text) : c.text), text)
+
+// `changes` as one didChange of a fresh copy of `text`, or as one didChange each.
+function tracked(text, changes, oneByOne = false) {
+  const state = { open: new Map(), config: null }
+  track(state, "textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text } })
+  const notes = oneByOne ? changes.map((c) => [c]) : [changes]
+  notes.forEach((contentChanges, i) => track(state, "textDocument/didChange", { textDocument: { uri: URI, version: i + 2 }, contentChanges }))
+  return state.open.get(URI).text
+}
+
+const span = (sl, sc, el, ec) => ({ start: { line: sl, character: sc }, end: { line: el, character: ec } })
+
+test("a Replace All, its changes in one didChange, leaves the text that its changes one by one leave", () => {
+  const lines = Array.from({ length: 2_000 }, (_, i) => `ex:s${i} ex:p "value ${i}" .`)
+  // Lines that end in \n, \r\n and a lone \r in turn.
+  const text = lines.map((l, i) => l + ["\n", "\r\n", "\r"][i % 3]).join("")
+  // `value` -> `amount` on every seventh line, the last first, as Monaco sends them.
+  const changes = []
+  for (let i = lines.length - 1; i >= 0; i -= 7) {
+    const c = lines[i].indexOf("value")
+    changes.push({ range: span(i, c, i, c + 5), text: "amount" })
+  }
+  const want = applied(text, changes)
+  assert.ok(want !== text && want.split("amount").length === changes.length + 1)
+  assert.equal(tracked(text, changes), want)
+  assert.equal(tracked(text, changes, true), want)
+})
+
+// A seeded generator, so a failure names its input.
+function random(seed) {
+  let s = seed >>> 0 || 1
+  return (n) => {
+    s ^= s << 13
+    s ^= s >>> 17
+    s ^= s << 5
+    return (s >>> 0) % n
+  }
+}
+
+test("ranged changes in one didChange apply as they do one by one: touching, at one offset, out of order, past the end, with line breaks", () => {
+  const pieces = ["a", "b", "\r", "\n", "\r\n"]
+  const inserts = ["", "x", "\n", "\r", "\r\n", "y\rz"]
+  for (let seed = 1; seed <= 5_000; seed++) {
+    const r = random(seed)
+    const text = Array.from({ length: r(24) }, () => pieces[r(pieces.length)]).join("")
+    const rows = text.split(/\r\n?|\n/).length
+    const pos = () => ({ line: r(rows + 2), character: r(5) })
+    const changes = []
+    // Mostly a run from the end towards the start, as a multi-edit sends it.
+    let at = { line: rows + 1, character: 4 }
+    for (let k = r(6); k >= 0; k--) {
+      const kind = r(10)
+      if (kind === 0) changes.push({ text: Array.from({ length: r(8) }, () => pieces[r(pieces.length)]).join("") })
+      else if (kind === 1) changes.push({ range: { start: pos(), end: pos() }, text: inserts[r(inserts.length)] })
+      else {
+        const end = r(3) ? at : { ...at, character: Math.max(0, at.character - r(3)) }
+        const start = r(2) ? end : { line: Math.max(0, end.line - r(2)), character: r(5) }
+        changes.push({ range: { start, end }, text: inserts[r(inserts.length)] })
+        at = r(4) ? start : { line: Math.max(0, start.line - 1), character: r(5) }
+      }
+    }
+    const want = applied(text, changes)
+    const input = JSON.stringify({ text, changes })
+    assert.equal(tracked(text, changes), want, `seed ${seed}: ${input}`)
+    assert.equal(tracked(text, changes, true), want, `seed ${seed}: ${input}`)
+  }
+})
+
+test("a keystroke on the last line and a Replace All scan what they change, not the lines before it", () => {
+  const lines = Array.from({ length: 10_000 }, (_, i) => `ex:s${i} ex:p "value ${i}" .`)
+  const state = { open: new Map(), config: null }
+  track(state, "textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: lines.join("\n") } })
+  const last = lines.length - 1
+  let character = lines[last].length
+  const key = (version) => {
+    const range = span(last, character, last, character++)
+    track(state, "textDocument/didChange", { textDocument: { uri: URI, version }, contentChanges: [{ range, text: "x" }] })
+  }
+  // The first ranged change finds the line starts; the next ones keep them.
+  key(2)
+  work.scanned = work.moved = 0
+  for (let v = 3; v < 103; v++) key(v)
+  assert.ok(work.scanned <= 200 && work.moved <= 100, `100 keystrokes: ${JSON.stringify(work)}`)
+  const changes = []
+  for (let i = last - 10; i >= 0; i -= 10) {
+    const c = lines[i].indexOf("value")
+    changes.push({ range: span(i, c, i, c + 5), text: "amount" })
+  }
+  work.scanned = work.moved = 0
+  track(state, "textDocument/didChange", { textDocument: { uri: URI, version: 103 }, contentChanges: changes })
+  assert.ok(work.scanned <= 7 * changes.length && work.moved <= lines.length, `a Replace All of ${changes.length}: ${JSON.stringify(work)}`)
+  const doc = state.open.get(URI).text
+  assert.equal(doc.split("amount").length, changes.length + 1)
+  assert.ok(doc.endsWith("x".repeat(101)))
+})
+
 test("settings, the open documents and a restart: a burst before a crash is replayed as edited", async () => {
   const real = await createEngine(wasm)
   let crashNext = false
@@ -420,8 +537,8 @@ test("a worker that dies fails what waits on it, and a new one takes over with t
     ["notify", "textDocument/didOpen"],
   ])
   assert.deepEqual(second.sent[0].params, { processId: null, capabilities: {} })
-  assert.equal(second.sent[2].params.textDocument.text, "a\r\nB\n")
-  assert.equal(second.sent[2].params.textDocument.version, 2)
+  // The document as edited, and nothing the page keeps beside it.
+  assert.deepEqual(second.sent[2].params.textDocument, { uri: URI, languageId: "turtle", version: 2, text: "a\r\nB\n" })
   // Late words from the dead worker are not heard; the new one is.
   first.onmessage({ data: { type: "idle", busy: false, ack: 9 } })
   assert.equal(client.inflight, 3)

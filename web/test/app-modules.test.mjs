@@ -10,7 +10,7 @@ import path from "node:path"
 import zlib from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { esc } from "../app/dom.js"
-import { lineStarts, offsetOf, positionAt, lineAt, applyEdits } from "../app/text.js"
+import { lineStarts, offsetOf, positionAt, lineAt, applyEdits, replaceSpans, work } from "../app/text.js"
 import { dirOf, nameOf, join, under, uriOf, ROOT } from "../app/paths.js"
 import { KNOWN, LIMITS, admit, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
 import { languageOf, READ_ONLY, COMPLETED } from "../app/editor-lsp.js"
@@ -47,6 +47,69 @@ test("text helpers: line starts, offsets and positions agree, and edits apply ag
     { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 2 } }, newText: "" },
   ]
   assert.equal(applyEdits(text, edits), "Xb\n\n\nefg!")
+})
+
+test("text helpers: a line ends at \\n, \\r\\n or a lone \\r, as the engine counts lines", () => {
+  const text = "a\rb\r\nc\n\rd\r"
+  const starts = lineStarts(text)
+  assert.deepEqual(starts, [0, 2, 5, 7, 8, 10])
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((l) => lineAt(text, starts, l)), ["a", "b", "c", "", "d", ""])
+  assert.equal(offsetOf(starts, text, { line: 1, character: 1 }), 3)
+  for (let o = 0; o <= text.length; o++) assert.equal(offsetOf(starts, text, positionAt(starts, o)), o)
+  // A quick fix on the line after a lone CR replaces that line's text, not the end of the file.
+  const fix = { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, newText: "B" }
+  assert.equal(applyEdits("ex:a\rb .\r", [fix]), "ex:a\rB .\r")
+})
+
+// A small generator, so a failure names its seed.
+function random(seed) {
+  let s = seed >>> 0 || 1
+  return (n) => {
+    s ^= s << 13
+    s ^= s >>> 17
+    s ^= s << 5
+    return (s >>> 0) % n
+  }
+}
+
+test("text helpers: line starts kept through edits are those of the edited text", () => {
+  const pieces = ["a", "b", "\r", "\n", "\r\n"]
+  const inserts = ["", "x", "\n", "\r", "\r\n", "y\rz", "\n\n"]
+  for (let seed = 1; seed <= 300; seed++) {
+    const r = random(seed)
+    let text = Array.from({ length: r(30) }, () => pieces[r(pieces.length)]).join("")
+    const starts = lineStarts(text)
+    for (let step = 0; step < 8; step++) {
+      // Spans in ascending order and apart, possibly touching.
+      const cuts = Array.from({ length: 2 * (1 + r(3)) }, () => r(text.length + 1)).sort((a, b) => a - b)
+      const spans = []
+      for (let k = 0; k < cuts.length; k += 2) spans.push([cuts[k], cuts[k + 1], inserts[r(inserts.length)]])
+      let want = text
+      for (const [from, to, insert] of [...spans].reverse()) want = want.slice(0, from) + insert + want.slice(to)
+      text = replaceSpans(text, starts, spans)
+      assert.equal(text, want, `seed ${seed}`)
+      assert.deepEqual(starts, lineStarts(text), `seed ${seed}: ${JSON.stringify(text)}`)
+    }
+  }
+})
+
+test("text helpers: an edit scans only the text it touches for line breaks, and moves only the line starts after it", () => {
+  const lines = 10_000
+  let text = Array.from({ length: lines }, (_, i) => `ex:s${i} ex:p "value ${i}" .`).join("\n")
+  work.scanned = work.moved = 0
+  const starts = lineStarts(text)
+  assert.equal(work.scanned, text.length, "indexing scans the text once")
+  // 100 keystrokes at the end of the last line.
+  work.scanned = work.moved = 0
+  for (let k = 0; k < 100; k++) text = replaceSpans(text, starts, [[text.length, text.length, "x"]])
+  assert.ok(work.scanned <= 200 && work.moved <= 100, JSON.stringify(work))
+  // One edit of 1,000 spans spread over the text: each part of the table is moved once.
+  const spans = []
+  for (let i = 0; i < lines; i += 10) spans.push([starts[i], starts[i] + 2, "EX:"])
+  work.scanned = work.moved = 0
+  text = replaceSpans(text, starts, spans)
+  assert.ok(work.scanned <= 4 * spans.length && work.moved <= lines, JSON.stringify(work))
+  assert.deepEqual(starts, lineStarts(text))
 })
 
 test("text helpers: edits at one position apply in the order of the array, as LSP says", () => {

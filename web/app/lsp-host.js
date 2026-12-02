@@ -4,23 +4,64 @@
 // diagnostics, the server's timers, and the open documents, which it
 // replays into a fresh server if the engine crashes.
 
-// Where line `line` (0-based) starts in `text`, or -1 when `text` has fewer
-// lines. LSP ends a line with \n, \r\n or a lone \r.
-function lineStart(text, line) {
-  if (line === 0) return 0
-  const eol = /\r\n?|\n/g
-  for (let l = 1, m; (m = eol.exec(text)); l++) if (l === line) return m.index + m[0].length
-  return -1
+import { lineStarts, offsetOf, replaceSpans } from "./text.js"
+
+// The line starts of each tracked document's text (doc -> starts), found at
+// its first ranged change and kept through the next ones. Kept beside the
+// document, which is replayed as it is.
+const linesOf = new WeakMap()
+
+function startsOf(doc) {
+  let starts = linesOf.get(doc)
+  if (!starts) linesOf.set(doc, (starts = lineStarts(doc.text)))
+  return starts
 }
 
-// `text` with `range` (LSP: line and UTF-16 character, as JS strings count)
-// replaced by `insert`.
-function splice(text, range, insert) {
-  const at = ({ line, character }) => {
-    const i = lineStart(text, line)
-    return i < 0 ? text.length : Math.min(text.length, i + character)
+// Whether LSP position `p` is at an offset no later than `bound` in both the
+// text before a change at `bound` and the text after it: on a line `starts`
+// has, which starts before `bound` (a change there can move that start), and
+// not past the end of the text.
+function before(starts, p, bound) {
+  const start = starts[p.line]
+  return start !== undefined && (p.line === 0 || start < bound) && start + p.character <= bound
+}
+
+// `doc` with `changes` (LSP: line and UTF-16 character, as JS strings count)
+// applied in order. Ranged changes that each end where the change before
+// them starts or earlier (Monaco sends a multi-edit from the end) have the
+// same offsets in the text before them all, so they apply in one pass.
+function change(doc, changes) {
+  let i = 0
+  while (i < changes.length) {
+    const c = changes[i]
+    if (!c.range) {
+      doc.text = c.text
+      linesOf.delete(doc)
+      i++
+      continue
+    }
+    const text = doc.text
+    const starts = startsOf(doc)
+    const run = []
+    for (; i < changes.length && changes[i].range; i++) {
+      const { range, text: insert } = changes[i]
+      const bound = run.at(-1)?.[0]
+      if (run.length && !(before(starts, range.start, bound) && before(starts, range.end, bound))) break
+      const from = offsetOf(starts, text, range.start)
+      const to = offsetOf(starts, text, range.end)
+      if (from > to) break
+      run.push([from, to, insert])
+    }
+    if (run.length) {
+      doc.text = replaceSpans(text, starts, run.reverse())
+      continue
+    }
+    // A range that ends before it starts: its text goes between them, as it
+    // always went.
+    const { range, text: insert } = changes[i++]
+    doc.text = text.slice(0, offsetOf(starts, text, range.start)) + insert + text.slice(offsetOf(starts, text, range.end))
+    linesOf.delete(doc)
   }
-  return text.slice(0, at(range.start)) + insert + text.slice(at(range.end))
 }
 
 // Two didChange notifications of one document, in order, as one.
@@ -59,7 +100,7 @@ export function track(state, method, params) {
   } else if (method === "textDocument/didChange") {
     const doc = state.open.get(uri)
     if (doc) {
-      for (const c of params.contentChanges) doc.text = c.range ? splice(doc.text, c.range, c.text) : c.text
+      change(doc, params.contentChanges)
       doc.version = params.textDocument.version
     }
   } else if (method === "workspace/didChangeConfiguration") {
