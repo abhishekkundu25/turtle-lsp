@@ -160,9 +160,9 @@ pub(crate) struct Effects {
     /// Indexed files whose prefixes changed, to parse again (off the main
     /// loop if the caller can) with [`Workspace::prefix_jobs`].
     pub(crate) reparse: Vec<PathBuf>,
-    /// RDF files that changed on disk and are not open, in the order
-    /// reported: workspace diagnostics take them first, or forget them when
-    /// they are gone.
+    /// What changed on disk, in the order reported: RDF files that are not
+    /// open, SPARQL files and deleted folders. Workspace diagnostics take the
+    /// RDF files first, and forget what is gone, with everything below it.
     pub(crate) on_disk: Vec<PathBuf>,
     /// SPARQL files changed on disk: the closed files' diagnostics are due
     /// again, though knowledge did not change.

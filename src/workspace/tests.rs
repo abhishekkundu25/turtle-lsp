@@ -1926,13 +1926,54 @@ fn a_deleted_folder_forgets_the_files_below_it() {
     let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
     ws.index_paths(below.iter().chain([&kept]).cloned().collect());
     std::fs::remove_dir_all(root.0.join("gone")).unwrap();
-    let fx = ws.files_changed(&[(root.0.join("gone"), Change::Deleted)]);
-    assert_eq!(fx, knowledge_and_data());
+    let gone = root.0.join("gone");
+    let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+    // Workspace diagnostics forget what they showed below it.
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![gone.clone()],
+            ..knowledge_and_data()
+        }
+    );
     assert!(below.iter().all(|p| !ws.is_indexed(&uri(p))));
     assert!(ws.is_indexed(&uri(&kept)));
-    // Nothing indexed below it: nothing changed.
-    let fx = ws.files_changed(&[(root.0.join("gone"), Change::Deleted)]);
-    assert_eq!(fx, Effects::default());
+    // Nothing indexed below it: knowledge did not change.
+    let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![gone],
+            ..Effects::default()
+        }
+    );
+}
+
+/// A file that can no longer be read (here, no longer UTF-8) stops
+/// contributing its triples, as the SPARQL file list forgets a query it
+/// cannot read.
+#[test]
+fn a_file_made_unreadable_stops_contributing_its_triples_after_reindex() {
+    let root = TempDir::new("fx-unreadable");
+    let a = write(&root.0, "a.ttl", TTL);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone()]);
+    assert!(ws.knowledge().get(&uri(&a)).is_some());
+    std::fs::write(
+        &a,
+        b"<http://example.org/a> <http://example.org/p> \"\xff\" .\n",
+    )
+    .unwrap();
+    let fx = ws.files_changed(&[(a.clone(), Change::Changed)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![a.clone()],
+            ..knowledge_and_data()
+        }
+    );
+    assert!(!ws.is_indexed(&uri(&a)));
+    assert!(ws.knowledge().get(&uri(&a)).is_none());
 }
 
 #[test]
@@ -1940,10 +1981,11 @@ fn a_query_changed_on_disk_makes_closed_files_due_but_changes_no_knowledge() {
     let root = TempDir::new("fx-query");
     let q = write(&root.0, "q.rq", "SELECT * WHERE { ?s ?p ?o }\n");
     let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
-    let fx = ws.files_changed(&[(q, Change::Changed)]);
+    let fx = ws.files_changed(&[(q.clone(), Change::Changed)]);
     assert_eq!(
         fx,
         Effects {
+            on_disk: vec![q],
             closed_files: true,
             ..Effects::default()
         }

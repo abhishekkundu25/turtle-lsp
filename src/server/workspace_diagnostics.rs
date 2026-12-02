@@ -15,7 +15,8 @@
 //!   index, files changed on disk, prefixes, settings, SHACL and import
 //!   results, described-set changes): every closed file is due again;
 //! - an edit, open or close calls [`State::yield_to_edit`]: the running pass
-//!   stops and its unfinished files go first in the next one;
+//!   stops and its unfinished files go first in the next one; a full pass
+//!   that stops resumes as a full pass, without the files it diagnosed;
 //! - a pass starts [`DEBOUNCE`] after the last of these, so typing never
 //!   competes with a pass.
 //!
@@ -42,7 +43,7 @@ use crate::diagnose::{self, DiagnosticInputs, Doc};
 use crate::workspace::{is_rdf_file, is_sparql_path, path_to_uri, uri_to_path};
 use lsp_types::Diagnostic;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 // The passes run on a thread: the browser build has none, and there
 // workspace diagnostics are always off.
@@ -55,7 +56,6 @@ use {
     crate::settings::Settings,
     crate::workspace::{Workspace, scan_roots_matching},
     crossbeam_channel::{Receiver, Sender, never, unbounded},
-    std::path::Path,
     std::sync::Arc,
     std::sync::atomic::{AtomicU64, Ordering},
 };
@@ -88,6 +88,10 @@ pub(crate) struct State {
 struct Todo {
     /// Every closed file.
     all: bool,
+    /// With `all`: the files a stopped full pass diagnosed. The rest of
+    /// the pass skips them, and counts them as found when it clears what
+    /// is gone. Empty without `all`.
+    accounted: FxHashSet<String>,
     /// These first, in order (a cancelled pass's unfinished files, files
     /// changed on disk).
     first: Vec<String>,
@@ -98,11 +102,11 @@ struct Todo {
 struct Running {
     #[cfg(not(target_arch = "wasm32"))]
     generation: u64,
-    /// The RDF files asked for, in order, and those whose result came back.
+    /// The RDF files asked for, in order, and those whose result came back
+    /// (in a full pass, with those its stopped part diagnosed).
     targets: Vec<String>,
     received: FxHashSet<String>,
     sparql: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     all: bool,
 }
 
@@ -128,7 +132,8 @@ struct Job {
 #[cfg(not(target_arch = "wasm32"))]
 struct SparqlScan {
     roots: Vec<PathBuf>,
-    open: FxHashSet<String>,
+    /// The open files, and those a stopped full pass diagnosed.
+    skip: FxHashSet<String>,
 }
 
 /// Results of a pass, a few files at a time; the last chunk is `finished`.
@@ -174,6 +179,8 @@ impl State {
         self.stop_running();
         let todo = self.todo.get_or_insert_with(Todo::default);
         todo.all = true;
+        // What the stopped pass diagnosed is out of date.
+        todo.accounted.clear();
         todo.sparql = true;
         self.due = Some(Instant::now() + DEBOUNCE);
     }
@@ -196,7 +203,8 @@ impl State {
         self.due = Some(Instant::now() + DEBOUNCE);
     }
 
-    /// Cancel the running pass, keeping its unfinished files for the next.
+    /// Cancel the running pass, keeping its unfinished files for the next,
+    /// and, for a full pass, the rest of the sweep.
     fn stop_running(&mut self) {
         let Some(r) = self.running.take() else { return };
         self.generation += 1;
@@ -215,6 +223,38 @@ impl State {
         // something marks every file due again.
         todo.first.extend(left);
         todo.sparql |= r.sparql;
+        if r.all {
+            todo.all = true;
+            todo.accounted.extend(r.received);
+        }
+    }
+}
+
+#[cfg(test)]
+impl State {
+    /// Whether diagnostics are shown for the closed file `uri`.
+    pub(super) fn shows(&self, uri: &str) -> bool {
+        self.shown.contains_key(uri)
+    }
+
+    /// Whether `chunk` comes from the running pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_current(&self, chunk: &Chunk) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.generation == chunk.generation)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl Chunk {
+    /// The files diagnosed.
+    pub(super) fn uris(&self) -> impl Iterator<Item = &str> {
+        self.results.iter().map(|(u, _)| u.as_str())
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.finished
     }
 }
 
@@ -340,7 +380,7 @@ fn run(
             if cancelled() {
                 return Ok(());
             }
-            let Some(uri) = path_to_uri(&path).filter(|u| !scan.open.contains(u)) else {
+            let Some(uri) = path_to_uri(&path).filter(|u| !scan.skip.contains(u)) else {
                 continue;
             };
             if let Some(d) = guarded(|| sparql_file(&mut prefixes, &uri, &path, k, job)) {
@@ -465,22 +505,38 @@ impl Server {
         true
     }
 
-    /// The RDF files at `paths` changed on disk (they are not open): each
-    /// goes first in the next pass (the last one first), or is cleared if it
-    /// is gone.
+    /// The files and folders at `paths` changed on disk
+    /// ([`Effects::on_disk`](crate::workspace::Effects)): each RDF file
+    /// goes first in the next pass (the last one first); what is gone is
+    /// cleared, with everything shown below it, and the running pass stops.
     pub(super) fn wsdiag_disk_changed(&mut self, paths: &[PathBuf]) {
         if !self.wsdiag.enabled {
             return;
         }
+        let mut gone: FxHashSet<&Path> = FxHashSet::default();
         for path in paths {
-            let Some(uri) = path_to_uri(path) else {
-                continue;
-            };
-            if path.is_file() {
+            if !path.is_file() {
+                gone.insert(path.as_path());
+            } else if let Some(uri) = path_to_uri(path).filter(|_| is_rdf_file(path)) {
                 self.wsdiag.prioritize(uri);
-            } else if self.wsdiag.shown.remove(&uri).is_some() {
-                self.send_diagnostics(&uri, Vec::new(), None);
             }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        // The running pass may have read them before they went: it stops,
+        // and resumes where it was.
+        self.wsdiag.yield_to_edit();
+        let cleared: Vec<String> = self
+            .wsdiag
+            .shown
+            .keys()
+            .filter(|u| uri_to_path(u).is_some_and(|p| p.ancestors().any(|a| gone.contains(a))))
+            .cloned()
+            .collect();
+        for uri in cleared {
+            self.wsdiag.shown.remove(&uri);
+            self.send_diagnostics(&uri, Vec::new(), None);
         }
     }
 
@@ -509,10 +565,15 @@ impl Server {
             .into_iter()
             .filter(|u| closed(u) && seen.insert(u.clone()))
             .collect();
+        // A file due first is diagnosed again, whatever a stopped pass said.
+        let mut accounted = todo.accounted;
+        for u in &targets {
+            accounted.remove(u);
+        }
         if todo.all {
             let mut rest: Vec<String> = ws
                 .indexed_uris()
-                .filter(|u| closed(u) && !seen.contains(*u))
+                .filter(|u| closed(u) && !seen.contains(*u) && !accounted.contains(*u))
                 .map(str::to_owned)
                 .collect();
             rest.sort();
@@ -520,7 +581,11 @@ impl Server {
         }
         let sparql = todo.sparql.then(|| SparqlScan {
             roots: roots.clone(),
-            open: ws.open_uris().map(str::to_owned).collect(),
+            skip: ws
+                .open_uris()
+                .map(str::to_owned)
+                .chain(accounted.iter().cloned())
+                .collect(),
         });
         if targets.is_empty() && sparql.is_none() {
             return;
@@ -554,7 +619,7 @@ impl Server {
         self.wsdiag.running = Some(Running {
             generation,
             targets: targets.clone(),
-            received: FxHashSet::default(),
+            received: accounted,
             sparql: sparql.is_some(),
             all: todo.all,
         });

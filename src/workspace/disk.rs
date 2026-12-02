@@ -270,13 +270,16 @@ impl Workspace {
 
     /// [`Workspace::reindex_disk_file`] for the files of one change: those
     /// that are indexable are parsed together, in one parallel pass, and
-    /// the others dropped. What is read is the files as they are now, so a
+    /// the others dropped, as is a file that cannot be read (not UTF-8,
+    /// gone meanwhile). What is read is the files as they are now, so a
     /// path listed twice is one file, and the limit of [`MAX_FILES`] counts the
     /// files this adds. Whether the index changed.
     pub(crate) fn reindex_disk_files(&mut self, paths: &[PathBuf]) -> bool {
         let mut seen = rustc_hash::FxHashSet::default();
         let mut room = MAX_FILES.saturating_sub(self.disk.len());
         let mut read = Vec::new();
+        // The indexed copy of each closed file read, which its parse replaces.
+        let mut was = Vec::new();
         let mut gone = Vec::new();
         for path in paths {
             let Some(uri) = path_to_uri(path) else {
@@ -290,6 +293,13 @@ impl Workspace {
             if self.fits(path) && (!new || room > 0) {
                 room -= usize::from(new);
                 read.push(path.clone());
+                if let Some(a) = self
+                    .disk
+                    .get(&uri)
+                    .filter(|_| !self.open.contains_key(&uri))
+                {
+                    was.push((a.clone(), uri));
+                }
             } else {
                 gone.push(uri);
             }
@@ -298,6 +308,12 @@ impl Workspace {
         if changed {
             self.index_paths(read);
         }
+        // A copy the parse did not replace: the read failed.
+        gone.extend(
+            was.into_iter()
+                .filter(|(was, uri)| self.disk.get(uri).is_some_and(|now| Arc::ptr_eq(now, was)))
+                .map(|(_, uri)| uri),
+        );
         for uri in gone {
             changed |= self.forget_disk(&uri);
         }
@@ -365,6 +381,7 @@ impl Workspace {
             if *change == Change::Deleted && !is_watched_file(path) {
                 if self.watched_dir(path) {
                     gone_dirs.push(path.clone());
+                    fx.on_disk.push(path.clone());
                 }
                 continue;
             }
@@ -383,6 +400,7 @@ impl Workspace {
             if is_sparql_path(path) {
                 // Read on demand, never indexed; but a closed query is diagnosed.
                 sparql_paths.push(path.clone());
+                fx.on_disk.push(path.clone());
                 continue;
             }
             if !is_rdf_file(path) || open {
