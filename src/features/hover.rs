@@ -78,9 +78,16 @@ fn hover_with(
         Form::PName { prefix_len } if prefixes_written => {
             // Cursor on the prefix part: describe the prefix.
             if offset <= r.span.start + prefix_len {
-                let name = a
+                let written = a
                     .text
                     .get(r.span.start as usize..(r.span.start + prefix_len) as usize)?;
+                // A JSON-LD key can write the prefix with escapes: the name
+                // is the one they decode to.
+                let name = match a.parsed.syntax {
+                    Syntax::JsonLd => crate::jsonld::json::value(written),
+                    _ => written.into(),
+                };
+                let name = name.as_ref();
                 // The binding in scope, as go-to-definition finds it.
                 let (ns, origin) = match binding(a, name, offset, None)? {
                     Binding::Declared(p) => (p.iri.to_string(), "declared in this file".into()),
@@ -375,6 +382,27 @@ mod tests {
         let a = Analysis::new("file:///w/a.jsonld".into(), text, Arc::default(), true);
         let k = Knowledge::default();
         let at = a.position(Encoding::Utf8, text.find("ex:label").unwrap() as u32 + 1);
+        let Some(Hover {
+            contents: HoverContents::Markup(m),
+            ..
+        }) = hover(&a, &k, Encoding::Utf8, at)
+        else {
+            panic!("no hover");
+        };
+        assert_eq!(
+            m.value,
+            "**ex:** → `<http://example.org/>`  \n_from the `@context` in this file_"
+        );
+    }
+
+    /// A prefix written with an escape is the decoded name's: its hover
+    /// names the term, not the escape.
+    #[test]
+    fn hover_on_an_escaped_jsonld_prefix_shows_its_context_term() {
+        let text = r#"{"@context":{"ex":"http://example.org/"},"\u0065x:label":"x"}"#;
+        let a = Analysis::new("file:///w/a.jsonld".into(), text, Arc::default(), true);
+        let k = Knowledge::default();
+        let at = a.position(Encoding::Utf8, text.find(r"\u0065x").unwrap() as u32 + 1);
         let Some(Hover {
             contents: HoverContents::Markup(m),
             ..
