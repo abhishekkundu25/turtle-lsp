@@ -11,6 +11,29 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long [`SparqlFreshness::Cached`] trusts the file list without a
+/// watcher before it lists the folders again.
+const CACHED_INTERVAL: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has checked the SPARQL files against the
+    /// disk ([`Workspace::sparql_documents_as`]), to tell a batch from one by one.
+    pub(crate) static SPARQL_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How current [`Workspace::sparql_documents_as`] makes the SPARQL files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SparqlFreshness {
+    /// Check the disk on this call (references and rename).
+    Disk,
+    /// The list as the last check left it: with a watcher, no check after the
+    /// first read; without one, a check at most once per interval. For a
+    /// caller that asks many times in a row (code lens resolves).
+    Cached,
+}
 
 /// A SPARQL file on disk, as read.
 pub(super) struct SparqlFile {
@@ -21,6 +44,12 @@ pub(super) struct SparqlFile {
 }
 
 impl Workspace {
+    /// Make the next cached ask check the disk, as if the interval had run out.
+    #[cfg(test)]
+    pub(crate) fn expire_sparql_check(&mut self) {
+        self.sparql_checked = None;
+    }
+
     /// Whether `uri` is an open SPARQL document.
     pub(crate) fn is_sparql(&self, uri: &str) -> bool {
         self.open
@@ -61,6 +90,15 @@ impl Workspace {
     /// ([`Workspace::rescan_sparql`]), each call lists the folders again to
     /// find new files, and parses only those and the ones written since.
     pub(crate) fn sparql_documents(&mut self) -> Vec<Arc<SparqlAnalysis>> {
+        self.sparql_documents_as(SparqlFreshness::Disk)
+    }
+
+    /// [`Workspace::sparql_documents`] with the choice of how current the
+    /// files must be.
+    pub(crate) fn sparql_documents_as(
+        &mut self,
+        freshness: SparqlFreshness,
+    ) -> Vec<Arc<SparqlAnalysis>> {
         let open: Vec<String> = self
             .open
             .iter()
@@ -69,7 +107,15 @@ impl Workspace {
             .collect();
         let mut out: Vec<Arc<SparqlAnalysis>> =
             open.iter().filter_map(|u| self.sparql(u)).collect();
-        self.refresh_sparql_files();
+        let trusted = freshness == SparqlFreshness::Cached
+            && self.sparql_files.is_some()
+            && (!self.rescan_sparql
+                || self
+                    .sparql_checked
+                    .is_some_and(|t| t.elapsed() < CACHED_INTERVAL));
+        if !trusted {
+            self.refresh_sparql_files();
+        }
         if let Some(files) = &self.sparql_files {
             out.extend(
                 files
@@ -85,6 +131,9 @@ impl Workspace {
     /// written since (and, with [`Workspace::rescan_sparql`], those created
     /// since).
     fn refresh_sparql_files(&mut self) {
+        #[cfg(test)]
+        SPARQL_REFRESHES.with(|c| c.set(c.get() + 1));
+        self.sparql_checked = Some(Instant::now());
         match &self.sparql_files {
             None => {
                 let paths = scan_roots_matching(&self.roots, is_sparql_path).paths;

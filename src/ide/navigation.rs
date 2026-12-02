@@ -13,7 +13,9 @@ use super::{Doc, Session};
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation;
 use crate::sparql::features as sparql_features;
-use crate::workspace::{find_prefix_file, normalize_uri, path_to_uri, uri_to_path};
+use crate::workspace::{
+    SparqlFreshness, find_prefix_file, normalize_uri, path_to_uri, uri_to_path,
+};
 use lsp_types::{
     AnnotatedTextEdit, ChangeAnnotation, ChangeAnnotationIdentifier, DocumentChanges,
     DocumentHighlight, Location, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
@@ -84,15 +86,23 @@ impl Session<'_> {
     /// Where the workspace uses RDF term `iri`: its references in the RDF
     /// documents (imports left out), then in the SPARQL documents, open or
     /// not; its descriptions too with `include_declaration`. Find References
-    /// on the term and its reference lens both list this.
+    /// on the term and its reference lens both list this. `freshness` is how
+    /// current the SPARQL files must be.
     pub(crate) fn term_references(
         &mut self,
         iri: &str,
         include_declaration: bool,
+        freshness: SparqlFreshness,
     ) -> Vec<Location> {
         let k = self.ws.knowledge();
         let mut locs = navigation::term_references(k, self.enc, iri, include_declaration);
-        locs.extend(self.sparql_term_references(iri, include_declaration));
+        let docs = self.ws.sparql_documents_as(freshness);
+        locs.extend(sparql_features::term_references(
+            iri,
+            include_declaration,
+            &docs,
+            self.enc,
+        ));
         locs
     }
 

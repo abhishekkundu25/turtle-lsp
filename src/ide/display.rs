@@ -11,7 +11,7 @@ use super::{Doc, Session};
 use crate::analysis::Analysis;
 use crate::features::{hierarchy, hover, inlay, lens, semantic, symbols};
 use crate::sparql::features as sparql_features;
-use crate::workspace::normalize_uri;
+use crate::workspace::{SparqlFreshness, normalize_uri};
 use lsp_types::{
     CodeLens, DocumentSymbol, FoldingRange, Hover, InlayHint, Position, Range, SemanticTokens,
     SemanticTokensLegend, SymbolInformation, TypeHierarchyItem,
@@ -156,7 +156,9 @@ impl Session<'_> {
     /// `codeLens/resolve`: a reference lens with its count; any other lens
     /// as it is.
     pub(crate) fn resolve_code_lens(&mut self, lens: CodeLens) -> CodeLens {
-        lens::resolve(lens, |iri| self.term_references(iri, false))
+        lens::resolve(lens, |iri| {
+            self.term_references(iri, false, SparqlFreshness::Cached)
+        })
     }
 }
 
@@ -746,6 +748,53 @@ mod tests {
         let listed = by_uri(serde_json::from_value(command.arguments.unwrap()[2].clone()).unwrap());
         assert_eq!(listed, found, "the lens lists what Find References finds");
         assert_eq!(command.title, "3 references");
+    }
+
+    /// A8-14: 100 lens resolves check the SPARQL files once, with and
+    /// without a watcher; a new query file shows after the watcher's event,
+    /// or after the interval when no one watches.
+    #[test]
+    fn resolving_many_lenses_checks_the_sparql_files_once() {
+        use crate::workspace::SPARQL_REFRESHES;
+        let refreshes = || SPARQL_REFRESHES.with(|c| c.get());
+        for rescan in [false, true] {
+            let dir = Dir::new(if rescan {
+                "lens-many-poll"
+            } else {
+                "lens-many"
+            });
+            let ttl = format!("{PREFIXES}ex:acme a ex:Org .\n");
+            let (mut ws, uris) = workspace(&dir, &[("data.ttl", &ttl)]);
+            ws.set_rescan_sparql(rescan);
+            dir.write(
+                "q.rq",
+                "PREFIX ex: <http://example.org/>\nSELECT ?p WHERE { ?p a ex:acme }\n",
+            );
+            let settings = Settings::default();
+            let before = refreshes();
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            let lens = s.code_lenses(&uris[0]).unwrap().remove(0);
+            for _ in 0..100 {
+                let n = s.resolve_code_lens(lens.clone()).command.unwrap().title;
+                assert_eq!(n, "1 reference");
+            }
+            assert_eq!(refreshes() - before, 1, "rescan {rescan}");
+
+            // A file created now.
+            let new = dir.write(
+                "p.rq",
+                "PREFIX ex: <http://example.org/>\nSELECT ?p WHERE { ?p a ex:acme }\n",
+            );
+            let title = |s: &mut Session| s.resolve_code_lens(lens.clone()).command.unwrap().title;
+            assert_eq!(title(&mut s), "1 reference", "not yet: rescan {rescan}");
+            if rescan {
+                ws.expire_sparql_check();
+            } else {
+                ws.sparql_files_changed(&[crate::workspace::uri_to_path(&new).unwrap()]);
+            }
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            assert_eq!(title(&mut s), "2 references", "after: rescan {rescan}");
+        }
     }
 
     /// A file name with `[`, `]`, `^` or `|` had a URI the protocol's parser

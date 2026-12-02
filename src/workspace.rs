@@ -67,7 +67,10 @@ pub(crate) use document::{PANIC_IN_ANALYSIS, PANIC_IN_FACTS};
 pub(crate) use kinds::{is_catalog, is_import_source, is_rdf_file, is_sparql_name, is_sparql_path};
 pub(crate) use prefixes::find_prefix_file;
 use prefixes::{PrefixEntry, is_prefix_uri};
+#[cfg(test)]
+pub(crate) use sparql_files::SPARQL_REFRESHES;
 use sparql_files::SparqlFile;
+pub(crate) use sparql_files::SparqlFreshness;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use uri::real;
 pub(crate) use uri::{
@@ -246,6 +249,8 @@ pub(crate) struct Workspace {
     /// No one reports file changes (the client registered no file watchers):
     /// [`Workspace::sparql_documents`] lists the folders again on each call.
     rescan_sparql: bool,
+    /// When the SPARQL files were last checked against the disk.
+    sparql_checked: Option<std::time::Instant>,
     /// Analyze open documents without keeping their tokens (see
     /// [`Workspace::set_keep_tokens`]).
     drop_tokens: bool,
