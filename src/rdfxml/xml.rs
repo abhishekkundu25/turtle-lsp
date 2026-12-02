@@ -480,13 +480,59 @@ pub(crate) fn is_nc_name(s: &str) -> bool {
 }
 
 /// A `QName` (Namespaces in XML 1.0, 4): an `NCName`, or two joined by a
-/// colon.
+/// colon. An ASCII name, as most are, is read in one pass over its bytes.
 fn is_qname(s: &str) -> bool {
+    // At the start of the prefix or the local name.
+    let mut start = true;
+    let mut colon = false;
+    for &c in s.as_bytes() {
+        match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {}
+            b'-' | b'.' | b'0'..=b'9' if !start => {}
+            b':' if !start && !colon => {
+                colon = true;
+                start = true;
+                continue;
+            }
+            0x80.. => return is_qname_chars(s),
+            _ => return false,
+        }
+        start = false;
+    }
+    !start
+}
+
+/// [`is_qname`] for any name, by character.
+fn is_qname_chars(s: &str) -> bool {
     match s.split_once(':') {
         Some((prefix, local)) => is_nc_name(prefix) && is_nc_name(local),
         None => is_nc_name(s),
     }
 }
+
+/// [`NOTABLE`] bits: a byte `Scanner::decode` acts on in text, and in an
+/// attribute value.
+const IN_TEXT: u8 = 1;
+const IN_ATTR: u8 = 2;
+
+/// The bytes `Scanner::decode` acts on: `&`, `\r` and the control
+/// characters; `]` (of `]]>`) in text; `\t` and `\n` in an attribute value,
+/// which become spaces.
+static NOTABLE: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut c = 0;
+    while c < 0x20 {
+        t[c] = if c == b'\t' as usize || c == b'\n' as usize {
+            IN_ATTR
+        } else {
+            IN_TEXT | IN_ATTR
+        };
+        c += 1;
+    }
+    t[b'&' as usize] = IN_TEXT | IN_ATTR;
+    t[b']' as usize] = IN_TEXT;
+    t
+};
 
 /// A character XML allows in a document.
 fn is_xml_char(c: char) -> bool {
@@ -1475,8 +1521,16 @@ impl<'a> Scanner<'a> {
         // already is, and a `\r` in it comes from a character reference.
         let document = self.frames.is_empty();
         let b = raw.as_bytes();
+        let mask = match mode {
+            Mode::Text => IN_TEXT,
+            Mode::Attr => IN_ATTR,
+        };
+        // Most text and values have no byte the loop below acts on.
+        let Some(first) = b.iter().position(|&c| NOTABLE[usize::from(c)] & mask != 0) else {
+            return (Cow::Borrowed(raw), Refs::None);
+        };
         let mut plain = true;
-        for (i, &c) in b.iter().enumerate() {
+        for (i, &c) in b.iter().enumerate().skip(first) {
             match c {
                 b'&' => plain = false,
                 b'\r' if document => plain = false,
@@ -2583,5 +2637,47 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The byte pass of `is_qname` agrees with the character classes on
+    /// every short name, ASCII or not.
+    #[test]
+    fn is_qname_agrees_with_the_character_classes() {
+        let alphabet = [
+            "a", "Z", "_", "1", "-", ".", ":", "é", "\u{B7}", "\u{300}", " ", "&",
+        ];
+        let mut names = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..4 {
+            let to = names.len();
+            for i in from..to {
+                for c in alphabet {
+                    names.push(format!("{}{c}", names[i]));
+                }
+            }
+            from = to;
+        }
+        for name in &names {
+            assert_eq!(is_qname(name), is_qname_chars(name), "{name:?}");
+        }
+    }
+
+    /// Text and attribute values with nothing `decode` acts on are kept as
+    /// written; one byte it acts on, anywhere, is acted on.
+    #[test]
+    fn decode_acts_on_the_first_notable_byte_wherever_it_is() {
+        let (ev, errors) = events("<r a=\"x y\" b=\"x\ty\nz\">\n  ]]>x a]]>\u{1}</r>");
+        assert_eq!(ev[0], "<r a=\"x y\" b=\"x y z\">");
+        assert_eq!(ev[1], "\"\\n  ]]>x a]]>\\u{1}\"");
+        assert_eq!(
+            messages(&errors),
+            [
+                "`]]>` in text (write `]]&gt;`)",
+                "`]]>` in text (write `]]&gt;`)",
+                "a control character is not an XML character"
+            ]
+        );
+        let at: Vec<u32> = errors.iter().map(|e| e.span.start).collect();
+        assert_eq!(at, [24, 30, 33]);
     }
 }

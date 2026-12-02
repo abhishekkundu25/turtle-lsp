@@ -664,6 +664,14 @@ pub(crate) fn value(raw: &str) -> Cow<'_, str> {
 /// escape's character, the start of the escape. `None` inside a character
 /// an escape wrote, or past the end.
 pub(crate) fn source_offset(raw: &str, decoded: usize) -> Option<usize> {
+    // No escape before it, as in most strings: the same offset.
+    if raw
+        .as_bytes()
+        .get(..decoded)
+        .is_some_and(|b| !b.contains(&b'\\'))
+    {
+        return Some(decoded);
+    }
     let mut d = 0;
     for (at, part) in parts(raw) {
         if d == decoded {
