@@ -172,7 +172,7 @@ test("a file whose stored revision is not the one a tab saw is not overwritten",
       const stale = await store.write({ put: [{ path: "a.ttl", text: "two", rev: 0 }] }, name, 2)
       const second = await store.write({ put: [{ path: "a.ttl", text: "three", rev: 1 }], del: [] }, name, 2)
       const kept = await store.readAll(name, 2)
-      const removed = await store.write({ del: ["a.ttl"], layout: { folders: [] } }, name, 2)
+      const removed = await store.write({ del: [{ path: "a.ttl", rev: 2 }], layout: { folders: [] } }, name, 2)
       const after = await store.readAll(name, 2)
       indexedDB.deleteDatabase(name)
       return { first: [first.ok, [...first.revs], first.conflicts], stale: [stale.ok, stale.conflicts], second: [second.ok, [...second.revs]], kept, removed: removed.ok, after }
@@ -373,6 +373,286 @@ test("a tab that takes over the workspace takes the settings the other tab kept,
     assert.ok(kept.layout.groups.some((g) => g.tabs.includes("data/graphs.trig")))
     assert.deepEqual(kept.layout.settings, { "editor.minimap.enabled": false })
     assert.deepEqual(second.errors, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
+// A context whose folder picker answers with the folder "proj" of the
+// browser's private file system (OPFS), seeded with `files`.
+async function inPlaceContext(files) {
+  const context = await newContext()
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("proj", { create: true })
+  })
+  const seed = await context.newPage()
+  await seed.goto(origin + "/index.html")
+  await seed.evaluate(async (files) => {
+    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle("proj", { create: true })
+    for (const [p, text] of Object.entries(files)) {
+      const w = await (await root.getFileHandle(p, { create: true })).createWritable()
+      await w.write(text)
+      await w.close()
+    }
+  }, files)
+  await seed.close()
+  return context
+}
+const disk = (page, p) => page.evaluate(async (p) => (await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle("proj")).getFileHandle(p)).getFile()).text(), p)
+const A = "@prefix ex: <https://e.org/> .\n\nex:a ex:b ex:c .\n"
+
+test("a read-only tab writes nothing: Ctrl+S, Replace and Compare with Saved leave the disk with the owner's text", async () => {
+  const ctx = await inPlaceContext({ "a.ttl": A })
+  try {
+    const first = await open(ctx)
+    await first.page.getByRole("button", { name: "Open Folder in Place" }).click()
+    await openFile(first.page, "proj/a.ttl")
+    await saved(first.page)
+
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.getByRole("button", { name: "Read only" }).click()
+    await openFile(second.page, "proj/a.ttl")
+    assert.equal(await text(second.page, "proj/a.ttl"), A)
+
+    // The owner saves a change to disk.
+    await at(first.page, "ex:a")
+    await first.page.keyboard.type("# from the owner\n")
+    await first.page.keyboard.press("ControlOrMeta+s")
+    await first.page.locator("#toast", { hasText: "Saved proj/a.ttl to disk" }).waitFor()
+    const owned = await disk(first.page, "a.ttl")
+    assert.match(owned, /# from the owner\n/)
+
+    // Ctrl+S in the read-only tab: refused, with the reason.
+    await second.page.evaluate(() => window.monaco.editor.getEditors()[0].focus())
+    await second.page.keyboard.press("ControlOrMeta+s")
+    await notice.waitFor()
+    await notice.getByRole("button", { name: "Read only" }).click()
+    await second.page.evaluate(() => new Promise((r) => setTimeout(r, 300)))
+    assert.equal(await disk(second.page, "a.ttl"), owned)
+
+    // Replace All in the read-only tab: refused, the text stays.
+    await second.page.locator("#act-search").click()
+    await second.page.getByRole("textbox", { name: "Search", exact: true }).fill("ex:c")
+    await second.page.getByRole("textbox", { name: "Search", exact: true }).press("Enter")
+    await second.page.locator("#view-search .sx-file").first().waitFor()
+    await second.page.getByRole("button", { name: "Toggle Replace" }).click()
+    await second.page.getByRole("textbox", { name: "Replace", exact: true }).fill("ex:z")
+    await second.page.getByRole("button", { name: "Replace All", exact: true }).click()
+    await notice.waitFor()
+    await notice.getByRole("button", { name: "Read only" }).click()
+    assert.equal(await text(second.page, "proj/a.ttl"), A)
+
+    // Compare with Saved in the read-only tab: the file side cannot be edited.
+    await second.page.evaluate(() => window.monaco.editor.getEditors()[0].trigger("test", "file.compareSaved", {}))
+    await second.page.getByRole("region", { name: "Diff" }).waitFor()
+    assert.equal(await second.page.evaluate(() => window.monaco.editor.getDiffEditors()[0].getModifiedEditor().getOption(window.monaco.editor.EditorOption.readOnly)), true)
+    await second.page.evaluate(() => window.monaco.editor.getDiffEditors()[0].getModifiedEditor().trigger("keyboard", "type", { text: "x" }))
+    assert.equal(await text(second.page, "proj/a.ttl"), A)
+    assert.equal(await disk(second.page, "a.ttl"), owned)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a hand-over that cannot write keeps the workspace in the first tab, with its text, and says why", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await saved(first.page)
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.waitFor()
+
+    // From here on this browser refuses to write the first tab's workspace.
+    await first.page.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (stores, mode) {
+        if (mode === "readwrite") throw new DOMException("over quota", "QuotaExceededError")
+        return transaction.call(this, stores, mode)
+      }
+    })
+    await openFile(first.page, "data/people.ttl")
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# not kept\n")
+    await notice.getByRole("button", { name: "Edit here" }).click()
+
+    // The first tab keeps the workspace and its text, and says why.
+    const kept = first.page.getByRole("dialog").filter({ hasText: "could not be kept" })
+    await kept.waitFor({ timeout: 10_000 })
+    assert.match(await kept.textContent(), /refuses storage/)
+    assert.match(await text(first.page, "data/people.ttl"), /# not kept\nid:bob/)
+    assert.equal(await first.page.evaluate(() => window.monaco.editor.getEditors().some((e) => e.getOption(window.monaco.editor.EditorOption.readOnly))), false)
+    assert.equal(await first.page.evaluate(() => document.body.dataset.saved), "error")
+    // The second tab stays read-only, and says why.
+    await second.page.locator("#toast", { hasText: "could not keep" }).waitFor()
+    await second.page.evaluate(() => new Promise((r) => setTimeout(r, 3500)))
+    assert.equal(await second.page.evaluate(() => document.body.dataset.saved), "readonly")
+    assert.doesNotMatch(await text(second.page, "data/people.ttl"), /# not kept/)
+  } finally {
+    await ctx.close()
+  }
+})
+
+// From here on a write to database `name` in `page` takes `ms` and then fails,
+// writing nothing: its transaction's stores do nothing, and it aborts.
+const slowFailingWrites = (page, name, ms) =>
+  page.evaluate(
+    ({ name, ms }) => {
+      const transaction = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (stores, mode) {
+        if (mode !== "readwrite" || this.name !== name) return transaction.call(this, stores, mode)
+        const request = () => ({})
+        const tx = { objectStore: () => ({ get: request, put: request, delete: request }), abort() {} }
+        setTimeout(() => tx.onabort?.(), ms)
+        return tx
+      }
+    },
+    { name, ms }
+  )
+
+test("a hand-over whose write outlasts the wait: the other tab takes the workspace, and when the write then fails this tab says which files were not kept", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await saved(first.page)
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.waitFor()
+
+    await slowFailingWrites(first.page, "rdf-toolbox-editor", 4500)
+    await openFile(first.page, "data/people.ttl")
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# not kept\n")
+    await notice.getByRole("button", { name: "Edit here" }).click()
+
+    // The first tab does not answer in time: the second takes the workspace.
+    await second.page.locator("#toast", { hasText: "You can edit here now" }).waitFor({ timeout: 10_000 })
+    await first.page.getByRole("dialog", { name: "Editing moved to another tab" }).waitFor()
+    // The write fails after that: the first tab names the file it did not keep, and does not claim the workspace.
+    await first.page.locator("#toast", { hasText: "Not kept in this browser: data/people.ttl" }).waitFor({ timeout: 10_000 })
+    assert.equal(await first.page.getByRole("dialog").filter({ hasText: "could not be kept" }).count(), 0)
+    assert.equal(await first.page.evaluate(() => document.body.dataset.saved), "readonly")
+    // Leaving the page asks first: the file is kept nowhere.
+    const leaving = first.page.waitForEvent("dialog")
+    await first.page.close({ runBeforeUnload: true })
+    const dialog = await leaving
+    assert.equal(dialog.type(), "beforeunload")
+    await dialog.dismiss()
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("deletes carry the revision they saw, and a move that hits a conflict changes nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    const out = await page.evaluate(async () => {
+      const store = await import(location.origin + "/store.js")
+      const name = "move-test"
+      await store.write({ put: [{ path: "a.ttl", text: "a", rev: 0 }, { path: "b.ttl", text: "b", rev: 0 }], layout: {} }, name, 2)
+      // Another tab wrote a.ttl again: a delete of revision 1 is stale.
+      await store.write({ put: [{ path: "a.ttl", text: "a2", rev: 1 }] }, name, 2)
+      const staleDelete = await store.write({ del: [{ path: "a.ttl", rev: 1 }] }, name, 2)
+      // a.ttl moved to b.ttl by a tab that thought b.ttl did not exist.
+      const move = await store.write({ put: [{ path: "b.ttl", text: "a2", rev: 0 }], del: [{ path: "a.ttl", rev: 2 }] }, name, 2)
+      const kept = (await store.readAll(name, 2)).files.map((f) => [f.path, f.text, f.rev]).sort()
+      const del = await store.write({ del: [{ path: "a.ttl", rev: 2 }] }, name, 2)
+      const after = (await store.readAll(name, 2)).files.map((f) => f.path)
+      // A file another tab deleted already: deleting it again is no conflict.
+      const again = await store.write({ del: [{ path: "a.ttl", rev: 2 }] }, name, 2)
+      indexedDB.deleteDatabase(name)
+      return { staleDelete: [staleDelete.ok, staleDelete.conflicts], move: [move.ok, move.conflicts, [...move.revs]], kept, del: [del.ok, del.conflicts], after, again: [again.ok, again.conflicts] }
+    })
+    assert.deepEqual(out.staleDelete, [true, ["a.ttl"]])
+    assert.deepEqual(out.move, [true, ["b.ttl"], []])
+    assert.deepEqual(out.kept, [["a.ttl", "a2", 2], ["b.ttl", "b", 1]], "both records stay")
+    assert.deepEqual(out.del, [true, []])
+    assert.deepEqual(out.after, ["b.ttl"])
+    assert.deepEqual(out.again, [true, []])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("the workspace store: a conflict is kept until the workspace is read again; release writes what comes in while it writes, then nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    const out = await page.evaluate(async () => {
+      const { createWorkspaceStore } = await import(location.origin + "/workspace-store.js")
+      const db = await import(location.origin + "/store.js")
+      const name = "store-test"
+      const texts = new Map([["a.ttl", "a"], ["b.ttl", "b"]])
+      const make = (onState = () => {}) => createWorkspaceStore({ name, version: 2, delay: 10_000, source: { file: (p) => (texts.has(p) ? { text: texts.get(p) } : null), layout: () => ({}) }, onState })
+      const one = make()
+      one.touch("a.ttl")
+      one.touchLayout()
+      const firstFlush = await one.flush()
+      await one.load()
+      const two = make()
+      await two.load()
+      // Both saw revision 1; the first writes revision 2, the second conflicts.
+      texts.set("a.ttl", "a from one")
+      one.touch("a.ttl")
+      await one.flush()
+      texts.set("a.ttl", "a from two")
+      two.touch("a.ttl")
+      const conflicted = await two.flush()
+      const afterConflict = [two.state, [...two.conflicts]]
+      two.touch("a.ttl")
+      const again = await two.flush()
+      const still = [two.state, [...two.conflicts]]
+      await two.load()
+      const reloaded = [two.state, [...two.conflicts]]
+      // Release: a change made while the write is under way is written too.
+      let late = true
+      const three = make((s) => {
+        if (s === "saving" && late) ((late = false), texts.set("b.ttl", "b late"), three.touch("b.ttl"))
+      })
+      await three.load()
+      texts.set("a.ttl", "a from three")
+      three.touch("a.ttl")
+      const released = await three.release()
+      const kept = (await db.readAll(name, 2)).files.map((f) => [f.path, f.text]).sort()
+      indexedDB.deleteDatabase(name)
+      return { firstFlush, conflicted, afterConflict, again, still, reloaded, released, after: [three.ownership, three.state, await three.flush()], kept }
+    })
+    assert.equal(out.firstFlush, true)
+    assert.equal(out.conflicted, false, "a conflicting write is not a kept one")
+    assert.deepEqual(out.afterConflict, ["conflict", ["a.ttl"]])
+    assert.equal(out.again, false)
+    assert.deepEqual(out.still, ["conflict", ["a.ttl"]], "the conflict stays: no clean status without a write")
+    assert.deepEqual(out.reloaded, ["clean", []])
+    assert.equal(out.released, true)
+    assert.deepEqual(out.after, ["reader", "readonly", false], "released, the store writes nothing more")
+    assert.deepEqual(out.kept, [["a.ttl", "a from three"], ["b.ttl", "b late"]])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("the workspace store: the files of a write under way are listed as not kept until it settles, and a failed write lists them again", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await slowFailingWrites(page, "in-flight-test", 300)
+    const out = await page.evaluate(async () => {
+      const { createWorkspaceStore } = await import(location.origin + "/workspace-store.js")
+      const store = createWorkspaceStore({ name: "in-flight-test", version: 2, delay: 10_000, source: { file: () => ({ text: "a" }), layout: () => ({}) } })
+      store.touch("a.ttl")
+      const writing = store.flush()
+      const during = store.unsaved
+      // Another tab takes the workspace while the write is under way.
+      store.setReadOnly(true)
+      const kept = await writing
+      indexedDB.deleteDatabase("in-flight-test")
+      return { during, kept, after: [store.ownership, store.unsaved] }
+    })
+    assert.deepEqual(out.during, ["a.ttl"])
+    assert.equal(out.kept, false)
+    assert.deepEqual(out.after, ["reader", ["a.ttl"]])
   } finally {
     await ctx.close()
   }

@@ -246,3 +246,19 @@ pub fn rdf_term_rename(
 ) -> Result<(), String> {
     rename::rdf_term_rename(old, new_iri, docs, enc, edit)
 }
+
+/// For an RDF document's `textDocument/rename` of prefix `old` (to `new`)
+/// that a prefixes.ttl declares: adds the edits for the SPARQL documents
+/// `docs` that take their prefixes from that file to `edit`, which already
+/// holds the RDF edits. An `Err` refuses the whole rename.
+pub(crate) fn rdf_prefix_rename(
+    old: &str,
+    new: &str,
+    docs: &[Arc<SparqlAnalysis>],
+    enc: Encoding,
+    edit: &mut WorkspaceEdit,
+) -> Result<(), String> {
+    let docs: Vec<&SparqlAnalysis> = docs.iter().map(|d| &**d).collect();
+    let changes = edit.changes.get_or_insert_with(Default::default);
+    rename::shared_prefix_edits(&docs, old, new, enc, changes)
+}

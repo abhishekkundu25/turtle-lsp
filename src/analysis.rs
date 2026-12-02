@@ -53,6 +53,12 @@ pub struct Analysis {
     pub parsed: Parsed,
     /// The parse's tokens, when it kept them; else filled on first use.
     tokens: OnceLock<Vec<Token>>,
+    /// The triples whose object is a SHACL query literal, sorted by the
+    /// literal's start; see [`Analysis::query_literals`].
+    query_literals: OnceLock<Vec<u32>>,
+    /// What semantic tokens read from all the triples; see
+    /// [`Analysis::semantic_facts`].
+    semantic_facts: OnceLock<SemanticFacts>,
     /// JSON-LD only: what processing dropped silently, and the references
     /// that are context terms, for the JSON-LD lints (empty otherwise).
     pub dropped: Vec<crate::jsonld::Dropped>,
@@ -89,6 +95,15 @@ pub struct Analysis {
 pub(crate) struct EmbeddedQuery {
     pub(crate) prefixes: Vec<(String, String)>,
     pub(crate) query: Arc<SparqlAnalysis>,
+}
+
+/// What semantic tokens read from the whole document, for any range: a
+/// schema link anywhere says what a term in view is.
+pub(crate) struct SemanticFacts {
+    /// The start offsets of the IRI objects of `rdf:type`, sorted.
+    pub(crate) type_objects: Vec<u32>,
+    /// The token type the schema links imply for an IRI.
+    pub(crate) implied: IriMap<u32>,
 }
 
 /// Which predicate feeds which index: `types`, `supers`, the label index
@@ -143,7 +158,7 @@ pub(crate) fn is_english(lang: Option<Iri>) -> bool {
 fn once_each(map: &mut IriMap<Vec<Iri>>) {
     let mut seen = rustc_hash::FxHashSet::default();
     for v in map.values_mut().filter(|v| v.len() > 1) {
-        seen.clear();
+        crate::rdf::graph::clear_small(&mut seen);
         v.retain(|i| seen.insert(*i));
     }
 }
@@ -386,6 +401,8 @@ impl Analysis {
             types,
             supers,
             embedded_queries: Mutex::default(),
+            query_literals: OnceLock::new(),
+            semantic_facts: OnceLock::new(),
         }
     }
 
@@ -400,6 +417,23 @@ impl Analysis {
                 all
             })
             .as_slice()
+    }
+
+    /// The triples whose object is a query literal, sorted by the literal's
+    /// start: what `find` gives on the first call (`features::embedded`
+    /// finds them), the same list after.
+    pub(crate) fn query_literals(&self, find: impl FnOnce(&Parsed) -> Vec<u32>) -> &[u32] {
+        self.query_literals.get_or_init(|| find(&self.parsed))
+    }
+
+    /// The facts semantic tokens read from all the triples: what `make`
+    /// gives on the first call (`features::semantic` makes them), the same
+    /// facts after.
+    pub(crate) fn semantic_facts(
+        &self,
+        make: impl FnOnce(&Parsed) -> SemanticFacts,
+    ) -> &SemanticFacts {
+        self.semantic_facts.get_or_init(|| make(&self.parsed))
     }
 
     /// [`Analysis::tokens`] when they are in memory, else lexed into a
@@ -503,6 +537,11 @@ impl Analysis {
 
     pub fn offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
         offset_in(&self.lines, &self.text, enc, pos)
+    }
+
+    /// [`exact_offset_in`] for this document.
+    pub(crate) fn exact_offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
+        exact_offset_in(&self.lines, &self.text, enc, pos)
     }
 }
 
@@ -796,19 +835,6 @@ impl SparqlAnalysis {
         &self.uri
     }
 
-    /// All prefixes in scope at the end of the document: external, then the
-    /// `PREFIX` lines (a later line for the same name wins).
-    pub(crate) fn prefix_map(&self) -> PrefixMap {
-        let mut m = (*self.external).clone();
-        for p in &self.doc.structure().prefixes {
-            m.insert(
-                p.name.clone(),
-                p.resolved.clone().unwrap_or_else(|| p.iri.clone()),
-            );
-        }
-        m
-    }
-
     pub fn position(&self, enc: Encoding, offset: u32) -> Position {
         position_in(&self.lines, self.text(), enc, offset)
     }
@@ -819,6 +845,11 @@ impl SparqlAnalysis {
 
     pub fn offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
         offset_in(&self.lines, self.text(), enc, pos)
+    }
+
+    /// [`exact_offset_in`] for this query.
+    pub(crate) fn exact_offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
+        exact_offset_in(&self.lines, self.text(), enc, pos)
     }
 }
 
@@ -841,6 +872,20 @@ pub(crate) fn offset_in(
     Some(clamped(text, start, end, col))
 }
 
+/// The byte offset of an LSP position that names a character boundary of
+/// `text` as it is: `None` for a position [`offset_in`] would clamp (past the
+/// end of its line or of the file, inside a character). A range sent back by
+/// the client, made for an older text, is checked with this.
+pub(crate) fn exact_offset_in(
+    lines: &LineIndex,
+    text: &str,
+    enc: Encoding,
+    pos: Position,
+) -> Option<u32> {
+    let offset = offset_in(lines, text, enc, pos)?;
+    (position_in(lines, text, enc, offset) == pos).then_some(offset)
+}
+
 /// The offset `col` bytes into the line `start..end` of `text`, at most the
 /// end of the line's content (before its line break), moved back to a
 /// character boundary.
@@ -851,6 +896,25 @@ fn clamped(text: &str, start: usize, end: usize, col: u32) -> u32 {
         off -= 1;
     }
     off as u32
+}
+
+/// The byte column of UTF-16 column `col` on a line, given its characters
+/// with their byte offsets: each multi-byte character the column passes adds
+/// the bytes it has beyond its UTF-16 length. It stops at the first
+/// character at or past the column, so it reads no more than the column's
+/// worth of the line.
+fn utf16_to_bytes(chars: impl Iterator<Item = (usize, char)>, mut col: u32) -> Option<u32> {
+    for (at, c) in chars {
+        if col <= at as u32 {
+            break;
+        }
+        let bytes = c.len_utf8() as u32;
+        if bytes == 1 {
+            continue;
+        }
+        col = col.checked_add(bytes - c.len_utf16() as u32)?;
+    }
+    Some(col)
 }
 
 /// Where the lines of a text being edited start, kept current through each
@@ -879,20 +943,7 @@ impl LineStarts {
             Encoding::Utf8 => pos.character,
             // As [`LineIndex`] converts it: each multi-byte character the column
             // passes adds the bytes it has beyond its UTF-16 length.
-            Encoding::Utf16 => {
-                let mut col = pos.character;
-                for (at, c) in text[start..end].char_indices() {
-                    let bytes = c.len_utf8() as u32;
-                    if bytes == 1 {
-                        continue;
-                    }
-                    if col <= at as u32 {
-                        break;
-                    }
-                    col = col.checked_add(bytes - c.len_utf16() as u32)?;
-                }
-                col
-            }
+            Encoding::Utf16 => utf16_to_bytes(text[start..end].char_indices(), pos.character)?,
         };
         Some(clamped(text, start, end, col))
     }
@@ -1071,6 +1122,21 @@ fn same_lines(got: &Analysis, want: &Analysis) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_utf16_column_on_a_long_ascii_line_reads_no_more_than_the_column() {
+        let line = "a".repeat(100_000);
+        let visited = std::cell::Cell::new(0usize);
+        let chars = line
+            .char_indices()
+            .inspect(|_| visited.set(visited.get() + 1));
+        assert_eq!(utf16_to_bytes(chars, 5), Some(5));
+        // The column's characters and the one that ends the walk.
+        assert!(visited.get() <= 6, "visited {}", visited.get());
+        // Past a two-byte character the column moves on by its extra byte.
+        let line = "é".to_string() + &"a".repeat(100_000);
+        assert_eq!(utf16_to_bytes(line.char_indices(), 3), Some(4));
+    }
     use super::*;
 
     #[test]
@@ -1209,6 +1275,14 @@ mod tests {
                 .iter()
                 .any(|e| e.message.contains("absolute"))
         );
+    }
+
+    #[test]
+    fn a_line_based_syntax_keeps_dot_segments_in_an_absolute_iri() {
+        for iri in ["http://e/a/../b", "http://e/a/./b"] {
+            let a = doc("file:///w/a.nt", &format!("<{iri}> <urn:p> \"x\" .\n"));
+            assert_eq!(iris(&a)[0], iri);
+        }
     }
 
     #[test]

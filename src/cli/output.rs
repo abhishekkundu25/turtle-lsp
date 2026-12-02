@@ -310,7 +310,7 @@ fn json_fix(fix: &Fix) -> Value {
     let edits: Vec<Value> = fix
         .edits
         .iter()
-        .flat_map(|(path, edits)| {
+        .flat_map(|(_, path, edits)| {
             edits.iter().map(move |e| {
                 json!({ "path": path, "range": json_range(e.range), "newText": e.new_text })
             })
@@ -598,7 +598,7 @@ fn sarif_fix(fix: &Fix, locations: &HashMap<&str, Value>) -> Value {
     let changes: Vec<Value> = fix
         .edits
         .iter()
-        .map(|(name, edits)| {
+        .map(|(_, name, edits)| {
             let location = locations.get(name.as_str()).cloned().unwrap_or_else(
                 || json!({ "uri": percent_encode_path(name), "uriBaseId": "%SRCROOT%" }),
             );
@@ -710,7 +710,7 @@ mod tests {
             title: title.into(),
             preferred: safe,
             safe,
-            edits: vec![(file.into(), vec![TextEdit::new(r, text.into())])],
+            edits: vec![(0, file.into(), vec![TextEdit::new(r, text.into())])],
         }
     }
 

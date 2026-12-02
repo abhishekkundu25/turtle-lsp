@@ -402,6 +402,27 @@ mod tests {
         assert_eq!(lines, [3, 4]);
     }
 
+    /// A path that contains itself expanded without end as the lint built
+    /// the shape model, on the main thread. It is read as an invalid path,
+    /// which validation reports on the `sh:path`; the lint has nothing to
+    /// say about the shape.
+    #[test]
+    fn a_cyclic_path_is_read_at_once() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n\
+                    ex:S sh:targetNode ex:x ; sh:property [ sh:path _:a ; sh:minCount 1 ] .\n\
+                    _:a sh:alternativePath ( _:a _:a ) .\n";
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let found: Vec<&str> = lint(&a, &k).iter().map(|f| f.code).collect();
+        assert!(found.is_empty(), "{found:?}");
+    }
+
     /// Triples with an undeclared prefix still count in the shape model, as
     /// they did when the lint read the parse directly: `nope:S` is a node
     /// shape, `sh:path nope:p` makes `ex:T` a property shape, and the list

@@ -40,6 +40,12 @@ const MAX_REFS_SCANNED: usize = 20_000;
 /// Tokens looked at backwards to find the enclosing subject.
 const MAX_TOKENS_SCANNED: usize = 20_000;
 
+#[cfg(test)]
+thread_local! {
+    /// The `sh:in` literals this thread has checked for a repeat.
+    static LITERAL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct Hit {
     pub(crate) tier: u8,
     /// Replaces the candidate's usual detail.
@@ -227,6 +233,8 @@ pub(crate) fn objects_for(
         return r;
     }
     let mut classes: Vec<(Iri, u8)> = Vec::new();
+    // The `sh:in` literals listed, to keep the first of each.
+    let mut literals: FxHashSet<String> = FxHashSet::default();
     for level in subjects {
         let types = superclasses(k, &level.types);
         for &c in &types {
@@ -248,7 +256,11 @@ pub(crate) fn objects_for(
                             Node::Iri(i) => r.hit(*i, REQUIRED, Some(detail.clone()), true),
                             Node::Literal { .. } => {
                                 if let Some(text) = turtle_literal(v, prefixes)
-                                    && !r.literals.iter().any(|(t, _)| *t == text)
+                                    && {
+                                        #[cfg(test)]
+                                        LITERAL_CHECKS.with(|c| c.set(c.get() + 1));
+                                        literals.insert(text.clone())
+                                    }
                                 {
                                     r.literals.push((text, detail.clone()));
                                 }
@@ -782,22 +794,7 @@ fn turtle_literal(n: &Node, prefixes: &PrefixMap) -> Option<String> {
     else {
         return None;
     };
-    let quoted = || {
-        let mut s = String::with_capacity(value.len() + 2);
-        s.push('"');
-        for c in value.chars() {
-            match c {
-                '"' => s.push_str("\\\""),
-                '\\' => s.push_str("\\\\"),
-                '\n' => s.push_str("\\n"),
-                '\r' => s.push_str("\\r"),
-                '\t' => s.push_str("\\t"),
-                c => s.push(c),
-            }
-        }
-        s.push('"');
-        s
-    };
+    let quoted = || crate::syntax::strings::quoted(value);
     if let Some(l) = lang {
         return Some(match dir {
             Some(d) => format!("{}@{}--{d}", quoted(), &**l),
@@ -939,5 +936,44 @@ mod tests {
         let k = knowledge_of(&all);
         let found = with_domain(&k, Iri::intern("http://example.org/C"));
         assert_eq!(found, [Iri::intern("http://example.org/p")]);
+    }
+
+    /// Each `sh:in` literal was compared with every one before it: 10,000
+    /// values made 50 million comparisons. A repeat is found in a hash set,
+    /// one check per value; the first spelling and its order stay.
+    #[test]
+    fn sh_in_literals_are_deduplicated_once_each() {
+        let mut shapes = format!(
+            "{HEAD}@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:in ("
+        );
+        for i in 0..9_990 {
+            shapes.push_str(&format!(" \"v{i}\""));
+        }
+        for i in 0..10 {
+            shapes.push_str(&format!(" \"v{i}\""));
+        }
+        shapes.push_str(" ) ] .\n");
+        let k = knowledge_of(&[("file:///w/shapes.ttl", shapes)]);
+        let subjects = [Subject {
+            types: vec![Iri::intern("http://example.org/C")],
+            path: vec![],
+        }];
+        let checks = || LITERAL_CHECKS.with(|c| c.get());
+        let before = checks();
+        let r = objects_for(
+            &k,
+            Iri::intern("http://example.org/p"),
+            &subjects,
+            None,
+            &Prefixes::default(),
+            &|_| true,
+        );
+        let checks = checks() - before;
+        let texts: Vec<&str> = r.literals.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts.len(), 9_990);
+        assert_eq!(texts[..2], ["\"v0\"", "\"v1\""]);
+        assert_eq!(texts[9_989], "\"v9989\"");
+        assert!(checks <= 10_000, "{checks} checks");
     }
 }

@@ -567,6 +567,28 @@ fn a_scan_lists_the_files_it_left_out_for_size() {
     assert!(!scan.truncated);
 }
 
+/// A folder the scan cannot read is listed, not passed over.
+#[cfg(unix)]
+#[test]
+fn a_scan_lists_the_folders_it_could_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new("scan-unreadable");
+    let ok = write(&root.0, "ok.ttl", TTL);
+    write(&root.0, "locked/a.ttl", TTL);
+    let locked = root.0.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let scan = scan_roots_matching(std::slice::from_ref(&root.0), is_rdf_file);
+    let readable = std::fs::read_dir(&locked).is_ok();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return; // running as root: nothing is unreadable
+    }
+    assert_eq!(scan.paths, [ok]);
+    assert_eq!(scan.unreadable.len(), 1);
+    assert_eq!(scan.unreadable[0].0, locked);
+    assert!(!scan.unreadable[0].1.is_empty());
+}
+
 #[test]
 fn a_file_changed_on_disk_is_indexed_only_where_the_scan_would() {
     let root = TempDir::new("reindex");
@@ -1591,6 +1613,25 @@ fn an_edit_is_spliced_unless_the_setting_is_off() {
 }
 
 #[test]
+fn an_edit_late_in_a_long_trig_graph_block_is_spliced() {
+    let uri = "file:///w/a.trig";
+    let mut text = String::from("@prefix ex: <http://e/> .\nex:g {\n");
+    for i in 0..100 {
+        text.push_str(&format!("  ex:s{i} ex:p \"v{i}\" .\n"));
+    }
+    text.push_str("}\n");
+    let mut ws = Workspace::default();
+    ws.set_check_incremental(true);
+    ws.open_doc(uri.into(), text.clone(), 1);
+    ws.analysis(uri);
+    ws.take_parse_log();
+    let at = after(&text, "\"v90");
+    ws.change_doc(uri, 2, vec![ranged(at, at, "x")], Encoding::Utf16);
+    assert_as_fresh(&mut ws, uri, "late edit");
+    assert_eq!(paths(&mut ws), [(ParsePath::Spliced, None)]);
+}
+
+#[test]
 fn change_doc_reanalyzes_and_ignores_documents_that_are_not_open() {
     let mut ws = Workspace::default();
     let uri = "file:///w/a.ttl";
@@ -1717,16 +1758,17 @@ fn closing_a_context_file_with_unsaved_edits_reaches_its_users() {
     let indexed = |ws: &Workspace| ws.indexed_analysis(&uri(&closed)).unwrap().clone();
     let before = indexed(&ws);
 
+    // The file is not indexed: its text is new data.
     let unsaved = r#"{"@context": {"name": null}}"#;
     assert_eq!(
         ws.open_doc(uri(&ctx), unsaved.into(), 1),
-        Effects::knowledge()
+        knowledge_and_data()
     );
     assert_eq!(triples(&mut ws), 0);
     // An edit does not parse the indexed users again.
     assert!(Arc::ptr_eq(&before, &indexed(&ws)));
 
-    assert_eq!(ws.close_doc(&uri(&ctx)), Effects::knowledge());
+    assert_eq!(ws.close_doc(&uri(&ctx)), knowledge_and_data());
     assert_eq!(triples(&mut ws), 1);
     assert!(!Arc::ptr_eq(&before, &indexed(&ws)));
 }
@@ -1904,13 +1946,54 @@ fn a_deleted_folder_forgets_the_files_below_it() {
     let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
     ws.index_paths(below.iter().chain([&kept]).cloned().collect());
     std::fs::remove_dir_all(root.0.join("gone")).unwrap();
-    let fx = ws.files_changed(&[(root.0.join("gone"), Change::Deleted)]);
-    assert_eq!(fx, knowledge_and_data());
+    let gone = root.0.join("gone");
+    let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+    // Workspace diagnostics forget what they showed below it.
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![gone.clone()],
+            ..knowledge_and_data()
+        }
+    );
     assert!(below.iter().all(|p| !ws.is_indexed(&uri(p))));
     assert!(ws.is_indexed(&uri(&kept)));
-    // Nothing indexed below it: nothing changed.
-    let fx = ws.files_changed(&[(root.0.join("gone"), Change::Deleted)]);
-    assert_eq!(fx, Effects::default());
+    // Nothing indexed below it: knowledge did not change.
+    let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![gone],
+            ..Effects::default()
+        }
+    );
+}
+
+/// A file that can no longer be read (here, no longer UTF-8) stops
+/// contributing its triples, as the SPARQL file list forgets a query it
+/// cannot read.
+#[test]
+fn a_file_made_unreadable_stops_contributing_its_triples_after_reindex() {
+    let root = TempDir::new("fx-unreadable");
+    let a = write(&root.0, "a.ttl", TTL);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone()]);
+    assert!(ws.knowledge().get(&uri(&a)).is_some());
+    std::fs::write(
+        &a,
+        b"<http://example.org/a> <http://example.org/p> \"\xff\" .\n",
+    )
+    .unwrap();
+    let fx = ws.files_changed(&[(a.clone(), Change::Changed)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![a.clone()],
+            ..knowledge_and_data()
+        }
+    );
+    assert!(!ws.is_indexed(&uri(&a)));
+    assert!(ws.knowledge().get(&uri(&a)).is_none());
 }
 
 #[test]
@@ -1918,10 +2001,11 @@ fn a_query_changed_on_disk_makes_closed_files_due_but_changes_no_knowledge() {
     let root = TempDir::new("fx-query");
     let q = write(&root.0, "q.rq", "SELECT * WHERE { ?s ?p ?o }\n");
     let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
-    let fx = ws.files_changed(&[(q, Change::Changed)]);
+    let fx = ws.files_changed(&[(q.clone(), Change::Changed)]);
     assert_eq!(
         fx,
         Effects {
+            on_disk: vec![q],
             closed_files: true,
             ..Effects::default()
         }

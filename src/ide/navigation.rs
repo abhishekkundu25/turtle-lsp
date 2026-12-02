@@ -13,7 +13,9 @@ use super::{Doc, Session};
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation;
 use crate::sparql::features as sparql_features;
-use crate::workspace::{find_prefix_file, normalize_uri, path_to_uri, uri_to_path};
+use crate::workspace::{
+    SparqlFreshness, find_prefix_file, normalize_uri, path_to_uri, uri_to_path,
+};
 use lsp_types::{
     AnnotatedTextEdit, ChangeAnnotation, ChangeAnnotationIdentifier, DocumentChanges,
     DocumentHighlight, Location, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
@@ -84,15 +86,23 @@ impl Session<'_> {
     /// Where the workspace uses RDF term `iri`: its references in the RDF
     /// documents (imports left out), then in the SPARQL documents, open or
     /// not; its descriptions too with `include_declaration`. Find References
-    /// on the term and its reference lens both list this.
+    /// on the term and its reference lens both list this. `freshness` is how
+    /// current the SPARQL files must be.
     pub(crate) fn term_references(
         &mut self,
         iri: &str,
         include_declaration: bool,
+        freshness: SparqlFreshness,
     ) -> Vec<Location> {
         let k = self.ws.knowledge();
         let mut locs = navigation::term_references(k, self.enc, iri, include_declaration);
-        locs.extend(self.sparql_term_references(iri, include_declaration));
+        let docs = self.ws.sparql_documents_as(freshness);
+        locs.extend(sparql_features::term_references(
+            iri,
+            include_declaration,
+            &docs,
+            self.enc,
+        ));
         locs
     }
 
@@ -252,6 +262,10 @@ impl Session<'_> {
             })
             .transpose();
         let file = self.prefix_file_for(u);
+        let shared = a
+            .offset(enc, pos)
+            .and_then(|offset| navigation::shared_prefix_at(a, offset, file.as_deref()))
+            .map(|(old, source)| (old, uri_to_path(&source.uri)));
         let roots = self.ws.roots().to_vec();
         let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
         let mut file_of = |uri: &str| {
@@ -270,6 +284,13 @@ impl Session<'_> {
         if let Some((old, new_iri)) = term? {
             let docs = self.ws.sparql_documents();
             sparql_features::rdf_term_rename(&old, &new_iri, &docs, enc, &mut edit)?;
+        }
+        // A prefix a prefixes.ttl declares: the queries taking it from there.
+        if let Some((old, Some(source))) = shared {
+            let mut docs = self.ws.sparql_documents();
+            docs.retain(|q| file_of(&q.uri).as_ref() == Some(&source));
+            let new = new_name.trim_end_matches(':');
+            sparql_features::rdf_prefix_rename(&old, new, &docs, enc, &mut edit)?;
         }
         Ok(edit)
     }

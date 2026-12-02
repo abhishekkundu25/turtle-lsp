@@ -731,6 +731,151 @@ fn a_notification_of_many_changes_is_indexed_in_one_pass() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Opening or closing a buffer whose text is not the file's changes the
+/// data: SHACL validates it and reasoning runs over it once, at once, and
+/// what typing scheduled is superseded. A buffer equal to the file changes
+/// no data: only reasoning runs again, for the documents its notes go on.
+#[test]
+fn opening_or_closing_a_changed_buffer_validates_and_reasons_once() {
+    const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+            @prefix ex: <http://example.org/> .\n";
+    let shapes_on = |path: &str| {
+        format!(
+            "{PREFIXES}ex:S a sh:NodeShape ; sh:targetNode ex:n ; \
+             sh:property [ sh:path ex:{path} ; sh:minCount 1 ] .\n"
+        )
+    };
+    let dir = std::env::temp_dir().join(format!("turtle-lsp-open-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::workspace::real(&dir);
+    let data_text = format!("{PREFIXES}ex:n ex:p 1 .\n");
+    std::fs::write(dir.join("shapes.ttl"), shapes_on("p")).unwrap();
+    std::fs::write(dir.join("data.ttl"), &data_text).unwrap();
+    let (shapes, data) = (
+        path_to_uri(&dir.join("shapes.ttl")).unwrap(),
+        path_to_uri(&dir.join("data.ttl")).unwrap(),
+    );
+    let (here, _host) = wire::memory();
+    let root = path_to_uri(&dir).unwrap();
+    let (mut server, _, roots) = Server::configure(
+        here,
+        json!({"capabilities": {}, "workspaceFolders": [{"uri": root, "name": "w"}]}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    server.notification(Notification::new(
+        "workspace/didChangeConfiguration".into(),
+        json!({"settings": {"turtle": {"reasoning": {"rules": "default"}}}}),
+    ));
+    let mut reader = Workspace::new(roots.clone(), Default::default());
+    server.merge_index(Ok(reader.parse_paths(Workspace::scan_roots(&roots))));
+    // The latest validation's results, once they land.
+    let settle = |server: &mut Server| loop {
+        let o = server
+            .shacl
+            .rx()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a SHACL outcome");
+        if server.shacl.is_current(&o) {
+            server.shacl_outcome(o);
+            return;
+        }
+    };
+    let fails = |server: &Server| {
+        server
+            .shacl
+            .diagnostics()
+            .get(&data)
+            .is_some_and(|d| !d.is_empty())
+    };
+    let generations = |server: &Server| {
+        (
+            server.shacl.generation(),
+            server.reasoning_runs.generation(),
+        )
+    };
+    let open = |server: &mut Server, uri: &str, text: &str| {
+        server.notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": text}}),
+        ));
+    };
+    let edit = |server: &mut Server, version: i32, text: &str| {
+        server.notification(Notification::new(
+            "textDocument/didChange".into(),
+            json!({"textDocument": {"uri": shapes, "version": version}, "contentChanges": [{"text": text}]}),
+        ));
+    };
+    settle(&mut server);
+    assert!(!fails(&server));
+
+    // Buffers equal to the files: no validation, one reasoning run each.
+    let before = generations(&server);
+    open(&mut server, &data, &data_text);
+    open(&mut server, &shapes, &shapes_on("p"));
+    assert_eq!(generations(&server), (before.0, before.1 + 2));
+
+    // An edit, validated once typing pauses, makes the data fail.
+    edit(&mut server, 2, &shapes_on("q"));
+    server.timers.clear(Timer::ShaclTyping);
+    server.validate_shacl();
+    settle(&mut server);
+    assert!(fails(&server), "the edited shape fails the data");
+    // Another edit, its validation and reasoning pending; then the edits
+    // are discarded.
+    edit(&mut server, 3, &format!("{}# more\n", shapes_on("q")));
+    assert!(server.timers.is_set(Timer::ShaclTyping));
+    assert!(server.timers.is_set(Timer::ReasoningTyping));
+    let before = generations(&server);
+    server.notification(Notification::new(
+        "textDocument/didClose".into(),
+        json!({"textDocument": {"uri": shapes}}),
+    ));
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+    assert!(!server.timers.is_set(Timer::ShaclTyping));
+    assert!(!server.timers.is_set(Timer::ReasoningTyping));
+    settle(&mut server);
+    assert!(!fails(&server), "the data follows the shape on disk");
+
+    // The unsaved buffer opened again is validated at once.
+    let before = generations(&server);
+    open(&mut server, &shapes, &shapes_on("q"));
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+    settle(&mut server);
+    assert!(fails(&server), "the open buffer's shape fails the data");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Embedded, the open documents are the whole workspace: opening or
+/// closing one validates and reasons once the host pauses, not at once.
+#[test]
+fn an_embedded_open_or_close_validates_once_the_host_pauses() {
+    let mut e = embedded();
+    e.handle(vec![notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"reasoning": {"rules": "default"}}}}),
+    )]);
+    e.server.timers.clear(Timer::ShaclTyping);
+    e.server.timers.clear(Timer::ReasoningTyping);
+    let shacl = e.server.shacl.generation();
+    // No validation yet, both runs pending; then none pending.
+    let waits = |e: &mut Embedded| {
+        assert_eq!(e.server.shacl.generation(), shacl);
+        assert!(e.server.timers.is_set(Timer::ShaclTyping));
+        assert!(e.server.timers.is_set(Timer::ReasoningTyping));
+        e.server.timers.clear(Timer::ShaclTyping);
+        e.server.timers.clear(Timer::ReasoningTyping);
+    };
+    open(&mut e, "file:///w/a.ttl", TTL);
+    waits(&mut e);
+    e.handle(vec![notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": "file:///w/a.ttl"}}),
+    )]);
+    waits(&mut e);
+}
+
 #[test]
 fn shutdown_waits_for_exit_and_says_how_it_ended() {
     let ended = |messages: Vec<Message>, wait_ms: u64, drop_inbox: bool| {

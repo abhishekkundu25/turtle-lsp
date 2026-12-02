@@ -11,7 +11,7 @@
 //! queries of SHACL shapes, which get the tokens of a SPARQL document
 //! ([`super::embedded`]).
 
-use crate::analysis::{Analysis, Encoding};
+use crate::analysis::{Analysis, Encoding, SemanticFacts};
 use crate::knowledge::{Knowledge, namespace_of};
 use crate::syntax::lexer::Kind;
 use crate::syntax::{Form, Iri, IriMap, Node, RDF, RDF_TYPE, Role, Syntax, XSD};
@@ -20,7 +20,18 @@ use lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
     SemanticTokensLegend,
 };
-use rustc_hash::FxHashSet;
+
+#[cfg(test)]
+thread_local! {
+    /// Passes this thread has made over a document's triples for the
+    /// semantic facts (the objects of `rdf:type`, the implied kinds).
+    static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn passes() -> usize {
+    PASSES.with(|c| c.get())
+}
 
 // Token types, as indexes into the legend.
 pub(crate) const NAMESPACE: u32 = 0;
@@ -115,7 +126,11 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
         }
     };
 
-    for t in a.tokens() {
+    // Each list is in text order, its items apart: seek the first that ends
+    // after `from`, stop at the first that starts after `to`.
+    let tokens = a.tokens();
+    let first = tokens.partition_point(|t| t.end <= from);
+    for t in tokens[first..].iter().take_while(|t| t.start <= to) {
         if matches!(
             t.kind,
             Kind::PrefixDirective
@@ -132,20 +147,21 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
         push(d.name_span.start, d.name_span.end, NAMESPACE, DECLARATION);
     }
     // Prefixes that resolve to nothing still read as prefixes.
-    for u in p.prefix_uses.iter().filter(|u| !u.resolved) {
+    let uses = &p.prefix_uses;
+    let first = uses.partition_point(|u| u.span.end <= from);
+    for u in uses[first..]
+        .iter()
+        .take_while(|u| u.span.start <= to)
+        .filter(|u| !u.resolved)
+    {
         let name_end = u.span.start + u.name.len() as u32;
         push(u.span.start, name_end.min(u.span.end), NAMESPACE, 0);
     }
 
-    // Objects of rdf:type, by start offset.
-    let rdf_type = Iri::get(RDF_TYPE);
-    let type_objects: FxHashSet<u32> = p
-        .triples
-        .iter()
-        .filter(|t| Some(t.p) == rdf_type && matches!(t.o, Node::Iri(_)))
-        .map(|t| t.o_span.start)
-        .collect();
-    let implied = implied_kinds(p);
+    let SemanticFacts {
+        type_objects,
+        implied,
+    } = a.semantic_facts(facts);
 
     let mut classes: IriMap<Class> = IriMap::default();
     let refs = &p.refs;
@@ -174,7 +190,7 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
                 .unwrap_or(match r.role {
                     Role::Predicate => PROPERTY,
                     Role::Datatype => DATATYPE,
-                    _ if type_objects.contains(&start) => CLASS,
+                    _ if type_objects.binary_search(&start).is_ok() => CLASS,
                     _ => INDIVIDUAL,
                 });
         let decl = if r.role == Role::Subject {
@@ -316,28 +332,43 @@ const SCHEMA_LINKS: &[(&str, Option<u32>, Option<u32>)] = &[
     ("http://www.w3.org/ns/shacl#path", None, Some(PROPERTY)),
 ];
 
-/// Term kinds this document's schema links imply, first link wins.
-fn implied_kinds(p: &crate::syntax::Parsed) -> IriMap<u32> {
+/// The facts of the whole document, in one pass over its triples: the
+/// objects of `rdf:type`, and the term kinds its schema links imply (first
+/// link wins).
+fn facts(p: &crate::syntax::Parsed) -> SemanticFacts {
+    #[cfg(test)]
+    PASSES.with(|c| c.set(c.get() + 1));
+    let rdf_type = Iri::get(RDF_TYPE);
     let links: Vec<(Iri, Option<u32>, Option<u32>)> = SCHEMA_LINKS
         .iter()
         .filter_map(|&(iri, s, o)| Some((Iri::get(iri)?, s, o)))
         .collect();
-    let mut out = IriMap::default();
-    if links.is_empty() {
-        return out;
-    }
+    let mut type_objects = Vec::new();
+    let mut implied = IriMap::default();
     for t in &p.triples {
+        if Some(t.p) == rdf_type {
+            if matches!(t.o, Node::Iri(_)) {
+                type_objects.push(t.o_span.start);
+            }
+            continue;
+        }
         let Some(&(_, s, o)) = links.iter().find(|l| l.0 == t.p) else {
             continue;
         };
         if let (Node::Iri(i), Some(kind)) = (&t.s, s) {
-            out.entry(*i).or_insert(kind);
+            implied.entry(*i).or_insert(kind);
         }
         if let (Node::Iri(i), Some(kind)) = (&t.o, o) {
-            out.entry(*i).or_insert(kind);
+            implied.entry(*i).or_insert(kind);
         }
     }
-    out
+    type_objects.sort_unstable();
+    type_objects.dedup();
+    type_objects.shrink_to_fit();
+    SemanticFacts {
+        type_objects,
+        implied,
+    }
 }
 
 const OWL: &str = "http://www.w3.org/2002/07/owl#";
@@ -772,5 +803,111 @@ mod tests {
         assert_eq!((got[0].delta_line, got[0].delta_start), (1, 5));
         let raw = raw_tokens(&a, &k, 0, u32::MAX);
         assert!(raw.windows(2).all(|w| w[0].end <= w[1].start));
+    }
+
+    /// A schema at the top of a document, its uses at the bottom, a query
+    /// literal and an undeclared prefix in between.
+    fn schema_then_uses() -> String {
+        let mut text = String::from(
+            "@prefix ex: <http://example.com/ns#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             ex:C a rdfs:Class .\n\
+             ex:p rdfs:domain ex:D ; rdfs:range ex:E .\n",
+        );
+        for i in 0..100 {
+            text.push_str(&format!("ex:s{i} ex:q ex:o{i}, \"label {i}\"@en .\n"));
+        }
+        for q in 0..3 {
+            text.push_str(&format!(
+                "ex:S{q} sh:select \"SELECT ?s WHERE {{ ?s ex:p ?o{q} }}\" .\nund:x ex:p ex:y .\n"
+            ));
+            for i in 0..10 {
+                text.push_str(&format!("ex:r{q}x{i} ex:q ex:o .\n"));
+            }
+        }
+        for i in 0..100 {
+            text.push_str(&format!("ex:t{i} a ex:C .\n"));
+        }
+        text.push_str("ex:x ex:p ex:y .\nex:y a ex:D .\nex:z ex:q ex:E .\n");
+        text
+    }
+
+    /// The tokens of a range are the document's tokens that overlap it:
+    /// what the schema at the top says colours the uses at the bottom.
+    #[test]
+    fn range_tokens_are_the_full_tokens_cut_to_the_range() {
+        let text = schema_then_uses();
+        let a = Arc::new(Analysis::new(
+            "file:///t.ttl".into(),
+            &text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///t.ttl", Source::Open, a.clone());
+        assert!(
+            a.parsed.prefix_uses.is_sorted_by_key(|u| u.span.start),
+            "the prefix uses are in text order"
+        );
+        let all = raw_tokens(&a, &k, 0, u32::MAX);
+        // The variables of the three queries.
+        assert_eq!(all.iter().filter(|t| t.ty == VARIABLE).count(), 9);
+        let cut = |from: u32, to: u32| -> Vec<Raw> {
+            all.iter()
+                .copied()
+                .filter(|t| t.end > from && t.start <= to)
+                .collect()
+        };
+        let len = text.len() as u32;
+        let mut windows: Vec<(u32, u32)> = (0..len)
+            .step_by(37)
+            .flat_map(|from| [0, 1, 40, 400].map(|w| (from, from + w)))
+            .collect();
+        // Ranges that end at a token's start or start at its end.
+        for t in &all {
+            windows.extend([(t.start, t.start), (t.end, t.end + 10), (0, t.start)]);
+        }
+        for (from, to) in windows {
+            assert_eq!(raw_tokens(&a, &k, from, to), cut(from, to), "{from}..{to}");
+        }
+        // The schema's kinds reach the uses at the bottom.
+        let at = |s: &str| {
+            let o = text.rfind(s).unwrap() as u32 + 3;
+            raw_tokens(&a, &k, o, o)[0].ty
+        };
+        assert_eq!(at("ex:D ."), CLASS);
+        assert_eq!(at("ex:E .\n"), CLASS);
+    }
+
+    /// Each range request made two passes over the triples, for the
+    /// objects of `rdf:type` and the kinds schema links imply (A3-13): they
+    /// are the facts of the whole document, made once per analysis.
+    #[test]
+    fn two_range_requests_make_one_pass_over_the_triples() {
+        let text = schema_then_uses();
+        let a = Arc::new(Analysis::new(
+            "file:///t.ttl".into(),
+            &text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///t.ttl", Source::Open, a.clone());
+        let bottom = text.lines().count() as u32 - 1;
+        let before = passes();
+        let (scans, _, indexed) = crate::features::embedded::counts();
+        for line in [bottom, bottom - 1] {
+            let r = Range::new(
+                lsp_types::Position::new(line, 0),
+                lsp_types::Position::new(line + 1, 0),
+            );
+            assert!(!range(&a, &k, Encoding::Utf16, r).data.is_empty());
+        }
+        assert_eq!(passes() - before, 1);
+        // The query literals are found once, and no query is in the range:
+        // no subject index for its prefixes.
+        let (s, _, i) = crate::features::embedded::counts();
+        assert_eq!((s - scans, i - indexed), (1, 0));
     }
 }

@@ -625,13 +625,6 @@ fn cr_only_file_keeps_its_triples_after_a_comment() {
 }
 
 #[test]
-fn string_values() {
-    assert_eq!(string_value("\"a\\nb\""), "a\nb");
-    assert_eq!(string_value("'''x''y'''"), "x''y");
-    assert_eq!(string_value("\"\\u00e9\""), "é");
-}
-
-#[test]
 fn a_base_direction_is_kept_apart_from_the_language_tag() {
     let r = p("<http://e/a> <http://e/p> \"x\"@AR--rtl, \"y\"@en--ltr, \"z\"@en, \"w\" .");
     assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -884,4 +877,15 @@ fn a_graph_only_parse_has_the_same_graph_and_nothing_else() {
         };
         assert_eq!(keys(&syntax.tokens(text)), keys(&full.tokens), "{syntax:?}");
     }
+}
+
+#[test]
+fn an_escape_that_makes_an_invalid_iri_is_reported_each_time() {
+    let r = p("@prefix ex: <http://e/> .\nex:a\\% ex:p ex:b\\% .\nex:c\\% ex:p ex:ok\\_x .\n");
+    let invalid = r
+        .errors
+        .iter()
+        .filter(|e| e.message().starts_with("Invalid IRI"))
+        .count();
+    assert_eq!(invalid, 3, "{:?}", messages(&r));
 }

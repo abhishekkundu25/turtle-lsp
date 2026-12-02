@@ -2,7 +2,7 @@
 //! Cursor on the prefix part of `ex:a` (or a prefix declaration) works on the
 //! prefix instead.
 
-use super::prefixes::{Scope, declaration_at};
+use super::prefixes::{Binding, Scope, Sweep, binding, uses_of};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
@@ -181,26 +181,23 @@ pub fn definition(
     }
     match target_at(a, offset) {
         Some((Target::Prefix(name), _)) => {
-            // The declaration under the cursor, else the one in scope there.
+            // The declaration under the cursor, else the binding there.
             if let Some(p) = a
                 .parsed
                 .prefixes
                 .iter()
                 .find(|p| p.name_span.contains(offset))
-                .or_else(|| declaration_at(a, &name, offset))
             {
                 return loc(a, enc, p.name_span).into_iter().collect();
             }
-            prefix_file
-                .and_then(|pf| {
-                    pf.parsed
-                        .prefixes
-                        .iter()
-                        .find(|p| p.name == name)
-                        .and_then(|p| loc(&pf, enc, p.name_span))
-                })
-                .into_iter()
-                .collect()
+            let pf = prefix_file.as_deref();
+            match binding(a, &name, offset, pf) {
+                Some(Binding::Declared(p)) => loc(a, enc, p.name_span),
+                Some(Binding::PrefixFile(p)) => pf.and_then(|pf| loc(pf, enc, p.name_span)),
+                Some(Binding::Context(_) | Binding::Setting) | None => None,
+            }
+            .into_iter()
+            .collect()
         }
         Some((Target::Iri(iri), _)) => descriptions(k, enc, &iri, &a.uri),
         None => vec![],
@@ -548,9 +545,12 @@ pub struct PrefixScope<'a> {
     pub file_of: &'a mut dyn FnMut(&str) -> Option<std::path::PathBuf>,
 }
 
-/// Rename an IRI everywhere it occurs, or a prefix. A prefix a document
-/// declares itself is renamed in that document; one a prefixes.ttl declares is
-/// renamed there and in every document that takes it from there.
+/// Rename an IRI everywhere it occurs, or a prefix: the binding of it at
+/// `pos`. A prefix a declaration of the document binds there is renamed in
+/// that document; one a prefixes.ttl declares is renamed there and in every
+/// document that takes it from there, at each use that declaration binds
+/// (before the document's own declaration of it). The queries that take it
+/// from there are the caller's ([`shared_prefix_at`]).
 /// `new_name` may be a local name (`robert`), a prefixed name (`ex:robert`),
 /// a full IRI (`<http://...>`) or a bare absolute IRI ([`renamed_iri`]);
 /// each occurrence keeps its file's style.
@@ -599,87 +599,93 @@ pub fn rename(
             if !is_pn_prefix(new) {
                 return Err(format!("'{new_name}' is not a valid prefix name"));
             }
-            let declares =
-                |d: &Analysis, name: &str| d.parsed.prefixes.iter().any(|p| p.name == name);
-            let is_prefix_file = |d: &Analysis| d.uri.ends_with(&format!("/{PREFIX_FILE}"));
-            // The prefixes.ttl declaring `old` for this document, if it is shared.
-            let shared: Option<&Analysis> = if declares(a, &old) {
-                is_prefix_file(a).then_some(a)
-            } else if let Some(pf) = scope.file.as_deref().filter(|pf| declares(pf, &old)) {
-                Some(pf)
-            } else if a.external.contains_key(&old) {
-                return Err(format!(
-                    "prefix '{old}:' comes from the turtle.prefixes setting; rename it there"
-                ));
-            } else {
-                None
+            let source = shared_source(a, &old, offset, scope.file.as_deref())?;
+            // Each document the rename edits: whether it renames its own
+            // declarations of `old` (else it takes `old` from `source`), and
+            // the uses it renames, those its own declarations bind or those
+            // `source` binds. A document `source` serves takes `old` from it
+            // where no declaration of its own binds it, though its analysis
+            // may be older than `source`'s.
+            let mut plan: Vec<(&Analysis, bool, Vec<Span>)> = Vec::new();
+            let bound = |d: &Analysis, by: Option<&Analysis>| -> Vec<Span> {
+                let mut uses = uses_of(d, &old);
+                uses.retain(|u| {
+                    let own = matches!(binding(d, &old, u.start, by), Some(Binding::Declared(_)));
+                    own == by.is_none()
+                });
+                uses
             };
-            let mut docs: Vec<&Analysis> = vec![shared.unwrap_or(a)];
-            if let Some(source) = shared {
-                let source_path = uri_to_path(&source.uri);
-                if !std::ptr::eq(source, a) {
-                    docs.push(a);
-                }
-                for (_, src, d) in k.docs() {
-                    if src == Source::External
-                        || !super::writes(d.parsed.syntax)
-                        || d.uri == a.uri
-                        || d.uri == source.uri
-                        || is_prefix_file(d)
-                        || declares(d, &old)
+            match source {
+                None => plan.push((a, true, bound(a, None))),
+                Some(source) => {
+                    plan.push((source, true, bound(source, None)));
+                    if !std::ptr::eq(source, a) {
+                        plan.push((a, false, bound(a, Some(source))));
+                    }
+                    let source_path = uri_to_path(&source.uri);
+                    for (_, src, d) in k.docs() {
+                        if src == Source::External
+                            || !super::writes(d.parsed.syntax)
+                            || d.uri == a.uri
+                            || d.uri == source.uri
+                            || is_prefix_file(d)
+                        {
+                            continue;
+                        }
+                        let uses = bound(d, Some(source));
                         // A file that does not use it is not renamed, so its
                         // own prefixes cannot clash with the new name.
-                        || !d.parsed.prefix_uses.iter().any(|u| u.name == old)
-                    {
-                        continue;
-                    }
-                    if source_path.is_some() && (scope.file_of)(&d.uri) == source_path {
-                        docs.push(d);
+                        if !uses.is_empty()
+                            && source_path.is_some()
+                            && (scope.file_of)(&d.uri) == source_path
+                        {
+                            plan.push((d, false, uses));
+                        }
                     }
                 }
             }
-            for d in &docs {
-                if declares(d, new) {
+            // Every document is checked before any is edited.
+            for (d, own, uses) in &plan {
+                let taken = uses_of(d, new);
+                let (declared, used) = if *own {
+                    let declared = d.parsed.prefixes.iter().any(|p| p.name == new);
+                    (declared, !taken.is_empty())
+                } else {
+                    // Each renamed use must read the new name as `source`'s,
+                    // and no use of the new name may start to.
+                    let local =
+                        |at: u32| matches!(binding(d, new, at, None), Some(Binding::Declared(_)));
+                    (
+                        uses.iter().any(|u| local(u.start)),
+                        taken.iter().any(|u| !local(u.start)),
+                    )
+                };
+                if declared {
                     return Err(format!(
                         "prefix '{new}:' is already declared in {}",
                         shown(&d.uri)
                     ));
                 }
-                if d.parsed.prefix_uses.iter().any(|u| u.name == new) {
+                if used {
                     return Err(format!(
                         "prefix '{new}:' is already used in {}",
                         shown(&d.uri)
                     ));
                 }
             }
-            for d in docs {
+            for (d, own, uses) in plan {
                 // Whole tokens: the `old:` of each declaration, each `old:local`.
-                let mut reps: Vec<(Span, String)> = d
-                    .parsed
-                    .prefixes
-                    .iter()
-                    .filter(|p| p.name == old)
+                let decls = d.parsed.prefixes.iter().filter(|p| own && p.name == old);
+                let mut reps: Vec<(Span, String)> = decls
                     .map(|p| {
                         let colon = Span::new(p.name_span.start, p.name_span.end + 1);
                         (colon, format!("{new}:"))
                     })
                     .collect();
-                // A use before the first declaration is not bound by it: it is
-                // undeclared or comes from outside the document.
-                let first = d.parsed.prefixes.iter().filter(|p| p.name == old);
-                let first = first.map(|p| p.span.end).min();
-                reps.extend(
-                    d.parsed
-                        .prefix_uses
-                        .iter()
-                        .filter(|u| u.name == old)
-                        .filter(|u| first.map_or(u.resolved, |end| end <= u.span.start))
-                        .map(|u| {
-                            let local = &d.text
-                                [(u.span.start as usize + old.len() + 1)..u.span.end as usize];
-                            (u.span, format!("{new}:{local}"))
-                        }),
-                );
+                reps.extend(uses.into_iter().map(|u| {
+                    let local = &d.text[(u.start as usize + old.len() + 1)..u.end as usize];
+                    (u, format!("{new}:{local}"))
+                }));
                 let edits = text_edits(d, enc, reps);
                 if !edits.is_empty() || std::ptr::eq(d, a) {
                     changes.insert(edited_uri(&d.uri)?, edits);
@@ -697,26 +703,82 @@ pub fn rename(
     })
 }
 
+/// Whether `d` is a prefixes.ttl.
+fn is_prefix_file(d: &Analysis) -> bool {
+    d.uri.ends_with(&format!("/{PREFIX_FILE}"))
+}
+
+/// The prefixes.ttl whose declaration of prefix `name` a rename started at
+/// `offset` of `a` renames, in every document taking its prefixes from it:
+/// `pf`, the one `a` takes its prefixes from, when its declaration binds
+/// the prefix there; `a` itself when it is a prefixes.ttl and its own
+/// declaration binds the prefix there or is at `offset`. `None` when `a`,
+/// another document, binds it itself, or nothing binds it; `Err` when the
+/// `prefixes` setting does.
+fn shared_source<'a>(
+    a: &'a Analysis,
+    name: &str,
+    offset: u32,
+    pf: Option<&'a Analysis>,
+) -> Result<Option<&'a Analysis>, String> {
+    // `binding` holds after a declaration: the one at `offset` comes first.
+    let declaration = a
+        .parsed
+        .prefixes
+        .iter()
+        .any(|p| p.name_span.contains(offset));
+    let own = declaration
+        || match binding(a, name, offset, pf) {
+            Some(Binding::PrefixFile(_)) => return Ok(pf),
+            Some(Binding::Setting) => {
+                return Err(format!(
+                    "prefix '{name}:' comes from the turtle.prefixes setting; rename it there"
+                ));
+            }
+            Some(Binding::Declared(_)) => true,
+            Some(Binding::Context(_)) | None => false,
+        };
+    Ok((own && is_prefix_file(a)).then_some(a))
+}
+
+/// For a rename at `offset` of `a`, whose prefixes come from `pf`: the
+/// prefix there and the prefixes.ttl declaring it, when the rename renames
+/// it in every document taking its prefixes from that file
+/// ([`shared_source`]).
+pub(crate) fn shared_prefix_at<'a>(
+    a: &'a Analysis,
+    offset: u32,
+    pf: Option<&'a Analysis>,
+) -> Option<(String, &'a Analysis)> {
+    let (Target::Prefix(name), _) = target_at(a, offset)? else {
+        return None;
+    };
+    let source = shared_source(a, &name, offset, pf).ok()??;
+    Some((name, source))
+}
+
 /// [`renamed_iri`] for a rename started at `offset` of `a`, with the
-/// prefixes in scope there: in JSON-LD, the prefix terms of the context
-/// there; in RDF/XML, the namespaces in scope (`""` the default one); in an
-/// OWL document, its prefixes ([`written_at`]).
+/// prefixes in scope there ([`Scope::at`]: in JSON-LD, the prefix terms of
+/// the context there); in RDF/XML, the namespaces in scope (`""` the
+/// default one); in an OWL document, its prefixes ([`written_at`]).
 pub(crate) fn renamed_iri_at(
     a: &Analysis,
     offset: u32,
     old: &str,
     new_name: &str,
 ) -> Result<String, String> {
-    let prefixes = match a.parsed.syntax {
-        Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => match written_at(a, offset) {
-            Ok(Some(u)) => u.prefixes,
-            Ok(None) | Err(_) => PrefixMap::default(),
-        },
-        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            jsonld::prefixes_at(a, offset)
+    match a.parsed.syntax {
+        Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => {
+            let prefixes = match written_at(a, offset) {
+                Ok(Some(u)) => u.prefixes,
+                Ok(None) | Err(_) => PrefixMap::default(),
+            };
+            renamed_iri(old, new_name, &prefixes)
         }
-    };
-    renamed_iri(old, new_name, &prefixes)
+        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+            renamed_iri(old, new_name, &Scope::at(a, offset))
+        }
+    }
 }
 
 /// The IRI term `old` is renamed to, from `new_name` as the user typed it,
@@ -888,16 +950,12 @@ pub(crate) fn rename_term(
         uses.sort_by_key(|(s, _)| s.start);
         uses.dedup_by_key(|(s, _)| *s);
         // Each prefixed name is written with the prefixes in scope at it.
-        let mut scope = Scope::outside(other);
-        let mut decls = other.parsed.prefixes.iter().peekable();
+        let mut scope = Sweep::new(other);
         let mut reps = Vec::new();
         for (span, form) in uses {
-            while let Some(p) = decls.next_if(|p| p.span.end <= span.start) {
-                scope.insert(p.name.clone(), p.iri.to_string());
-            }
             let text = match form {
                 Form::Iri => format!("<{new_iri}>"),
-                _ => scope.write(new_iri),
+                _ => scope.at(span.start).write(new_iri),
             };
             reps.push((span, text));
         }
@@ -989,6 +1047,68 @@ mod tests {
             let err = renamed_iri(old, empty, &prefixes).unwrap_err();
             assert_eq!(err, "the new name is empty", "{empty:?}");
         }
+    }
+
+    /// A new name is read with the declarations above the cursor, not with
+    /// one that comes later in the file.
+    #[test]
+    fn a_new_name_reads_with_the_prefixes_in_scope_at_the_cursor() {
+        let text = "@prefix p: <http://one/> .\np:s p:l p:old .\n@prefix p: <http://two/> .\n";
+        assert_eq!(
+            renamed(text, "old", "p:new", ("", "")),
+            "@prefix p: <http://one/> .\np:s p:l p:new .\n@prefix p: <http://two/> .\n"
+        );
+    }
+
+    /// Go to definition on a prefix from a prefixes.ttl that declares it
+    /// twice lands on the declaration that holds: the last one.
+    #[test]
+    fn definition_of_a_shared_prefix_is_its_last_declaration() {
+        let pf_text = "@prefix ex: <urn:one:> .\n@prefix ex: <urn:two:> .\n";
+        let pf = Arc::new(Analysis::new(
+            "file:///w/prefixes.ttl".into(),
+            pf_text,
+            Arc::default(),
+            false,
+        ));
+        let external = Arc::new(PrefixMap::from_iter([(
+            "ex".to_string(),
+            "urn:two:".to_string(),
+        )]));
+        let k = Knowledge::default();
+        let text = "ex:a ex:b ex:c .\n";
+        let a = Analysis::new("file:///w/a.ttl".into(), text, external.clone(), true);
+        let at = a.position(Encoding::Utf8, 1);
+        let found = definition(&a, &k, Encoding::Utf8, at, Some(pf.clone()));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].uri.as_str().ends_with("/prefixes.ttl"));
+        assert_eq!(found[0].range.start, Position::new(1, 8));
+        // The same from a query.
+        let query = "SELECT * WHERE { ?s ex:p ?o }\n";
+        let q = crate::analysis::SparqlAnalysis::new("file:///w/q.rq".into(), query, external);
+        let at = q.position(Encoding::Utf8, query.find("ex:p").unwrap() as u32 + 1);
+        let found = crate::sparql::features::definition(&q, &k, Encoding::Utf8, at, Some(pf));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].range.start, Position::new(1, 8));
+    }
+
+    /// In a query, go to definition on the name of a `PREFIX` line stays on
+    /// it, and a prefixed name goes to the line that holds for it.
+    #[test]
+    fn definition_in_a_query_finds_the_prefix_line_in_scope() {
+        let query = "PREFIX ex: <http://one/>\nINSERT DATA { ex:a ex:b ex:c } ;\nPREFIX ex: <http://two/>\nINSERT DATA { ex:d ex:e ex:f }\n";
+        let q =
+            crate::analysis::SparqlAnalysis::new("file:///w/q.ru".into(), query, Arc::default());
+        let k = Knowledge::default();
+        let line_of = |needle: &str| {
+            let at = q.position(Encoding::Utf8, query.find(needle).unwrap() as u32 + 1);
+            let found = crate::sparql::features::definition(&q, &k, Encoding::Utf8, at, None);
+            assert_eq!(found.len(), 1, "{needle}: {found:?}");
+            found[0].range.start.line
+        };
+        assert_eq!(line_of("ex:a"), 0);
+        assert_eq!(line_of("ex: <http://two/>"), 2);
+        assert_eq!(line_of("ex:d"), 2);
     }
 
     /// A new name reads the same from every kind of document: only the
@@ -1964,6 +2084,77 @@ mod tests {
             .collect();
         uris.sort();
         assert_eq!(uris, [a_uri, prefixes_uri]);
+    }
+
+    /// A shared rename renames the prefixed names of a statement that error
+    /// recovery skipped, which record no uses: in a file that uses the
+    /// prefix nowhere else too.
+    #[test]
+    fn a_shared_rename_renames_the_uses_in_a_statement_under_repair() {
+        let (prefixes_path, prefixes_uri) = in_w("prefixes.ttl");
+        let decl = "@prefix ex: <http://example.org/> .\n";
+        let prefixes = turtle_doc(&prefixes_uri, decl);
+        let external: Arc<PrefixMap> = Arc::new(PrefixMap::from_iter([(
+            "ex".to_string(),
+            "http://example.org/".to_string(),
+        )]));
+        let mut k = Knowledge::default();
+        k.set(&prefixes_uri, Source::Open, prefixes.clone());
+        let docs = [
+            ("a.ttl", "ex:a ex:p ex:b ) ex:c .\nex:d ex:p ex:e .\n"),
+            ("b.ttl", ") ex:f ex:p ex:g .\n"),
+        ];
+        let docs = docs.map(|(name, text)| {
+            let uri = in_w(name).1;
+            let d = Arc::new(Analysis::new(uri.clone(), text, external.clone(), true));
+            k.set(&uri, Source::Disk, d.clone());
+            d
+        });
+        assert!(docs[1].parsed.prefix_uses.is_empty());
+        let mut file_of = |_: &str| Some(prefixes_path.clone());
+        let scope = PrefixScope {
+            file: Some(prefixes.clone()),
+            file_of: &mut file_of,
+        };
+        let at = prefixes.position(Encoding::Utf8, offset_of(decl, "ex:", 0));
+        let edit = rename(&prefixes, &k, Encoding::Utf8, at, "e2", scope, RdfXml::Edit).unwrap();
+        for d in &docs {
+            assert_eq!(edited(d, &edit), d.text.replace("ex:", "e2:"), "{}", d.uri);
+        }
+    }
+
+    /// A document the folder's prefixes.ttl serves takes the prefix from
+    /// there up to its own declaration, though its analysis is older than
+    /// the prefixes.ttl (made with no outside prefixes): it is renamed, and
+    /// it refuses a new name it declares before a use.
+    #[test]
+    fn a_shared_rename_reaches_a_document_analysed_before_the_prefixes_ttl() {
+        let (prefixes_path, prefixes_uri) = in_w("prefixes.ttl");
+        let decl = "@prefix ex: <http://example.org/> .\n";
+        let prefixes = turtle_doc(&prefixes_uri, decl);
+        let (_, d_uri) = in_w("d.ttl");
+        let text =
+            "@prefix zz: <urn:z:> .\nex:i ex:p zz:j .\n@prefix ex: <urn:x:> .\nex:k ex:p zz:j .\n";
+        let d = turtle_doc(&d_uri, text);
+        let mut k = Knowledge::default();
+        k.set(&prefixes_uri, Source::Open, prefixes.clone());
+        k.set(&d_uri, Source::Disk, d.clone());
+        let renamed = |name: &str| {
+            let mut file_of = |_: &str| Some(prefixes_path.clone());
+            let scope = PrefixScope {
+                file: Some(prefixes.clone()),
+                file_of: &mut file_of,
+            };
+            let at = prefixes.position(Encoding::Utf8, offset_of(decl, "ex:", 0));
+            rename(&prefixes, &k, Encoding::Utf8, at, name, scope, RdfXml::Edit)
+        };
+        let edit = renamed("e2").unwrap();
+        assert_eq!(
+            edited(&d, &edit),
+            text.replacen("ex:i ex:p", "e2:i e2:p", 1)
+        );
+        let err = renamed("zz").unwrap_err();
+        assert!(err.contains("'zz:' is already declared"), "{err}");
     }
 
     /// [`rename`] at `at` in `a`, RDF/XML edits on, no prefixes.ttl.

@@ -29,8 +29,8 @@
 
 use super::ranking::{self, Ranking, Subject};
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates_where,
-    local_of, namespace_terms_best, rank, starts_with_lowercase, term_item_kind,
+    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
+    local_of, namespace_terms, rank, starts_with_lowercase, term_item_kind,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
@@ -365,7 +365,7 @@ fn elements(
                 )
             });
         }
-        cands = namespace_terms_best(k, &ns, local, slot, &label, import, Some(best), &fits);
+        cands = namespace_terms(k, &ns, local, slot, &label, import, Some(best), &fits);
     } else {
         incomplete = true;
         if node.is_none()
@@ -397,7 +397,7 @@ fn elements(
                 None => l.to_string(),
             };
             let fits = |iri: &str, vocab: Option<TermKind>| in_ns(ns, iri, vocab);
-            cands.extend(namespace_terms_best(
+            cands.extend(namespace_terms(
                 k,
                 ns,
                 typed,
@@ -413,7 +413,7 @@ fn elements(
                 .lookup(iri)
                 .is_some_and(|(_, l)| is_nc_name(l) && fits(k, slot, iri, vocab))
         };
-        local_name_candidates_where(&mut cands, typed, slot, prefixes, &fits);
+        local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
     }
     let kind = match node {
         None => CompletionItemKind::CLASS,
@@ -508,7 +508,7 @@ fn values(
         Some((name, ns)) => {
             let label = |l: &str| format!("&{name};{l}");
             let local = &typed[name.len() + 2..];
-            namespace_terms_best(k, ns, local, slot, &label, None, Some(best), &fits)
+            namespace_terms(k, ns, local, slot, &label, None, Some(best), &fits)
         }
         None => {
             // The bundled vocabularies' terms once something is typed (but
@@ -719,11 +719,11 @@ fn qname(iri: &str, prefixes: &PrefixMap, default: Option<&str>) -> Written {
     if let Some(name) = bare.or(named) {
         return Some((name, None));
     }
-    let (v, l) = VOCABS.lookup(iri)?;
+    let (v, ns, l) = VOCABS.split(iri)?;
     (!prefixes.contains_key(v.prefix) && is_nc_name(l)).then(|| {
         (
             format!("{}:{l}", v.prefix),
-            Some((v.prefix.to_string(), v.namespace.to_string())),
+            Some((v.prefix.to_string(), ns.to_string())),
         )
     })
 }
@@ -1141,6 +1141,22 @@ mod tests {
         assert!(!has(&labels, "skos:prefLabel"), "{labels:?}");
         let labels = super::tests::at(&other.replace("<skos:prefL", "<prefL")).labels();
         assert!(!has(&labels, "skos:prefLabel"), "{labels:?}");
+    }
+
+    /// A ranked term in a vocabulary's other spelling of its namespace
+    /// declares that spelling: the name reads back as the term's IRI.
+    #[test]
+    fn a_ranked_term_declares_the_namespace_its_iri_has() {
+        let other = "<https://schema.org/knowsAbout> <http://www.w3.org/2000/01/rdf-schema#domain> <http://example.org/Pump> .\n";
+        let at = at_with(
+            &onto("  <ex:Pump rdf:about=\"http://example.org/p1\">\n    <|\n"),
+            &[("file:///w/other.ttl", other)],
+        );
+        let item = at.item("schema:knowsAbout");
+        assert_eq!(
+            added(&item),
+            ["\n         xmlns:schema=\"https://schema.org/\""]
+        );
     }
 
     /// Story 23: a local name that is no XML name is left out of names.

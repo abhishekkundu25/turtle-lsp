@@ -26,7 +26,7 @@
 //   sent (the layers' union), and the client is told by `window/showMessage`.
 
 import { uriMap, type UriMap } from "./uris.ts"
-import { Layers, type ContentChange } from "./layers.ts"
+import { ContentModified, Layers, StaleEdit, type ContentChange } from "./layers.ts"
 import { EmbeddedServer, plan } from "../../../../web/app/lsp-host.js"
 
 type Json = Record<string, unknown>
@@ -65,7 +65,7 @@ export interface Handler {
   idle(): Promise<void>
 }
 
-const ErrorCodes = { InvalidRequest: -32600, InternalError: -32603, ServerNotInitialized: -32002, RequestCancelled: -32800 }
+const ErrorCodes = { InvalidRequest: -32600, InternalError: -32603, ServerNotInitialized: -32002, RequestCancelled: -32800, ContentModified }
 const MessageType = { Error: 1, Warning: 2 }
 
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -241,7 +241,14 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
           }
           answers.push(
             server.request(method, uris.toServer(item.params)).then(
-              (result) => respond(id, { result: layers.forClient(uris.toClient(result ?? null)) }),
+              (result) => {
+                try {
+                  respond(id, { result: layers.forClient(uris.toClient(result ?? null)) })
+                } catch (err) {
+                  if (!(err instanceof StaleEdit)) throw err
+                  fail(id, ErrorCodes.ContentModified, err.message)
+                }
+              },
               (err: { code?: number; message?: string }) => fail(id, err?.code ?? ErrorCodes.InternalError, uris.toClient({ message: String(err?.message ?? err) }).message),
             ),
           )

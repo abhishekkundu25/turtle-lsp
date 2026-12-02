@@ -1443,7 +1443,7 @@ impl<'a> P<'a> {
 
     fn rdf_literal(&mut self) -> R<Node> {
         let t = self.bump();
-        let value: Box<str> = string_value(self.text(t)).into();
+        let value: Box<str> = super::strings::value(self.text(t)).into();
         match self.peek_kind() {
             Some(Kind::LangTag) => {
                 let lt = self.bump();
@@ -1822,16 +1822,28 @@ impl<'a> P<'a> {
             Some(&hit) => hit,
             None => {
                 let (name, local) = (&text[..colon], &text[colon + 1..]);
+                let mut cacheable = true;
                 let entry = match self.prefixes.get(name) {
                     Some(ns) => {
                         self.buf.clear();
                         self.buf.push_str(ns);
                         unescape_local(local, &mut self.buf);
+                        // An escape can make the expansion an invalid IRI.
+                        // Report it as the `<…>` form does, and do not cache
+                        // it, so each use is reported.
+                        if local.contains('\\')
+                            && let Err(e) = oxiri::Iri::parse(&*self.buf)
+                        {
+                            self.warning(span, format!("Invalid IRI: {e}"));
+                            cacheable = false;
+                        }
                         (Iri::intern(name), Iri::intern(&self.buf), true)
                     }
                     None => (Iri::intern(name), Iri::intern(text), false),
                 };
-                self.pname_cache.insert(text, entry);
+                if cacheable {
+                    self.pname_cache.insert(text, entry);
+                }
                 entry
             }
         };
@@ -1867,7 +1879,13 @@ impl<'a> P<'a> {
         match &self.base {
             // An absolute IRI without dot segments resolves to itself: check it
             // and skip building the resolved copy.
-            Some(_) if has_scheme(&raw) && !raw.contains("/.") && !raw.contains(":.") => {
+            // A line-based syntax keeps every absolute IRI as written, dot
+            // segments included.
+            Some(_)
+                if has_scheme(&raw)
+                    && (self.out.syntax.is_line_based()
+                        || (!raw.contains("/.") && !raw.contains(":."))) =>
+            {
                 if let Err(e) = oxiri::Iri::parse(&*raw) {
                     self.warning(Span::new(t.start, t.end), format!("Invalid IRI: {e}"));
                 }
@@ -1949,48 +1967,6 @@ fn unescape_iri(raw: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
-}
-
-/// Lexical value of a string token (quotes stripped, escapes decoded).
-pub(crate) fn string_value(tok: &str) -> String {
-    let q = &tok[..1];
-    let long = tok.len() >= 6 && tok.starts_with(&q.repeat(3));
-    let inner = if long {
-        let body = &tok[3..];
-        // Closing delimiter is the last three quotes (extra quotes belong to the content).
-        body.strip_suffix(&q.repeat(3)).unwrap_or(body)
-    } else {
-        let body = &tok[1..];
-        body.strip_suffix(q).unwrap_or(body)
-    };
-    if !inner.contains('\\') {
-        return inner.to_string();
-    }
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('t') => out.push('\t'),
-            Some('b') => out.push('\u{8}'),
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('f') => out.push('\u{c}'),
-            Some(u @ ('u' | 'U')) => {
-                let n = if u == 'u' { 4 } else { 8 };
-                let hex: String = chars.by_ref().take(n).collect();
-                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                    out.push(ch);
-                }
-            }
-            Some(other) => out.push(other),
-            None => {}
-        }
-    }
     out
 }
 

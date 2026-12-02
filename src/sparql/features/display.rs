@@ -4,6 +4,7 @@
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::hover::{describe_iri, md, short};
 use crate::features::inlay::{label_hint, local_of};
+use crate::features::prefixes::Scope;
 use crate::features::semantic::{
     self as rdf, CLASS, DATATYPE, DECLARATION, FUNCTION, INDIVIDUAL, KEYWORD, NAMESPACE, PROPERTY,
     Raw, VARIABLE,
@@ -43,7 +44,7 @@ pub(crate) fn hover(
         ));
     }
     let r = ref_at(q, offset)?;
-    let prefixes = q.prefix_map();
+    let prefixes = Scope::in_query(q, r.span.start);
     let label = match r.form {
         Form::PName { prefix_len } if offset <= r.span.start + prefix_len => {
             let name = &q.text()[r.span.start as usize..(r.span.start + prefix_len) as usize];
@@ -286,5 +287,33 @@ mod tests {
         );
         let names: Vec<&str> = got.iter().map(|t| t.0.as_str()).collect();
         assert_eq!(names, ["ex", "p"]);
+    }
+
+    /// Between two `PREFIX ex:` lines, a prefixed name and its prefix are
+    /// shown with the first: the one in scope there.
+    #[test]
+    fn hover_uses_the_prefix_line_in_scope() {
+        let text = "PREFIX ex: <http://one/>\nINSERT DATA { ex:a ex:b ex:c } ;\nPREFIX ex: <http://two/>\nINSERT DATA { ex:d ex:e ex:f }\n";
+        let q = SparqlAnalysis::new("file:///q.ru".into(), text, Arc::new(PrefixMap::default()));
+        let k = Knowledge::default();
+        let shown = |needle: &str, plus: u32| {
+            let at = q.position(Encoding::Utf8, text.find(needle).unwrap() as u32 + plus);
+            match hover(&q, &k, Encoding::Utf8, at).unwrap().contents {
+                HoverContents::Markup(m) => m.value,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(
+            shown("ex:a", 1).contains("<http://one/>"),
+            "{}",
+            shown("ex:a", 1)
+        );
+        assert!(
+            shown("ex:d", 1).contains("<http://two/>"),
+            "{}",
+            shown("ex:d", 1)
+        );
+        // A term's name is written with the prefix in scope.
+        assert!(shown("ex:b", 3).contains("ex:b"), "{}", shown("ex:b", 3));
     }
 }

@@ -1,5 +1,100 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a repo-wide audit of 0.21.3, one shared fix per cause
+([docs/specs/audit-essentials.md](docs/specs/audit-essentials.md)).
+
+### Fixed
+
+- **A deep JSON-LD context no longer crashes the server or the CLI.** A long
+  chain of term definitions, in a local file or a remote context, overflowed
+  the stack; it now gives a `ContextOverflow` error at the term.
+- **`check` fails when it should.** A SHACL warning with the same range and
+  message as a violation hid the violation, and `check` exited 0; equal
+  diagnostics now keep the most severe. A folder or entry that cannot be read
+  is named, and `check`, `format` and `query` exit 2 (before, it was skipped
+  without a word). `check --fix` writes each file's own fixes even when two
+  file names print the same. A non-UTF-8 argument is a usage error (exit 2),
+  not a panic.
+- **Edits apply only to the text they were made for.** A quick fix from a
+  diagnostic of an older text does nothing (it could delete the triple that
+  replaced the line), in Turtle and in SPARQL; Replace fixes carry the text
+  they replace (`data.was`). VS Code for the Web refuses a rename computed
+  for an older text (ContentModified) instead of applying it at the wrong
+  place. Closing an edited file without saving, or reopening an unsaved
+  buffer, runs SHACL and reasoning again, so no stale results stay on other
+  files. Typing during a workspace-diagnostics pass no longer leaves the
+  diagnostics of deleted files and folders, and a file that can no longer be
+  read stops giving its old triples.
+- **The browser Editor keeps your work.** A second, read-only tab can no
+  longer save, replace or revert files on disk. Save asks before it
+  overwrites a file that changed on disk (Compare, Overwrite, Cancel). A
+  workspace hand-over completes only after the tab's edits are stored, and a
+  failed one keeps the workspace and the text in the first tab. A store
+  conflict stays shown, and a move is all or nothing.
+- **Prefixes resolve where they are used.** Rename, go-to-definition,
+  hover, organise prefixes and completion use the prefixes in scope at the
+  cursor, not those at the end of the file, in Turtle, SPARQL and JSON-LD.
+  Renaming a `prefixes.ttl` prefix renames the uses in every Turtle file up to
+  its own redeclaration and in the queries that use it. Organise prefixes
+  keeps a prefix a broken statement uses. JSON-LD hover on a prefix shows its
+  namespace. Completion of an `https://schema.org/` term imports
+  `https://schema.org/`, and JSON-LD completion no longer adds a prefix under
+  the name of an existing context term.
+- **Inserted text is escaped for where it goes.** Completion inside a
+  SPARQL query in a Turtle string escapes for the string's delimiter (a
+  quote or backslash could end the string). JSON-LD key completion and
+  rename escape and compare keys as JSON; a JSON-LD rename that cannot be
+  written correctly is refused. An escaped JSON-LD prefix gives the right
+  ranges and no longer panics in inlay hints.
+- **SHACL answers.** A failed nested check (a SPARQL error or timeout, a bad
+  path or pattern, `?failure`) is reported as a failure, not counted as
+  "conforms", so `sh:not` and `sh:or` give no false violations. A dataset now
+  reports the violations it causes on shared nodes. A `sh:pattern` the regex
+  engine does not take is a failure, not a silently dropped check.
+- **Limits hold.** `sh:lessThan` on large value sets, a cyclic `sh:path`,
+  many results on one row, the class walk and SHACL-SPARQL stop at the
+  budget and on cancel. In queries, `COUNT(DISTINCT …)` counts toward
+  `query.maxBufferedRows`, `MINUS` stops at the time limit and on cancel,
+  and `EXISTS` inside an aggregate counts toward the join-width limit.
+- **Queries match RDF 1.2 triple terms** given as constants, in `VALUES` or
+  from `TRIPLE()`.
+- **Readers say when input is invalid.** N-Triples and N-Quads keep absolute
+  IRIs as written (`/./` and `/../` were removed). A prefixed name whose
+  escapes make an invalid IRI gets a warning. RDF/XML reports `rdf:datatype`
+  with `rdf:resource`, property attributes on a node element (the common
+  `<owl:Class rdf:resource="…"/>`), names that are not QNames, control
+  characters and `]]>` in text, and malformed XML declarations. An imported
+  ontology with such an error is now marked partial (`import-truncated`).
+
+### Faster
+
+Measured against 0.21.3 on the same machine
+([docs/tickets/audit-performance/README.md](docs/tickets/audit-performance/README.md)).
+
+- **Typing in the browser and in VS Code for the Web costs work for the
+  change, not the file:** a keystroke on the last line of a 100,000-line
+  file went from 3.1 ms to 0.07 ms of line tracking, and a Replace All of
+  10,000 changes from 16 s to 5 ms. A lone CR now ends a line there too, as
+  in the engine.
+- **Code lenses** resolve 9 to 28 times faster beside 1,000 SPARQL files:
+  they read the SPARQL file list without checking the disk each time.
+- **Semantic tokens for the visible range** of a 100,000-triple file: 1.2 ms
+  to 0.1 ms.
+- **TriG:** an edit past the 64th statement of a graph block is spliced, not
+  a full parse (12.5 ms to 4.7 ms a keystroke on a 2.4 MB file).
+- **Completion** of a typed word: 1.3 to 2.3 times faster in Turtle, JSON-LD
+  and SPARQL with many described terms; completion and hover outside a
+  string no longer look for embedded queries.
+- **Graphs with one large subject** (queries, SHACL): a 400,000-triple query
+  went from 671 ms to 276 ms (a regression in 0.21.3).
+- **RDF/XML and OWL/XML:** each name's IRI is built once per parse (a 20 MB
+  ontology makes 92,970 interner lookups, not 566,851), and the XML scanner
+  skips text with nothing to act on: a keystroke in a 2.4 MB RDF/XML file
+  15.5 ms to 13.5 ms, completion in large RDF/XML and OWL/XML files about
+  15% faster.
+
 ## 0.21.3 — 2026-12-02
 
 ### Fixed

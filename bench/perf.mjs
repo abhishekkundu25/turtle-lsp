@@ -195,8 +195,9 @@ async function withDir(prefix, fn) {
 
 // A started server whose initial index has been merged (workspace/symbol waits
 // for it), stopped at the end however `fn` ends. `s.indexMs` is that wait.
-async function withServer(cwd, fn) {
-  const s = await startServer({ cwd })
+// `options` go to startServer (capabilities, initializationOptions).
+async function withServer(cwd, fn, options = {}) {
+  const s = await startServer({ cwd, ...options })
   try {
     const t = performance.now()
     await s.request("workspace/symbol", { query: "" })
@@ -224,13 +225,40 @@ const WAIT = 120000
 // documents are ASCII with \n line ends, so a string index is the UTF-16 column.
 // Returns the new text.
 function typeAt(s, uri, doc, from, to) {
+  const k = keystroke(doc, from, to)
+  s.edit(uri, k.range, to)
+  return k.text
+}
+
+// The range of the first occurrence of `from` in `doc`, and the text with
+// `to` in its place.
+function keystroke(doc, from, to) {
   const at = doc.indexOf(from)
   if (at < 0) throw new Error(`not found: ${from}`)
   let line = 0
   for (let i = doc.indexOf("\n"); i >= 0 && i < at; i = doc.indexOf("\n", i + 1)) line++
   const character = at - (doc.lastIndexOf("\n", at - 1) + 1)
-  s.edit(uri, { start: { line, character }, end: { line, character: character + from.length } }, to)
-  return doc.slice(0, at) + to + doc.slice(at + from.length)
+  const range = { start: { line, character }, end: { line, character: character + from.length } }
+  return { range, text: doc.slice(0, at) + to + doc.slice(at + from.length) }
+}
+
+// `n` keystrokes in `doc`, open in `s` as `uri`: keystroke `i` is
+// `step(i)` = [from, to] as in typeAt. Each is timed from the change sent to
+// its diagnostics; the search for its position, which in a big document can
+// cost as much as a quick keystroke, is done before the clock starts.
+// Returns the samples and the text after the last.
+async function keystrokes(s, uri, doc, n, step) {
+  const samples = []
+  for (let i = 0; i < n; i++) {
+    const [from, to] = step(i)
+    const k = keystroke(doc, from, to)
+    const t = performance.now()
+    s.edit(uri, k.range, to)
+    await s.diagnosticsFor(uri, WAIT)
+    samples.push(performance.now() - t)
+    doc = k.text
+  }
+  return { samples, doc }
 }
 
 const header = `@prefix ex: <http://example.org/> .
@@ -944,6 +972,7 @@ scenario("big-file-peak", "peak memory of format --check and check --no-shacl on
 
 // Completion where a lot is described: the candidates for an object are the typed
 // subjects of the workspace, for a predicate the properties of the subject's type.
+// In Turtle, JSON-LD and SPARQL documents, after a prefixed name and after a word.
 scenario("typed-completion", "typed completion over 40,000 described subjects", async () => {
   const subjects = scaled(40000)
   const perFile = 1000
@@ -967,25 +996,54 @@ ex:weight a owl:DatatypeProperty ; rdfs:domain ex:Widget ; rdfs:label "weight" .
     }
     await withServer(ws, async (s) => {
       record("typed-index", `typed completion: initial index of ${subjects} described subjects`, [s.indexMs])
-      const complete = async (id, name, line) => {
-        const u = uriOf(path.join(ws, `${id}.ttl`))
-        const doc = header2 + `\n${line}`
-        s.open(u, doc)
+      // Completion at the end of `line` in an unsaved document `head + line +
+      // tail`; `want` is a label the answer must hold.
+      const complete = async (id, name, line, { head = `${header2}\n`, tail = "", ext = "ttl", lang = "turtle", want } = {}) => {
+        const u = uriOf(path.join(ws, `${id}.${ext}`))
+        const doc = head + line + tail
+        s.open(u, doc, lang)
         await s.diagnosticsFor(u, WAIT)
-        const pos = { line: doc.split("\n").length - 1, character: line.length }
-        let items = 0
+        const pos = positionAt(doc, head.length + line.length)
+        let labels = []
         let bytes = 0
         const samples = await time(20, async () => {
           const res = await s.request("textDocument/completion", { textDocument: { uri: u }, position: pos })
-          items = (Array.isArray(res) ? res : (res?.items ?? [])).length
+          labels = (Array.isArray(res) ? res : (res?.items ?? [])).map((i) => i.label)
           bytes = JSON.stringify(res).length
         })
-        record(id, name, samples, { notes: `${items} items, ${(bytes / 1024).toFixed(0)} KB` })
-        expect(items > 0, `${name}: no completion items`)
+        record(id, name, samples, { notes: `${labels.length} items, ${(bytes / 1024).toFixed(0)} KB` })
+        expect(labels.length > 0, `${name}: no completion items`)
+        if (want) expect(labels.includes(want), `${name}: no item ${want} (${labels.slice(0, 10).join(", ")})`)
         s.close(u)
       }
       await complete("typed-object", "typed completion: object of ex:partOf (range ex:Widget)", "ex:fresh ex:partOf ")
       await complete("typed-predicate", "typed completion: predicate of an ex:Widget", "ex:fresh a ex:Widget ; ")
+      // A word, not a prefixed name: every described subject is a candidate,
+      // its IRI shortened with each of the document's prefixes (A2-14).
+      const more = Array.from({ length: 40 }, (_, i) => `@prefix ns${i}: <http://example.org/ns${i}/> .\n`).join("")
+      await complete("typed-object-word", "typed completion: a word as object of ex:partOf, 40 more prefixes", "ex:fresh ex:partOf w1", {
+        head: `${header2}${more}\n`,
+        want: "ex:w1",
+      })
+      // JSON-LD keys: the candidates are the workspace's terms in a namespace,
+      // of which only the three properties fit a key (A2-15).
+      const jsonld = (context) => ({ head: `{\n  "@context": ${context},\n  "@id": "http://example.org/fresh",\n  "`, tail: "\n}\n", ext: "jsonld", lang: "jsonld" })
+      await complete("typed-jsonld-prefixed", "typed completion: JSON-LD key ex: over the ex: namespace", "ex:", {
+        ...jsonld(`{"ex": "http://example.org/"}`),
+        want: "ex:partOf",
+      })
+      await complete("typed-jsonld-word", "typed completion: JSON-LD key word w under @vocab", "w", {
+        ...jsonld(`{"@vocab": "http://example.org/", "ex": "http://example.org/"}`),
+        want: "weight",
+      })
+      // A word in a SPARQL query, in an object (A2-14's order in SPARQL).
+      await complete("typed-sparql-word", "typed completion: SPARQL word as object of ex:partOf", "w1", {
+        head: "PREFIX ex: <http://example.org/>\nSELECT * WHERE { ?s ex:partOf ",
+        tail: " }\n",
+        ext: "rq",
+        lang: "sparql",
+        want: "ex:w1",
+      })
       recordRss("rss-typed", "typed completion: server RSS", rssMb(s.proc.pid))
     })
   })
@@ -1102,6 +1160,100 @@ scenario("xml-completion", "completion in OWL/XML and RDF/XML documents over 2 M
   })
 })
 
+// The RDF/XML document of xml-completion at the big-file size: RDF/XML is not
+// spliced, so every keystroke parses the whole file and builds the IRI of
+// every element and attribute name again (A4-2).
+scenario("big-rdfxml", "an RDF/XML document over 2 MB: open and keystroke", async () => {
+  const target = scaled(2_400_000)
+  let n = Math.ceil(target / 300)
+  let doc = rdfXmlDoc(n)
+  while (doc.length < target) doc = rdfXmlDoc((n = Math.ceil(n * 1.05)))
+  await withDir("turtle-bench-rdfxml-", async (ws) => {
+    const file = path.join(ws, "onto.rdf")
+    fs.writeFileSync(file, doc)
+    await withServer(ws, async (s) => {
+      const u = uriOf(file)
+      s.open(u, doc, "xml")
+      const t = performance.now()
+      await s.diagnosticsFor(u, WAIT)
+      const size = `${n} classes, ${(doc.length / 1024 / 1024).toFixed(1)} MB`
+      record("big-rdfxml-open", `RDF/XML: didOpen -> diagnostics (${size})`, [performance.now() - t])
+      const keys = await keystrokes(s, u, doc, 20, (i) => [`>Class ${i}<`, `>Class ${i}x<`])
+      const rss = rssMb(s.proc.pid)
+      // Read as RDF/XML: a symbol per class at least.
+      const symbols = (await s.request("textDocument/documentSymbol", { textDocument: { uri: u } }))?.length ?? 0
+      expect(symbols >= n, `big-rdfxml: ${symbols} document symbols for ${n} classes, so the file was not read as RDF/XML`)
+      record("big-rdfxml-keystroke", `RDF/XML: keystroke -> diagnostics (${size})`, keys.samples, { gate: true, notes: `${symbols} symbols` })
+      recordRss("rss-big-rdfxml", "RDF/XML: server RSS after the edits", rss)
+    })
+  })
+})
+
+// The big-file document inside one TriG graph block, typed in past its 64th
+// statement, where the splice looked for the block's indentation only in the
+// first 64 (A1-9). The parse path is read from a second server with
+// TURTLE_LSP_CHECK_INCREMENTAL=1 (which also parses each edit in full, so it is
+// not the timed one): Fallback(Unsure) before the fix, Spliced after.
+scenario("big-trig", "the big file inside one TriG graph block: open and keystroke past statement 64", async () => {
+  const target = scaled(2_400_000)
+  let n = Math.ceil(target / 140)
+  while (bigDoc(n).length < target) n = Math.ceil(n * 1.05)
+  // At least 64 statements of the block before the first one typed in.
+  n = Math.max(n, 200)
+  const body = bigDoc(n).slice(header.length).replace(/^(?=.)/gm, "    ")
+  let doc = `${header}\nex:g {${body}}\n`
+  const first = n >> 1
+  expect(first > 64, `big-trig: the keystrokes start at statement ${first}, not past 64`)
+  const step = (i) => [`"Person ${first + i}"`, `"Person ${first + i}x"`]
+  await withDir("turtle-bench-trig-big-", async (ws) => {
+    const file = path.join(ws, "big.trig")
+    fs.writeFileSync(file, doc)
+    const size = `${n} statements in one block, ${(doc.length / 1024 / 1024).toFixed(1)} MB`
+    // How the first keystrokes are parsed, on a server that logs it.
+    let paths = []
+    const check = "TURTLE_LSP_CHECK_INCREMENTAL"
+    const was = process.env[check]
+    process.env[check] = "1"
+    try {
+      await withServer(ws, async (s) => {
+        const u = uriOf(file)
+        s.open(u, doc, "trig")
+        const errors = (await s.diagnosticsFor(u, WAIT)).filter((d) => d.severity === 1).length
+        expect(errors === 0, `big-trig: ${errors} errors in the document`)
+        // Every subject is in the graph block.
+        const symbols = await s.request("textDocument/documentSymbol", { textDocument: { uri: u } })
+        const inBlock = symbols?.find((x) => x.name === "ex:g" && x.detail === "graph")?.children?.length ?? 0
+        expect(inBlock >= n, `big-trig: ${inBlock} of ${n} subjects in the graph block ex:g`)
+        await keystrokes(s, u, doc, 3, step)
+        // A request answered after the logs of the last keystroke.
+        await s.request("textDocument/hover", { textDocument: { uri: u }, position: { line: 0, character: 0 } })
+        const said = `incremental: ${u} `
+        paths = s.logs.filter((m) => m.startsWith(said)).map((m) => m.slice(said.length))
+      })
+    } finally {
+      if (was === undefined) delete process.env[check]
+      else process.env[check] = was
+    }
+    const edited = paths.slice(-3)
+    expect(
+      edited.length === 3 && edited.every((p) => p === "Spliced" || p === "Fallback(Unsure)"),
+      `big-trig: the keystrokes were not parsed as edits in a closed graph block past its 64th statement (${paths.join(", ") || "no parse logged"})`,
+    )
+    await withServer(ws, async (s) => {
+      const u = uriOf(file)
+      s.open(u, doc, "trig")
+      const t = performance.now()
+      await s.diagnosticsFor(u, WAIT)
+      record("big-trig-open", `TriG: didOpen -> diagnostics (${size})`, [performance.now() - t])
+      const keys = await keystrokes(s, u, doc, 20, step)
+      record("big-trig-keystroke", `TriG: keystroke past statement 64 of the block -> diagnostics (${size})`, keys.samples, {
+        gate: true,
+        notes: `statement ${first} on; parse path ${[...new Set(edited)].join(", ")}`,
+      })
+    })
+  })
+})
+
 scenario("trig-shacl", "200 TriG datasets and one shape: didSave validation and typing", async () => {
   const datasets = scaled(200)
   const per = 50
@@ -1127,6 +1279,41 @@ scenario("trig-shacl", "200 TriG datasets and one shape: didSave validation and 
         saves: 20,
       })
       recordRss("rss-trig", "TriG: server RSS at the end", rssMb(s.proc.pid))
+    })
+  })
+})
+
+// A dataset that states a subclass of a target class, or a triple of a shape,
+// can change the results of every focus node, the shared ones too: it is
+// validated on all of them, the others only on the nodes they reach.
+scenario("trig-shacl-widen", "TriG datasets over shared data, two of which state a subclass or a shape triple: didSave validation and typing", async () => {
+  const datasets = scaled(50)
+  const people = scaled(10000)
+  const per = 50
+  const trig = (f, extra = "") => {
+    let out = `${header}\nex:g${f} {\n${extra}`
+    for (let i = 0; i < per; i++) out += `  ex:d${f}_${i} a foaf:Person ;\n      foaf:name "Person ${i}" .\n`
+    return out + "}\n"
+  }
+  await withDir("turtle-bench-trig-widen-", async (ws) => {
+    let shared = header
+    for (let i = 0; i < people; i++) shared += `ex:p${i} a foaf:Person ; foaf:name "Person ${i}" ; foaf:knows ex:p${(i + 1) % people} .\n`
+    fs.writeFileSync(path.join(ws, "people.ttl"), shared)
+    fs.writeFileSync(path.join(ws, "shapes.ttl"), personShape())
+    fs.writeFileSync(path.join(ws, "data0.trig"), trig(0, "  ex:Student rdfs:subClassOf foaf:Person .\n"))
+    fs.writeFileSync(path.join(ws, "data1.trig"), trig(1, '  ex:PersonShape rdfs:comment "a person" .\n'))
+    for (let f = 2; f < datasets; f++) fs.writeFileSync(path.join(ws, `data${f}.trig`), trig(f))
+    await withServer(ws, async (s) => {
+      const file = path.join(ws, "data0.trig")
+      const doc = fs.readFileSync(file, "utf8")
+      const u = uriOf(file)
+      s.open(u, doc, "trig")
+      await s.diagnosticsFor(u, WAIT)
+      await shaclRounds(s, u, doc, (t, k) => t.replace(`"Person ${k}"`, `"Person ${k}x"`), {
+        id: "trig-shacl-widen",
+        label: `${datasets} TriG datasets over ${people * 3} shared triples, 2 that widen`,
+        saves: 10,
+      })
     })
   })
 })
@@ -1157,6 +1344,139 @@ scenario("document-symbol-rss", "memory after documentSymbol on a 100,000-triple
       recordRss("rss-symbols-before", "documentSymbol on a 100k-triple file: RSS before the first request", before)
       recordRss("rss-symbols-after", "documentSymbol on a 100k-triple file: RSS after 20 requests", after)
     })
+  })
+})
+
+// The 100,000-triple document of document-symbol-rss with one SHACL-SPARQL
+// shape at its end: requests on a small part of it. Range tokens for 60 lines
+// scanned the whole file (A3-13); completion and hover outside any string
+// scanned every triple for embedded queries first, and completion inside the
+// shape's query found it by that scan (A2-12).
+scenario("requests-100k", "range tokens, completion and hover in a 100,000-triple file", async () => {
+  const subjects = scaled(25000)
+  const blank = " ".repeat(16)
+  const doc =
+    bigDoc(subjects) +
+    `
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+ex:prefixes sh:declare [ sh:prefix "foaf" ; sh:namespace "http://xmlns.com/foaf/0.1/" ] .
+ex:PersonShape a sh:NodeShape ;
+    sh:targetClass foaf:Person ;
+    sh:sparql [
+        sh:prefixes ex:prefixes ;
+        sh:select """
+            SELECT $this WHERE {
+                $this foaf:knows ?other .
+${blank}
+            }""" ] .
+`
+  const lines = doc.split("\n").length
+  await withDir("turtle-bench-requests-", async (ws) => {
+    const file = path.join(ws, "triples.ttl")
+    fs.writeFileSync(file, doc)
+    await withServer(ws, async (s) => {
+      const u = uriOf(file)
+      s.open(u, doc)
+      await s.diagnosticsFor(u, WAIT)
+      const size = `${subjects * 4} triples`
+      // 60 lines at 20 places spread over the file, as a scroll asks.
+      const counts = []
+      const ranges = await time(20, async (i) => {
+        const line = Math.floor(((i + 0.5) * Math.max(0, lines - 60)) / 20)
+        const range = { start: { line, character: 0 }, end: { line: line + 60, character: 0 } }
+        const res = await s.request("textDocument/semanticTokens/range", { textDocument: { uri: u }, range })
+        counts.push((res?.data?.length ?? 0) / 5)
+      })
+      record("semantic-tokens-range-100k", `semanticTokens/range of 60 lines (${size})`, ranges, {
+        notes: `${Math.min(...counts)}-${Math.max(...counts)} tokens a range`,
+      })
+      expect(Math.min(...counts) > 0, `semantic-tokens-range-100k: a range of 60 lines got no tokens`)
+      expect(Math.max(...counts) <= 60 * 20, `semantic-tokens-range-100k: ${Math.max(...counts)} tokens for 60 lines, so not a range`)
+
+      // A predicate in the middle of the file, outside any string, and the
+      // query's empty line; found before the clock starts.
+      const mid = `ex:p${subjects >> 1} a foaf:Person ;\n    foaf:na`
+      const predicate = positionOf(doc, mid)
+      const inName = positionOf(doc, mid, mid.length - 2)
+      const inQuery = positionOf(doc, `?other .\n${blank}`)
+      const labelsAt = async (position) => {
+        const res = await s.request("textDocument/completion", { textDocument: { uri: u }, position })
+        return (Array.isArray(res) ? res : (res?.items ?? [])).map((i) => i.label)
+      }
+      let outside = []
+      const completions = await time(20, async () => {
+        outside = await labelsAt(predicate)
+      })
+      record("completion-100k", `completion of a predicate outside any string (${size})`, completions, { notes: `${outside.length} items` })
+      expect(outside.length > 0 && !outside.includes("OPTIONAL"), `completion-100k: no Turtle items outside the query (${outside.slice(0, 10).join(", ")})`)
+
+      let hovered = null
+      const hovers = await time(20, async () => {
+        hovered = await s.request("textDocument/hover", { textDocument: { uri: u }, position: inName })
+      })
+      record("hover-100k", `hover on a predicate outside any string (${size})`, hovers, { notes: hovered ? "hover" : "no hover" })
+      expect(hovered != null, "hover-100k: no hover on foaf:name")
+
+      // Inside the shape's sh:select, at the end of the file.
+      let inside = []
+      const embedded = await time(20, async () => {
+        inside = await labelsAt(inQuery)
+      })
+      record("embedded-completion-100k", `completion inside an sh:select query (${size})`, embedded, { notes: `${inside.length} items` })
+      expect(inside.includes("OPTIONAL"), `embedded-completion-100k: no SPARQL keyword in the query (${inside.slice(0, 10).join(", ")})`)
+    })
+  })
+})
+
+// Reference lenses of a Turtle file beside 1,000 SPARQL files, which name its
+// subjects: each codeLens/resolve counts the uses in the queries too, and
+// checked every query file on disk for each lens (A8-14). With file watching
+// (-watched: the client registers watchers) a stat per file; without
+// (-walk) a walk of the folders as well.
+scenario("lens-resolve", "codeLens then 100 resolves beside 1,000 SPARQL files, with and without file watching", async () => {
+  const queries = scaled(1000)
+  const subjects = 200
+  const doc = bigDoc(subjects)
+  await withDir("turtle-bench-lens-", async (ws) => {
+    const file = path.join(ws, "data.ttl")
+    fs.writeFileSync(file, doc)
+    for (let f = 0; f < queries; f++) {
+      const dir = path.join(ws, `q${f % 10}`)
+      fs.mkdirSync(dir, { recursive: true })
+      const query = `PREFIX ex: <http://example.org/>\nPREFIX foaf: <http://xmlns.com/foaf/0.1/>\nSELECT ?name WHERE { ex:p${f % subjects} foaf:name ?name }\n`
+      fs.writeFileSync(path.join(dir, `q${f}.rq`), query)
+    }
+    for (const watched of [false, true]) {
+      const id = watched ? "lens-resolve-watched" : "lens-resolve-walk"
+      const capabilities = watched ? { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } } : {}
+      await withServer(
+        ws,
+        async (s) => {
+          const registered = s.serverRequests.some(
+            (r) => r.method === "client/registerCapability" && r.params.registrations.some((g) => g.method === "workspace/didChangeWatchedFiles"),
+          )
+          expect(registered === watched, `${id}: the server ${registered ? "registered" : "did not register"} file watchers`)
+          const u = uriOf(file)
+          s.open(u, doc)
+          await s.diagnosticsFor(u, WAIT)
+          const lenses = await s.request("textDocument/codeLens", { textDocument: { uri: u } })
+          expect(lenses.length >= 100, `${id}: ${lenses.length} lenses, fewer than the 100 to resolve`)
+          // The first resolve reads and parses every query file: not timed.
+          await s.request("codeLens/resolve", lenses[0])
+          const titles = []
+          const samples = await time(Math.min(100, lenses.length), async (i) => {
+            titles[i] = (await s.request("codeLens/resolve", lenses[i]))?.command?.title ?? ""
+          })
+          // ex:p<k> has one use in the Turtle (ex:p<k-1> foaf:knows it); more are in the queries.
+          const counts = titles.map((t) => Number(/^\d+/.exec(t)?.[0] ?? 0))
+          expect(counts.some((c) => c > 1), `${id}: no lens counted a use in the SPARQL files (${titles.slice(0, 3).join(", ")})`)
+          record(id, `codeLens/resolve beside ${queries} SPARQL files (${watched ? "file watching" : "no watchers: folders walked"})`, samples, {
+            notes: `${lenses.length} lenses; first: ${titles[0]}`,
+          })
+        },
+        { capabilities },
+      )
+    }
   })
 })
 

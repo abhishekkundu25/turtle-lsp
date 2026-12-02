@@ -17,6 +17,9 @@ const files = {
   "nested/prefixes.ttl": "@prefix ex: <http://nested.org/> .\n",
   "nested/inner.ttl": "ex:g ex:p ex:h .\n",
   "clash/uses.ttl": "@prefix zz: <http://zz.org/> .\nex:i ex:p zz:j .\n",
+  // Takes ex: from prefixes.ttl, then declares its own.
+  "b.ttl": "ex:s ex:p ex:o .\n@prefix ex: <urn:local:> .\nex:t ex:p ex:o .\n",
+  "q.rq": "SELECT * WHERE { ?s ex:p ?o }\n",
 }
 
 let ws, s
@@ -82,6 +85,8 @@ const shared = {
   "data.ttl": ["0:1 g", "0:6 g", "0:11 g"],
   "sub/deep.ttl": ["0:1 g", "0:6 g", "0:11 g"],
   "clash/uses.ttl": ["1:1 g", "1:6 g"],
+  "b.ttl": ["0:1 g", "0:6 g", "0:11 g"],
+  "q.rq": ["0:21 g"],
 }
 
 test("renaming a prefix in prefixes.ttl renames it in the files that take it from there", async () => {
@@ -93,6 +98,16 @@ test("renaming a prefix in prefixes.ttl renames it in the files that take it fro
 test("renaming a shared prefix from a file that uses it renames it everywhere too", async () => {
   assert.deepEqual(edited(await rename("data.ttl", "ex:a", "eg")), shared)
   assert.deepEqual(edited(await rename("sub/deep.ttl", "ex:c", "eg:")), shared)
+  // A use before the file's own declaration takes ex: from prefixes.ttl.
+  assert.deepEqual(edited(await rename("b.ttl", "ex:s", "eg")), shared)
+})
+
+test("a shared rename stops at a file's own declaration and reaches its queries", async () => {
+  const edit = await rename("prefixes.ttl", "ex:", "eg")
+  const edits = Object.fromEntries(Object.entries(edit.changes).map(([u, e]) => [nameOf(u), e]))
+  const after = (name) => apply(text(name), edits[name])
+  assert.equal(after("b.ttl"), "eg:s eg:p eg:o .\n@prefix ex: <urn:local:> .\nex:t ex:p ex:o .\n")
+  assert.equal(after("q.rq"), "SELECT * WHERE { ?s eg:p ?o }\n")
 })
 
 test("after a shared rename no file has an undeclared prefix", async () => {
@@ -107,7 +122,7 @@ test("after a shared rename no file has an undeclared prefix", async () => {
   // The edited buffers, open and unsaved, as the editor has them after the rename.
   s.open(uri("prefixes.ttl"), after["prefixes.ttl"])
   try {
-    for (const name of ["data.ttl", "sub/deep.ttl", "clash/uses.ttl"]) {
+    for (const name of ["data.ttl", "sub/deep.ttl", "clash/uses.ttl", "b.ttl", "q.rq"]) {
       s.open(uri(name), after[name])
       const undeclared = (await s.diagnosticsFor(uri(name))).filter((d) => d.code === "undeclared-prefix")
       s.close(uri(name))
@@ -121,6 +136,10 @@ test("after a shared rename no file has an undeclared prefix", async () => {
 test("a prefix the file declares itself is renamed only in that file", async () => {
   assert.deepEqual(edited(await rename("own.ttl", "ex:e", "eg")), {
     "own.ttl": ["0:9 g", "1:1 g", "1:6 g", "1:11 g"],
+  })
+  // After its own declaration, b.ttl's ex: is its own.
+  assert.deepEqual(edited(await rename("b.ttl", "ex:t", "eg")), {
+    "b.ttl": ["1:9 g", "2:1 g", "2:6 g", "2:11 g"],
   })
 })
 

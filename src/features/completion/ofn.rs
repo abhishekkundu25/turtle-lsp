@@ -31,8 +31,8 @@
 //! nothing. The ranking, the items and resolve are Turtle's.
 
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, items, local_name_candidates_where, local_of,
-    namespace_terms_best, prefix_candidates, prefixed_terms_where, ranking, starts_with_lowercase,
+    Best, Candidate, LIMIT, Slot, finish, fuzzy, items, local_name_candidates, local_of,
+    namespace_terms, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
@@ -130,7 +130,7 @@ pub(super) fn terms(
         if *iris == Iris::None {
             return None;
         }
-        return prefixed_terms_where(k, pfx, local, slot, prefixes, Some(best), &fits);
+        return prefixed_terms(k, pfx, local, slot, prefixes, Some(best), &fits);
     }
     let mut cands = Vec::new();
     if *iris != Iris::None {
@@ -140,12 +140,11 @@ pub(super) fn terms(
         for (p, ns) in prefixes.iter() {
             if seen.insert(ns.as_str()) {
                 let label = |l: &str| format!("{p}:{l}");
-                let terms =
-                    namespace_terms_best(k, ns, typed, slot, &label, None, Some(best), &fits);
+                let terms = namespace_terms(k, ns, typed, slot, &label, None, Some(best), &fits);
                 cands.extend(terms);
             }
         }
-        local_name_candidates_where(&mut cands, typed, slot, prefixes, &fits);
+        local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
         // A term of a namespace in scope is found twice: keep the first.
         let mut labels = FxHashSet::default();
         cands.retain(|c| labels.insert(c.label.clone()));

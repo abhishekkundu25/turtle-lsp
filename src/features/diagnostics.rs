@@ -9,7 +9,6 @@ use super::quickfix::{FixData, PrefixCandidate, add_prefix_note, prefix_candidat
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld;
 use crate::knowledge::Knowledge;
-use crate::syntax::lexer::Kind;
 use crate::syntax::{Family, Form, Iri, Ref, Role, Severity, Span, Syntax, SyntaxError};
 use crate::vocab::VOCABS;
 use crate::workspace::{PREFIX_FILE, file_uri_name};
@@ -58,12 +57,14 @@ pub(crate) struct TermUse<'a, K> {
 
 /// `unknown-term` (warning, with a "did you mean" and `data.replace` in the
 /// document's own spelling) and `deprecated-term` (hint, deprecated tag) for
-/// terms of the well-known vocabularies, matched by namespace IRI. `mk`
+/// terms of the well-known vocabularies, matched by namespace IRI, in the
+/// document `text` (the fix data keeps what is written at the use). `mk`
 /// builds a diagnostic at a span (or a [`Found`]). No hint where `warned`,
 /// the spans [`own_deprecations`] reported, has the use's span: that
 /// warning says it.
 pub(crate) fn vocabulary_terms<'a, K, D>(
     uses: impl Iterator<Item = TermUse<'a, K>>,
+    text: &str,
     k: &Knowledge,
     warned: &FxHashSet<crate::syntax::Span>,
     mk: &impl Fn(crate::syntax::Span, DiagnosticSeverity, &str, String) -> D,
@@ -113,13 +114,18 @@ pub(crate) fn vocabulary_terms<'a, K, D>(
                     .or_insert_with(|| v.suggest(local).map(|t| t.local.as_str()));
                 if let Some(s) = suggestion {
                     msg.push_str(&format!(". Did you mean '{s}'?"));
+                    // The namespace as the use has it, which may be another
+                    // spelling of the vocabulary's: the rest of the IRI.
+                    let ns = &u.iri[..u.iri.len() - local.len()];
                     let replacement = match (u.prefix, u.bare) {
                         (Some(p), _) => format!("{p}:{s}"),
-                        (None, Some(written)) => bare_replacement(&u.iri, written, v.namespace, s),
-                        (None, None) => format!("<{}{s}>", v.namespace),
+                        (None, Some(written)) => bare_replacement(&u.iri, written, ns, s),
+                        (None, None) => format!("<{ns}{s}>"),
                     };
+                    let was = text.get(u.span.start as usize..u.span.end as usize);
                     FixData::Replace {
                         replace: replacement,
+                        was: was.unwrap_or_default().to_string(),
                     }
                     .attach(d.borrow_mut());
                 }
@@ -652,43 +658,7 @@ fn unused_prefixes(a: &Analysis, mk: &Mk, out: &mut Vec<Diagnostic>) {
     if file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE) {
         return;
     }
-    let declared: FxHashSet<&str> = a.parsed.prefixes.iter().map(|p| p.name.as_str()).collect();
-    if declared.is_empty() {
-        return;
-    }
-    // Most documents use every prefix they declare, and early: stop at
-    // the use that leaves none unused.
-    let mut used: FxHashSet<&str> = FxHashSet::default();
-    for u in &a.parsed.prefix_uses {
-        if declared.contains(u.name.as_str())
-            && used.insert(u.name.as_str())
-            && used.len() == declared.len()
-        {
-            return;
-        }
-    }
-    // A statement skipped by error recovery records no uses; its prefixed
-    // names still keep their prefix. Without a syntax error nothing is
-    // skipped, so the recorded uses are all of them.
-    if a.parsed
-        .errors
-        .iter()
-        .any(|e| e.severity == Severity::Error)
-    {
-        let tokens = a.tokens_or_lexed();
-        let names: FxHashSet<u32> = a
-            .parsed
-            .prefixes
-            .iter()
-            .map(|p| p.name_span.start)
-            .collect();
-        used.extend(
-            tokens
-                .iter()
-                .filter(|t| t.kind == Kind::PName && !names.contains(&t.start))
-                .filter_map(|t| a.text[t.start as usize..t.end as usize].split(':').next()),
-        );
-    }
+    let used = super::prefixes::used_names(a);
     for p in a
         .parsed
         .prefixes
@@ -788,6 +758,7 @@ pub(crate) fn term_uses<'a>(
     let mut vocab = Vec::new();
     vocabulary_terms(
         refs.filter_map(|r| term_use(a, r)),
+        &a.text,
         k,
         &warned,
         &mk,
@@ -833,7 +804,7 @@ pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<
         },
     });
     let mut vocab = Vec::new();
-    vocabulary_terms(uses, k, &warned, &mk, &mut vocab);
+    vocabulary_terms(uses, &a.text, k, &warned, &mk, &mut vocab);
     (vocab, own)
 }
 
@@ -959,6 +930,33 @@ mod tests {
                 d("unknown-term", S::WARNING, "a2", None),
                 d("unknown-term", S::WARNING, "commnt", Some("comment")),
             ]
+        );
+    }
+
+    /// The fix for a misspelt term keeps the namespace the term is written
+    /// in: the vocabulary's other spelling of it (`https://schema.org/`)
+    /// stays.
+    #[test]
+    fn an_unknown_term_fix_keeps_the_namespace_written() {
+        let text = "<http://ex.org/x> a <https://schema.org/Persn> .\n";
+        let a = Analysis::new("file:///x/a.ttl".into(), text, Arc::default(), false);
+        let fixes: Vec<_> = diagnostics(&a, &Knowledge::default(), Encoding::Utf8)
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("unknown-term".into())))
+            .filter_map(|d| d.data?["replace"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(fixes, ["<https://schema.org/Person>"]);
+        // In JSON-LD, a word under that `@vocab` stays a word.
+        let text =
+            r#"{"@context":{"@vocab":"https://schema.org/"},"@id":"http://ex.org/x","nmae":"y"}"#;
+        assert_eq!(
+            jsonld(text),
+            [d(
+                "unknown-term",
+                DiagnosticSeverity::WARNING,
+                "nmae",
+                Some("name")
+            )]
         );
     }
 

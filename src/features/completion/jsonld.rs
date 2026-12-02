@@ -24,10 +24,11 @@
 
 use super::ranking::{self, Subject};
 use super::{
-    Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
+    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
     namespace_terms, prefix_candidates, prefixed_terms,
 };
 use crate::analysis::{Analysis, Encoding};
+use crate::features::prefixes::Scope;
 use crate::jsonld::context::{ActiveContext, is_keyword};
 use crate::jsonld::context_edit::{MEMBER, context_edit};
 use crate::jsonld::json::{self, TokenKind};
@@ -37,6 +38,7 @@ use crate::syntax::{Iri, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::*;
 use rustc_hash::FxHashSet;
+use std::cell::RefCell;
 
 /// Keywords offered in a key.
 const KEYWORDS: &[&str] = &[
@@ -78,6 +80,18 @@ pub(super) fn complete(
     enc: Encoding,
     offset: usize,
 ) -> CompletionResponse {
+    complete_cut(a, k, enc, offset, true)
+}
+
+/// [`complete`], with the long lists cut to what would be shown when `cut`
+/// (else built whole, which gives the same items).
+fn complete_cut(
+    a: &Analysis,
+    k: &Knowledge,
+    enc: Encoding,
+    offset: usize,
+    cut: bool,
+) -> CompletionResponse {
     let empty = CompletionResponse::Array(vec![]);
     let text: &str = &a.text;
     let index = &a.source_index;
@@ -101,12 +115,45 @@ pub(super) fn complete(
         Place::Key => Slot::Predicate,
         Place::Type => Slot::Class,
     };
-    let prefixes = context_prefixes(ctx);
+    let prefixes = Scope::at(a, offset as u32);
+
+    // Ranked first: the long lists are cut around what the ranking moves up.
+    let ranked = match place {
+        Place::Key => {
+            let types = scope
+                .filter(|s| cur.objects.last() == Some(&(s.span.start as usize)))
+                .map(|s| types_in(a, s.span))
+                .unwrap_or_default();
+            (!types.is_empty()).then(|| {
+                ranking::predicates_for(
+                    k,
+                    &[Subject {
+                        types,
+                        path: vec![],
+                    }],
+                    &prefixes,
+                )
+            })
+        }
+        Place::Type => None,
+    };
+    let promoted = |i: Iri| ranked.as_ref().is_some_and(|r| r.iris.contains_key(&i));
+    let best = cut.then_some(Best {
+        typed,
+        promoted: &promoted,
+    });
+    // One item per IRI, the first way of writing it (terms, then
+    // vocab-relative names, then compact IRIs), and only what fits the
+    // slot: checked before a long list is cut, so that the terms it keeps
+    // fill it.
+    let seen = RefCell::new(Seen::default());
+    let first = |iri: &str| seen.borrow_mut().insert(iri);
+    let fits = |iri: &str, vocab: Option<TermKind>| fits(place, k, iri, vocab) && first(iri);
 
     let mut cands: Vec<Candidate> = Vec::new();
     let mut incomplete = false;
     if let Some((pfx, local)) = typed.split_once(':') {
-        match prefixed_terms(k, pfx, local, slot, &prefixes) {
+        match prefixed_terms(k, pfx, local, slot, &prefixes, best, &fits) {
             Some(c) => cands = c,
             None => return empty,
         }
@@ -125,54 +172,48 @@ pub(super) fn complete(
             }
         }
         term_candidates(&mut cands, ctx, typed, place, k);
+        cands.retain(|c| c.iri.as_deref().is_none_or(first));
         if let Some(vocab) = ctx.vocab() {
-            cands.extend(
-                namespace_terms(k, vocab, typed, slot, &|l| l.to_string(), None)
-                    .into_iter()
-                    .filter(|c| !c.label.contains(':') && ctx.term(&c.label).is_none()),
-            );
+            // A word under `@vocab`: no colon, and no term of that name.
+            let under_vocab = |iri: &str, kind: Option<TermKind>| {
+                let local = &iri[vocab.len()..];
+                !local.contains(':') && ctx.term(local).is_none() && fits(iri, kind)
+            };
+            let label = |l: &str| l.to_string();
+            cands.extend(namespace_terms(
+                k,
+                vocab,
+                typed,
+                slot,
+                &label,
+                None,
+                best,
+                &under_vocab,
+            ));
         }
         if !typed.starts_with('@') {
             prefix_candidates(&mut cands, typed, &prefixes, "@context", false);
             if !typed.is_empty() {
-                for (p, ns) in &prefixes {
-                    cands.extend(namespace_terms(
-                        k,
-                        ns,
-                        typed,
-                        slot,
-                        &|l| format!("{p}:{l}"),
-                        None,
-                    ));
+                let mut namespaces = FxHashSet::default();
+                for (p, ns) in prefixes.iter() {
+                    if namespaces.insert(ns.as_str()) {
+                        let label = |l: &str| format!("{p}:{l}");
+                        cands.extend(namespace_terms(
+                            k, ns, typed, slot, &label, None, best, &fits,
+                        ));
+                    }
                 }
             }
-            local_name_candidates(&mut cands, typed, slot, &prefixes);
+            local_name_candidates(&mut cands, typed, slot, &prefixes, &fits);
         }
     }
-    // One item per IRI, the first way of writing it (terms, then
-    // vocab-relative names, then compact IRIs), and only what fits the slot.
-    let mut seen: FxHashSet<String> = FxHashSet::default();
-    cands.retain(|c| {
-        let Some(iri) = &c.iri else { return true };
-        fits(place, c.kind, iri, k) && seen.insert(iri.clone())
-    });
+    // A prefix is added only under a name no term has: a second member of
+    // that name would be a duplicate key, and the compact IRI would not
+    // read back.
+    cands.retain(|c| !c.import.as_ref().is_some_and(|(p, _)| prefixes.taken(p)));
 
-    if place == Place::Key {
-        let types = scope
-            .filter(|s| cur.objects.last() == Some(&(s.span.start as usize)))
-            .map(|s| types_in(a, s.span))
-            .unwrap_or_default();
-        if !types.is_empty() {
-            let ranked = ranking::predicates_for(
-                k,
-                &[Subject {
-                    types,
-                    path: vec![],
-                }],
-                &prefixes,
-            );
-            incomplete |= apply_ranking(&mut cands, ranked, typed, ctx, &prefixes, &seen);
-        }
+    if let Some(ranked) = ranked {
+        incomplete |= apply_ranking(&mut cands, ranked, typed, ctx, &prefixes);
     }
 
     incomplete |= finish(
@@ -203,11 +244,14 @@ pub(super) fn complete(
             new_text: new_text.replace(MEMBER, &member),
         }
     });
-    if !cur.quoted {
-        for item in &mut items {
-            if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
-                e.new_text = format!("\"{}\"", e.new_text);
-            }
+    // The label is the name; the edit writes it as JSON.
+    for item in &mut items {
+        if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
+            e.new_text = if cur.quoted {
+                json::escape(&e.new_text)
+            } else {
+                json::quoted(&e.new_text)
+            };
         }
     }
     CompletionResponse::List(CompletionList {
@@ -288,26 +332,45 @@ fn kind_of(k: &Knowledge, iri: &str) -> Option<TermKind> {
     }
 }
 
-/// Whether a candidate for `iri` belongs at `place`: no classes in keys;
-/// only classes in `@type` values. Terms were sorted out already.
-fn fits(place: Place, kind: CompletionItemKind, iri: &str, k: &Knowledge) -> bool {
-    match place {
-        Place::Key => kind == CompletionItemKind::PROPERTY,
-        Place::Type => {
-            kind == CompletionItemKind::CLASS
-                || (kind == CompletionItemKind::REFERENCE
-                    && Iri::get(iri).is_some_and(|i| !k.instances(&i).is_empty()))
+/// Whether a term belongs at `place`: in a key a property; in an `@type`
+/// value a class, or a workspace term guessed an individual that has
+/// instances. `vocab` is its kind in the bundled vocabulary; a workspace
+/// term's is guessed as its candidate's is.
+fn fits(place: Place, k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> bool {
+    let kind = match vocab {
+        Some(kind) => kind,
+        None => match Iri::get(iri) {
+            Some(i) => guess_kind(k, &i),
+            None => return false,
+        },
+    };
+    match (place, kind) {
+        (Place::Key, kind) => kind == TermKind::Property,
+        (Place::Type, TermKind::Class) => true,
+        (Place::Type, TermKind::Individual) => {
+            vocab.is_none() && Iri::get(iri).is_some_and(|i| !k.instances(&i).is_empty())
         }
+        (Place::Type, TermKind::Property) => false,
     }
 }
 
-/// The context's prefixes: terms usable as the prefix of a compact IRI.
-fn context_prefixes(ctx: &ActiveContext) -> PrefixMap {
-    ctx.terms()
-        .filter(|(_, d)| d.prefix && !d.reverse)
-        .filter_map(|(t, d)| Some((t.to_string(), d.iri.as_deref()?.to_string())))
-        .filter(|(_, ns)| !is_keyword(ns) && !ns.starts_with("_:"))
-        .collect()
+/// The IRIs offered so far.
+#[derive(Default)]
+struct Seen {
+    iris: FxHashSet<Iri>,
+    /// Those not interned (bundled vocabulary terms).
+    others: FxHashSet<String>,
+}
+
+impl Seen {
+    /// Whether `iri` was not offered yet; it is after.
+    fn insert(&mut self, iri: &str) -> bool {
+        match Iri::get(iri) {
+            // Not interned at the first insert, it may be by now.
+            Some(i) => !self.others.contains(iri) && self.iris.insert(i),
+            None => self.others.insert(iri.to_string()),
+        }
+    }
 }
 
 /// The `@type` values of the object `span` itself (not of objects inside it).
@@ -333,15 +396,14 @@ fn apply_ranking(
     typed: &str,
     ctx: &ActiveContext,
     prefixes: &PrefixMap,
-    present: &FxHashSet<String>,
 ) -> bool {
+    let mut present: FxHashSet<Iri> = FxHashSet::default();
     for c in cands.iter_mut() {
-        if let Some(h) = c
-            .iri
-            .as_deref()
-            .and_then(Iri::get)
-            .and_then(|i| ranked.iris.get(&i))
-        {
+        let Some(iri) = c.iri.as_deref().and_then(Iri::get) else {
+            continue;
+        };
+        present.insert(iri);
+        if let Some(h) = ranked.iris.get(&iri) {
             c.tier = h.tier;
             if let Some(d) = &h.detail {
                 c.detail = d.clone();
@@ -349,7 +411,7 @@ fn apply_ranking(
         }
     }
     for (iri, h) in &ranked.iris {
-        if present.contains(iri.as_str()) {
+        if present.contains(iri) {
             continue;
         }
         let label = written(iri, ctx, prefixes);
@@ -668,6 +730,44 @@ mod tests {
         );
     }
 
+    /// A term is written as a JSON string: escaped between the quotes typed,
+    /// quoted for a bare word. The label stays the term's name.
+    #[test]
+    fn a_term_is_inserted_as_json() {
+        use crate::knowledge::Knowledge;
+        use std::sync::Arc;
+        let accept = |marked: &str| {
+            let offset = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+            let pos = a.position(Encoding::Utf16, offset as u32);
+            let k = Knowledge::default();
+            let items = match super::super::complete_in(&a, &k, Encoding::Utf16, pos, true) {
+                CompletionResponse::List(l) => l.items,
+                CompletionResponse::Array(items) => items,
+            };
+            let item = items
+                .into_iter()
+                .find(|i| i.label == "a\"b")
+                .expect("the term");
+            assert_eq!(item.filter_text.as_deref(), Some("a\"b"));
+            let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+                panic!("no edit")
+            };
+            let from = a.offset(Encoding::Utf16, e.range.start).unwrap() as usize;
+            let to = a.offset(Encoding::Utf16, e.range.end).unwrap() as usize;
+            format!("{}{}{}", &text[..from], e.new_text, &text[to..])
+        };
+        assert_eq!(
+            accept(r#"{"@context":{"a\"b":"urn:property"},"a|":1}"#),
+            r#"{"@context":{"a\"b":"urn:property"},"a\"b":1}"#
+        );
+        assert_eq!(
+            accept(r#"{"@context":{"a\"b":"urn:property"},a|"#),
+            r#"{"@context":{"a\"b":"urn:property"},"a\"b""#
+        );
+    }
+
     /// The chaos input (seed 42207436534, iteration 80675): a `/* */`
     /// comment with quotes in it. Wherever completion offers a term, the
     /// `@context` edit lands between tokens, never inside one.
@@ -726,6 +826,47 @@ mod tests {
         );
     }
 
+    /// A prefix is added only under a name no term of the context has: a
+    /// second `foaf` member would be a duplicate key, and the compact IRI
+    /// would not read back. Whether typed as a compact IRI, a prefix or a
+    /// local name.
+    #[test]
+    fn a_prefix_is_not_added_under_a_term_s_name() {
+        use crate::knowledge::Knowledge;
+        use std::sync::Arc;
+        let added = |marked: &str| -> Vec<String> {
+            let offset = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+            let pos = a.position(Encoding::Utf16, offset as u32);
+            let items =
+                match super::super::complete(&a, &Knowledge::default(), Encoding::Utf16, pos) {
+                    CompletionResponse::List(l) => l.items,
+                    CompletionResponse::Array(items) => items,
+                };
+            items
+                .into_iter()
+                .flat_map(|i| i.additional_text_edits.unwrap_or_default())
+                .map(|e| e.new_text)
+                .collect()
+        };
+        let context = r#"{"@context":{"foaf":{"@id":"urn:field","@prefix":false}},"#;
+        for typed in [
+            r#""foaf:na|":"Ada"}"#,
+            r#""foa|":"Ada"}"#,
+            r#""nam|":"Ada"}"#,
+        ] {
+            let edits = added(&format!("{context}{typed}"));
+            assert!(
+                edits.iter().all(|e| !e.contains("\"foaf\"")),
+                "{typed}: {edits:?}"
+            );
+        }
+        // Not a term: the prefix is added.
+        let edits = added(r#"{"@context":{"ex":"urn:ex:"},"foaf:na|":"Ada"}"#);
+        assert!(edits.iter().any(|e| e.contains("\"foaf\"")), "{edits:?}");
+    }
+
     /// A `//` comment or an unclosed string, which run to the end of their
     /// line, take in no part of the member.
     #[test]
@@ -761,5 +902,110 @@ mod tests {
             lexed(&out)[..6],
             ["{", r#""@context""#, ":", "[", "\"c.jsonld", ","]
         );
+    }
+
+    /// A compact IRI listed all 40,000 terms of its namespace (a candidate
+    /// each) to keep 200. Labels are built for the terms kept: at most
+    /// [`LIMIT`] + 1 per namespace.
+    #[test]
+    fn labels_are_built_only_for_the_terms_kept() {
+        use super::super::tests::{knowledge_of_widgets, labels_for};
+        let k = knowledge_of_widgets(40_000);
+        let context =
+            r#"{"@context": {"ex": "http://example.org/", "ex2": "http://example.org/"}, "#;
+        for typed in [
+            r#""ex:p|""#,
+            r#""p|""#,
+            r#""@type": "ex:p|""#,
+            r#""@type": "p|""#,
+        ] {
+            let (labels, items) =
+                labels_for(&k, "file:///w/doc.jsonld", &format!("{context}{typed}"));
+            assert!(labels <= LIMIT + 1, "{typed}: {labels} labels");
+            assert_eq!(items, LIMIT, "{typed}");
+        }
+        let context =
+            r#"{"@context": {"@vocab": "http://example.org/", "ex": "http://example.org/"}, "#;
+        let (labels, items) = labels_for(&k, "file:///w/doc.jsonld", &format!(r#"{context}"p|""#));
+        assert!(labels <= 2 * (LIMIT + 1), "{labels} labels");
+        assert_eq!(items, LIMIT);
+    }
+
+    /// The lists cut before the items are built give the items the whole
+    /// lists give: with `@vocab`, a term, one namespace under two prefixes,
+    /// a namespace inside another, keys and `@type` values, and the ranking
+    /// of a typed object.
+    #[test]
+    fn the_cut_lists_give_the_items_the_whole_lists_give() {
+        use super::super::tests::knowledge_of_widgets;
+        use crate::knowledge::Knowledge;
+        use std::sync::Arc;
+        let mut k = knowledge_of_widgets(6000);
+        // A shape for `ex:Widget` that requires properties far down the list.
+        let shapes = "@prefix ex: <http://example.org/> .\n\
+            @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+            ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;\n\
+            \x20 sh:property [ sh:path ex:p5958 ; sh:minCount 1 ] , [ sh:path ex:p1 ] .\n";
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.ttl".into(),
+            shapes,
+            Arc::default(),
+            true,
+        ));
+        k.set("file:///w/shapes.ttl", crate::knowledge::Source::Disk, a);
+        let items = |k: &Knowledge, marked: &str, cut: bool| {
+            let offset = marked.find('|').unwrap();
+            let text = marked.replacen('|', "", 1);
+            let a = Analysis::new("file:///w/doc.jsonld".into(), &text, Arc::default(), true);
+            match complete_cut(&a, k, Encoding::Utf16, offset, cut) {
+                CompletionResponse::List(l) => (
+                    l.is_incomplete,
+                    l.items
+                        .into_iter()
+                        .map(|i| format!("{}|{:?}|{:?}", i.label, i.detail, i.sort_text))
+                        .collect::<Vec<_>>(),
+                ),
+                CompletionResponse::Array(items) => {
+                    (false, items.into_iter().map(|i| i.label).collect())
+                }
+            }
+        };
+        let mut contexts = vec![
+            r#""@vocab": "http://example.org/", "ex": "http://example.org/", "p5": "http://example.org/p59""#.to_string(),
+            r#""ex": "http://example.org/", "ex2": "http://example.org/", "owl": "http://www.w3.org/2002/07/owl#""#.to_string(),
+        ];
+        // A namespace inside `ex:`'s, under names that the map holds before
+        // or after `ex`.
+        for name in ["n", "m", "q", "z", "a1", "nn"] {
+            contexts.push(format!(
+                r#""ex": "http://example.org/", "{name}": {{"@id": "http://example.org/p5", "@prefix": true}}"#
+            ));
+        }
+        let typed = [
+            r#""ex:p|""#,
+            r#""ex:P59|""#,
+            r#""n:|""#,
+            r#""p|""#,
+            r#""P59|""#,
+            r#""zz|""#,
+            r#""9|""#,
+            r#""@type": "ex:p|""#,
+            r#""@type": "9|""#,
+            r#""@type": "p|""#,
+            r#""@type": "Cla|""#,
+        ];
+        let mut full = 0;
+        for context in &contexts {
+            for typed in typed {
+                for object in ["", r#""@type": "ex:Widget", "#] {
+                    let doc = format!(r#"{{"@context": {{{context}}}, {object}{typed}"#);
+                    let whole = items(&k, &doc, false);
+                    full += usize::from(whole.1.len() == LIMIT);
+                    assert_eq!(items(&k, &doc, true), whole, "{doc}");
+                }
+            }
+        }
+        // Most lists were long enough to be cut.
+        assert!(full >= 40, "{full}");
     }
 }

@@ -17,7 +17,7 @@ use crate::rdf::dataset::{BLANK, Index, STerm};
 use crate::rdf::graph::Id;
 use crate::sparql::lexer::{tokenize, too_complex};
 use crate::sparql::spargebra_input::{text_for_spargebra, too_wide};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use spareval::{
     CancellationToken, QueryEvaluationError, QueryEvaluator, QueryResults, QuerySolution,
 };
@@ -30,6 +30,7 @@ use spargebra::term::{
 };
 use spargebra::{Query, SparqlParser};
 use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -44,6 +45,11 @@ pub(crate) const TIME_LIMIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(10)
 };
+
+/// The most solutions one SHACL-SPARQL query may keep in memory at once
+/// (sorting, grouping, deduplicating or joining them); past it the query
+/// stops with a failure. Lower in unit tests, to reach it fast.
+const MAX_KEPT: usize = if cfg!(test) { 100_000 } else { 10_000_000 };
 
 /// The failure of a query stopped at [`TIME_LIMIT`].
 pub(crate) const TIMED_OUT: &str = "SHACL-SPARQL query stopped after 10 s, its time limit: the results of this constraint are missing";
@@ -371,13 +377,10 @@ fn replace_path(text: &str, with: &str) -> String {
 /// The job's cancel check, polled while a query runs.
 pub(crate) type Cancel = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// What a query returned.
+/// What a query returned (a SELECT query's solutions were passed to its
+/// callback).
 pub(crate) enum Answer {
-    /// At most the `max` solutions asked for; `more` when there were more.
-    Solutions {
-        rows: Vec<QuerySolution>,
-        more: bool,
-    },
+    Solutions,
     Boolean(bool),
 }
 
@@ -400,9 +403,10 @@ pub(crate) enum Fail {
 pub(crate) struct Engine {
     optimized: QueryEvaluator,
     plain: QueryEvaluator,
-    /// The queries that hit [`TIME_LIMIT`]: they fail at once from then on,
-    /// so a check does not take the limit again for every focus node.
-    timed_out: RefCell<FxHashSet<Query>>,
+    /// The queries that hit [`TIME_LIMIT`] or [`MAX_KEPT`], with their
+    /// failure: they fail at once from then on, so a check does not take the
+    /// limit again for every focus node.
+    stopped: RefCell<FxHashMap<Query, String>>,
     /// Stops a running query, beside the time limit.
     cancel: Cancel,
     /// The time, which the time limit reads.
@@ -421,22 +425,25 @@ impl Engine {
                 },
             ),
             plain: QueryEvaluator::new().without_optimizations(),
-            timed_out: RefCell::default(),
+            stopped: RefCell::default(),
             cancel,
             now,
         }
     }
 }
 
-/// A query's stop: at [`TIME_LIMIT`], or when the job is cancelled.
+/// A query's stop: at [`TIME_LIMIT`], when the job is cancelled, or past
+/// [`MAX_KEPT`] solutions in memory.
 struct Limit {
     /// Whether the cancel check, not the clock, stopped the query.
     by_cancel: Arc<AtomicBool>,
+    token: CancellationToken,
 }
 
 impl Engine {
     /// `evaluator`, stopped at [`TIME_LIMIT`] from now or when the job is
-    /// cancelled (each checked every 64th time the evaluation asks).
+    /// cancelled (each checked every 64th time the evaluation asks), or
+    /// past [`MAX_KEPT`] solutions in memory.
     fn limited(&self, evaluator: &QueryEvaluator) -> (QueryEvaluator, Limit) {
         let now = self.now;
         let deadline = now() + TIME_LIMIT;
@@ -444,32 +451,33 @@ impl Engine {
         let cancel = self.cancel.clone();
         let by_cancel = Arc::new(AtomicBool::new(false));
         let flag = by_cancel.clone();
-        let limited = evaluator
-            .clone()
-            .with_cancellation_token(CancellationToken::with_check(move || {
-                if !checks.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
-                    return false;
-                }
-                if cancel() {
-                    flag.store(true, Ordering::Relaxed);
-                    return true;
-                }
-                now() >= deadline
-            }));
-        (limited, Limit { by_cancel })
+        let token = CancellationToken::with_check(move || {
+            if !checks.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
+                return false;
+            }
+            if cancel() {
+                flag.store(true, Ordering::Relaxed);
+                return true;
+            }
+            now() >= deadline
+        })
+        .with_max_kept_tuples(MAX_KEPT);
+        let limited = evaluator.clone().with_cancellation_token(token.clone());
+        (limited, Limit { by_cancel, token })
     }
 
-    /// Runs `query` over `ix` with `bindings` pre-bound, keeping at most
-    /// `max` solutions (it stops reading at the one after).
+    /// Runs `query` over `ix` with `bindings` pre-bound. For a SELECT query,
+    /// passes each solution to `each` until the query ends or `each` returns
+    /// [`ControlFlow::Break`].
     pub(crate) fn run(
         &self,
         ix: &Index,
         query: &Query,
         bindings: Vec<(Variable, Term)>,
-        max: usize,
+        mut each: impl FnMut(QuerySolution) -> ControlFlow<()>,
     ) -> Result<Answer, Fail> {
-        if self.timed_out(query) {
-            return Err(Fail::Failed(TIMED_OUT.into()));
+        if let Some(stopped) = self.stopped_before(query) {
+            return Err(stopped);
         }
         let substituted = substitute(query, &bindings, None);
         let evaluator;
@@ -491,16 +499,18 @@ impl Engine {
         let fail = |e: QueryEvaluationError| self.error(Some(query), e, &limit);
         match prepared.execute(ix).map_err(fail)? {
             QueryResults::Solutions(s) => {
-                let mut rows = Vec::new();
                 for sol in s {
-                    if rows.len() == max {
-                        return Ok(Answer::Solutions { rows, more: true });
+                    if each(sol.map_err(fail)?).is_break() {
+                        break;
                     }
-                    rows.push(sol.map_err(fail)?);
                 }
-                Ok(Answer::Solutions { rows, more: false })
+                self.kept(Some(query), &limit)?;
+                Ok(Answer::Solutions)
             }
-            QueryResults::Boolean(b) => Ok(Answer::Boolean(b)),
+            QueryResults::Boolean(b) => {
+                self.kept(Some(query), &limit)?;
+                Ok(Answer::Boolean(b))
+            }
             QueryResults::Graph(_) => Err(Fail::Failed("not a SELECT or ASK query".into())),
         }
     }
@@ -520,8 +530,8 @@ impl Engine {
         focus: &[Id],
         max: usize,
     ) -> Option<Result<ByFocus, Fail>> {
-        if self.timed_out(query) {
-            return Some(Err(Fail::Failed(TIMED_OUT.into())));
+        if let Some(stopped) = self.stopped_before(query) {
+            return Some(Err(stopped));
         }
         let this = Variable::new_unchecked("this");
         let mut out = ByFocus::default();
@@ -586,27 +596,57 @@ impl Engine {
                 .collect();
             list.push(QuerySolution::from((Arc::clone(vars), values)));
         }
+        if let Err(kept) = self.kept(None, &limit) {
+            return Some(Err(kept));
+        }
         Some(Ok(out))
     }
 
-    /// Whether `query` hit the time limit before (no hashing while none did).
-    fn timed_out(&self, query: &Query) -> bool {
-        let set = self.timed_out.borrow();
-        !set.is_empty() && set.contains(query)
+    /// The failure of `query` when it hit a limit before (no hashing while
+    /// none did).
+    fn stopped_before(&self, query: &Query) -> Option<Fail> {
+        let map = self.stopped.borrow();
+        if map.is_empty() {
+            return None;
+        }
+        map.get(query).map(|m| Fail::Failed(m.clone()))
     }
 
-    /// The failure `e` of `query`, or of a batch when `None`; a stop is the
-    /// job's cancellation or the time limit, the only things that cancel
-    /// these queries. A batch that stops leaves its query unmarked: each
-    /// focus node may be fast alone.
+    /// The failure of a query that kept too many solutions, remembered for
+    /// `query` (a batch when `None`, which is not remembered: each focus node
+    /// may keep few alone). The evaluator may have stopped without saying
+    /// so (an input whose errors it drops), so a query that gave an answer
+    /// asks too.
+    fn kept(&self, query: Option<&Query>, limit: &Limit) -> Result<(), Fail> {
+        if !limit.token.kept_too_many() {
+            return Ok(());
+        }
+        let message = format!(
+            "the query kept more than {MAX_KEPT} solutions in memory, the limit: the results of this constraint are missing"
+        );
+        if let Some(q) = query {
+            self.stopped.borrow_mut().insert(q.clone(), message.clone());
+        }
+        Err(Fail::Failed(message))
+    }
+
+    /// The failure `e` of `query`, or of a batch when `None`: keeping too
+    /// many solutions, else a stop, which is the job's cancellation or the
+    /// time limit. A batch that stops leaves its query unmarked: each focus
+    /// node may be fast alone.
     fn error(&self, query: Option<&Query>, e: QueryEvaluationError, limit: &Limit) -> Fail {
+        if let Err(kept) = self.kept(query, limit) {
+            return kept;
+        }
         match e {
             QueryEvaluationError::Cancelled if limit.by_cancel.load(Ordering::Relaxed) => {
                 Fail::Cancelled
             }
             QueryEvaluationError::Cancelled => {
                 if let Some(q) = query {
-                    self.timed_out.borrow_mut().insert(q.clone());
+                    self.stopped
+                        .borrow_mut()
+                        .insert(q.clone(), TIMED_OUT.into());
                 }
                 Fail::Failed(TIMED_OUT.into())
             }

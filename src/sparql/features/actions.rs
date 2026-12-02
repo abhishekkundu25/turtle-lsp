@@ -5,9 +5,10 @@
 //! `@prefix` or touches `owl:imports`.
 
 use super::edits::add_prefix;
-use super::navigation::{prefix_of, scope_at};
+use super::navigation::prefix_of;
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::SOURCE;
+use crate::features::prefixes::Scope;
 use crate::features::quickfix::{FixData, candidate_title, prefix_candidates, removal};
 use crate::features::refactor::{
     Directive, expand_iri, line_content_end, organise_block, wanted, workspace_edit,
@@ -47,6 +48,12 @@ pub(crate) fn code_actions(
         };
 
     // ---- quick fixes ----
+    // The span a diagnostic's range names in the query as it is now: none
+    // for a range made for another text.
+    let span = |r: Range| {
+        let (start, end) = (q.exact_offset(enc, r.start)?, q.exact_offset(enc, r.end)?);
+        (start <= end).then(|| Span::new(start, end))
+    };
     let mut missing: Vec<String> = Vec::new();
     for d in &params.context.diagnostics {
         if d.source.as_deref() != Some(SOURCE) {
@@ -65,7 +72,7 @@ pub(crate) fn code_actions(
                 else {
                     continue;
                 };
-                if missing.contains(&p) {
+                if missing.contains(&p) || span(d.range).is_none() {
                     continue;
                 }
                 let tails = Tails::default();
@@ -80,12 +87,16 @@ pub(crate) fn code_actions(
                 missing.push(p);
             }
             "unused-prefix" | "duplicate-prefix" => {
-                let (Some(start), Some(end)) =
-                    (q.offset(enc, d.range.start), q.offset(enc, d.range.end))
-                else {
+                // Only where the query's own checks flag a declaration now.
+                let Some(span) = span(d.range).filter(|&s| {
+                    q.doc
+                        .diagnostics()
+                        .iter()
+                        .any(|f| f.code == code.as_str() && f.span == s)
+                }) else {
                     continue;
                 };
-                let span = removal(q.text(), Span::new(start, end));
+                let span = removal(q.text(), span);
                 let Some(fix) = text_edits(q, enc, vec![(span, String::new())]) else {
                     continue;
                 };
@@ -97,16 +108,15 @@ pub(crate) fn code_actions(
                 out.push(quick(title.into(), Some(d), fix, Some(true)));
             }
             "unknown-term" | crate::features::lint::CODE => {
-                let Some(FixData::Replace { replace: rep }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace: rep, was }) = FixData::of(d) else {
                     continue;
                 };
-                let (Some(start), Some(end)) =
-                    (q.offset(enc, d.range.start), q.offset(enc, d.range.end))
-                else {
+                let Some(at) = span(d.range).filter(|s| {
+                    q.text().get(s.start as usize..s.end as usize) == Some(was.as_str())
+                }) else {
                     continue;
                 };
-                let Some(fix) = text_edits(q, enc, vec![(Span::new(start, end), rep.clone())])
-                else {
+                let Some(fix) = text_edits(q, enc, vec![(at, rep.clone())]) else {
                     continue;
                 };
                 out.push(quick(
@@ -151,7 +161,7 @@ pub(crate) fn code_actions(
             let at = |new_text: String| text_edits(q, enc, vec![(r.span, new_text)]);
             match r.form {
                 Form::Iri => {
-                    if let Some(pname) = shorten(iri, &scope_at(q, r.span.start))
+                    if let Some(pname) = shorten(iri, &Scope::in_query(q, r.span.start))
                         && let Some(edits) = at(pname.clone())
                     {
                         let title = format!("Shorten IRI to {pname}");
@@ -266,7 +276,7 @@ fn shortenable(q: &SparqlAnalysis) -> Vec<(Span, String)> {
         .filter_map(|r| {
             Some((
                 r.span,
-                shorten(r.iri.as_deref()?, &scope_at(q, r.span.start))?,
+                shorten(r.iri.as_deref()?, &Scope::in_query(q, r.span.start))?,
             ))
         })
         .collect()
@@ -541,5 +551,75 @@ mod tests {
         let iri = "<http://e/>";
         let text = format!("PREFIX : {iri}\nSELECT * {{ BIND((1+{iri}SELECT *?o) AS ?x) }}");
         assert_eq!(edited(&text, iri, ":"), Some(vec![": ".to_owned()]));
+    }
+
+    /// The quick fixes the diagnostics of the query `old` get on `new`.
+    fn replayed(old: &str, new: &str) -> Vec<String> {
+        let uri = "file:///q.rq";
+        let before = SparqlAnalysis::new(uri.into(), old, Arc::new(PrefixMap::default()));
+        let after = SparqlAnalysis::new(uri.into(), new, Arc::new(PrefixMap::default()));
+        let (k, enc) = (Knowledge::default(), Encoding::Utf8);
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: uri.parse().unwrap(),
+            },
+            range: Range::default(),
+            context: CodeActionContext {
+                diagnostics: super::super::diagnostics::diagnostics(
+                    &before,
+                    &k,
+                    enc,
+                    &Default::default(),
+                ),
+                only: Some(vec![CodeActionKind::QUICKFIX]),
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        code_actions(&after, &k, enc, &params, false)
+            .into_iter()
+            .map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) => c.title,
+                CodeActionOrCommand::Command(c) => c.title,
+            })
+            .collect()
+    }
+
+    /// A diagnostic made for an older query gets no fix.
+    #[test]
+    fn a_diagnostic_of_an_older_query_gets_no_fix() {
+        let none = Vec::<String>::new();
+        let unused = "PREFIX p: <urn:p:>\nSELECT * { ?s ?p 1 }\n";
+        // The line is shorter now, then long enough but no declaration.
+        assert_eq!(replayed(unused, "ASK {}\n"), none);
+        assert_eq!(replayed("SELECT * { foaf:x ?p 1 }\n", "ASK {}\n"), none);
+        assert_eq!(replayed(unused, "SELECT * { ?s ?p 1 }\n"), none);
+        // The same span, but it binds another namespace than the first.
+        assert_eq!(
+            replayed(
+                "PREFIX a: <urn:a:>\nPREFIX a: <urn:a:>\nASK { a:s ?p 1 }\n",
+                "PREFIX a: <urn:a:>\nPREFIX a: <urn:b:>\nASK { a:s ?p 1 }\n"
+            ),
+            none
+        );
+        // The same span, but the prefix is used now.
+        assert_eq!(
+            replayed(unused, "PREFIX p: <urn:p:>\nSELECT * { p:s ?p 1 }\n"),
+            none
+        );
+        // Other text of the same length where the term was.
+        let rdfs = "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n";
+        let misspelt = format!("{rdfs}SELECT * {{ ?s rdfs:labl ?o }}\n");
+        assert_eq!(
+            replayed(
+                &misspelt,
+                &format!("{rdfs}SELECT * {{ ?s <urn:abc> ?o }}\n")
+            ),
+            none
+        );
+        // The text it was made for still gets its fixes.
+        assert_eq!(replayed(unused, unused), ["Remove unused prefix"]);
+        assert_eq!(replayed(&misspelt, &misspelt), ["Change to 'rdfs:label'"]);
     }
 }

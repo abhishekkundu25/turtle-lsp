@@ -1,3 +1,5 @@
+use super::meter::POLL_EVERY;
+use super::scope::{READ_CAP, WALK_CAP};
 use super::*;
 use crate::syntax::{PrefixMap, Syntax, parse};
 use std::sync::LazyLock;
@@ -73,18 +75,10 @@ fn targets_among_some_nodes_are_those_of_the_whole_graph_that_are_among_them() {
         v.sort();
         v
     };
-    let keep = |id: Id| mine.binary_search(&id).is_ok();
-    let whole = report_over(
-        &over,
-        Arc::new(|| false),
-        &keep,
-        None,
-        MIN_BATCH,
-        Budget::default(),
-        |_| true,
-        now,
-    )
-    .unwrap();
+    let mut whole = validate_report(&over, &|| false, None, |_| true, now).unwrap();
+    whole
+        .results
+        .retain(|r| mine.binary_search(&r.focus).is_ok());
     let among = validate_report(&over, &|| false, Some(&mine), |_| true, now).unwrap();
     assert!(!whole.results.is_empty());
     assert_eq!(describe(&over, &whole), describe(&over, &among));
@@ -92,6 +86,235 @@ fn targets_among_some_nodes_are_those_of_the_whole_graph_that_are_among_them() {
     // More than the dataset's nodes: the shared ones are all of them.
     let all = validate_report(&over, &|| false, None, |_| true, now).unwrap();
     assert!(all.results.len() > among.results.len());
+}
+
+/// The results `dataset` adds to `shared` read as an overlay on it: as
+/// found with the dataset's nodes as `among`, and as found validating the
+/// whole overlay, each less the results of the shared graph alone.
+fn dataset_results(shared: &str, dataset: &str) -> (Vec<String>, Vec<String>) {
+    let shared = parse(
+        &format!("{HEAD}{shared}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let data = parse(
+        &format!("{HEAD}{dataset}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(shared.errors.is_empty() && data.errors.is_empty());
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    let mut mine: Vec<Id> = over.added().flat_map(|(_, t)| [t.s, t.o]).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    let lines = |g: &Graph, among: Option<&[Id]>| -> Vec<String> {
+        let r = validate_report(g, &|| false, among, |_| true, now).unwrap();
+        let mut v: Vec<String> = r
+            .results
+            .iter()
+            .map(|r| {
+                format!(
+                    "{:?} {:?} {:?} {}",
+                    g.term(r.focus),
+                    r.path,
+                    r.value.map(|v| g.term(v)),
+                    r.component
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = lines(&base, None);
+    let new = |all: Vec<String>| -> Vec<String> {
+        all.into_iter().filter(|r| !before.contains(r)).collect()
+    };
+    (new(lines(&over, Some(&mine))), new(lines(&over, None)))
+}
+
+/// A7-2: whatever a shape reads, the results a dataset adds on shared
+/// focus nodes are found among the dataset's nodes too.
+#[test]
+fn a_dataset_finds_the_results_it_adds_on_shared_nodes() {
+    const SUB: &str = "<http://www.w3.org/2000/01/rdf-schema#subClassOf>";
+    let team =
+        "ex:alice ex:manager ex:bob .\nex:bob ex:manager ex:carol .\nex:alice a ex:Employee .\n";
+    let cases = [
+        // A sequence path.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .",
+            "ex:bob ex:email \"b\" .",
+        ),
+        // An inverse step.
+        (
+            "ex:S sh:targetNode ex:bob ; sh:property [ sh:path ( [ sh:inversePath ex:manager ] ex:email ) ; sh:maxCount 0 ] .",
+            "ex:alice ex:email \"a\" .",
+        ),
+        // A nested node shape.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:node ex:T ] .\nex:T sh:property [ sh:path ex:email ; sh:maxCount 0 ] .",
+            "ex:bob ex:email \"b\" .",
+        ),
+        // A property shape in a property shape, two levels down.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:property [ sh:path ex:manager ; sh:property [ sh:path ex:email ; sh:maxCount 0 ] ] ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A value's type, read under sh:not.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:not [ sh:class ex:Temp ] ] .",
+            "ex:bob a ex:Temp .",
+        ),
+        // A SPARQL constraint.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/manager>/<http://example.com/manager> ?m . ?m <http://example.com/email> ?e }\" ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A closure path.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ( [ sh:oneOrMorePath ex:manager ] ex:email ) ; sh:maxCount 0 ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A shape the dataset adds.
+        (
+            "",
+            "ex:S sh:targetClass ex:Employee ; sh:property [ sh:path ex:email ; sh:minCount 1 ] .",
+        ),
+        // A subclass the dataset adds, of a target class and of sh:class.
+        (
+            "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ex:email ; sh:minCount 1 ] .",
+            &format!("ex:Employee {SUB} ex:Person ."),
+        ),
+        (
+            "ex:S sh:targetNode ex:alice ; sh:not [ sh:class ex:Person ] .",
+            &format!("ex:Employee {SUB} ex:Person ."),
+        ),
+    ];
+    for (shapes, dataset) in cases {
+        let (among, all) = dataset_results(&format!("{shapes}\n{team}"), dataset);
+        assert!(!all.is_empty(), "{shapes}");
+        assert_eq!(among, all, "{shapes}");
+    }
+}
+
+/// Past its cap the walk back from the dataset's nodes stops, and the
+/// shape is validated on every focus node.
+#[test]
+fn a_walk_past_its_cap_validates_every_focus_node() {
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .\n",
+    );
+    for i in 0..(WALK_CAP + 10) {
+        shared.push_str(&format!("ex:e{i} a ex:P ; ex:manager ex:boss .\n"));
+    }
+    let (among, all) = dataset_results(&shared, "ex:boss ex:email \"b\" .");
+    assert_eq!(all.len(), WALK_CAP + 10);
+    assert_eq!(among, all);
+}
+
+/// A shared graph with `n` instances of `ex:C` and a shape whose
+/// `sh:class ex:C` reads one step from its focus node, and a dataset that
+/// mentions `ex:C`: the walk back from it reads `ex:C`'s `n` rows.
+fn class_with_instances(n: usize) -> (crate::syntax::Parsed, crate::syntax::Parsed) {
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:p ; sh:class ex:C ] .\nex:a a ex:P ; ex:p ex:i0 .\n",
+    );
+    for i in 0..n {
+        shared.push_str(&format!("ex:i{i} a ex:C .\n"));
+    }
+    let parsed = |text: &str| {
+        let p = parse(
+            &format!("{HEAD}{text}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    (parsed(&shared), parsed("ex:C ex:note 1 ."))
+}
+
+/// The nodes `g`'s own triples mention.
+fn mentioned(g: &Graph) -> Vec<Id> {
+    let mut mine: Vec<Id> = g.added().flat_map(|(_, t)| [t.s, t.o]).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    mine
+}
+
+/// The walk back from a dataset's nodes polls the cancel check: a cancel
+/// stops it within a poll's rows, not at the end of a node's rows.
+#[test]
+fn a_cancel_stops_the_walk_back_from_a_dataset() {
+    let (shared, data) = class_with_instances(100_000);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    let read = ROWS_WALKED.get();
+    assert!(read <= POLL_EVERY as usize, "{read} rows read");
+    assert!(report.is_none());
+}
+
+/// Past the rows the walks of one dataset may read, the shape is validated
+/// on every focus node: also the shared one the walk would not reach. A
+/// second shape with a different path does not start another walk once
+/// `READ_CAP` is reached.
+#[test]
+fn a_walk_past_its_rows_validates_every_focus_node() {
+    let (mut shared, data) = class_with_instances(READ_CAP + 10);
+    let extra = parse(
+        &format!(
+            "{HEAD}ex:S2 sh:targetClass ex:P ; sh:property ex:PS2 .\nex:PS2 sh:path ex:q ; sh:class ex:C .\nex:b a ex:P ; ex:p ex:nope .\n"
+        ),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    shared.triples.extend(extra.triples);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let r = validate_report(&over, &|| false, Some(&mentioned(&over)), |_| true, now).unwrap();
+    assert!(ROWS_WALKED.get() <= READ_CAP + 1, "{}", ROWS_WALKED.get());
+    let focus: Vec<_> = r.results.iter().map(|r| over.term(r.focus)).collect();
+    assert_eq!(
+        focus,
+        [over.term(over.iri(Iri::intern("http://example.com/b")).unwrap())]
+    );
+}
+
+/// The walk back polls the cancel check per frontier node, not only per
+/// row read: frontier nodes with no rows in the walked direction still
+/// stop on cancel.
+#[test]
+fn a_cancel_stops_the_walk_on_rowless_frontier_nodes() {
+    let n = POLL_EVERY as usize + 500;
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path [ sh:inversePath ex:p ] ; sh:class ex:C ] .\n",
+    );
+    let mut data = String::new();
+    for i in 0..n {
+        shared.push_str(&format!("ex:tag ex:has ex:o{i} .\n"));
+        data.push_str(&format!("ex:x ex:q ex:o{i} .\n"));
+    }
+    let parsed = |text: &str| {
+        let p = parse(
+            &format!("{HEAD}{text}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    let shared = parsed(&shared);
+    let data = parsed(&data);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    ROWS_WALKED.set(0);
+    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    assert!(report.is_none());
+    assert_eq!(ROWS_WALKED.get(), 0, "stopped before reaching ex:x's rows");
 }
 
 #[test]
@@ -340,6 +563,232 @@ fn malformed_and_forbidden_queries_are_failures() {
     }
 }
 
+/// The results and failures of `body`, with no budget or cancel stop.
+fn counts(body: &str) -> (usize, usize) {
+    let r = bounded(body, Budget::default(), || false).unwrap();
+    (r.results.len(), r.failures.len())
+}
+
+/// Shapes `ex:I` whose check on `ex:x` has no answer: a `?failure` row, a
+/// query that does not prepare, a run-time query error, an ill-formed
+/// path and a pattern the regex engine does not take.
+const UNKNOWN_SHAPES: [&str; 5] = [
+    "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { BIND(true AS ?failure) }\" ] .",
+    "ex:I sh:sparql [ sh:select \"SELECT $this WHERE { $this undeclared:p ?o }\" ] .",
+    "ex:I sh:sparql [ sh:select \"SELECT $this WHERE { BIND(<http://example.com/f>(1) AS ?x) FILTER (?x) }\" ] .",
+    "ex:I sh:path ( ) ; sh:minCount 1 .",
+    "ex:I sh:pattern \"^\\\\i$\" .",
+];
+
+/// A nested check that failed has no answer: `sh:not` over it reports
+/// the failure, never a violation, and the unknown answer is not kept for
+/// a second shape that asks again.
+#[test]
+fn a_failed_nested_check_is_unknown_not_conforming() {
+    for inner in UNKNOWN_SHAPES {
+        let body = format!("ex:S sh:targetNode ex:x ; sh:not ex:I .\n{inner}");
+        assert_eq!(counts(&body), (0, 1), "{inner}");
+        let twice = format!(
+            "ex:S1 sh:targetNode ex:x ; sh:node ex:I .\nex:S2 sh:targetNode ex:x ; sh:not ex:I .\n{inner}"
+        );
+        assert_eq!(counts(&twice), (0, 1), "{inner}");
+        // Two levels down, through a shape that is itself complete.
+        let deep =
+            format!("ex:S sh:targetNode ex:x ; sh:not ex:Mid .\nex:Mid sh:node ex:I .\n{inner}");
+        assert_eq!(counts(&deep), (0, 1), "{inner}");
+        let property = format!(
+            "ex:S sh:targetNode ex:x ; sh:not ex:Mid .\nex:Mid sh:property [ sh:path ex:p ; sh:node ex:I ] .\nex:x ex:p ex:x .\n{inner}"
+        );
+        assert_eq!(counts(&property), (0, 1), "{inner}");
+    }
+}
+
+/// A nested check that asks only whether there is a result does not stop
+/// at a `?failure` row that leaves a second row unread: the shape's later
+/// constraint still runs, and its violation is a known answer. (SPARQL
+/// constraints run after the core ones, so the later one is SPARQL too.)
+#[test]
+fn a_failure_row_in_a_nested_check_does_not_hide_a_later_violation() {
+    let inner = "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { { BIND(true AS ?failure) } UNION { BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .\nex:I sh:sparql [ sh:select \"SELECT $this WHERE { }\" ] .";
+    // The second constraint is violated, so ex:I is, and sh:node ex:I is.
+    let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
+    assert_eq!(counts(&body), (1, 1));
+}
+
+/// A `?failure` row in a nested SPARQL check does not use up the sink's
+/// room of 1: a violation row later in the same query is still read and
+/// settles the verdict as Violates, matching a batched run.
+#[test]
+fn a_failure_row_in_a_nested_sparql_check_does_not_hide_its_own_violation() {
+    let inner = "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { { BIND(true AS ?failure) } UNION { BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .";
+    let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
+    assert_eq!(counts(&body), (1, 1));
+}
+
+/// At the top level, a `?failure` row does not use up room in the result
+/// budget: violations past the cap still fill the sink and set `capped`.
+#[test]
+fn a_failure_row_in_a_top_level_sparql_check_does_not_hide_the_cap() {
+    let body = "\
+ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value ?failure WHERE { { BIND(true AS ?failure) } UNION { $this <http://example.com/p> ?value . BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .
+ex:x ex:p ex:v1 , ex:v2 , ex:v3 , ex:v4 .
+";
+    let budget = Budget {
+        results: 3,
+        ..Budget::default()
+    };
+    let r = bounded(body, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped, r.failures.len()), (3, true, 1));
+    // Exactly 3 violations after a `?failure` row: all kept, not capped.
+    let exact = "\
+ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value ?failure WHERE { { BIND(true AS ?failure) } UNION { $this <http://example.com/p> ?value . BIND(false AS ?failure) } } ORDER BY DESC(?failure)\" ] .
+ex:x ex:p ex:v1 , ex:v2 , ex:v3 .
+";
+    let r = bounded(exact, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped, r.failures.len()), (3, false, 1));
+}
+
+/// Known results from the shared graph do not use up a dataset's SPARQL
+/// row room: new violations in the dataset past them are kept, and still
+/// cap once new violations exceed the limit.
+#[test]
+fn known_sparql_results_do_not_use_up_a_datasets_row_room() {
+    let shared = parse(
+        &format!(
+            "{HEAD}ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/p> ?value }} ORDER BY ?value\" ] .\nex:a ex:p ex:v1 , ex:v2 , ex:v3 .\n"
+        ),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(shared.errors.is_empty(), "{:?}", shared.errors);
+    let data = parse(
+        &format!("{HEAD}ex:a ex:p ex:v4 , ex:v5 .\n"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(data.errors.is_empty(), "{:?}", data.errors);
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    RESULT_CAP.set(Some(3));
+    let base_report = validate_report(&base, &|| false, None, |_| true, now).unwrap();
+    assert_eq!((base_report.results.len(), base_report.capped), (3, false));
+    let known_values: FxHashSet<Option<Id>> = base_report.results.iter().map(|r| r.value).collect();
+    let known = |r: &ValidationResult| known_values.contains(&r.value);
+    let ds = validate_dataset(
+        &over,
+        &|| false,
+        &mentioned(&over),
+        Some(&known),
+        |_| true,
+        now,
+    )
+    .unwrap();
+    // Past the cap on new violations, `capped` is set.
+    let more_data = parse(
+        &format!("{HEAD}ex:a ex:p ex:v4 , ex:v5 , ex:v6 , ex:v7 .\n"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(more_data.errors.is_empty(), "{:?}", more_data.errors);
+    let over_more = Graph::overlay(&base, &more_data.triples);
+    let ds_capped = validate_dataset(
+        &over_more,
+        &|| false,
+        &mentioned(&over_more),
+        Some(&known),
+        |_| true,
+        now,
+    )
+    .unwrap();
+    RESULT_CAP.set(None);
+    assert!(!ds.capped);
+    let mut got: Vec<_> = ds
+        .results
+        .iter()
+        .map(|r| over.as_iri(r.value.unwrap()).unwrap().as_str())
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, ["http://example.com/v4", "http://example.com/v5"]);
+    assert_eq!((ds_capped.results.len(), ds_capped.capped), (3, true));
+}
+
+/// A SPARQL query that yields only skipped (`?failure`) rows spends steps
+/// and stops at the step budget rather than reading without limit.
+#[test]
+fn skipped_sparql_rows_spend_steps() {
+    let mut body = String::from(
+        "ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this (true AS ?failure) WHERE { $this <http://example.com/p> ?v }\" ] .\n",
+    );
+    for i in 0..500 {
+        body.push_str(&format!("ex:x ex:p {i} .\n"));
+    }
+    let budget = Budget {
+        steps: 50,
+        results: 3,
+    };
+    let r = bounded(&body, budget, || false).unwrap();
+    assert!(cut_by_steps(&r), "{:?}", r.failures);
+}
+
+/// The logical constraints read an unknown answer three ways: it settles
+/// nothing alone, but a known member can settle them.
+#[test]
+fn logical_constraints_use_three_valued_logic() {
+    let [inner, ..] = UNKNOWN_SHAPES;
+    // ex:T conforms, ex:F does not.
+    let shapes = format!("ex:T sh:nodeKind sh:IRI .\nex:F sh:nodeKind sh:Literal .\n{inner}\n");
+    let on_x =
+        |constraint: &str| counts(&format!("{shapes}ex:S sh:targetNode ex:x ; {constraint} ."));
+    for (constraint, results) in [
+        ("sh:node ex:I", 0),
+        ("sh:and ( ex:I ex:T )", 0),
+        ("sh:and ( ex:I ex:F )", 1),
+        ("sh:or ( ex:I ex:F )", 0),
+        ("sh:or ( ex:I ex:T )", 0),
+        ("sh:xone ( ex:I ex:T )", 0),
+        ("sh:xone ( ex:I ex:T ex:T )", 1),
+        ("sh:not ex:I", 0),
+    ] {
+        assert_eq!(on_x(constraint), (results, 1), "{constraint}");
+    }
+    // A settled answer is known: sh:not over it is a true violation.
+    assert_eq!(on_x("sh:not [ sh:or ( ex:I ex:T ) ]"), (1, 1));
+    assert_eq!(on_x("sh:not [ sh:and ( ex:I ex:F ) ]"), (0, 1));
+    // Qualified counts: ex:x has three values; one is unknown.
+    let qualified = |count: &str| {
+        counts(&format!(
+            "{shapes}ex:V sh:or ( [ sh:hasValue ex:a ] [ sh:hasValue ex:b ] [ sh:and ( [ sh:hasValue ex:c ] ex:I ) ] ) .\nex:S sh:targetNode ex:x ; sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:V ; {count} ] .\nex:x ex:p ex:a , ex:b , ex:c ."
+        ))
+    };
+    for (count, results) in [
+        ("sh:qualifiedMinCount 2", 0),
+        ("sh:qualifiedMinCount 3", 0),
+        ("sh:qualifiedMinCount 4", 1),
+        ("sh:qualifiedMaxCount 3", 0),
+        ("sh:qualifiedMaxCount 2", 0),
+        ("sh:qualifiedMaxCount 1", 1),
+    ] {
+        assert_eq!(qualified(count), (results, 1), "{count}");
+    }
+}
+
+/// A7-8: a pattern the regex engine does not take is a failure, not a
+/// check left out.
+#[test]
+fn a_pattern_that_does_not_compile_is_a_failure() {
+    let r = bounded(
+        "ex:S sh:targetNode ex:x ; sh:pattern \"^\\\\i$\" ; sh:nodeKind sh:Literal .",
+        Budget::default(),
+        || false,
+    )
+    .unwrap();
+    // The other constraints still run.
+    assert_eq!(r.results.len(), 1, "{:?}", r.results);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Constraint);
+    assert!(r.failures[0].triple.is_some());
+}
+
 /// Two paths joined with nothing in common: minutes of work, stopped at
 /// the time limit once, not once per focus node.
 #[test]
@@ -520,7 +969,6 @@ fn batched_sparql_matches_one_by_one() {
             let r = report_over(
                 &g,
                 Arc::new(|| false),
-                &|_| true,
                 None,
                 min_batch,
                 Budget::default(),
@@ -569,7 +1017,6 @@ fn few_focus_nodes_in_a_large_graph_run_one_by_one() {
         report_over(
             &g,
             Arc::new(|| false),
-            &|_| true,
             None,
             min_batch,
             Budget::default(),
@@ -618,16 +1065,7 @@ fn bounded(
     );
     assert!(p.errors.is_empty(), "{:?}", p.errors);
     let g = Graph::new(&[&p.triples]);
-    report_over(
-        &g,
-        Arc::new(cancel),
-        &|_| true,
-        None,
-        MIN_BATCH,
-        budget,
-        |_| true,
-        now,
-    )
+    report_over(&g, Arc::new(cancel), None, MIN_BATCH, budget, |_| true, now)
 }
 
 /// `ex:n0 ex:next ex:n1 ...` over `n` nodes, the first `typed` of them
@@ -807,6 +1245,58 @@ fn timing_a_cartesian_select_stops_at_the_result_budget() {
     assert_eq!((r.results.len(), r.capped), (100, true));
 }
 
+/// A SELECT that sorts every pair of triples keeps them all in memory
+/// before it gives one: 160,000 over 400, more than it may keep (100,000
+/// in tests). It stops with a failure.
+#[test]
+fn a_query_that_keeps_too_many_solutions_is_a_failure() {
+    let mut data = String::from(
+        "ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value WHERE { ?a ?p ?o . ?value ?q ?r } ORDER BY ?a ?value\" ] .\n",
+    );
+    for i in 0..400 {
+        data.push_str(&format!("ex:s{i} ex:p {i} .\n"));
+    }
+    let r = bounded(&data, Budget::default(), || false).unwrap();
+    assert_eq!(r.results.len(), 0);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Query);
+    assert!(
+        r.failures[0].message.contains("in memory"),
+        "{}",
+        r.failures[0].message
+    );
+    // Then it fails at once, as one that took its time limit does: two
+    // focus nodes read the clock as often as one.
+    static CLOCK_READS: AtomicUsize = AtomicUsize::new(0);
+    fn counted_now() -> Duration {
+        CLOCK_READS.fetch_add(1, Ordering::Relaxed);
+        now()
+    }
+    let reads = |targets: &str| {
+        let body = data.replace("sh:targetNode ex:x", &format!("sh:targetNode {targets}"));
+        let p = parse(
+            &format!("{HEAD}{body}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        let g = Graph::new(&[&p.triples]);
+        CLOCK_READS.store(0, Ordering::Relaxed);
+        let r = report_over(
+            &g,
+            Arc::new(|| false),
+            None,
+            MIN_BATCH,
+            Budget::default(),
+            |_| true,
+            counted_now,
+        )
+        .unwrap();
+        assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+        CLOCK_READS.load(Ordering::Relaxed)
+    };
+    assert_eq!(reads("ex:x , ex:y"), reads("ex:x"));
+}
+
 #[test]
 fn core_results_stop_at_the_budget_too() {
     let mut data =
@@ -831,6 +1321,273 @@ fn core_results_stop_at_the_budget_too() {
     )
     .unwrap();
     assert_eq!((r.results.len(), r.capped), (500, false));
+}
+
+/// `sh:lessThan` compares every value with every other: 9 million
+/// failing pairs here. It stops at the result budget, not after making a
+/// result for each pair.
+#[test]
+fn less_than_stops_at_the_result_budget() {
+    let mut data = String::from(
+        "ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:a ; sh:lessThan ex:b ] .\n",
+    );
+    for i in 0..3_000 {
+        data.push_str(&format!("ex:x ex:a {} ; ex:b {i} .\n", i + 3_000));
+    }
+    let budget = Budget {
+        results: 10,
+        ..Budget::default()
+    };
+    RESULTS_MADE.with(|c| c.set(0));
+    let r = bounded(&data, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped), (10, true));
+    assert!(
+        RESULTS_MADE.with(|c| c.get()) <= 11,
+        "{}",
+        RESULTS_MADE.with(|c| c.get())
+    );
+}
+
+/// Values per row of [`large`].
+const MANY: usize = 20_000;
+
+/// `each(i)` for every `i` below [`MANY`].
+fn lines(each: impl Fn(usize) -> String) -> String {
+    (0..MANY).map(each).collect()
+}
+
+/// `param` on a property shape over the many values of one focus node.
+fn on_values(param: &str, data: String) -> String {
+    format!(
+        "ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:p ; {param} ] .\nex:T sh:nodeKind sh:Literal .\nex:U sh:nodeKind sh:IRI .\n{data}"
+    )
+}
+
+/// `param` on a property shape over many focus nodes with the value 0 each.
+fn on_focus_nodes(param: &str) -> String {
+    format!(
+        "ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; {param} ] .\n{}",
+        lines(|i| format!("ex:f{i} a ex:C ; ex:p 0 .\n"))
+    )
+}
+
+const XSD_INTEGER: &str = "<http://www.w3.org/2001/XMLSchema#integer>";
+
+/// How a row of [`large`] is metered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meter {
+    /// Linear in its values: polled, never cut by the step budget.
+    Poll,
+    /// Its work can exceed its values (or is a shape check a value): it
+    /// spends steps.
+    Charge,
+}
+
+/// An input that gives constraint `c` work in proportion to [`MANY`], all
+/// of it conforming, and how that work is metered. A new constraint does
+/// not compile until it has a row here.
+fn large(c: &C) -> (Meter, String) {
+    use Meter::{Charge, Poll};
+    let ints = || lines(|i| format!("ex:x ex:p {i} .\n"));
+    match c {
+        C::Class(_) => (
+            Poll,
+            on_values(
+                "sh:class ex:C",
+                lines(|i| format!("ex:x ex:p ex:v{i} .\nex:v{i} a ex:C .\n")),
+            ),
+        ),
+        C::Datatype(_) => (
+            Poll,
+            on_values(&format!("sh:datatype {XSD_INTEGER}"), ints()),
+        ),
+        C::NodeKind(_) => (Poll, on_values("sh:nodeKind sh:Literal", ints())),
+        C::MinCount(_) => (Charge, on_focus_nodes("sh:minCount 1")),
+        C::MaxCount(_) => (Charge, on_focus_nodes("sh:maxCount 1")),
+        C::Range(..) => (Poll, on_values("sh:minInclusive 0", ints())),
+        C::MinLength(_) => (
+            Poll,
+            on_values(
+                "sh:minLength 1",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::MaxLength(_) => (
+            Poll,
+            on_values(
+                "sh:maxLength 10",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::Pattern(_) => (
+            Poll,
+            on_values(
+                "sh:pattern \"^s\"",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::LanguageIn(_) => (
+            Poll,
+            on_values(
+                "sh:languageIn ( \"en\" )",
+                lines(|i| format!("ex:x ex:p \"s{i}\"@en .\n")),
+            ),
+        ),
+        C::UniqueLang => (
+            Charge,
+            on_values(
+                "sh:uniqueLang true",
+                lines(|i| format!("ex:x ex:p \"s\"@en-x-a{i} .\n")),
+            ),
+        ),
+        C::Equals(_) => (
+            Poll,
+            on_values(
+                "sh:equals ex:q",
+                lines(|i| format!("ex:x ex:p {i} ; ex:q {i} .\n")),
+            ),
+        ),
+        C::Disjoint(_) => (Poll, on_values("sh:disjoint ex:q", ints())),
+        C::LessThan(..) => (
+            Charge,
+            on_values(
+                "sh:lessThan ex:q",
+                format!("{}ex:x ex:q 1000000 .\n", ints()),
+            ),
+        ),
+        C::Not(_) => (Charge, on_values("sh:not ex:U", ints())),
+        C::And(_) => (Charge, on_values("sh:and ( ex:T )", ints())),
+        C::Or(_) => (Charge, on_values("sh:or ( ex:T )", ints())),
+        C::Xone(_) => (Charge, on_values("sh:xone ( ex:T )", ints())),
+        C::Node(_) => (Charge, on_values("sh:node ex:T", ints())),
+        C::Property(_) => (
+            Charge,
+            on_values("sh:property [ sh:path ex:r ; sh:maxCount 1 ]", ints()),
+        ),
+        C::Qualified { .. } => (
+            Charge,
+            on_values(
+                "sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 0",
+                ints(),
+            ),
+        ),
+        C::Closed(_) => (
+            Charge,
+            format!(
+                "ex:S sh:targetNode ex:x ; sh:closed true ; sh:ignoredProperties ( ex:p ) .\n{}",
+                ints()
+            ),
+        ),
+        C::HasValue(_) => (Charge, on_focus_nodes("sh:hasValue 0")),
+        C::In(_) => (
+            Poll,
+            on_values(&format!("sh:in ( {} )", lines(|i| format!("{i} "))), ints()),
+        ),
+        C::Sparql(_) => (
+            Poll,
+            on_values(
+                "sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/p> ?v . FILTER (?v < 0) }\" ]",
+                ints(),
+            ),
+        ),
+    }
+}
+
+/// One of each constraint, by kind (the arms of [`large`]).
+const CATALOG: &str = "ex:K a sh:NodeShape ; sh:class ex:C ; sh:datatype ex:d ; sh:nodeKind sh:Literal ; sh:minInclusive 0 ; sh:minLength 1 ; sh:maxLength 1 ; sh:pattern \"a\" ; sh:languageIn ( \"en\" ) ; sh:equals ex:q ; sh:disjoint ex:q ; sh:not ex:T ; sh:and ( ex:T ) ; sh:or ( ex:T ) ; sh:xone ( ex:T ) ; sh:node ex:T ; sh:property ex:P ; sh:closed true ; sh:hasValue 1 ; sh:in ( 1 ) ; sh:sparql [ sh:select \"SELECT $this WHERE { $this ?p ?o }\" ] .\nex:P sh:path ex:p ; sh:minCount 1 ; sh:maxCount 1 ; sh:uniqueLang true ; sh:lessThan ex:q ; sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 1 .\nex:T sh:nodeKind sh:IRI .\n";
+
+/// The kinds of [`C`]: the arms of [`large`].
+const CONSTRAINT_KINDS: usize = 25;
+
+/// Every constraint, on a large input with a small budget, ends capped,
+/// cut by the step budget or cancelled at the second poll: none loops over
+/// its values without the meter. Not cancelled, a row that only polls
+/// finishes (a large valid input is not cut short) and one that charges
+/// is cut.
+#[test]
+fn every_constraint_loop_is_metered() {
+    let p = parse(
+        &format!("{HEAD}{CATALOG}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let model = Shapes::new(&g);
+    let mut comp = Compiler {
+        g: &g,
+        model: &model,
+        shapes: Vec::new(),
+        index: FxHashMap::default(),
+        pending: Vec::new(),
+        components: components(&g),
+        failures: Vec::new(),
+    };
+    for s in roots(&g, &model) {
+        comp.shape(s.node);
+    }
+    comp.build_pending();
+    let mut kinds = FxHashSet::default();
+    let mut rows = Vec::new();
+    for (c, _) in comp.shapes.iter().flat_map(|s| &s.constraints) {
+        if kinds.insert(std::mem::discriminant(c)) {
+            let (meter, body) = large(c);
+            rows.push((c.component(), meter, body));
+        }
+    }
+    assert_eq!(kinds.len(), CONSTRAINT_KINDS);
+    let budget = Budget {
+        steps: 10_000,
+        results: 3,
+    };
+    let mut unmetered = Vec::new();
+    for (component, meter, body) in rows {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let cancel = move || counted.fetch_add(1, Ordering::Relaxed) + 1 >= 2;
+        let ended = match bounded(&body, budget, cancel) {
+            None => "cancelled",
+            Some(r) if r.capped => "capped",
+            Some(r) if cut_by_steps(&r) => "cut",
+            Some(r) => {
+                assert!(r.results.is_empty(), "{component}: {:?}", r.results);
+                "finished"
+            }
+        };
+        let polls = polls.load(Ordering::Relaxed);
+        if ended == "finished" || polls > 2 {
+            unmetered.push(format!("{component}: {ended} after {polls} polls"));
+        }
+        let r = bounded(&body, budget, || false).unwrap();
+        if cut_by_steps(&r) != (meter == Meter::Charge) || r.capped {
+            unmetered.push(format!("{component}: {meter:?} row, {:?}", r.failures));
+        }
+    }
+    assert!(unmetered.is_empty(), "{unmetered:#?}");
+}
+
+/// A chain of 2,000 classes with an instance of each, checked against the
+/// top one: the walk up from each instance's class cached the whole chain
+/// above it (2 million nodes). The subclasses of the class asked for are
+/// found once.
+#[test]
+fn a_class_hierarchy_is_walked_once_per_class_asked_for() {
+    let n = 2_000;
+    let mut data = String::from("ex:S sh:targetClass ex:C0 ; sh:class ex:C0 .\n");
+    for i in 0..n {
+        data.push_str(&format!("ex:i{i} a ex:C{i} .\n"));
+        if i > 0 {
+            data.push_str(&format!(
+                "ex:C{i} <http://www.w3.org/2000/01/rdf-schema#subClassOf> ex:C{} .\n",
+                i - 1
+            ));
+        }
+    }
+    CLASS_NODES_WALKED.with(|c| c.set(0));
+    let r = bounded(&data, Budget::default(), || false).unwrap();
+    assert_eq!((r.results.len(), r.failures.len()), (0, 0));
+    let walked = CLASS_NODES_WALKED.with(|c| c.get());
+    assert!(walked <= 3 * n, "{walked}");
 }
 
 /// A query running for good, stopped by the job being superseded rather
@@ -953,7 +1710,6 @@ fn a_nested_check_runs_first_and_the_batch_still_serves_every_focus_node() {
     let r = report_over(
         &g,
         Arc::new(|| false),
-        &|_| true,
         None,
         1,
         Budget::default(),
@@ -996,7 +1752,6 @@ fn the_depth_limit_is_reported_and_never_cached() {
         let r = report_over(
             &g,
             Arc::new(|| false),
-            &|_| true,
             None,
             MIN_BATCH,
             Budget::default(),
@@ -1080,16 +1835,7 @@ fn doubled_node_chain(
     );
     assert!(p.errors.is_empty(), "{:?}", p.errors);
     let g = Graph::new(&[&p.triples]);
-    report_over(
-        &g,
-        Arc::new(cancel),
-        &|_| true,
-        None,
-        MIN_BATCH,
-        budget,
-        |_| true,
-        now,
-    )
+    report_over(&g, Arc::new(cancel), None, MIN_BATCH, budget, |_| true, now)
 }
 
 #[test]
@@ -1119,11 +1865,12 @@ fn shape_checks_stop_at_the_step_budget() {
     // to ex:S1: a false violation.
     assert!(r.results.is_empty(), "{:?}", r.results);
     assert!(cut_by_steps(&r), "{:?}", r.failures);
-    // The poll before the focus node, then one per POLL_EVERY steps up
-    // to the budget: no check ran past it.
+    // The poll before the focus node, then one per POLL_EVERY steps and
+    // values looked at (one value a check) up to the budget: no check ran
+    // past it.
     assert_eq!(
         polls.load(Ordering::Relaxed) as u64,
-        1 + budget.steps / POLL_EVERY
+        1 + 2 * budget.steps / POLL_EVERY
     );
 }
 
@@ -1149,6 +1896,27 @@ fn long_path(n: usize) -> String {
     // n + 1 inverses in all.
     body.push_str(&format!("_:b{n} sh:inversePath ex:p .\n"));
     body
+}
+
+/// A path that contains itself expanded without end before validation
+/// started. It is a failure on the shape's `sh:path`.
+#[test]
+fn a_cyclic_path_is_a_failure_that_says_so() {
+    let r = bounded(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path _:a ; sh:minCount 1 ] .\n_:a sh:alternativePath ( _:a _:a ) .",
+        Budget::default(),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(r.results.len(), 0);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Path);
+    assert!(r.failures[0].triple.is_some());
+    assert!(
+        r.failures[0].message.contains("too large"),
+        "{}",
+        r.failures[0].message
+    );
 }
 
 #[test]

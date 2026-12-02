@@ -675,6 +675,63 @@ test("a folder opened in place: unsaved marks, Ctrl+S saves to disk, Revert read
   }
 })
 
+test("a file changed on disk outside the editor is not overwritten by Ctrl+S until Overwrite; nor is a new file another program made", inPlace, async () => {
+  const context = await inPlaceContext({ "a.ttl": A })
+  try {
+    const { page } = await open({ context })
+    await page.getByRole("button", { name: "Open Folder in Place" }).click()
+    await openFile(page, "proj/a.ttl")
+    await at(page, "ex:a", 0)
+    await page.keyboard.type("# mine\n")
+    // Another program writes the file.
+    const theirs = "# theirs\n" + A
+    await page.evaluate(async (t) => {
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle("proj")
+      const w = await (await root.getFileHandle("a.ttl")).createWritable()
+      await w.write(t)
+      await w.close()
+    }, theirs)
+    const dialog = page.getByRole("dialog")
+    await page.keyboard.press("ControlOrMeta+s")
+    await dialog.getByText("a.ttl changed on disk since it was opened").waitFor()
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    assert.equal(await disk(page, "a.ttl"), theirs)
+    assert.equal(await page.locator('.tab[data-path="proj/a.ttl"]').getAttribute("class"), "tab dirty")
+    // Compare shows the text on disk now against the editor's.
+    await page.keyboard.press("ControlOrMeta+s")
+    await dialog.getByRole("button", { name: "Compare" }).click()
+    await page.getByRole("region", { name: "Diff" }).waitFor()
+    assert.equal(await page.evaluate(() => window.monaco.editor.getDiffEditors()[0].getModel().original.getValue()), theirs)
+    await page.getByRole("button", { name: "Close Diff" }).click()
+    assert.equal(await disk(page, "a.ttl"), theirs)
+    // Overwrite writes the editor's text.
+    await page.keyboard.press("ControlOrMeta+s")
+    await dialog.getByRole("button", { name: "Overwrite" }).click()
+    await page.locator("#toast", { hasText: "Saved proj/a.ttl to disk" }).waitFor()
+    assert.equal(await disk(page, "a.ttl"), "@prefix ex: <https://e.org/> .\n\n# mine\nex:a ex:b ex:c .\n")
+
+    // A new file whose path another program took meanwhile.
+    await item(page, "proj").click()
+    await page.getByRole("button", { name: "New File" }).click()
+    await page.locator(".tree-input").fill("n.ttl")
+    await page.locator(".tree-input").press("Enter")
+    await page.getByRole("tab", { name: "n.ttl" }).waitFor()
+    await page.keyboard.type("# new\n")
+    await page.evaluate(async () => {
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle("proj")
+      const w = await (await root.getFileHandle("n.ttl", { create: true })).createWritable()
+      await w.write("# made elsewhere\n")
+      await w.close()
+    })
+    await page.keyboard.press("ControlOrMeta+s")
+    await dialog.getByText("n.ttl already exists on disk").waitFor()
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    assert.equal(await disk(page, "n.ttl"), "# made elsewhere\n")
+  } finally {
+    await context.close()
+  }
+})
+
 test("Save All writes every unsaved file, and a new file in the folder is created on disk", inPlace, async () => {
   const context = await inPlaceContext({ "a.ttl": A, "sub/b.ttl": B })
   try {

@@ -270,13 +270,16 @@ impl Workspace {
 
     /// [`Workspace::reindex_disk_file`] for the files of one change: those
     /// that are indexable are parsed together, in one parallel pass, and
-    /// the others dropped. What is read is the files as they are now, so a
+    /// the others dropped, as is a file that cannot be read (not UTF-8,
+    /// gone meanwhile). What is read is the files as they are now, so a
     /// path listed twice is one file, and the limit of [`MAX_FILES`] counts the
     /// files this adds. Whether the index changed.
     pub(crate) fn reindex_disk_files(&mut self, paths: &[PathBuf]) -> bool {
         let mut seen = rustc_hash::FxHashSet::default();
         let mut room = MAX_FILES.saturating_sub(self.disk.len());
         let mut read = Vec::new();
+        // The indexed copy of each closed file read, which its parse replaces.
+        let mut was = Vec::new();
         let mut gone = Vec::new();
         for path in paths {
             let Some(uri) = path_to_uri(path) else {
@@ -290,6 +293,13 @@ impl Workspace {
             if self.fits(path) && (!new || room > 0) {
                 room -= usize::from(new);
                 read.push(path.clone());
+                if let Some(a) = self
+                    .disk
+                    .get(&uri)
+                    .filter(|_| !self.open.contains_key(&uri))
+                {
+                    was.push((a.clone(), uri));
+                }
             } else {
                 gone.push(uri);
             }
@@ -298,6 +308,12 @@ impl Workspace {
         if changed {
             self.index_paths(read);
         }
+        // A copy the parse did not replace: the read failed.
+        gone.extend(
+            was.into_iter()
+                .filter(|(was, uri)| self.disk.get(uri).is_some_and(|now| Arc::ptr_eq(now, was)))
+                .map(|(_, uri)| uri),
+        );
         for uri in gone {
             changed |= self.forget_disk(&uri);
         }
@@ -365,6 +381,7 @@ impl Workspace {
             if *change == Change::Deleted && !is_watched_file(path) {
                 if self.watched_dir(path) {
                     gone_dirs.push(path.clone());
+                    fx.on_disk.push(path.clone());
                 }
                 continue;
             }
@@ -383,6 +400,7 @@ impl Workspace {
             if is_sparql_path(path) {
                 // Read on demand, never indexed; but a closed query is diagnosed.
                 sparql_paths.push(path.clone());
+                fx.on_disk.push(path.clone());
                 continue;
             }
             if !is_rdf_file(path) || open {
@@ -522,6 +540,9 @@ pub(crate) struct Scan {
     /// Matching files over [`MAX_FILE_BYTES`], left out. Not complete when
     /// the scan was `truncated`.
     pub(crate) too_large: Vec<PathBuf>,
+    /// Folders and entries the scan could not look into (the path and the
+    /// error), left out.
+    pub(crate) unreadable: Vec<(PathBuf, String)>,
 }
 
 impl IntoIterator for Scan {
@@ -549,17 +570,34 @@ pub(crate) fn scan_roots_capped(
     max_files: usize,
 ) -> Scan {
     /// The files and folders in `dir` by name: (name, path, is a folder).
-    /// Links and what cannot be read are left out.
-    fn entries(dir: &Path) -> std::vec::IntoIter<(std::ffi::OsString, PathBuf, bool)> {
-        let mut out: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let ft = e.file_type().ok()?;
-                (ft.is_dir() || ft.is_file()).then(|| (e.file_name(), e.path(), ft.is_dir()))
-            })
-            .collect();
+    /// Links are left out, and so is what cannot be read: that goes to
+    /// `unreadable`.
+    fn entries(
+        dir: &Path,
+        unreadable: &mut Vec<(PathBuf, String)>,
+    ) -> std::vec::IntoIter<(std::ffi::OsString, PathBuf, bool)> {
+        let mut out = Vec::new();
+        match std::fs::read_dir(dir) {
+            Err(e) => unreadable.push((dir.to_path_buf(), e.to_string())),
+            Ok(read) => {
+                for entry in read {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            unreadable.push((dir.to_path_buf(), e.to_string()));
+                            continue;
+                        }
+                    };
+                    match entry.file_type() {
+                        Ok(ft) if ft.is_dir() || ft.is_file() => {
+                            out.push((entry.file_name(), entry.path(), ft.is_dir()));
+                        }
+                        Ok(_) => {}
+                        Err(e) => unreadable.push((entry.path(), e.to_string())),
+                    }
+                }
+            }
+        }
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out.into_iter()
     }
@@ -570,7 +608,7 @@ pub(crate) fn scan_roots_capped(
     roots.dedup();
     let mut seen: rustc_hash::FxHashSet<PathBuf> = rustc_hash::FxHashSet::default();
     'roots: for root in roots {
-        let mut stack = vec![entries(&root)];
+        let mut stack = vec![entries(&root, &mut scan.unreadable)];
         while let Some(top) = stack.last_mut() {
             let Some((name, path, is_dir)) = top.next() else {
                 stack.pop();
@@ -578,11 +616,15 @@ pub(crate) fn scan_roots_capped(
             };
             if is_dir {
                 if !skipped_dir(&name.to_string_lossy()) {
-                    stack.push(entries(&path));
+                    stack.push(entries(&path, &mut scan.unreadable));
                 }
             } else if wanted(&path) {
-                let Ok(meta) = std::fs::metadata(&path) else {
-                    continue;
+                let meta = match std::fs::metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(e) => {
+                        scan.unreadable.push((path, e.to_string()));
+                        continue;
+                    }
                 };
                 if meta.len() > MAX_FILE_BYTES {
                     scan.too_large.push(path);

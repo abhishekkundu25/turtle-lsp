@@ -1370,25 +1370,22 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         if keys.is_empty() {
                             Rc::new(move |from| {
                                 let mut kept = cancellation_token.kept();
-                                let right: Vec<_> = right(from.clone())
-                                    .filter_map(Result::ok)
-                                    .inspect(|_| kept.keep())
-                                    .collect();
-                                if right.is_empty() {
+                                // No key: every right tuple in one bucket.
+                                let mut right_values = InternalTupleSet::new(Vec::new());
+                                right_values.extend(
+                                    right(from.clone())
+                                        .filter_map(Result::ok)
+                                        .inspect(|_| kept.keep()),
+                                );
+                                if right_values.is_empty() {
                                     return left(from);
                                 }
-                                Box::new(kept.hold(left(from).filter(move |left_tuple| {
-                                    if let Ok(left_tuple) = left_tuple {
-                                        !right.iter().any(|right_tuple| {
-                                            are_compatible_and_not_disjointed(
-                                                left_tuple,
-                                                right_tuple,
-                                            )
-                                        })
-                                    } else {
-                                        true
-                                    }
-                                })))
+                                Box::new(MinusIterator {
+                                    left_iter: left(from),
+                                    right: right_values,
+                                    ticker: Ticker::new(cancellation_token.clone()),
+                                    _kept: kept,
+                                })
                             })
                         } else {
                             let keys = keys
@@ -1406,18 +1403,12 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 if right_values.is_empty() {
                                     return left(from);
                                 }
-                                Box::new(kept.hold(left(from).filter(move |left_tuple| {
-                                    if let Ok(left_tuple) = left_tuple {
-                                        !right_values.get(left_tuple).iter().any(|right_tuple| {
-                                            are_compatible_and_not_disjointed(
-                                                left_tuple,
-                                                right_tuple,
-                                            )
-                                        })
-                                    } else {
-                                        true
-                                    }
-                                })))
+                                Box::new(MinusIterator {
+                                    left_iter: left(from),
+                                    right: right_values,
+                                    ticker: Ticker::new(cancellation_token.clone()),
+                                    _kept: kept,
+                                })
                             })
                         }
                     }
@@ -1777,7 +1768,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                     accumulator_builders.iter().map(|c| c()).collect::<Vec<_>>()
                                 });
                             for accumulator in key_accumulators {
-                                accumulator.accumulate(&tuple);
+                                accumulator.accumulate(&tuple, &mut kept);
                             }
                         });
                     let accumulator_variables = accumulator_variables.clone();
@@ -2434,13 +2425,15 @@ enum AccumulatorWrapper<'a, T> {
 }
 
 impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
-    fn accumulate(&mut self, tuple: &InternalTuple<T>) {
+    /// Counts in `kept` each value a DISTINCT aggregate keeps.
+    fn accumulate(&mut self, tuple: &InternalTuple<T>, kept: &mut KeptTuples) {
         match self {
             Self::CountTuple { count } => {
                 *count += 1;
             }
             Self::CountDistinctTuple { seen, count } => {
                 if seen.insert(tuple.clone()) {
+                    kept.keep();
                     *count += 1;
                 }
             }
@@ -2458,6 +2451,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                     return;
                 };
                 if seen.insert(value) {
+                    kept.keep();
                     *count += 1;
                 }
             }
@@ -2499,6 +2493,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                     return;
                 };
                 if seen.insert(value.clone()) {
+                    kept.keep();
                     accumulator.accumulate(value);
                 }
             }
@@ -3956,6 +3951,46 @@ impl<T: Clone + Eq + Hash> Iterator for HashLeftJoinIterator<'_, T> {
     }
 }
 
+/// The left tuples no right tuple is compatible with (MINUS).
+struct MinusIterator<'a, T> {
+    left_iter: InternalTuplesIterator<'a, T>,
+    right: InternalTupleSet<T>,
+    ticker: Ticker,
+    _kept: KeptTuples,
+}
+
+impl<T: Clone + Eq + Hash> Iterator for MinusIterator<'_, T> {
+    type Item = Result<InternalTuple<T>, QueryEvaluationError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.ticker.is_cancelled() {
+                return None;
+            }
+            let left_tuple = match self.left_iter.next()? {
+                Ok(left_tuple) => left_tuple,
+                Err(error) => return Some(Err(error)),
+            };
+            if self.ticker.tick() {
+                return Some(Err(QueryEvaluationError::Cancelled));
+            }
+            let mut removed = false;
+            for right_tuple in self.right.get(&left_tuple) {
+                if self.ticker.tick() {
+                    return Some(Err(QueryEvaluationError::Cancelled));
+                }
+                if are_compatible_and_not_disjointed(&left_tuple, right_tuple) {
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                return Some(Ok(left_tuple));
+            }
+        }
+    }
+}
+
 #[cfg(feature = "sep-0006")]
 struct ForLoopLeftJoinIterator<'a, T> {
     right_evaluator: InternalTupleEvaluator<'a, T>,
@@ -4762,7 +4797,7 @@ impl Timer {
 ///
 /// To cancel run [`CancellationToken::cancel`] and to check if the token is canceled run [`CancellationToken::is_cancelled`].
 ///
-/// The evaluation checks the token when it reads the dataset and, in joins, every 1024 tuples it combines in memory.
+/// The evaluation checks the token when it reads the dataset and, in joins and MINUS, every 1024 tuples it combines or compares in memory.
 #[derive(Clone, Default)]
 pub struct CancellationToken {
     value: Arc<AtomicBool>,
@@ -4809,8 +4844,9 @@ impl CancellationToken {
     }
 
     /// This token, also canceled once the evaluation keeps more than `max` tuples in memory at
-    /// once: the tuples it sorts (`ORDER BY`), deduplicates (`DISTINCT`), groups (one per group)
-    /// or builds a join from, each counted until its buffer is dropped.
+    /// once: the tuples it sorts (`ORDER BY`), deduplicates (`DISTINCT`), groups (one per group,
+    /// and one per value a DISTINCT aggregate keeps) or builds a join or MINUS from, each counted
+    /// until its buffer is dropped.
     #[must_use]
     pub fn with_max_kept_tuples(mut self, max: usize) -> Self {
         self.kept = Some(Arc::new(KeptCount {

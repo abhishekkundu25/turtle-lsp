@@ -12,21 +12,30 @@
 //! validators) and SPARQL-based targets (`sh:target` with `sh:select`), run
 //! through [`super::sparql`]. A query that cannot run is a [`Failure`].
 //!
+//! A check has one of three [`Verdict`]s: it conforms, it violates, or it
+//! is unknown, when something it needs could not be checked (a [`Failure`]
+//! says what). `sh:not`, `sh:node`, `sh:and`, `sh:or`, `sh:xone` and the
+//! qualified counts read an unknown answer three ways and report nothing
+//! it leaves open; only a known answer is cached.
+//!
 //! Choices where the spec leaves room:
 //! - a recursive shape reference (the same shape on the same focus node
 //!   while it is being checked) conforms; a nesting deeper than 64 shapes is
-//!   cut short and reported as a [`Failure`], and what it cut is never cached;
+//!   cut short and reported as a [`Failure`], and is unknown;
 //! - a shape whose `sh:path` is ill-formed (including one nested deeper than
-//!   64 levels) is skipped with a [`Failure`] that is an error, as is a
-//!   property-shape-only parameter on a node shape;
+//!   64 levels, one that contains itself, and one too large: see
+//!   [`model::path`]) checks nothing and is unknown, with a [`Failure`] that
+//!   is an error;
 //! - a validation has a [`Budget`]: past its result cap it stops with
-//!   [`Report::capped`] set, past its steps (of path evaluation, and one
-//!   per shape check) with a [`Failure`];
+//!   [`Report::capped`] set, past its steps (of path evaluation, one per
+//!   shape check, and of the constraints [`meter`] names) with a
+//!   [`Failure`];
 //! - an implicit class target is also taken from `owl:Class` (common in
 //!   ontologies that type their shapes' classes with OWL);
 //! - `sh:pattern` uses the `regex` crate (linear time); XPath's `x` flag
 //!   drops whitespace outside character classes, `q` quotes the pattern, and
-//!   a pattern that does not compile is ignored;
+//!   a pattern it does not take (`\i`, or too large) is a [`Failure`]: its
+//!   shape is unknown where nothing else violates it;
 //! - literal comparisons follow [`super::literal`].
 
 use super::literal;
@@ -36,12 +45,15 @@ use super::vocab::{self, Param};
 use crate::rdf::Index;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::syntax::Iri;
+use meter::{Sink, Values};
 use regex::{Regex, RegexBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
+use scope::{Added, Reaches};
 use spareval::QuerySolution;
 use spargebra::Query;
 use spargebra::term::{NamedNode, Term as RdfTerm, Variable};
 use std::cmp::Ordering;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,8 +107,12 @@ pub(crate) enum FailureKind {
     Query,
     /// A shape cut short: nested too deep, or past the step budget.
     Cut,
-    /// A shape skipped for its `sh:path`, which is not a well-formed path.
+    /// A shape that checks nothing for its `sh:path`, which is not a
+    /// well-formed path.
     Path,
+    /// A constraint that cannot be checked: an `sh:pattern` the regex engine
+    /// does not take.
+    Constraint,
 }
 
 /// What a validation found.
@@ -106,6 +122,10 @@ pub struct Report {
     pub failures: Vec<Failure>,
     /// Validation stopped at [`Budget::results`]: there are more results.
     pub(crate) capped: bool,
+    /// For a focus node with results that the dataset's nodes reached
+    /// (see [`validate_report`]) without mentioning it: the dataset's node
+    /// it was reached from.
+    pub(crate) reached_from: FxHashMap<Id, Id>,
 }
 
 fn sh(local: &str) -> Iri {
@@ -118,6 +138,15 @@ fn component(name: &str) -> Iri {
 }
 
 type ShapeIx = u32;
+
+/// What a check of a focus node against a shape found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Conforms,
+    Violates,
+    /// Something it needs could not be checked: a [`Failure`] says what.
+    Unknown,
+}
 
 #[derive(Clone, Copy)]
 enum Bound {
@@ -236,28 +265,26 @@ fn query_text<'a>(g: &Graph<'a>, node: Id, ask: bool) -> Option<(bool, &'a str, 
         })
 }
 
-/// Prepares the query of `node`, or records why it cannot run.
+/// The query of `node` prepared (and whether it is ASK), or why it cannot
+/// run; `None` when `node` has no query.
 fn prepare(
     g: &Graph,
     node: Id,
     ask: bool,
     path: Option<&Path>,
     role: &Role,
-    failures: &mut Vec<Failure>,
-) -> Option<(Query, bool)> {
+) -> Option<Result<(Query, bool), Failure>> {
     let (is_ask, text, triple) = query_text(g, node, ask)?;
-    match sparql::prepare(text, &prefixes(g, node), path, role) {
-        Ok(q) => Some((q, is_ask)),
-        Err(message) => {
-            failures.push(Failure {
+    Some(
+        sparql::prepare(text, &prefixes(g, node), path, role)
+            .map(|q| (q, is_ask))
+            .map_err(|message| Failure {
                 node,
                 triple: Some(triple),
                 message,
                 kind: FailureKind::Query,
-            });
-            None
-        }
-    }
+            }),
+    )
 }
 
 /// The SPARQL-based constraint components declared in `g`: instances of
@@ -343,8 +370,12 @@ struct Shape {
     node: Id,
     /// `Some` for a property shape.
     path: Option<Path>,
-    /// Deactivated, or not well-formed enough to validate.
-    skip: bool,
+    /// `sh:deactivated`: every node conforms.
+    deactivated: bool,
+    /// A constraint of it was left out, with a [`Failure`]: its `sh:path`
+    /// is ill-formed (then nothing is checked), a pattern does not compile,
+    /// or a query does not prepare. A check it does not violate is unknown.
+    incomplete: bool,
     severity: Iri,
     messages: Vec<Id>,
     constraints: Vec<(C, u32)>,
@@ -352,15 +383,22 @@ struct Shape {
 
 impl Shape {
     /// A node shape with nothing to check.
-    fn empty(node: Id, skip: bool) -> Shape {
+    fn empty(node: Id) -> Shape {
         Shape {
             node,
             path: None,
-            skip,
+            deactivated: false,
+            incomplete: false,
             severity: vocab::get().violation,
             messages: Vec::new(),
             constraints: Vec::new(),
         }
+    }
+
+    /// A constraint left out for `why`: the shape is incomplete.
+    fn left_out(&mut self, why: Failure, failures: &mut Vec<Failure>) {
+        self.incomplete = true;
+        failures.push(why);
     }
 }
 
@@ -445,8 +483,9 @@ fn well_formed(p: &Path) -> bool {
     }
 }
 
-/// XPath regular expression flags (`sh:flags`) applied to `pattern`.
-fn regex(pattern: &str, flags: &str) -> Option<Regex> {
+/// `pattern` with the XPath regular expression flags (`sh:flags`), or why
+/// the regex engine does not take it.
+fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
     let pat = if flags.contains('q') {
         regex::escape(pattern)
     } else if flags.contains('x') {
@@ -474,7 +513,18 @@ fn regex(pattern: &str, flags: &str) -> Option<Regex> {
         .multi_line(flags.contains('m'))
         .size_limit(1 << 22)
         .build()
-        .ok()
+        .map_err(|e| match e {
+            regex::Error::CompiledTooBig(_) => "it is too large".to_string(),
+            // The last line names what it does not take.
+            e => e
+                .to_string()
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("error: ")
+                .to_string(),
+        })
 }
 
 fn number(g: &Graph, id: Id) -> Option<u64> {
@@ -504,7 +554,7 @@ impl Compiler<'_, '_> {
         }
         let ix = self.shapes.len() as ShapeIx;
         self.index.insert(node, ix);
-        self.shapes.push(Shape::empty(node, true));
+        self.shapes.push(Shape::empty(node));
         self.pending.push((node, ix));
         ix
     }
@@ -517,7 +567,7 @@ impl Compiler<'_, '_> {
         while let Some((node, ix)) = self.pending.pop() {
             let built = match model.get(node) {
                 Some(s) => self.build(s),
-                None => Shape::empty(node, false),
+                None => Shape::empty(node),
             };
             self.shapes[ix as usize] = built;
         }
@@ -558,14 +608,15 @@ impl Compiler<'_, '_> {
                 node,
                 triple: s.path.as_ref().map(|p| p.1),
                 message: format!(
-                    "sh:path is not a well-formed property path (empty, not a path, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
+                    "sh:path is not a well-formed property path (empty, not a path, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
                 ),
                 kind: FailureKind::Path,
             });
         }
         let mut shape = Shape {
             node,
-            skip: ill_formed || deactivated,
+            deactivated,
+            incomplete: ill_formed && !deactivated,
             path,
             severity: first(v.severity)
                 .and_then(|s| g.as_iri(s))
@@ -577,7 +628,7 @@ impl Compiler<'_, '_> {
                 .collect(),
             constraints: Vec::new(),
         };
-        if shape.skip {
+        if deactivated || ill_formed {
             return shape;
         }
         let property_shape = shape.path.is_some();
@@ -618,11 +669,23 @@ impl Compiler<'_, '_> {
                 Param::MaxInclusive => Some(C::Range(Bound::MaxInclusive, o)),
                 Param::MinLength => number(g, o).map(C::MinLength),
                 Param::MaxLength => number(g, o).map(C::MaxLength),
-                Param::Pattern => g
-                    .term(o)
-                    .literal()
-                    .and_then(|l| regex(l.0, flags))
-                    .map(C::Pattern),
+                Param::Pattern => g.term(o).literal().and_then(|l| match regex(l.0, flags) {
+                    Ok(re) => Some(C::Pattern(re)),
+                    Err(why) => {
+                        shape.left_out(
+                            Failure {
+                                node,
+                                triple: Some(ti),
+                                message: format!(
+                                    "sh:pattern cannot be checked ({why}): no value is checked against it"
+                                ),
+                                kind: FailureKind::Constraint,
+                            },
+                            &mut self.failures,
+                        );
+                        None
+                    }
+                }),
                 Param::LanguageIn => Some(C::LanguageIn(
                     list()
                         .into_iter()
@@ -678,26 +741,22 @@ impl Compiler<'_, '_> {
             return;
         }
         let path = shape.path.as_ref();
-        if let Some((query, _)) = prepare(
-            g,
-            c,
-            false,
-            path,
-            &sparql::constraint_role(),
-            &mut self.failures,
-        ) {
-            let check = Check {
-                batch: sparql::batchable(&query),
-                query,
-                ask: false,
-                constraint: Some(c),
-                component: component("SPARQL"),
-                messages: g.objects(c, v.message).collect(),
-                bindings: Vec::new(),
-                source: c,
-            };
-            shape.constraints.push((C::Sparql(Rc::new(check)), ti));
-        }
+        let (query, _) = match prepare(g, c, false, path, &sparql::constraint_role()) {
+            None => return,
+            Some(Err(f)) => return shape.left_out(f, &mut self.failures),
+            Some(Ok(q)) => q,
+        };
+        let check = Check {
+            batch: sparql::batchable(&query),
+            query,
+            ask: false,
+            constraint: Some(c),
+            component: component("SPARQL"),
+            messages: g.objects(c, v.message).collect(),
+            bindings: Vec::new(),
+            source: c,
+        };
+        shape.constraints.push((C::Sparql(Rc::new(check)), ti));
     }
 
     /// The SPARQL-based components whose mandatory parameters `shape` has.
@@ -752,15 +811,19 @@ impl Compiler<'_, '_> {
                 names.push("value".into());
             }
             names.extend(comp.params.iter().map(|(_, name, _)| name.clone()));
-            let Some((query, is_ask)) = prepare(
+            let (query, is_ask) = match prepare(
                 g,
                 validator,
                 ask,
                 shape.path.as_ref(),
                 &Role::PreBound(names),
-                &mut self.failures,
-            ) else {
-                continue;
+            ) {
+                None => continue,
+                Some(Err(f)) => {
+                    shape.left_out(f, &mut self.failures);
+                    continue;
+                }
+                Some(Ok(q)) => q,
             };
             let messages = if shape.messages.is_empty() {
                 g.objects(validator, v.message).collect()
@@ -830,9 +893,9 @@ impl Compiler<'_, '_> {
 
 /// What one validation may spend before it stops: results kept, and steps:
 /// those of path evaluation (closure and sequence work, which a graph can
-/// make quadratic or worse) and one per shape check (shape-valued
-/// constraints past the depth limit, never cached, can make those
-/// exponential).
+/// make quadratic or worse), one per shape check (shape-valued constraints
+/// past the depth limit, never cached, can make those exponential), and
+/// those of constraints whose work can exceed their values (see [`meter`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Budget {
     pub(crate) results: usize,
@@ -841,15 +904,15 @@ pub(crate) struct Budget {
 
 impl Default for Budget {
     fn default() -> Self {
+        let results = 25_000;
+        #[cfg(test)]
+        let results = RESULT_CAP.get().unwrap_or(results);
         Budget {
-            results: 25_000,
+            results,
             steps: 40_000_000,
         }
     }
 }
-
-/// Steps between two polls of the cancel check.
-const POLL_EVERY: u64 = 4096;
 
 /// Ids kept in [`Run::memo`] at most; past that it starts over.
 const MEMO_IDS: usize = 8 << 20;
@@ -864,13 +927,25 @@ thread_local! {
     pub(crate) static TARGETS_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// SPARQL checks run for one focus node, and run once for a batch.
     static QUERIES_RUN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// Results made, taken by a sink or not.
+    static RESULTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The results a default [`Budget`] keeps, when set.
+    pub(crate) static RESULT_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Rows read by the walks back from a dataset's nodes.
+    static ROWS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Nodes looked at to find the subclasses of a class.
+    static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {
     g: &'g Graph<'a>,
     shapes: &'r [Shape],
     stack: Vec<(ShapeIx, Id)>,
-    supers: FxHashMap<Id, Rc<FxHashSet<Id>>>,
+    /// The root shape being validated: steps spent outside its checks
+    /// (finding its focus nodes) count for it.
+    root: ShapeIx,
+    /// A class and its subclasses, by class.
+    subclasses: FxHashMap<Id, Rc<FxHashSet<Id>>>,
     conforms: FxHashMap<(ShapeIx, Id), bool>,
     /// The values along a path from a node, by path (the address of the
     /// [`Path`] in its shape), node and direction. Closures and sequences
@@ -879,7 +954,7 @@ struct Run<'r, 'g, 'a> {
     memo_ids: usize,
     /// The graph as a SPARQL dataset, when the shapes use SPARQL.
     ix: Option<&'r Index<'g>>,
-    ev: sparql::Engine,
+    ev: &'r sparql::Engine,
     cancel: Cancel,
     /// `cancel` said so.
     stopped: bool,
@@ -888,18 +963,19 @@ struct Run<'r, 'g, 'a> {
     since_poll: u64,
     /// The step budget ran out.
     exhausted: bool,
-    /// The result budget ran out.
-    capped: bool,
-    /// Checks cut short by the depth limit so far.
-    cuts: u64,
+    /// Unknown answers met so far: each failure, depth cut and check of an
+    /// incomplete shape. A check during which it moved is unknown, unless a
+    /// logical constraint settled it ([`Run::settled`]).
+    unknowns: u64,
     failures: Vec<Failure>,
     /// The focus nodes of the shape being validated: a SPARQL check that
     /// reaches one of them runs once for all of them, when there are at
     /// least `min_batch`.
     min_batch: usize,
-    /// Only these nodes (sorted) can be focus nodes; targets are looked for
-    /// among them rather than in the whole graph. See [`validate_report`].
-    among: Option<&'r [Id]>,
+    /// Only these nodes (sorted) can be focus nodes of the root shape being
+    /// validated; targets are looked for among them rather than in the
+    /// whole graph. See [`validate_report`].
+    among: Option<Rc<[Id]>>,
     batch: Vec<Id>,
     in_batch: FxHashSet<Id>,
     /// The solutions of such runs per focus node, by shape and check (`None`
@@ -937,45 +1013,6 @@ fn dedup(v: &mut Vec<Id>) {
 }
 
 impl Run<'_, '_, '_> {
-    /// Whether validation must stop: cancelled, out of steps or results.
-    fn halted(&self) -> bool {
-        self.stopped || self.exhausted || self.capped
-    }
-
-    /// Counts `n` steps of path evaluation, for the shape being checked.
-    fn charge(&mut self, n: usize) {
-        let at = self.stack.last().map(|&(si, _)| si);
-        self.spend(n as u64, at);
-    }
-
-    /// Counts `n` steps made for shape `at`: polls the cancel check every
-    /// few thousand, and stops everything once the budget is spent.
-    fn spend(&mut self, n: u64, at: Option<ShapeIx>) {
-        self.steps = self.steps.saturating_sub(n);
-        self.since_poll += n;
-        if self.since_poll >= POLL_EVERY {
-            self.since_poll = 0;
-            if (self.cancel)() {
-                self.stopped = true;
-            }
-        }
-        if self.steps == 0 && !self.exhausted {
-            self.exhausted = true;
-            if let Some(si) = at {
-                let node = self.shapes[si as usize].node;
-                self.fail_with(
-                    node,
-                    None,
-                    format!(
-                        "validation took more than {} steps (of property paths and shape checks), the limit for one validation: this shape and the ones after it are not fully validated",
-                        self.budget.steps
-                    ),
-                    FailureKind::Cut,
-                );
-            }
-        }
-    }
-
     /// The values reached from `x` along `path` (backwards when `inv`).
     fn values(&mut self, path: &Path, x: Id, inv: bool) -> Rc<[Id]> {
         match path {
@@ -1098,28 +1135,37 @@ impl Run<'_, '_, '_> {
         out
     }
 
-    /// `c` and its superclasses (rdfs:subClassOf*).
-    fn supers(&mut self, c: Id) -> Rc<FxHashSet<Id>> {
-        if let Some(s) = self.supers.get(&c) {
+    /// `class` and its subclasses (rdfs:subClassOf*, backwards): walked
+    /// once per class asked for, each node a step.
+    fn subclasses(&mut self, class: Id) -> Rc<FxHashSet<Id>> {
+        if let Some(s) = self.subclasses.get(&class) {
             return s.clone();
         }
         let sub = vocab::get().sub_class_of;
         let mut seen = FxHashSet::default();
-        let mut todo = vec![c];
+        let mut todo = vec![class];
         while let Some(x) = todo.pop() {
+            #[cfg(test)]
+            CLASS_NODES_WALKED.with(|c| c.set(c.get() + 1));
+            self.charge(1);
             if seen.insert(x) {
-                todo.extend(self.g.objects(x, sub));
+                todo.extend(self.g.subjects(sub, x));
             }
         }
         let s = Rc::new(seen);
-        self.supers.insert(c, s.clone());
+        // A walk a stop cut short is not the answer.
+        if !self.halted() {
+            self.subclasses.insert(class, s.clone());
+        }
         s
     }
 
     /// Whether `x` is a SHACL instance of `class`.
     fn is_instance(&mut self, x: Id, class: Id) -> bool {
-        let types: Vec<Id> = self.g.objects(x, vocab::get().rdf_type).collect();
-        types.into_iter().any(|t| self.supers(t).contains(&class))
+        let subclasses = self.subclasses(class);
+        self.g
+            .objects(x, vocab::get().rdf_type)
+            .any(|t| subclasses.contains(&t))
     }
 
     fn compare(&self, a: Id, b: Id) -> Option<Ordering> {
@@ -1135,47 +1181,107 @@ impl Run<'_, '_, '_> {
         }
     }
 
-    fn conforms(&mut self, si: ShapeIx, focus: Id) -> bool {
+    /// Whether `focus` conforms to shape `si`, `None` when that is unknown.
+    /// Only a known answer is kept.
+    fn conforms(&mut self, si: ShapeIx, focus: Id) -> Option<bool> {
         if let Some(&c) = self.conforms.get(&(si, focus)) {
-            return c;
+            return Some(c);
         }
         let mut tmp = Vec::new();
         let recursive = self.stack.contains(&(si, focus));
-        let truncated = self.check(si, focus, &mut tmp, false);
-        let ok = tmp.is_empty();
-        // A check the depth limit or a stop cut short has not said whether
-        // the shape conforms; remembering its answer would make later
-        // checks depend on which one ran first.
-        if !recursive && !truncated && !self.halted() {
+        let answer = match self.check(si, focus, &mut Sink::new(&mut tmp, 1)) {
+            Verdict::Conforms => Some(true),
+            Verdict::Violates => Some(false),
+            Verdict::Unknown => None,
+        };
+        // A recursive reference conforms only while the outer check runs.
+        if let Some(ok) = answer
+            && !recursive
+        {
             self.conforms.insert((si, focus), ok);
         }
-        ok
+        answer
     }
 
-    /// Validate `focus` against shape `si`, adding its results to `out`. When
-    /// `collect` is false, stop at the first result. Whether the depth limit
-    /// cut the check, or something it checks, short.
-    fn check(
-        &mut self,
-        si: ShapeIx,
-        focus: Id,
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
-    ) -> bool {
+    /// `f`'s answer. A known one stands whatever unknown answers were met
+    /// on the way: they do not make the enclosing check unknown.
+    fn settled<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let unknowns = self.unknowns;
+        let answer = f(self);
+        if answer.is_some() {
+            self.unknowns = unknowns;
+        }
+        answer
+    }
+
+    /// Whether `x` conforms to all of `shapes`; stops at one it does not
+    /// conform to.
+    fn conforms_to_all(&mut self, shapes: &[ShapeIx], x: Id) -> Option<bool> {
+        let mut answer = Some(true);
+        for &s in shapes {
+            match self.conforms(s, x) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => answer = None,
+            }
+        }
+        answer
+    }
+
+    /// Whether `x` conforms to any of `shapes`; stops at one it conforms to.
+    fn conforms_to_any(&mut self, shapes: &[ShapeIx], x: Id) -> Option<bool> {
+        let mut answer = Some(false);
+        for &s in shapes {
+            match self.conforms(s, x) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => answer = None,
+            }
+        }
+        answer
+    }
+
+    /// Whether `x` conforms to exactly one of `shapes`; stops at a second.
+    fn conforms_to_one(&mut self, shapes: &[ShapeIx], x: Id) -> Option<bool> {
+        let (mut yes, mut open) = (0, 0);
+        for &s in shapes {
+            match self.conforms(s, x) {
+                Some(true) => yes += 1,
+                Some(false) => {}
+                None => open += 1,
+            }
+            if yes > 1 {
+                return Some(false);
+            }
+        }
+        match (yes, open) {
+            (1, 0) => Some(true),
+            (0, 0) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Validate `focus` against shape `si`, adding its results to `sink`
+    /// until it is full. A check that halted is unknown, as its values may
+    /// be partial; else one that added a result violates; else one that met
+    /// an unknown answer it did not settle is unknown.
+    fn check(&mut self, si: ShapeIx, focus: Id, sink: &mut Sink) -> Verdict {
         let shapes = self.shapes;
         let shape = &shapes[si as usize];
         if self.halted() {
-            return false;
+            return Verdict::Unknown;
         }
         // Checks the depth limit cut are never cached, so shape-valued
         // constraints met again and again can make checks exponential
         // without a path step: each check is a step.
-        self.spend(1, Some(si));
-        if self.halted() || shape.skip || self.stack.contains(&(si, focus)) {
-            return false;
+        self.spend(1, si);
+        if self.halted() {
+            return Verdict::Unknown;
+        }
+        if shape.deactivated || self.stack.contains(&(si, focus)) {
+            return Verdict::Conforms;
         }
         if self.stack.len() > MAX_DEPTH {
-            self.cuts += 1;
             self.fail_with(
                 shape.node,
                 None,
@@ -1184,88 +1290,105 @@ impl Run<'_, '_, '_> {
                 ),
                 FailureKind::Cut,
             );
-            return true;
+            return Verdict::Unknown;
         }
-        let cuts = self.cuts;
+        let unknowns = self.unknowns;
+        if shape.incomplete {
+            self.unknowns += 1;
+        }
+        let taken = sink.taken();
         self.stack.push((si, focus));
-        let values = match &shape.path {
+        let values = Values::new(match &shape.path {
             None => Rc::from([focus]),
             Some(p) => self.values(p, focus, false),
-        };
+        });
         for (c, param) in &shape.constraints {
-            let before = out.len();
-            self.constraint(shape, c, *param, focus, &values, out, collect);
-            if self.halted() || (!collect && out.len() > before) {
-                break;
-            }
-            if collect && out.len() > self.budget.results {
-                self.capped = true;
+            self.constraint(shape, c, *param, focus, &values, sink);
+            if self.halted() || sink.full() {
                 break;
             }
         }
         self.stack.pop();
-        self.cuts != cuts
+        if self.halted() {
+            Verdict::Unknown
+        } else if sink.taken() > taken {
+            // Known, whatever else was unknown.
+            self.unknowns = unknowns;
+            Verdict::Violates
+        } else if self.unknowns != unknowns {
+            Verdict::Unknown
+        } else {
+            Verdict::Conforms
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn constraint(
         &mut self,
         shape: &Shape,
         c: &C,
         param: u32,
         focus: Id,
-        values: &[Id],
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
+        values: &Values,
+        sink: &mut Sink,
     ) {
         let g = self.g;
-        let emit = |out: &mut Vec<ValidationResult>, value: Option<Id>, path: Option<Path>| {
-            out.push(ValidationResult {
-                focus,
-                path: path.or_else(|| shape.path.clone()),
-                value,
-                shape: shape.node,
-                component: c.component(),
-                severity: shape.severity,
-                messages: shape.messages.clone(),
-                computed_messages: Vec::new(),
-                constraint: None,
-                param,
+        let result = |value: Option<Id>, path: Option<Path>| ValidationResult {
+            focus,
+            path: path.or_else(|| shape.path.clone()),
+            value,
+            shape: shape.node,
+            component: c.component(),
+            severity: shape.severity,
+            messages: shape.messages.clone(),
+            computed_messages: Vec::new(),
+            constraint: None,
+            param,
+        };
+        // A result for each value that `bad` says fails.
+        let flag = |run: &mut Self, sink: &mut Sink, bad: &dyn Fn(&Self, Id) -> bool| {
+            run.each(values, sink, |run, x, sink| {
+                if bad(run, x) {
+                    sink.push(result(Some(x), None));
+                }
             });
         };
-        let each = |out: &mut Vec<ValidationResult>, bad: &mut dyn FnMut(Id) -> bool| {
-            for &x in values {
-                if bad(x) {
-                    emit(out, Some(x), None);
+        // A result for each value that `of` says does not conform to
+        // `shapes` together. A value violates only on a known answer: a
+        // check that halted has none.
+        let combined = |run: &mut Self,
+                        sink: &mut Sink,
+                        shapes: &[ShapeIx],
+                        of: fn(&mut Self, &[ShapeIx], Id) -> Option<bool>| {
+            run.each(values, sink, |run, x, sink| {
+                if let Some(false) = run.settled(|run| of(run, shapes, x)) {
+                    sink.push(result(Some(x), None));
                 }
-            }
+            });
         };
         match c {
-            C::Class(class) => {
-                for &x in values {
-                    if !self.is_instance(x, *class) {
-                        emit(out, Some(x), None);
-                    }
+            C::Class(class) => self.each(values, sink, |run, x, sink| {
+                if !run.is_instance(x, *class) && !run.halted() {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::Datatype(dt) => each(out, &mut |x| {
+            }),
+            C::Datatype(dt) => flag(self, sink, &|run, x| {
                 !g.term(x)
                     .literal()
-                    .is_some_and(|(lex, d, _)| d == *dt && literal::well_formed(&d, lex, self.json))
+                    .is_some_and(|(lex, d, _)| d == *dt && literal::well_formed(&d, lex, run.json))
             }),
-            C::NodeKind(bits) => each(out, &mut |x| kind_bits(g.term(x)) & bits == 0),
+            C::NodeKind(bits) => flag(self, sink, &|_, x| kind_bits(g.term(x)) & bits == 0),
             C::MinCount(n) => {
                 if (values.len() as u64) < *n {
-                    emit(out, None, None);
+                    sink.push(result(None, None));
                 }
             }
             C::MaxCount(n) => {
                 if values.len() as u64 > *n {
-                    emit(out, None, None);
+                    sink.push(result(None, None));
                 }
             }
-            C::Range(bound, b) => each(out, &mut |x| {
-                let ord = self.compare(x, *b);
+            C::Range(bound, b) => flag(self, sink, &|run, x| {
+                let ord = run.compare(x, *b);
                 !match bound {
                     Bound::MinExclusive => ord == Some(Ordering::Greater),
                     Bound::MinInclusive => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
@@ -1273,157 +1396,155 @@ impl Run<'_, '_, '_> {
                     Bound::MaxInclusive => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
                 }
             }),
-            C::MinLength(n) => each(out, &mut |x| {
-                self.text(x).is_none_or(|s| (s.chars().count() as u64) < *n)
+            C::MinLength(n) => flag(self, sink, &|run, x| {
+                run.text(x).is_none_or(|s| (s.chars().count() as u64) < *n)
             }),
-            C::MaxLength(n) => each(out, &mut |x| {
-                self.text(x).is_none_or(|s| s.chars().count() as u64 > *n)
+            C::MaxLength(n) => flag(self, sink, &|run, x| {
+                run.text(x).is_none_or(|s| s.chars().count() as u64 > *n)
             }),
-            C::Pattern(re) => each(out, &mut |x| {
-                matches!(g.term(x), Term::Blank(_)) || self.text(x).is_none_or(|s| !re.is_match(s))
+            C::Pattern(re) => flag(self, sink, &|run, x| {
+                matches!(g.term(x), Term::Blank(_)) || run.text(x).is_none_or(|s| !re.is_match(s))
             }),
-            C::LanguageIn(ranges) => each(out, &mut |x| {
+            C::LanguageIn(ranges) => flag(self, sink, &|_, x| {
                 !g.term(x)
                     .literal()
                     .and_then(|l| l.2)
                     .is_some_and(|tag| ranges.iter().any(|r| lang_matches(&tag, r)))
             }),
             C::UniqueLang => {
-                let mut counts: Vec<(String, u32)> = Vec::new();
-                for &x in values {
+                let mut counts: FxHashMap<String, u32> = FxHashMap::default();
+                self.each(values, sink, |run, x, _| {
+                    run.charge(1);
                     if let Some(tag) = g.term(x).literal().and_then(|l| l.2) {
-                        let tag = tag.to_ascii_lowercase();
-                        match counts.iter_mut().find(|c| c.0 == tag) {
-                            Some(c) => c.1 += 1,
-                            None => counts.push((tag, 1)),
-                        }
+                        *counts.entry(tag.to_ascii_lowercase()).or_default() += 1;
                     }
+                });
+                if self.halted() {
+                    return;
                 }
-                for _ in counts.iter().filter(|c| c.1 > 1) {
-                    emit(out, None, None);
+                let repeated = counts.values().filter(|&&n| n > 1).count();
+                for _ in 0..repeated.min(sink.room()) {
+                    sink.push(result(None, None));
                 }
             }
             C::Equals(p) => {
                 let others: Vec<Id> = g.objects(focus, *p).collect();
                 let in_others: FxHashSet<Id> = others.iter().copied().collect();
-                let in_values: FxHashSet<Id> = values.iter().copied().collect();
-                for &x in values.iter().filter(|x| !in_others.contains(x)) {
-                    emit(out, Some(x), None);
+                let mut in_values = FxHashSet::default();
+                self.each(values, sink, |_, x, sink| {
+                    in_values.insert(x);
+                    if !in_others.contains(&x) {
+                        sink.push(result(Some(x), None));
+                    }
+                });
+                if self.halted() || sink.full() {
+                    return;
                 }
-                for &o in others.iter().filter(|o| !in_values.contains(o)) {
-                    emit(out, Some(o), None);
-                }
+                self.each(&Values::new(others), sink, |_, o, sink| {
+                    if !in_values.contains(&o) {
+                        sink.push(result(Some(o), None));
+                    }
+                });
             }
             C::Disjoint(p) => {
                 let others: FxHashSet<Id> = g.objects(focus, *p).collect();
-                each(out, &mut |x| others.contains(&x));
+                flag(self, sink, &|_, x| others.contains(&x));
             }
+            // Every value against every other: each pair a step.
             C::LessThan(p, or_equal) => {
-                let others: Vec<Id> = g.objects(focus, *p).collect();
-                for &x in values {
-                    for &o in &others {
-                        let ord = self.compare(x, o);
+                let others = Values::new(g.objects(focus, *p).collect::<Vec<_>>());
+                self.each(values, sink, |run, x, sink| {
+                    run.each(&others, sink, |run, o, sink| {
+                        run.charge(1);
+                        let ord = run.compare(x, o);
                         let ok = ord == Some(Ordering::Less)
                             || (*or_equal && ord == Some(Ordering::Equal));
                         if !ok {
-                            emit(out, Some(x), None);
+                            sink.push(result(Some(x), None));
                         }
-                    }
-                }
+                    });
+                });
             }
-            // A shape checked after validation halted has not said whether
-            // it conforms: nothing follows from its answer.
-            C::Not(s) => {
-                for &x in values {
-                    let conforms = self.conforms(*s, x);
-                    if self.halted() {
-                        return;
-                    }
-                    if conforms {
-                        emit(out, Some(x), None);
-                    }
+            C::Not(s) => self.each(values, sink, |run, x, sink| {
+                if let Some(true) = run.conforms(*s, x) {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::And(ss) | C::Or(ss) | C::Xone(ss) => {
-                for &x in values {
-                    let mut n = 0;
-                    for &s in ss {
-                        if self.conforms(s, x) {
-                            n += 1;
-                        } else if matches!(c, C::And(_)) {
-                            break;
-                        }
-                        if matches!(c, C::Or(_)) && n > 0 {
-                            break;
-                        }
-                    }
-                    if self.halted() {
-                        return;
-                    }
-                    let ok = match c {
-                        C::And(_) => n == ss.len(),
-                        C::Or(_) => n > 0,
-                        _ => n == 1,
-                    };
-                    if !ok {
-                        emit(out, Some(x), None);
-                    }
+            }),
+            C::And(ss) => combined(self, sink, ss, Self::conforms_to_all),
+            C::Or(ss) => combined(self, sink, ss, Self::conforms_to_any),
+            C::Xone(ss) => combined(self, sink, ss, Self::conforms_to_one),
+            C::Node(s) => self.each(values, sink, |run, x, sink| {
+                if let Some(false) = run.conforms(*s, x) {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::Node(s) => {
-                for &x in values {
-                    let conforms = self.conforms(*s, x);
-                    if self.halted() {
-                        return;
-                    }
-                    if !conforms {
-                        emit(out, Some(x), None);
-                    }
-                }
-            }
-            C::Property(s) => {
-                for &x in values {
-                    self.check(*s, x, out, collect);
-                    if self.halted() || (!collect && !out.is_empty()) {
-                        return;
-                    }
-                }
-            }
+            }),
+            C::Property(s) => self.each(values, sink, |run, x, sink| {
+                run.check(*s, x, sink);
+            }),
             C::Qualified {
                 shape: q,
                 siblings,
                 count,
                 max,
             } => {
-                let mut n = 0u64;
-                for &x in values {
-                    if self.conforms(*q, x) && !siblings.iter().any(|&s| self.conforms(s, x)) {
-                        n += 1;
+                // Values that conform to `q` and to no sibling: known, and
+                // unknown.
+                let (mut known, mut unknown) = (0u64, 0u64);
+                let mark = self.unknowns;
+                self.each(values, sink, |run, x, _| {
+                    let counts = run.settled(|run| {
+                        let shape = run.conforms(*q, x);
+                        if shape == Some(false) {
+                            return shape;
+                        }
+                        match run.conforms_to_any(siblings, x) {
+                            Some(true) => Some(false),
+                            Some(false) => shape,
+                            None => None,
+                        }
+                    });
+                    match counts {
+                        Some(true) => known += 1,
+                        Some(false) => {}
+                        None => unknown += 1,
                     }
-                }
+                });
                 if self.halted() {
                     return;
                 }
-                if (*max && n > *count) || (!*max && n < *count) {
-                    emit(out, None, None);
+                let at_least = known;
+                let at_most = known + unknown;
+                let (violates, settled) = if *max {
+                    (at_least > *count, at_least > *count || at_most <= *count)
+                } else {
+                    (at_most < *count, at_most < *count || at_least >= *count)
+                };
+                if violates {
+                    sink.push(result(None, None));
+                }
+                if settled {
+                    self.unknowns = mark;
                 }
             }
-            C::Closed(allowed) => {
-                for &x in values {
-                    for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
-                        if !allowed.contains(&t.p) {
-                            emit(out, Some(t.o), Some(Path::Predicate(t.p)));
-                        }
+            // Each value's triples: each a step.
+            C::Closed(allowed) => self.each(values, sink, |run, x, sink| {
+                for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
+                    run.charge(1);
+                    if run.halted() || sink.full() {
+                        return;
+                    }
+                    if !allowed.contains(&t.p) {
+                        sink.push(result(Some(t.o), Some(Path::Predicate(t.p))));
                     }
                 }
-            }
+            }),
             C::HasValue(h) => {
-                if !values.contains(h) {
-                    emit(out, None, None);
+                if !values.contains(*h) {
+                    sink.push(result(None, None));
                 }
             }
-            C::In(set) => each(out, &mut |x| !set.contains(&x)),
-            C::Sparql(check) => self.sparql(shape, check, param, focus, values, out, collect),
+            C::In(set) => flag(self, sink, &|_, x| !set.contains(&x)),
+            C::Sparql(check) => self.sparql(shape, check, param, focus, values, sink),
         }
     }
 
@@ -1431,7 +1552,10 @@ impl Run<'_, '_, '_> {
         self.fail_with(node, None, message, FailureKind::Query);
     }
 
+    /// Records a failure: an unknown answer (counted each time, as it is
+    /// recorded once).
     fn fail_with(&mut self, node: Id, triple: Option<u32>, message: String, kind: FailureKind) {
+        self.unknowns += 1;
         let f = Failure {
             node,
             triple,
@@ -1453,17 +1577,17 @@ impl Run<'_, '_, '_> {
     }
 
     /// Runs a SPARQL check on `focus`: a SELECT query once, an ASK query once
-    /// per value node. Past the result budget it stops reading solutions.
-    #[allow(clippy::too_many_arguments)]
+    /// per value node. It stops once kept solutions fill `sink`; `?failure`
+    /// and already-known rows do not take room, and each row read spends a
+    /// step.
     fn sparql(
         &mut self,
         shape: &Shape,
         check: &Check,
         param: u32,
         focus: Id,
-        values: &[Id],
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
+        values: &Values,
+        sink: &mut Sink,
     ) {
         let Some(ix) = self.ix else { return };
         let g = self.g;
@@ -1502,26 +1626,15 @@ impl Run<'_, '_, '_> {
             constraint: check.constraint,
             param,
         };
-        let asks: Vec<Option<Id>> = if check.ask {
-            values.iter().map(|&x| Some(x)).collect()
-        } else {
-            vec![None]
-        };
-        for value in asks {
-            if self.halted() {
+        let query = |run: &mut Self, value: Option<Id>, sink: &mut Sink| {
+            if (run.cancel)() {
+                run.stopped = true;
                 return;
             }
-            if (self.cancel)() {
-                self.stopped = true;
+            if run.halted() || sink.full() {
                 return;
             }
-            // Room for one more result than the budget keeps, to tell
-            // that there are more; a nested check needs one to say no.
-            let room = if collect {
-                (self.budget.results + 1).saturating_sub(out.len())
-            } else {
-                1
-            };
+            let room = sink.room();
             let mut bindings = base.clone();
             if let Some(x) = value {
                 bindings.push((var("value"), ix.term(x)));
@@ -1533,58 +1646,97 @@ impl Run<'_, '_, '_> {
                     .map(|b| b.1.clone())
             };
             let answer = match value {
-                None => self.batched(ix, shape, check, focus, &base[1..]),
+                None => run.batched(ix, shape, check, focus, &base[1..]),
                 Some(_) => None,
             };
+            if run.halted() {
+                return;
+            }
+            let mut kept = Vec::new();
+            let mut failed = false;
+            let mut known = 0;
+            // Rows are read until `kept` fills `sink`'s room (past that they
+            // are left unread and `sink` overflows as usual). `?failure` and
+            // already-known rows do not count toward `room`, and each row read
+            // spends a step so skipped rows cannot run without bound; results
+            // reach `sink` only if the query succeeds.
+            let mut take = |run: &mut Self, sol: &QuerySolution| -> ControlFlow<()> {
+                run.charge(1);
+                if run.halted() {
+                    return ControlFlow::Break(());
+                }
+                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true") {
+                    failed = true;
+                    return ControlFlow::Continue(());
+                }
+                let value = match sol.get("value") {
+                    Some(t) => ix.id(t),
+                    None => shape.path.is_none().then_some(focus),
+                };
+                let path = match sol.get("path") {
+                    Some(RdfTerm::NamedNode(n)) => Some(Path::Predicate(Iri::intern(n.as_str()))),
+                    _ => shape.path.clone(),
+                };
+                let computed = match sol.get("message") {
+                    Some(RdfTerm::Literal(l)) => {
+                        vec![(l.value().to_string(), l.language().map(Iri::intern))]
+                    }
+                    _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
+                };
+                let r = result(value, path, computed);
+                if sink.is_known(&r) {
+                    known += 1;
+                    return ControlFlow::Continue(());
+                }
+                kept.push(r);
+                if kept.len() == room {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
             let answer = match answer {
-                Some(rows) => Ok(Answer::Solutions {
-                    more: rows.len() > room,
-                    rows,
-                }),
+                Some(rows) => {
+                    for sol in &rows {
+                        if take(run, sol).is_break() {
+                            break;
+                        }
+                    }
+                    Ok(Answer::Solutions)
+                }
                 None => {
                     #[cfg(test)]
                     QUERIES_RUN.with(|c| c.set((c.get().0 + 1, c.get().1)));
-                    self.ev.run(ix, &check.query, bindings.clone(), room)
+                    let ev = run.ev;
+                    ev.run(ix, &check.query, bindings.clone(), |sol| take(run, &sol))
                 }
             };
             match answer {
-                Err(why) => self.query_failed(check.source, why),
+                Err(why) => run.query_failed(check.source, why),
                 Ok(Answer::Boolean(true)) => {}
                 Ok(Answer::Boolean(false)) => {
-                    out.push(result(value, shape.path.clone(), fill(&lookup_base)));
+                    sink.push(result(value, shape.path.clone(), fill(&lookup_base)));
                 }
-                Ok(Answer::Solutions { rows, more }) => {
-                    self.capped |= collect && more;
-                    for sol in rows.into_iter().take(room) {
-                        if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true")
-                        {
-                            self.fail(check.source, "a solution bound ?failure to true".into());
-                            continue;
-                        }
-                        let value = match sol.get("value") {
-                            Some(t) => ix.id(t),
-                            None => shape.path.is_none().then_some(focus),
-                        };
-                        let path = match sol.get("path") {
-                            Some(RdfTerm::NamedNode(n)) => {
-                                Some(Path::Predicate(Iri::intern(n.as_str())))
-                            }
-                            _ => shape.path.clone(),
-                        };
-                        let computed = match sol.get("message") {
-                            Some(RdfTerm::Literal(l)) => {
-                                vec![(l.value().to_string(), l.language().map(Iri::intern))]
-                            }
-                            _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
-                        };
-                        out.push(result(value, path, computed));
+                Ok(Answer::Solutions) => {
+                    if run.halted() {
+                        return;
+                    }
+                    if failed {
+                        run.fail(check.source, "a solution bound ?failure to true".into());
+                    }
+                    if known > 0 {
+                        sink.take_known(known);
+                    }
+                    for r in kept {
+                        sink.push_new(r);
                     }
                 }
             }
-            if collect && out.len() > self.budget.results {
-                self.capped = true;
-                return;
-            }
+        };
+        if check.ask {
+            self.each(values, sink, |run, x, sink| query(run, Some(x), sink));
+        } else {
+            query(self, None, sink);
         }
     }
 
@@ -1649,35 +1801,45 @@ impl Run<'_, '_, '_> {
         {
             return;
         }
-        let Some((query, _)) = prepare(g, target, false, None, &Role::Target, &mut self.failures)
-        else {
-            return;
+        let query = match prepare(g, target, false, None, &Role::Target) {
+            None => return,
+            Some(Err(f)) => return self.failures.push(f),
+            Some(Ok((query, _))) => query,
         };
         let graph = NamedNode::new_unchecked(sparql::SHAPES_GRAPH);
-        match self.ev.run(
+        let before = out.len();
+        let mut count = 0;
+        let mut more = false;
+        let ev = self.ev;
+        match ev.run(
             ix,
             &query,
             vec![(Variable::new_unchecked("shapesGraph"), graph.into())],
-            MAX_TARGETS,
-        ) {
-            Ok(Answer::Solutions { rows, more }) => {
-                out.extend(
-                    rows.iter()
-                        .filter_map(|s| s.get("this").and_then(|t| ix.id(t))),
-                );
-                if more {
-                    self.fail_with(
-                        target,
-                        None,
-                        format!(
-                            "the target selects more than {MAX_TARGETS} nodes: the rest are not validated"
-                        ),
-                        FailureKind::Cut,
-                    );
+            |sol| {
+                if count == MAX_TARGETS {
+                    more = true;
+                    return ControlFlow::Break(());
                 }
-            }
+                count += 1;
+                if let Some(id) = sol.get("this").and_then(|t| ix.id(t)) {
+                    out.push(id);
+                }
+                ControlFlow::Continue(())
+            },
+        ) {
+            Ok(Answer::Solutions) if more => self.fail_with(
+                target,
+                None,
+                format!(
+                    "the target selects more than {MAX_TARGETS} nodes: the rest are not validated"
+                ),
+                FailureKind::Cut,
+            ),
             Ok(_) => {}
-            Err(why) => self.query_failed(target, why),
+            Err(why) => {
+                out.truncate(before);
+                self.query_failed(target, why);
+            }
         }
     }
 
@@ -1688,18 +1850,7 @@ impl Run<'_, '_, '_> {
         let v = vocab::get();
         let node = s.node;
         let mut out = Vec::new();
-        let types: Vec<Id> = g.objects(node, v.rdf_type).collect();
-        let is_class = types.iter().any(|&o| {
-            g.as_iri(o)
-                .is_some_and(|c| c == v.rdfs_class || c == v.owl_class)
-        }) || {
-            let classes = [v.rdfs_class, v.owl_class].map(|c| g.iri(c));
-            types.into_iter().any(|t| {
-                let s = self.supers(t);
-                classes.iter().flatten().any(|c| s.contains(c))
-            })
-        };
-        if is_class {
+        if self.is_class(node) {
             out.extend(self.instances(node));
         }
         // Its targets of every kind, in the order it states them.
@@ -1712,7 +1863,7 @@ impl Run<'_, '_, '_> {
                 out.extend(self.instances(o));
             } else if p == v.target_subjects_of {
                 if let Some(pi) = g.as_iri(o) {
-                    match self.among {
+                    match self.among.as_deref() {
                         None => out.extend(g.with_p(pi).map(|t| t.s)),
                         Some(among) => out.extend(
                             among
@@ -1725,7 +1876,7 @@ impl Run<'_, '_, '_> {
             } else if p == v.target_objects_of
                 && let Some(pi) = g.as_iri(o)
             {
-                match self.among {
+                match self.among.as_deref() {
                     None => out.extend(g.with_p(pi).map(|t| t.o)),
                     Some(among) => out.extend(
                         among
@@ -1742,13 +1893,25 @@ impl Run<'_, '_, '_> {
         out
     }
 
+    /// Whether `node` is a class: a SHACL instance of `rdfs:Class` or
+    /// `owl:Class`.
+    fn is_class(&mut self, node: Id) -> bool {
+        let v = vocab::get();
+        [v.rdfs_class, v.owl_class]
+            .into_iter()
+            .filter_map(|c| self.g.iri(c))
+            .any(|c| self.is_instance(node, c))
+    }
+
     /// SHACL instances of `class`: typed with it or one of its subclasses.
-    fn instances(&self, class: Id) -> Vec<Id> {
+    /// Each class walked is a step.
+    fn instances(&mut self, class: Id) -> Vec<Id> {
         let v = vocab::get();
         let mut classes = FxHashSet::default();
         let mut todo = vec![class];
         let mut out = Vec::new();
         while let Some(c) = todo.pop() {
+            self.charge(1);
             if classes.insert(c) {
                 todo.extend(self.g.subjects(v.sub_class_of, c));
                 if self.among.is_none() {
@@ -1760,8 +1923,9 @@ impl Run<'_, '_, '_> {
             }
         }
         #[cfg(test)]
-        TARGETS_LOOKED_AT.with(|c| c.set(c.get() + self.among.map_or(out.len(), <[Id]>::len)));
-        if let Some(among) = self.among {
+        TARGETS_LOOKED_AT
+            .with(|c| c.set(c.get() + self.among.as_ref().map_or(out.len(), |a| a.len())));
+        if let Some(among) = self.among.as_deref() {
             // Only those nodes can be focus nodes: which of them have the type.
             out.extend(
                 among
@@ -1837,16 +2001,21 @@ pub(crate) fn acts_on(used: &dyn Fn(Iri) -> bool) -> bool {
 }
 
 /// Validate `g` against the shapes in it. `cancelled` is polled between
-/// focus nodes, between SPARQL queries, every few thousand steps (of path
-/// evaluation and shape checks), and inside a running query; a run it
+/// focus nodes, between SPARQL queries, every few thousand steps and values
+/// looked at, and inside a running query; a run it
 /// stops returns `None`. `json` says whether a text is JSON, for `rdf:JSON`;
 /// `now` is the time, for the SPARQL time limit.
 /// The [`Failure`]s are the queries and shapes that could not be validated.
 ///
-/// With `among` (sorted), only those nodes are focus nodes, and the targets
-/// are found among them, not by walking the whole graph, so a few nodes of a
-/// large graph cost in proportion to themselves (a SPARQL target is the
-/// exception: its query runs over the graph).
+/// With `among`, `g` is a dataset read over a shared graph
+/// ([`Graph::overlay`]) and `among` the nodes its own triples mention
+/// (sorted): only the results the dataset can change are looked for. A
+/// shape's focus nodes are then those nodes, and those a walk back along
+/// its paths from them reaches ([`Report::reached_from`]); its targets are
+/// found among them, not by walking the whole graph, so a few nodes of a
+/// large graph cost in proportion to themselves. A shape that reads the
+/// graph without such a bound, or one the dataset changes everywhere,
+/// validates every focus node (the `scope` module says which).
 pub fn validate_report(
     g: &Graph,
     cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
@@ -1854,14 +2023,36 @@ pub fn validate_report(
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
-    let keep = |id: Id| among.is_none_or(|a| a.binary_search(&id).is_ok());
     report_over(
         g,
         Arc::new(cancelled.clone()),
-        &keep,
         among,
         MIN_BATCH,
         Budget::default(),
+        json,
+        now,
+    )
+}
+
+/// [`validate_report`] of a dataset read over a shared graph
+/// ([`Graph::overlay`]) among `among`, the nodes it mentions, leaving out
+/// the results `known` names (those the shared graph's run found): they do
+/// not count toward the result limit.
+pub(crate) fn validate_dataset(
+    g: &Graph,
+    cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
+    among: &[Id],
+    known: Option<&dyn Fn(&ValidationResult) -> bool>,
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(
+        g,
+        Arc::new(cancelled.clone()),
+        Some(among),
+        MIN_BATCH,
+        Budget::default(),
+        known,
         json,
         now,
     )
@@ -1871,10 +2062,23 @@ pub fn validate_report(
 fn report_over(
     g: &Graph,
     cancel: Cancel,
-    keep: &dyn Fn(Id) -> bool,
     among: Option<&[Id]>,
     min_batch: usize,
     budget: Budget,
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(g, cancel, among, min_batch, budget, None, json, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn report_known(
+    g: &Graph,
+    cancel: Cancel,
+    among: Option<&[Id]>,
+    min_batch: usize,
+    budget: Budget,
+    known: Option<&dyn Fn(&ValidationResult) -> bool>,
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
@@ -1899,37 +2103,64 @@ fn report_over(
             .iter()
             .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
     let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)));
+    let ev = sparql::Engine::new(cancel.clone(), now);
     let mut run = Run {
         g,
         shapes: &shapes,
         stack: Vec::new(),
-        supers: FxHashMap::default(),
+        root: 0,
+        subclasses: FxHashMap::default(),
         conforms: FxHashMap::default(),
         memo: FxHashMap::default(),
         memo_ids: 0,
         ix: ix.as_ref(),
-        ev: sparql::Engine::new(cancel.clone(), now),
+        ev: &ev,
         cancel,
         stopped: false,
         budget,
         steps: budget.steps,
         since_poll: 0,
         exhausted: false,
-        capped: false,
-        cuts: 0,
+        unknowns: 0,
         failures: comp.failures,
         min_batch,
-        among,
+        among: None,
         batch: Vec::new(),
         in_batch: FxHashSet::default(),
         batched: FxHashMap::default(),
         json,
     };
+    let added = among.map(|nodes| Added::new(g, &model, nodes));
+    let mut reaches = Reaches::default();
+    let mut reached_from = FxHashMap::default();
     let mut out = Vec::new();
+    let mut capped = false;
     'shapes: for (si, root) in roots {
-        if shapes[si as usize].skip {
+        // Every node conforms, or every check is unknown (and the failure
+        // that says why is already recorded): no focus node is looked for.
+        let shape = &shapes[si as usize];
+        if shape.deactivated || (shape.incomplete && shape.constraints.is_empty()) {
             continue;
         }
+        run.root = si;
+        let scope = match &added {
+            Some(added) => run.scope(added, si, root, &mut reaches),
+            None => None,
+        };
+        // The walk back from the dataset's nodes halted part way: its scope
+        // is not one.
+        if run.stopped {
+            return None;
+        }
+        if run.exhausted {
+            break;
+        }
+        run.among = scope.as_ref().map(|s| s.nodes.clone());
+        let keep = |id: Id| {
+            scope
+                .as_ref()
+                .is_none_or(|s| s.nodes.binary_search(&id).is_ok())
+        };
         let focus_nodes = run.focus_nodes(root);
         run.set_batch(focus_nodes.iter().copied().filter(|&f| keep(f)).collect());
         for focus in focus_nodes {
@@ -1940,7 +2171,11 @@ fn report_over(
                 continue;
             }
             let before = out.len();
-            run.check(si, focus, &mut out, true);
+            // Room for one more result than the budget keeps, to tell that
+            // there are more. A known result takes none.
+            let mut sink = Sink::new(&mut out, budget.results + 1 - before).known(known);
+            run.check(si, focus, &mut sink);
+            capped = sink.full();
             if run.stopped {
                 return None;
             }
@@ -1950,7 +2185,12 @@ fn report_over(
                 // false. The Cut failure says the rest is not validated.
                 out.truncate(before);
             }
-            if run.halted() {
+            if out.len() > before
+                && let Some(&from) = scope.as_ref().and_then(|s| s.reached_from.get(&focus))
+            {
+                reached_from.entry(focus).or_insert(from);
+            }
+            if run.halted() || capped {
                 break 'shapes;
             }
         }
@@ -1958,7 +2198,6 @@ fn report_over(
     if run.stopped {
         return None;
     }
-    let capped = run.capped || out.len() > budget.results;
     out.truncate(budget.results);
     let mut failures = run.failures;
     failures.dedup();
@@ -1966,8 +2205,12 @@ fn report_over(
         results: out,
         failures,
         capped,
+        reached_from,
     })
 }
+
+mod meter;
+mod scope;
 
 #[cfg(test)]
 mod tests;

@@ -88,7 +88,10 @@ describe("push", () => {
     assert.equal(diags[0].message, "'sd:unheardOf' is not described anywhere in the workspace")
     assert.equal(diags[0].data, undefined)
     assert.equal(diags[1].severity, 2)
-    assert.deepEqual(diags[1].data, { replace: "<https://ontology.example.com/plant/core/hasFunction>" })
+    assert.deepEqual(diags[1].data, {
+      replace: "<https://ontology.example.com/plant/core/hasFunction>",
+      was: "<https://ontology.example.com/plant/core/hasFunctoin>",
+    })
     s.close(uri)
   })
 

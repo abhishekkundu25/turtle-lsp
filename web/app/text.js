@@ -1,11 +1,87 @@
 // Positions in text. LSP counts lines from 0 and characters in UTF-16 units,
 // as JavaScript strings do; Monaco counts both from 1.
 
+/**
+ * What the line-start helpers did since a test last set it to zero: the
+ * characters `scanned` for line breaks, and the line starts `moved` by an edit.
+ */
+export const work = { scanned: 0, moved: 0 }
+
+/**
+ * Whether a line of `text` starts at offset `x`: after a \n, or after a \r
+ * that no \n follows, as the engine counts lines (`starts_line` in
+ * src/analysis.rs).
+ */
+function startsLine(text, x) {
+  const c = text.charCodeAt(x - 1)
+  return c === 10 || (c === 13 && text.charCodeAt(x) !== 10)
+}
+
 /** The offset where each line of `text` starts (line 0 starts at 0). */
 export function lineStarts(text) {
   const starts = [0]
-  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1)
+  // The breaks are found natively: a line starts after each \n, and after
+  // each \r that starts one.
+  let lf = text.indexOf("\n")
+  let cr = text.indexOf("\r")
+  while (lf !== -1 || cr !== -1) {
+    if (cr !== -1 && (lf === -1 || cr < lf)) {
+      if (startsLine(text, cr + 1)) starts.push(cr + 1)
+      cr = text.indexOf("\r", cr + 1)
+    } else {
+      starts.push(lf + 1)
+      lf = text.indexOf("\n", lf + 1)
+    }
+  }
+  work.scanned += text.length
   return starts
+}
+
+/**
+ * `text` with `spans` replaced: [from, to, insert] each, offsets in `text`, in
+ * ascending order and apart (a span ends at or before the next one starts; at
+ * one offset, the earlier span's insert comes first). `starts`, the line
+ * starts of `text`, become those of the result, in one pass however many
+ * spans there are, as `LineStarts::replace` (src/analysis.rs) keeps them: the
+ * starts before the first span stay, those a span touches are found again in
+ * the result, and the others move by the length the spans before them added.
+ */
+export function replaceSpans(text, starts, spans) {
+  const parts = [text.slice(0, spans[0][0])]
+  spans.forEach(([, to, insert], i) => parts.push(insert, text.slice(to, spans[i + 1]?.[0] ?? text.length)))
+  const out = parts.join("")
+  // A start depends on the characters on either side of it: those from a
+  // span's start to its end, both included, are found again.
+  const head = firstAtOrAfter(starts, Math.max(spans[0][0], 1))
+  const tail = []
+  const keep = (x) => x > (tail.at(-1) ?? starts[head - 1]) && tail.push(x)
+  let j = head
+  let grown = 0
+  for (const [from, to, insert] of spans) {
+    while (j < starts.length && starts[j] < Math.max(from, 1)) keep(starts[j++] + grown)
+    while (j < starts.length && starts[j] <= to) j++
+    const at = from + grown
+    for (let x = Math.max(at, 1); x <= at + insert.length; x++) if (startsLine(out, x)) keep(x)
+    work.scanned += insert.length + 1
+    grown += insert.length - (to - from)
+  }
+  while (j < starts.length) keep(starts[j++] + grown)
+  work.moved += starts.length - head
+  starts.length = head
+  for (const x of tail) starts.push(x)
+  return out
+}
+
+/** The first index of sorted `xs` whose value is at least `v` (its length when none is). */
+function firstAtOrAfter(xs, v) {
+  let lo = 0
+  let hi = xs.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (xs[mid] < v) lo = mid + 1
+    else hi = mid
+  }
+  return lo
 }
 
 /** The offset of LSP position `p` in `text`, clamped to the text. */

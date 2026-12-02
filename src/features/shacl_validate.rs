@@ -7,8 +7,10 @@
 //! TriG / N-Triples / N-Quads dataset (and JSON-LD one with named graphs)
 //! together with them, as data and shapes graph and sends back diagnostics per
 //! document. The shared graph is built once and each dataset is read as an
-//! overlay on it ([`Graph::overlay`]), with only the nodes the dataset mentions
-//! as focus nodes, so a run costs the shared triples plus each dataset's own;
+//! overlay on it ([`Graph::overlay`]), with only the focus nodes its triples
+//! can change (those it mentions, and the shared ones they reach along a
+//! shape's paths: see [`validate_report`]), so a run costs the shared triples
+//! plus each dataset's own;
 //! `shacl.maxTriples` bounds that total (the shared triples and every dataset
 //! validated), not each dataset together with the shared ones. Each job carries
 //! a generation; a newer job makes the worker
@@ -40,6 +42,7 @@ use crate::jsonld::json;
 use crate::knowledge::Source;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::shacl::sparql::{Cancel, TIMED_OUT};
+use crate::shacl::validate::validate_dataset;
 use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult, validate_report};
 use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, XSD};
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -264,7 +267,7 @@ where
     let soften = Soften::new(job);
     let soften = soften.as_ref();
     // The shared graph, its results placed in the Turtle documents.
-    let mut shared_results = FxHashSet::default();
+    let mut shared_results = SharedResults::default();
     let mut spent = 0;
     validate_unit(
         job,
@@ -291,8 +294,7 @@ where
         )?;
     }
     for list in out.values_mut() {
-        let mut seen = FxHashSet::default();
-        list.retain(|d| seen.insert((d.range.start, d.range.end, d.message.clone())));
+        dedup_keeping_most_severe(list);
         if list.len() > MAX_PER_DOC {
             // The most severe first, so an error is not what goes unshown;
             // within a severity, in the order found.
@@ -309,6 +311,33 @@ where
         }
     }
     Some(out)
+}
+
+/// Drops the repeats of a diagnostic (the same range and message). The one
+/// kept is the most severe of them, in the place of the first, with the
+/// related information of all.
+fn dedup_keeping_most_severe(list: &mut Vec<Diagnostic>) {
+    let mut at: FxHashMap<(Position, Position, String), usize> = FxHashMap::default();
+    let mut out: Vec<Diagnostic> = Vec::with_capacity(list.len());
+    for d in list.drain(..) {
+        let key = (d.range.start, d.range.end, d.message.clone());
+        let Some(&i) = at.get(&key) else {
+            at.insert(key, out.len());
+            out.push(d);
+            continue;
+        };
+        let kept = &mut out[i];
+        if severity_rank(d.severity) < severity_rank(kept.severity) {
+            kept.severity = d.severity;
+        }
+        for info in d.related_information.into_iter().flatten() {
+            let own = kept.related_information.get_or_insert_with(Vec::new);
+            if !own.contains(&info) {
+                own.push(info);
+            }
+        }
+    }
+    *list = out;
 }
 
 /// Errors first.
@@ -423,11 +452,23 @@ impl<'j> Shared<'j> {
     }
 }
 
+/// The results of the shared graph's run, by key.
+#[derive(Default)]
+struct SharedResults<'j> {
+    keys: FxHashSet<ResultKey<'j>>,
+    /// That run found all of them: it stopped at neither the result limit
+    /// nor the step limit.
+    complete: bool,
+}
+
 /// Validate the shared graph, or with a `dataset` that dataset read together
 /// with it (an overlay: the shared graph is not rebuilt). With a dataset,
-/// only nodes it mentions are focus nodes, results in `shared_results` are
-/// dropped and the rest are placed in the dataset; without, results are added
-/// to `shared_results`. The run reads at most [`Job::max_triples`] triples in
+/// only focus nodes it can change are validated, results in `shared_results`
+/// are dropped (and, when it holds all of the shared graph's, do not count
+/// toward the dataset's result limit) and the rest are placed in the dataset when it mentions their
+/// focus node or a node that reached it (a shape validated on every focus
+/// node can have a result on a shared node it does not reach: that one is
+/// placed on the focus node); without, results are added to `shared_results`. The run reads at most [`Job::max_triples`] triples in
 /// all: the shared ones, and each dataset validated, counted in `spent`.
 /// `None` when cancelled.
 #[allow(clippy::too_many_arguments)]
@@ -438,7 +479,7 @@ fn validate_unit<'j>(
     spent: &mut u64,
     soften: Option<&Soften>,
     cancelled: &Cancel,
-    shared_results: &mut FxHashSet<ResultKey<'j>>,
+    shared_results: &mut SharedResults<'j>,
     out: &mut ByUri,
 ) -> Option<()> {
     let workspace = |s: Source| s != Source::External;
@@ -475,32 +516,46 @@ fn validate_unit<'j>(
         }
         None => shared.graph(),
     };
-    // Only the nodes a dataset mentions are focus nodes.
+    // The nodes a dataset mentions: the focus nodes it can change start there.
     let report = match dataset {
         Some(_) => {
             let mut mine: Vec<Id> = g.added().flat_map(|(_, t)| [t.s, t.o]).collect();
             mine.sort_unstable();
             mine.dedup();
-            validate_report(g, &forward(cancelled), Some(&mine), json::valid, elapsed)?
+            let known =
+                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, &docs, r));
+            let known: Option<&dyn Fn(&ValidationResult) -> bool> =
+                shared_results.complete.then_some(&known);
+            validate_dataset(g, &forward(cancelled), &mine, known, json::valid, elapsed)?
         }
-        None => validate_report(g, &forward(cancelled), None, json::valid, elapsed)?,
+        None => {
+            let report = validate_report(g, &forward(cancelled), None, json::valid, elapsed)?;
+            shared_results.complete =
+                !report.capped && !report.failures.iter().any(|f| f.kind == FailureKind::Cut);
+            report
+        }
     };
     let mut place = Placer {
         g,
         docs: &docs,
         enc: job.enc,
         prefixes: FxHashMap::default(),
+        rows: FxHashMap::default(),
         soften,
         dataset: dataset.map(|_| docs.len() as u32 - 1),
+        reached_from: &report.reached_from,
     };
-    for r in &report.results {
+    for (i, r) in report.results.iter().enumerate() {
+        if i % PLACED_PER_POLL == 0 && cancelled() {
+            return None;
+        }
         let key = result_key(g, &docs, r);
         if dataset.is_some() {
-            if shared_results.contains(&key) {
+            if shared_results.keys.contains(&key) {
                 continue;
             }
         } else {
-            shared_results.insert(key);
+            shared_results.keys.insert(key);
         }
         if let Some((uri, d)) = place.diagnostic(r) {
             out.entry(uri).or_default().push(d);
@@ -556,15 +611,44 @@ fn skipped(a: &Analysis, enc: Encoding, total: u64, max: u64) -> Diagnostic {
     }
 }
 
+/// Results placed between two polls of the cancel check.
+const PLACED_PER_POLL: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// Triples of a row read to place results on it.
+    static ROW_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The workspace triples of one row of the graph: a node's triples with one
+/// predicate, outgoing or incoming.
+#[derive(Default)]
+struct Row {
+    /// The first.
+    first: Option<u32>,
+    /// The first to each node at the other end.
+    to: FxHashMap<Id, u32>,
+}
+
 struct Placer<'p, 'g, 'a> {
     g: &'g Graph<'a>,
     docs: &'p [&'p (Source, Arc<Analysis>)],
     enc: Encoding,
     prefixes: FxHashMap<u32, PrefixMap>,
+    /// The rows results were placed on, by (node, predicate, incoming): read
+    /// once however many results a row has.
+    rows: FxHashMap<(Id, Iri, bool), Row>,
     soften: Option<&'p Soften>,
-    /// The number of the dataset (the last of `docs`) whose results all go in it.
+    /// The number of the dataset (the last of `docs`) whose results go in it
+    /// (see [`Placer::location`]).
     dataset: Option<u32>,
+    /// A shared focus node's results go on the dataset's node it was
+    /// reached from ([`crate::shacl::validate::Report::reached_from`]).
+    reached_from: &'p FxHashMap<Id, Id>,
 }
+
+/// A place in the documents: (document, span).
+type Place = (u32, Span);
 
 /// The first predicate a path follows, and whether it is followed backwards.
 fn first_step(p: &Path) -> Option<(Iri, bool)> {
@@ -661,7 +745,9 @@ impl Placer<'_, '_, '_> {
                 FAILURE_CODE,
                 format!("SHACL-SPARQL query failed: {}", f.message),
             ),
-            FailureKind::Cut => (DiagnosticSeverity::WARNING, FAILURE_CODE, f.message.clone()),
+            FailureKind::Cut | FailureKind::Constraint => {
+                (DiagnosticSeverity::WARNING, FAILURE_CODE, f.message.clone())
+            }
         };
         Some((
             a.uri.clone(),
@@ -677,42 +763,70 @@ impl Placer<'_, '_, '_> {
     }
 
     /// Where a result goes: (document, span). A dataset's result, caused by
-    /// its data, goes in the dataset (which mentions every focus node).
-    fn location(&self, r: &ValidationResult) -> Option<(u32, Span)> {
+    /// its data, goes in the dataset: on its focus node, or on the dataset's
+    /// node that reached a shared one, given second. One it neither
+    /// mentions nor reached (of a shape validated on every focus node) goes
+    /// on the focus node.
+    fn location(&mut self, r: &ValidationResult) -> Option<(Place, Option<Place>)> {
         let at = self.anywhere(r);
         if let Some(own) = self.dataset
             && at.is_none_or(|(d, _)| d != own)
         {
-            return self.description_in(own, r.focus).or(at);
+            if let Some(here) = self.description_in(own, r.focus) {
+                return Some((here, None));
+            }
+            let reached = self.reached_from.get(&r.focus);
+            if let Some(here) = reached.and_then(|&n| self.description_in(own, n)) {
+                return Some((here, at));
+            }
         }
-        at
+        Some((at?, None))
     }
 
-    fn anywhere(&self, r: &ValidationResult) -> Option<(u32, Span)> {
-        let g = self.g;
+    /// The workspace triples of `node` with predicate `p` (incoming when
+    /// `inverse`).
+    fn row(&mut self, node: Id, p: Iri, inverse: bool) -> &Row {
+        let (g, docs) = (self.g, self.docs);
+        self.rows.entry((node, p, inverse)).or_insert_with(|| {
+            let mut row = Row::default();
+            let mut add = |t: u32, other: Id| {
+                #[cfg(test)]
+                ROW_ENTRIES_READ.with(|c| c.set(c.get() + 1));
+                if docs[g.origin(t).0 as usize].0 != Source::External {
+                    row.first.get_or_insert(t);
+                    row.to.entry(other).or_insert(t);
+                }
+            };
+            if inverse {
+                for (t, x) in g.incoming(node).filter(|t| t.1.p == p) {
+                    add(t, x.s);
+                }
+            } else {
+                for (t, x) in g.out(node).filter(|t| t.1.p == p) {
+                    add(t, x.o);
+                }
+            }
+            row
+        })
+    }
+
+    fn anywhere(&mut self, r: &ValidationResult) -> Option<(u32, Span)> {
         let step = r.path.as_ref().and_then(first_step);
         if let Some((p, inverse)) = step {
             let single = matches!(r.path, Some(Path::Predicate(_)))
                 || matches!(&r.path, Some(Path::Inverse(q)) if matches!(**q, Path::Predicate(_)));
-            let candidates: Vec<(u32, bool)> = if inverse {
-                g.incoming(r.focus)
-                    .filter(|t| t.1.p == p)
-                    .map(|t| (t.0, single && Some(t.1.s) == r.value))
-                    .collect()
-            } else {
-                g.out(r.focus)
-                    .filter(|t| t.1.p == p)
-                    .map(|t| (t.0, single && Some(t.1.o) == r.value))
-                    .collect()
-            };
-            let ws = |&&(t, _): &&(u32, bool)| self.in_workspace(self.g.origin(t).0);
-            let exact = candidates.iter().filter(ws).find(|c| c.1);
-            if let Some(&(t, _)) = exact {
+            let row = self.row(r.focus, p, inverse);
+            let exact = r
+                .value
+                .filter(|_| single)
+                .and_then(|v| row.to.get(&v).copied());
+            let first = row.first;
+            if let Some(t) = exact {
                 let (d, tr) = self.origin(t);
                 return Some((d, if inverse { tr.p_span } else { tr.o_span }));
             }
             if (r.value.is_none() || !single)
-                && let Some(&(t, _)) = candidates.iter().find(ws)
+                && let Some(t) = first
             {
                 let (d, tr) = self.origin(t);
                 return Some((d, tr.p_span));
@@ -792,7 +906,7 @@ impl Placer<'_, '_, '_> {
     }
 
     fn diagnostic(&mut self, r: &ValidationResult) -> Option<(String, Diagnostic)> {
-        let (d, span) = self.location(r)?;
+        let ((d, span), focus) = self.location(r)?;
         let a = self.doc(d).clone();
         let computed = r
             .computed_messages
@@ -816,18 +930,28 @@ impl Placer<'_, '_, '_> {
         }
         let (pd, ptr) = self.origin(self.shown_copy(r.param));
         let param_span = Span::new(ptr.p_span.start, ptr.o_span.end.max(ptr.p_span.end));
-        let related = if self.in_workspace(pd)
+        let mut related = Vec::new();
+        if self.in_workspace(pd)
             && let Some(uri) = navigation::uri(&self.doc(pd).uri)
         {
             let range = self.doc(pd).range(self.enc, param_span);
             let shape = self.name(pd, r.shape);
-            Some(vec![DiagnosticRelatedInformation {
+            related.push(DiagnosticRelatedInformation {
                 location: Location { uri, range },
                 message: format!("Constraint of shape {shape}"),
-            }])
-        } else {
-            None
-        };
+            });
+        }
+        if let Some((fd, fspan)) = focus
+            && let Some(uri) = navigation::uri(&self.doc(fd).uri)
+        {
+            let range = self.doc(fd).range(self.enc, fspan);
+            let node = self.name(fd, r.focus);
+            related.push(DiagnosticRelatedInformation {
+                location: Location { uri, range },
+                message: format!("Focus node {node}"),
+            });
+        }
+        let related = (!related.is_empty()).then_some(related);
         Some((
             a.uri.clone(),
             Diagnostic {
@@ -1178,6 +1302,42 @@ mod tests {
         assert!(all.len() <= 2 * (MAX_PER_DOC + 1), "{}", all.len());
     }
 
+    /// 20,000 ill-typed values of one property: each result is placed on
+    /// its own triple. Each used to read the whole row (400 million
+    /// triples); the row is read once. Placing polls the cancel check.
+    #[test]
+    fn ill_typed_values_of_one_row_place_in_linear_time() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:x ;\n  sh:property [ sh:path ex:p ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .\n"
+            ),
+        );
+        let n = 20_000;
+        let mut data = HEAD.to_string();
+        for i in 0..n {
+            data.push_str(&format!("ex:x ex:p \"a{i}\" .\n"));
+        }
+        let data = analysis("file:///w/data.ttl", &data);
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = polls.clone();
+        let cancelled = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        ROW_ENTRIES_READ.with(|c| c.set(0));
+        let out = run(&job(vec![shapes, data], 100_000), &cancelled).unwrap();
+        let d = &out["file:///w/data.ttl"];
+        assert_eq!(d.len(), MAX_PER_DOC + 1);
+        // On the value: line 2 is the first triple, after the prefixes.
+        assert_eq!(d[0].range.start.line, 2, "{:?}", d[0]);
+        assert_eq!(d[0].range.start.character, 10, "{:?}", d[0]);
+        let read = ROW_ENTRIES_READ.with(|c| c.get());
+        assert!(read <= 2 * n, "{read}");
+        let polls = polls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(polls > n / 256, "{polls}");
+    }
+
     /// The per-file limit keeps the most severe results, not the first.
     #[test]
     fn the_per_file_limit_keeps_errors_over_warnings() {
@@ -1207,6 +1367,23 @@ mod tests {
             d.last().unwrap().message,
             "510 more SHACL results in this file are not shown"
         );
+    }
+
+    /// A warning and a violation with the same range and message are one
+    /// result, and it is the violation.
+    #[test]
+    fn equal_results_keep_the_most_severe() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:W sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:message \"needs p\" ; sh:severity sh:Warning ] .\nex:E sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:message \"needs p\" ] .\n"
+            ),
+        );
+        let data = analysis("file:///w/data.ttl", &format!("{HEAD}ex:a a ex:T .\n"));
+        let out = run(&job(vec![shapes, data], 100_000), &|| false).unwrap();
+        let d = &out["file:///w/data.ttl"];
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
     }
 
     #[test]
@@ -1440,6 +1617,78 @@ mod tests {
             "\"y\" (ex:age of ex:b) is not a valid xsd:integer literal"
         );
         assert_eq!(d[0].range.start.line, 2);
+    }
+
+    /// A7-2: a dataset that changes a shared node's values two steps away
+    /// makes a violation on it. It is shown in the dataset, on the node it
+    /// mentions that reached the focus node, with the focus node beside.
+    #[test]
+    fn a_dataset_validates_the_shared_nodes_its_data_reaches() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:alice ;\n  sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:alice ex:manager ex:bob .\n"),
+        );
+        let dataset = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{\n  ex:bob ex:email \"b\" .\n}}\n"),
+        );
+        let out = run(&job(vec![shapes, data, dataset], 1000), &|| false).unwrap();
+        assert!(!out.contains_key("file:///w/data.ttl"), "{out:#?}");
+        let d = &out["file:///w/g.trig"];
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert_eq!(d[0].code, Some(NumberOrString::String(CODE.into())));
+        assert_eq!(d[0].range.start.line, 3, "on ex:bob in the dataset");
+        let related = d[0].related_information.as_ref().unwrap();
+        assert_eq!(related.len(), 2, "{related:#?}");
+        let focus = &related[1];
+        assert_eq!(focus.location.uri.as_str(), "file:///w/data.ttl");
+        assert_eq!(focus.location.range.start.line, 2);
+        assert!(focus.message.contains("ex:alice"), "{}", focus.message);
+    }
+
+    /// A dataset validated on every focus node (a closure path has no
+    /// scope) finds the shared results again: they do not use up its result
+    /// limit, and its own violation past them is shown.
+    #[test]
+    fn shared_results_do_not_use_up_a_datasets_result_limit() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetClass ex:P ;\n  sh:property [ sh:path [ sh:oneOrMorePath ex:knows ] ; sh:maxCount 5 ] ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:age ; sh:maxCount 0 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:a a ex:P .\nex:b a ex:P .\nex:c a ex:P .\n"),
+        );
+        // A violation on the last shared focus node, after its shared one.
+        let dataset = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{\n  ex:c ex:age 1 .\n}}\n"),
+        );
+        // The shared results are exactly the limit.
+        crate::shacl::validate::RESULT_CAP.set(Some(3));
+        let out = run(&job(vec![shapes, data, dataset], 1000), &|| false);
+        crate::shacl::validate::RESULT_CAP.set(None);
+        let out = out.unwrap();
+        let messages = |uri: &str| -> Vec<String> {
+            out.get(uri)
+                .into_iter()
+                .flatten()
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        assert_eq!(messages("file:///w/data.ttl").len(), 3, "{out:#?}");
+        assert_eq!(
+            messages("file:///w/g.trig"),
+            ["ex:age of ex:c: expected at most 0 value(s)"]
+        );
     }
 
     #[test]

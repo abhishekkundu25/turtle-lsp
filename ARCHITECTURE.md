@@ -12,7 +12,7 @@ say the rest.
 
 | Module | Owns | Called by |
 |---|---|---|
-| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle; `syntax::sniff`, which syntax a text's start is in | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
+| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
 | `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
 | `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
@@ -28,7 +28,7 @@ say the rest.
 | `diagnose` | The diagnostics composer: one document's diagnostics, the same for the editor and `check` | `batch`, `ide`, `oracle`, `server`, `workspace` |
 | `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation | `extensions`, `features`, `knowledge` |
 | `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`) | `features`, `ide`, `query`, `server` |
-| `rdf` | The union of documents' triples as a graph and as a SPARQL dataset | `features`, `imports`, `query`, `reasoning`, `shacl` |
+| `rdf` | The union of documents' triples as a graph and as a SPARQL dataset | `analysis`, `features`, `imports`, `query`, `reasoning`, `shacl` |
 | `query` | Running SPARQL queries and rendering the results; with `query.reasoning` on, a query reads one list of documents and external imports, reasons over it (`reasoning::infer`) and queries all its triples and inferred triples without a filter | `batch`, `cli`, `extensions`, the browser engine |
 | `settings` | Client settings and their layers | `batch`, `cli`, `diagnose`, `extensions`, `features`, `ide`, `oracle`, `query`, `reasoning`, `server`, `sparql`, the browser engine |
 | `commands` | `workspace/executeCommand` commands | `server` |
@@ -36,7 +36,7 @@ say the rest.
 | `worker` | How background jobs run: `Spawn` (on a thread of their own, or inline in a host with no threads), `spawn_guarded`, which turns a panic into a message, and `Feed`, which brings their answers back to the main loop | `extensions`, `features`, `imports`, `jsonld`, `reasoning`, `server`, `workspace` |
 | `batch` | Files analysed as one workspace without the event loop | `cli`, the browser engine |
 | `cli` | `check`, `format`, `query`, `codes` and `explain` (not in the browser build) | `main` |
-| `clock` | The time the server's timers read | `extensions`, `features`, `query`, `reasoning`, `server`, the browser engine |
+| `clock` | The time the server's timers read | `extensions`, `features`, `query`, `reasoning`, `server`, `workspace`, the browser engine |
 | `ide` | `ide::Session`: every editor request over one workspace, routed by document kind | `extensions`, `server` |
 | `extensions` | The requests beyond the LSP standard (`turtle/graph`, "▶ Run query"): one router entry, one `experimental` capability builder, one off-thread answer | `server`; `features` (the Run query lens, `features::lens`) |
 | `layout` | What the Turtle and SPARQL formatters share: the layout options, the token document, the triple terms and the printer | `batch`, `features`, `ide`, `jsonld`, `query`, `sparql` |
@@ -76,6 +76,11 @@ Inside the larger modules, these files hold one part each:
 | `src/layout/terms.rs` | The triple terms (`Term`, `Obj`, `Po`) and their widths on one line |
 | `src/layout/printer.rs` | `Printer`, which both formatters write through; `Style` holds the two places where their triple layouts differ |
 | `src/syntax/splice.rs` | The statement splice: the parse after one edit, from the parse before it and the statements around the edit, or a `Fallback` that says why the caller parses in full |
+| `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it |
+| `src/jsonld/json.rs` | The JSON reader, and the one escape reader that its decoder, `value` and `source_offset` share; `escape` and `quoted` for text written into a JSON string or key |
+| `src/features/prefixes.rs` | The prefix scope: which binding governs a prefix at an offset (`Scope::at`, `binding`, `effective`, `used_names`, `Sweep`) for every document kind. Rename, go-to-definition, hover, organise prefixes, the unused-prefix check and completion ask it |
+| `src/shacl/validate/meter.rs` | What a validation spends and where it stops: the `Sink` for results and `Run::poll`, `Run::charge` and `Run::each`, the only loop over a focus node's values |
+| `src/shacl/validate/scope.rs` | The focus nodes of a dataset overlay: the shared nodes its triples reach through each shape's paths, or all of them when a shape cannot be bounded |
 | `src/features/kept.rs` | `Kept`: the findings an open document keeps between edits, for the checks that keep them, and what each update checks again |
 | `src/oracle.rs` | The incremental oracle: a document edited through the workspace must give what a fresh workspace opened on the final text gives (public, hidden from the docs, for the tests) |
 | `src/workspace/{uri,contexts,sparql_files,prefixes,disk,document}.rs` | The workspace in parts: `file:` URIs and the paths they name; the JSON-LD contexts each document asked for and the documents a context change reaches; the SPARQL files under the roots; the prefixes a document gets from the settings and the nearest `prefixes.ttl`; the disk index (the scan of the roots and the files that change on disk); an open document and its analysis through the statement splice |

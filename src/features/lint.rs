@@ -9,6 +9,7 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::features::diagnostics::{SOURCE, TermUse};
+use crate::features::prefixes::Sweep;
 use crate::features::quickfix::FixData;
 use crate::knowledge::{Knowledge, namespace_of};
 use crate::syntax::{Form, Iri, IriKey, PrefixMap, Span, Syntax};
@@ -157,6 +158,7 @@ const OWL: &str = "http://www.w3.org/2002/07/owl#";
 pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic> {
     let mut ontologies: Option<FxHashSet<u32>> = None;
     let mut prefixes = None;
+    let mut scope = None;
     let uses = a
         .parsed
         .refs
@@ -180,8 +182,10 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
                 bare: None,
             }),
         });
-    // How a suggestion is spelt: where prefixes come from, and whether a
-    // full IRI is a JSON-LD string or a bare attribute value.
+    // How a suggestion is spelt: with the prefixes in scope at the use (in
+    // RDF/XML, which records no declarations, those its qualified names
+    // expand with), and whether a full IRI is a JSON-LD string or a bare
+    // attribute value.
     let (jsonld, xml) = match a.parsed.syntax {
         Syntax::JsonLd => (true, false),
         Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => (false, false),
@@ -199,17 +203,16 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
                 .get_or_insert_with(|| ontology_objects(a))
                 .contains(&span.start)
         },
-        |p| {
-            prefixes
-                .get_or_insert_with(|| {
-                    if jsonld {
-                        jsonld_prefixes(a)
-                    } else {
-                        a.prefix_map()
-                    }
-                })
-                .get(p)
-                .cloned()
+        |p, span| {
+            if xml {
+                prefixes
+                    .get_or_insert_with(|| jsonld_prefixes(a))
+                    .get(p)
+                    .cloned()
+            } else {
+                let scope = scope.get_or_insert_with(|| Sweep::new(a));
+                scope.at(span.start).get(p).cloned()
+            }
         },
         |span| a.range(enc, span),
         |written, used, s| {
@@ -283,27 +286,33 @@ pub(crate) fn undescribed<'a, K>(
     text: &str,
     k: &Knowledge,
     skip: impl FnMut(Span) -> bool,
-    namespace: impl FnMut(&str) -> Option<String>,
+    mut namespace: impl FnMut(&str) -> Option<String>,
     range: impl Fn(Span) -> Range,
 ) -> Vec<Diagnostic>
 where
     K: std::ops::Deref<Target = str> + IriKey + Copy + Eq + std::hash::Hash,
 {
-    undescribed_written(uses, text, k, skip, namespace, range, |_, _, s| {
-        format!("<{s}>")
-    })
+    undescribed_written(
+        uses,
+        text,
+        k,
+        skip,
+        |p, _| namespace(p),
+        range,
+        |_, _, s| format!("<{s}>"),
+    )
 }
 
-/// [`undescribed`], where `full(written, used, suggestion)` writes a
-/// suggestion that no prefix shortens, in place of `written` (which
-/// expands to `used`).
+/// [`undescribed`], where `namespace` resolves a prefix name at a use's
+/// span and `full(written, used, suggestion)` writes a suggestion that no
+/// prefix shortens, in place of `written` (which expands to `used`).
 #[allow(clippy::too_many_arguments)]
 fn undescribed_written<'a, K>(
     uses: impl Iterator<Item = TermUse<'a, K>>,
     text: &str,
     k: &Knowledge,
     mut skip: impl FnMut(Span) -> bool,
-    mut namespace: impl FnMut(&str) -> Option<String>,
+    mut namespace: impl FnMut(&str, Span) -> Option<String>,
     range: impl Fn(Span) -> Range,
     full: impl Fn(&str, &str, &str) -> String,
 ) -> Vec<Diagnostic>
@@ -338,7 +347,7 @@ where
         };
         if let Some(s) = suggestion {
             let pname = u.prefix.and_then(|prefix| {
-                namespace(prefix)
+                namespace(prefix, u.span)
                     .and_then(|ns| s.strip_prefix(ns.as_str()).map(str::to_string))
                     .filter(|l| plain_local(l))
                     .map(|l| format!("{prefix}:{l}"))
@@ -349,6 +358,7 @@ where
                 .push_str(&format!(". Did you mean '{replacement}'?"));
             FixData::Replace {
                 replace: replacement,
+                was: written.to_string(),
             }
             .attach(&mut d);
         }
@@ -452,6 +462,74 @@ mod tests {
         let mut s = Suggester::new();
         assert_eq!(s.suggest(&k, ns, "ab"), None);
         assert_eq!(s.searches, MAX_SUGGESTION_SEARCHES);
+    }
+
+    /// A suggestion is written with the prefix declaration that holds at
+    /// the use, not with a later one for the same name.
+    #[test]
+    fn a_suggestion_is_written_with_the_prefix_in_scope() {
+        use crate::knowledge::Source;
+        use std::sync::Arc;
+        let mut vocab = String::from("@prefix ex: <http://one/> .\nex:p ex:p \"x\" .\n");
+        for t in [
+            "alpha", "beta", "gamma", "delta", "kappa", "omega", "sigma", "theta",
+        ] {
+            vocab.push_str(&format!("ex:{t} ex:p \"x\" .\n"));
+        }
+        let mut k = Knowledge::default();
+        let v = Analysis::new("file:///w/vocab.ttl".into(), &vocab, Arc::default(), false);
+        k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+        let text = "@prefix ex: <http://one/> .\n<http://e/x> ex:beta ex:alpah .\n\
+                    @prefix ex: <http://two/> .\n";
+        let a = Arc::new(Analysis::new(
+            "file:///w/a.ttl".into(),
+            text,
+            Arc::default(),
+            true,
+        ));
+        k.set("file:///w/a.ttl", Source::Open, a.clone());
+        let found: Vec<_> = undescribed_terms(&a, &k, Encoding::Utf8)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(
+            found,
+            ["'ex:alpah' is not described anywhere in the workspace. Did you mean 'ex:alpha'?"]
+        );
+    }
+
+    /// In JSON-LD too: the prefix of the context at the use, not the one
+    /// a compact IRI written earlier used.
+    #[test]
+    fn a_jsonld_suggestion_is_written_with_the_context_at_the_use() {
+        use crate::knowledge::Source;
+        use std::sync::Arc;
+        let mut vocab = String::from("@prefix ex: <http://one/> .\nex:p ex:p \"x\" .\n");
+        for t in [
+            "alpha", "beta", "gamma", "delta", "kappa", "omega", "sigma", "theta",
+        ] {
+            vocab.push_str(&format!("ex:{t} ex:p \"x\" .\n"));
+        }
+        let mut k = Knowledge::default();
+        let v = Analysis::new("file:///w/vocab.ttl".into(), &vocab, Arc::default(), false);
+        k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+        let text = r#"{"@context":{"ex":"http://two/"},"@id":"http://e/x","ex:q":"1",
+  "http://e/p":{"@context":{"ex":"http://one/"},"ex:alpah":"y"}}"#;
+        let a = Arc::new(Analysis::new(
+            "file:///w/a.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+        ));
+        k.set("file:///w/a.jsonld", Source::Open, a.clone());
+        let found: Vec<_> = undescribed_terms(&a, &k, Encoding::Utf8)
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(
+            found,
+            ["'ex:alpah' is not described anywhere in the workspace. Did you mean 'ex:alpha'?"]
+        );
     }
 
     /// `undescribed-term` runs on RDF/XML (decision 8), its suggestion in

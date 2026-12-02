@@ -34,7 +34,7 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
     let queries: Vec<usize> = qs
         .triples
         .iter()
-        .copied()
+        .map(|&i| i as usize)
         .filter(|&i| embedded::is_select_or_ask(triples[i].p))
         .collect();
     if queries.is_empty() {
@@ -97,8 +97,9 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
                 vars.push("value".into());
             }
             for c in components.get(&t.s).into_iter().flatten() {
-                for p in qs.ix.objects(c, v.parameter) {
-                    for path in qs.ix.objects(p, v.path) {
+                let ix = qs.index();
+                for p in ix.objects(c, v.parameter) {
+                    for path in ix.objects(p, v.path) {
                         if let Node::Iri(path) = path {
                             vars.push(
                                 path[crate::knowledge::namespace_of(path).len()..].to_owned(),

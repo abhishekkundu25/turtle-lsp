@@ -1,7 +1,7 @@
 //! Refactorings: organise the prefix block, shorten and expand IRIs, and
 //! extract a prefix for a namespace. Every edit keeps the graph the same.
 
-use super::prefixes::{Scope, declaration_edit, declaration_point};
+use super::prefixes::{Scope, Sweep, declaration_edit, declaration_point, used_names};
 use crate::analysis::{Analysis, Encoding};
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{
@@ -132,10 +132,11 @@ pub fn code_actions(
 }
 
 /// Fill in the edit of a file-wide action returned without one; none in a
-/// document that is not edited ([`super::writes`]: RDF/XML), which an action
-/// offered before the document's syntax changed can name.
+/// document without prefixes ([`Syntax::has_prefixes`]: these actions are
+/// offered in Turtle and TriG only), which an action offered before the
+/// document's syntax changed can name.
 pub(crate) fn resolve(a: &Analysis, enc: Encoding, mut action: CodeAction) -> CodeAction {
-    if !super::writes(a.parsed.syntax) {
+    if !a.parsed.syntax.has_prefixes() {
         return action;
     }
     let Some(data) = action.data.as_ref() else {
@@ -196,14 +197,10 @@ fn ref_in(a: &Analysis, start: u32, end: u32) -> Option<&Ref> {
 /// Calls `f` with every `<...>` ref that a prefix in scope at its position
 /// shortens, and its prefixed name, until `f` returns false.
 fn each_shortenable(a: &Analysis, mut f: impl FnMut(&Ref, String) -> bool) {
-    let mut scope = Scope::outside(a);
-    let mut decls = a.parsed.prefixes.iter().peekable();
+    let mut scope = Sweep::new(a);
     for r in a.parsed.refs.iter().filter(|r| r.form == Form::Iri) {
-        while let Some(p) = decls.next_if(|p| p.span.end <= r.span.start) {
-            scope.insert(p.name.clone(), p.iri.to_string());
-        }
         if written_absolute(a, r)
-            && let Some(pname) = shorten(&r.iri, &scope)
+            && let Some(pname) = shorten(&r.iri, scope.at(r.span.start))
             && !f(r, pname)
         {
             return;
@@ -461,7 +458,7 @@ fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
             span: d.span,
         })
         .collect();
-    let used: FxHashSet<&str> = a.parsed.prefix_uses.iter().map(|u| &*u.name).collect();
+    let used = used_names(a);
     let keep_unused = file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE);
     let (span, new_text) = organise_block(
         text,
@@ -791,6 +788,38 @@ mod tests {
         assert_eq!(resolve(&owl, Encoding::Utf16, lazy.clone()), lazy);
     }
 
+    /// An Extract prefix action offered in Turtle resolves to no edit once
+    /// the document is in a syntax without prefixes: no `@prefix` is
+    /// written into JSON-LD or N-Triples.
+    #[test]
+    fn an_extract_offered_before_the_syntax_changed_resolves_to_nothing() {
+        let uri = "file:///t/doc.owl";
+        let text = "<http://example.org/ns/a> <http://example.org/ns/p> 1 .\n";
+        let ttl = Analysis::with_syntax(uri.into(), text, Arc::default(), true, Syntax::Turtle);
+        let lazy = code_actions(
+            &ttl,
+            Encoding::Utf16,
+            &params(&ttl, text.find("ns/a").unwrap()),
+            true,
+        )
+        .into_iter()
+        .find_map(|c| match c {
+            CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Extract prefix") => Some(c),
+            _ => None,
+        })
+        .unwrap();
+        assert!(lazy.edit.is_none());
+        assert!(resolve(&ttl, Encoding::Utf16, lazy.clone()).edit.is_some());
+        for (syntax, text) in [(Syntax::JsonLd, "{}"), (Syntax::NTriples, text)] {
+            let now = Analysis::with_syntax(uri.into(), text, Arc::default(), true, syntax);
+            assert_eq!(
+                resolve(&now, Encoding::Utf16, lazy.clone()),
+                lazy,
+                "{syntax:?}"
+            );
+        }
+    }
+
     #[test]
     fn names_are_derived_from_the_namespace() {
         assert_eq!(
@@ -930,6 +959,20 @@ mod tests {
             format!(
                 "@prefix a: <http://a/> .\n@prefix b: <http://b/> . # bee\nPREFIX c: <http://c/>\n{use_all}"
             )
+        );
+    }
+
+    /// A statement under repair records no uses: its prefixed names still
+    /// keep their declarations.
+    #[test]
+    fn organise_keeps_a_prefix_a_broken_statement_uses() {
+        let text = "@prefix dct: <http://purl.org/dc/terms/> .\n.ex:a) dct:title \"x\" .\n";
+        let a = analysis("file:///t/doc.ttl", text);
+        let edit = organise(&a, Encoding::Utf16);
+        assert!(
+            edit.as_ref()
+                .is_none_or(|e| e.new_text.contains("@prefix dct:")),
+            "{edit:?}"
         );
     }
 

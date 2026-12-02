@@ -279,6 +279,28 @@ test("a definition in a file only on disk, and closing a file keeps it found", {
   assert.ok(!JSON.stringify(gone.result ?? null).includes(DEFS), JSON.stringify(gone))
 })
 
+test("a rename that edits a file open in the editor and a file only on disk: the open one gets the client's version, the closed one none", { skip }, async () => {
+  const c = await client()
+  const ONTO = `${ROOT}/onto.owl`
+  const ONTO_TEXT = `<?xml version="1.0"?>\n<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">\n  <rdfs:Class rdf:about="http://example.org/Thing"/>\n</rdf:RDF>\n`
+  await c.request("initialize", {
+    processId: null,
+    rootUri: ROOT,
+    workspaceFolders: [{ uri: ROOT, name: "mount" }],
+    capabilities: { workspace: { workspaceEdit: { documentChanges: true, changeAnnotationSupport: {} } } },
+  })
+  c.notify("turtle/web/files", { changed: [{ uri: ONTO, text: ONTO_TEXT }], deleted: [] })
+  c.open(A, A_TEXT, 7)
+  const r = await c.request("textDocument/rename", { ...c.at(A, A_TEXT, "Thing ."), newName: "ex:Item" })
+  assert.equal(r.error, undefined, JSON.stringify(r))
+  const versions = Object.fromEntries(r.result.documentChanges.map((d) => [d.textDocument.uri, d.textDocument.version]))
+  assert.deepEqual(versions, { [A]: 7, [ONTO]: null })
+  // The file on disk changes: the next rename is computed for its new text, and goes through.
+  c.notify("turtle/web/files", { changed: [{ uri: ONTO, text: ONTO_TEXT.replace("<rdfs:Class", " <rdfs:Class") }], deleted: [] })
+  const again = await c.request("textDocument/rename", { ...c.at(A, A_TEXT, "Thing ."), newName: "ex:Item" })
+  assert.deepEqual(Object.fromEntries(again.result.documentChanges.map((d) => [d.textDocument.uri, d.textDocument.version])), { [A]: 7, [ONTO]: null })
+})
+
 test("turtle/query over the workspace's files, with the prefixes of the root's prefixes.ttl", { skip }, async () => {
   const c = await client()
   await initialize(c)

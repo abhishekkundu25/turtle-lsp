@@ -842,3 +842,62 @@ fn timing_parses_30000_lines_about_as_fast_as_turtle() {
         "JSON {j:?} vs Turtle {t:?}"
     );
 }
+
+/// `value`, `source_offset` and the parser read escapes the same way: one
+/// `step` for all three.
+#[test]
+fn value_and_source_offset_read_escapes_as_the_parser_does() {
+    let raws = [
+        r"plain",
+        r"caf\u00e9 é",
+        r"\ud83d\ude00!",
+        r"a\ud83dz",
+        r"\ude00",
+        r"\ud83d\u0041",
+        r"\u12G4",
+        r"\u00",
+        r"a\xb",
+        "\\é",
+        r#"\"\\\/\b\f\n\r\t"#,
+        "end\\",
+    ];
+    for raw in raws {
+        let doc = parse(&format!("[\"{raw}\n]"));
+        let parsed = doc.root.as_ref().unwrap().as_array().unwrap().items[0]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(value(raw), parsed, "{raw}");
+        // Each decoded character boundary maps into the raw text, onto the
+        // start of what wrote that character.
+        let mut raw_at = Vec::new();
+        for (d, _) in parsed.char_indices().chain([(parsed.len(), ' ')]) {
+            let r = source_offset(raw, d).unwrap_or_else(|| panic!("{raw} at {d}"));
+            assert!(
+                raw_at.last().is_none_or(|&l| l < r),
+                "{raw}: {raw_at:?} {r}"
+            );
+            assert_eq!(value(&raw[..r]), parsed[..d], "{raw} at {d}");
+            raw_at.push(r);
+        }
+        assert_eq!(source_offset(raw, parsed.len() + 1), None, "{raw}");
+    }
+    // Inside a character an escape wrote, there is no raw offset.
+    assert_eq!(source_offset(r"\u00e9", 1), None);
+    assert_eq!(source_offset(r"\ud83d\ude00", 2), None);
+    // A string with no escapes is borrowed.
+    assert!(matches!(value("abc"), Cow::Borrowed("abc")));
+}
+
+#[test]
+fn escape_and_quoted_write_what_the_parser_reads_back() {
+    for text in ["", "a\"b", "back\\slash", "tab\tline\n\u{1}", "é 😀 /"] {
+        let q = quoted(text);
+        assert_eq!(q, format!("\"{}\"", escape(text)));
+        let doc = parse(&q);
+        assert!(doc.errors.is_empty(), "{q}: {:?}", doc.errors);
+        assert_eq!(doc.root.unwrap().as_str(), Some(text));
+        assert_eq!(value(&q[1..q.len() - 1]), text);
+    }
+    assert_eq!(escape("a\"b\\c\u{1f}"), r#"a\"b\\c\u001f"#);
+}

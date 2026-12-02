@@ -31,9 +31,10 @@ function expand(pattern, groups) {
  * @param {() => {path: string, model: object}[]} o.files the workspace's files
  * @param {(path: string, range: object) => void} o.reveal open `path` and select an LSP range
  * @param {(message: string) => void} o.toast
+ * @param {() => boolean} o.writable whether this tab may change the files (else it says why)
  * @returns {{ focus(): void, refresh(): void }}
  */
-export function createSearch({ monaco, container, files, reveal, toast }) {
+export function createSearch({ monaco, container, files, reveal, toast, writable }) {
   container.innerHTML = `
     <div class="view-hd"><span class="view-title">Search</span><span class="sp"></span>
       <button class="ic" data-act="collapse" aria-label="Collapse All" title="Collapse All"><span class="codicon codicon-collapse-all"></span></button></div>
@@ -183,6 +184,7 @@ export function createSearch({ monaco, container, files, reveal, toast }) {
   }
 
   function replaceEverything() {
+    if (!writable()) return
     if (stale) refresh()
     let n = 0
     let files = 0
@@ -231,6 +233,7 @@ export function createSearch({ monaco, container, files, reveal, toast }) {
     if (!r) return
     if (r.model.isDisposed() || r.model.getVersionId() !== r.version) return refresh()
     const one = e.target.closest(".sx-one")
+    if (one && !writable()) return
     if (row.classList.contains("sx-file")) {
       if (one) return (apply(r, r.matches), refresh())
       collapsed.has(r.path) ? collapsed.delete(r.path) : collapsed.add(r.path)

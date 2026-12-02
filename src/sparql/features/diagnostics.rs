@@ -7,6 +7,7 @@
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::{Options, SOURCE, TermUse, own_deprecations, vocabulary_terms};
 use crate::features::lint;
+use crate::features::prefixes::Scope;
 use crate::features::quickfix::{PrefixCandidate, add_prefix_note, prefix_candidates};
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, Level};
@@ -88,28 +89,30 @@ pub(crate) fn diagnostics(
     // A query only uses terms: none of its refs describes one.
     let mut own = Vec::new();
     let warned = own_deprecations(uses(), text, k, &mk, &mut own);
-    vocabulary_terms(uses(), k, &warned, &mk, &mut out);
+    vocabulary_terms(uses(), text, k, &warned, &mk, &mut out);
     out.append(&mut own);
 
     if opts.lint_undescribed_terms {
-        let st = q.doc.structure();
-        // The last PREFIX line for the name wins, else the external binding.
-        let namespace = |name: &str| {
-            st.prefixes
-                .iter()
-                .rev()
-                .find(|p| p.name == name)
-                .map(|p| p.resolved.clone().unwrap_or_else(|| p.iri.clone()))
-                .or_else(|| q.external.get(name).cloned())
-        };
-        out.extend(lint::undescribed(
-            uses(),
-            text,
-            k,
-            |_| false,
-            namespace,
-            |span| q.range(enc, span),
-        ));
+        // The uses between two `PREFIX` lines share their scope (an update
+        // has a prologue per operation): each run of them is checked with
+        // the prefixes in scope there.
+        let prefixes = &q.doc.structure().prefixes;
+        let run = |s: Span| prefixes.partition_point(|p| p.span.end <= s.start);
+        let mut runs: Vec<(usize, u32)> =
+            refs.iter().map(|r| (run(r.span), r.span.start)).collect();
+        runs.sort_unstable();
+        runs.dedup_by_key(|(i, _)| *i);
+        for (i, at) in runs {
+            let scope = Scope::in_query(q, at);
+            out.extend(lint::undescribed(
+                uses().filter(|u| run(u.span) == i),
+                text,
+                k,
+                |_| false,
+                |name| scope.get(name).cloned(),
+                |span| q.range(enc, span),
+            ));
+        }
     }
     out
 }
@@ -120,6 +123,34 @@ mod tests {
     use crate::analysis::Analysis;
     use crate::knowledge::Source;
     use std::sync::Arc;
+
+    /// A suggestion is written with the prefix line that holds at the use,
+    /// not with a later one for the same name.
+    #[test]
+    fn a_suggestion_is_written_with_the_prefix_line_in_scope() {
+        let mut vocab = String::from("@prefix ex: <http://one/> .\nex:p ex:p \"x\" .\n");
+        for t in [
+            "alpha", "beta", "gamma", "delta", "kappa", "omega", "sigma", "theta",
+        ] {
+            vocab.push_str(&format!("ex:{t} ex:p \"x\" .\n"));
+        }
+        let v = Analysis::new("file:///w/vocab.ttl".into(), &vocab, Arc::default(), false);
+        let mut k = Knowledge::default();
+        k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+        let text = "PREFIX ex: <http://one/>\nINSERT DATA { ex:alpha ex:p ex:alpah } ;\n\
+                    PREFIX ex: <http://two/>\nINSERT DATA { ex:a ex:b ex:c }\n";
+        let q = SparqlAnalysis::new("file:///w/q.ru".into(), text, Arc::default());
+        let got: Vec<_> = diagnostics(&q, &k, Encoding::Utf8, &Options::default())
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("undescribed-term".into())))
+            .collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].message.ends_with("Did you mean 'ex:alpha'?"),
+            "{}",
+            got[0].message
+        );
+    }
 
     #[test]
     fn a_query_use_of_an_own_deprecated_term_is_a_warning() {

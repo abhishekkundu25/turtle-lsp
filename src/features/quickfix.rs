@@ -14,12 +14,13 @@ use crate::features::curation::LABEL_WHITESPACE;
 use crate::features::refactor::text_edits_in;
 use crate::jsonld;
 use crate::knowledge::Knowledge;
-use crate::syntax::lexer::Token;
+use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::newline;
-use crate::syntax::{Family, Iri, Node, Span, Syntax};
+use crate::syntax::{Family, Iri, Node, Severity, Span, Syntax};
 use crate::vocab::VOCABS;
+use crate::workspace::{PREFIX_FILE, file_uri_name};
 use lsp_types::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -52,8 +53,9 @@ pub(crate) enum FixData {
     /// workspace knows `namespace` for it.
     UndefinedPrefix { prefix: String, namespace: String },
     /// `unknown-term`, `undescribed-term` and `label-whitespace`: the text
-    /// that replaces the diagnostic's range.
-    Replace { replace: String },
+    /// that replaces the diagnostic's range, and the text that was there
+    /// when the diagnostic was made. Where other text stands now, no fix.
+    Replace { replace: String, was: String },
 }
 
 impl FixData {
@@ -113,6 +115,7 @@ impl FixData {
             "unknown-term" | crate::features::lint::CODE | LABEL_WHITESPACE => {
                 Some(FixData::Replace {
                     replace: text("replace")?,
+                    was: text("was")?,
                 })
             }
             _ => None,
@@ -228,6 +231,16 @@ pub(crate) struct Fixer<'a> {
     declarations: RefCell<FxHashMap<(String, String, u32), TextEdit>>,
     /// The document's tokens, lexed once for all the fixes when it keeps none.
     tokens: OnceCell<Cow<'a, [Token]>>,
+    /// [`Fixer::flagged`]: the declarations the prefix checks flag now.
+    flagged: OnceCell<Flagged>,
+}
+
+/// The spans of the prefix declarations the diagnostics flag in the document
+/// as it is now: a client's prefix diagnostic is fixed only at one of these.
+#[derive(Default)]
+struct Flagged {
+    unused: FxHashSet<Span>,
+    duplicate: FxHashSet<Span>,
 }
 
 impl<'a> Fixer<'a> {
@@ -243,7 +256,76 @@ impl<'a> Fixer<'a> {
             first_uses: OnceCell::new(),
             declarations: RefCell::default(),
             tokens: OnceCell::new(),
+            flagged: OnceCell::new(),
         }
+    }
+
+    /// The span `r` names in the document as it is now; `None` when an end
+    /// does not convert exactly ([`Analysis::exact_offset`]): the client's
+    /// range was made for another text.
+    fn span(&self, r: Range) -> Option<Span> {
+        let start = self.a.exact_offset(self.enc, r.start)?;
+        let end = self.a.exact_offset(self.enc, r.end)?;
+        (start <= end).then(|| Span::new(start, end))
+    }
+
+    /// The span `r` names, when the text there is still `was`.
+    fn written(&self, r: Range, was: &str) -> Option<Span> {
+        let span = self.span(r)?;
+        (self.a.text.get(span.start as usize..span.end as usize) == Some(was)).then_some(span)
+    }
+
+    /// The declarations `unused-prefix` and `duplicate-prefix` flag now, as
+    /// [`super::diagnostics`] finds them: a prefixed name in a statement
+    /// error recovery skipped still uses its prefix, and a prefixes.ttl
+    /// leaves prefixes unused.
+    fn flagged(&self) -> &Flagged {
+        self.flagged.get_or_init(|| {
+            let a = self.a;
+            let mut flagged = Flagged::default();
+            let mut seen: FxHashMap<&str, Iri> = FxHashMap::default();
+            for p in &a.parsed.prefixes {
+                if seen.insert(&p.name, p.iri) == Some(p.iri) {
+                    flagged.duplicate.insert(p.span);
+                }
+            }
+            if file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE) {
+                return flagged;
+            }
+            let mut used: FxHashSet<&str> = a
+                .parsed
+                .prefix_uses
+                .iter()
+                .map(|u| u.name.as_str())
+                .collect();
+            if a.parsed
+                .errors
+                .iter()
+                .any(|e| e.severity == Severity::Error)
+            {
+                let names: FxHashSet<u32> = a
+                    .parsed
+                    .prefixes
+                    .iter()
+                    .map(|p| p.name_span.start)
+                    .collect();
+                let tokens = self.tokens.get_or_init(|| a.tokens_or_lexed());
+                used.extend(
+                    tokens
+                        .iter()
+                        .filter(|t| t.kind == Kind::PName && !names.contains(&t.start))
+                        .filter_map(|t| a.text[t.start as usize..t.end as usize].split(':').next()),
+                );
+            }
+            flagged.unused = a
+                .parsed
+                .prefixes
+                .iter()
+                .filter(|p| !used.contains(p.name.as_str()))
+                .map(|p| p.span)
+                .collect();
+            flagged
+        })
     }
 
     /// Edits replacing whole tokens, through [`text_edits_in`].
@@ -320,7 +402,9 @@ impl<'a> Fixer<'a> {
                 else {
                     return Vec::new();
                 };
-                let at = a.offset(enc, d.range.start).unwrap_or(u32::MAX);
+                let Some(Span { start: at, .. }) = self.span(d.range) else {
+                    return Vec::new();
+                };
                 // The title names what the edit inserts.
                 let keyword = declaration_keyword(a);
                 let mut out = Vec::new();
@@ -351,7 +435,7 @@ impl<'a> Fixer<'a> {
                 let Some(FixData::UndefinedPrefix { prefix, namespace }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(offset) = a.offset(enc, d.range.start) else {
+                let Some(Span { start: offset, .. }) = self.span(d.range) else {
                     return Vec::new();
                 };
                 let member = format!("{}: {}", Value::from(prefix), Value::from(namespace));
@@ -373,34 +457,35 @@ impl<'a> Fixer<'a> {
                 } else {
                     "Remove duplicate prefix"
                 };
-                let start = a.offset(enc, d.range.start).unwrap_or(0);
-                let end = a.offset(enc, d.range.end).unwrap_or(0);
-                let span = removal(&a.text, Span::new(start, end));
+                let flagged = if code == "unused-prefix" {
+                    &self.flagged().unused
+                } else {
+                    &self.flagged().duplicate
+                };
+                let Some(span) = self.span(d.range).filter(|s| flagged.contains(s)) else {
+                    return Vec::new();
+                };
+                let span = removal(&a.text, span);
                 let edits = self.text_edits(vec![(span, String::new())]);
                 vec![self.quick(title.to_string(), d, edits, true)]
             }
             "unknown-term" | crate::features::lint::CODE => {
-                let Some(FixData::Replace { replace }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let (Some(start), Some(end)) =
-                    (a.offset(enc, d.range.start), a.offset(enc, d.range.end))
-                else {
+                let Some(span) = self.written(d.range, &was) else {
                     return Vec::new();
                 };
-                let edits = self.text_edits(vec![(Span::new(start, end), replace.clone())]);
+                let edits = self.text_edits(vec![(span, replace.clone())]);
                 vec![self.quick(format!("Change to '{replace}'"), d, edits, true)]
             }
             LABEL_WHITESPACE => {
-                let Some(FixData::Replace { replace }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let (Some(start), Some(end)) =
-                    (a.offset(enc, d.range.start), a.offset(enc, d.range.end))
-                else {
+                let Some(span) = self.written(d.range, &was) else {
                     return Vec::new();
                 };
-                let span = Span::new(start, end);
                 let edits = match a.parsed.syntax.family() {
                     Family::JsonLd => vec![TextEdit {
                         range: a.range(enc, span),
@@ -547,7 +632,8 @@ fn owl_pname(a: &Analysis, at: u32) -> Option<String> {
 }
 
 /// Quick fixes for the diagnostics of `params`, plus "add all missing
-/// prefixes". A prefix several diagnostics miss is fixed once, at the first.
+/// prefixes". A prefix several diagnostics miss is fixed once, at the first
+/// that gets a fix.
 pub fn code_actions(
     a: &Analysis,
     k: &Knowledge,
@@ -558,18 +644,18 @@ pub fn code_actions(
     let mut actions = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for d in &params.context.diagnostics {
-        if let Some(prefix) = FixData::of(d).as_ref().and_then(FixData::prefix) {
-            if missing.iter().any(|q| q == prefix) {
-                continue;
-            }
-            missing.push(prefix.to_string());
+        let data = FixData::of(d);
+        let prefix = data.as_ref().and_then(FixData::prefix);
+        if prefix.is_some_and(|p| missing.iter().any(|q| q == p)) {
+            continue;
         }
-        actions.extend(
-            fixer
-                .for_diagnostic(d)
-                .into_iter()
-                .map(CodeActionOrCommand::CodeAction),
-        );
+        let fixes = fixer.for_diagnostic(d);
+        if let Some(p) = prefix
+            && !fixes.is_empty()
+        {
+            missing.push(p.to_string());
+        }
+        actions.extend(fixes.into_iter().map(CodeActionOrCommand::CodeAction));
     }
     actions.extend(fixer.add_all_missing().map(CodeActionOrCommand::CodeAction));
     actions
@@ -890,10 +976,18 @@ mod tests {
         };
         FixData::Replace {
             replace: "rdfs:label".into(),
+            was: "rdfs:labl".into(),
         }
         .attach(&mut r);
-        assert_eq!(r.data, Some(json!({"replace": "rdfs:label"})));
+        assert_eq!(
+            r.data,
+            Some(json!({"replace": "rdfs:label", "was": "rdfs:labl"}))
+        );
         assert!(matches!(FixData::of(&r), Some(FixData::Replace { .. })));
+        // Without the text it was made for, a replacement is no fix.
+        let mut old = r.clone();
+        old.data = Some(json!({"replace": "rdfs:label"}));
+        assert_eq!(FixData::of(&old), None);
         r.source = Some("other".into());
         assert_eq!(FixData::of(&r), None);
     }
@@ -1058,6 +1152,7 @@ mod tests {
         };
         FixData::Replace {
             replace: "<http://f/type>".into(),
+            was: "ex:typo".into(),
         }
         .attach(&mut d);
         let params = CodeActionParams {
@@ -1083,6 +1178,166 @@ mod tests {
             spargebra::SparqlParser::new().parse_query(&out).is_ok(),
             "{out}"
         );
+    }
+
+    /// The quick fixes the diagnostics of `old` get on the document `new`:
+    /// a client that edited the text and asks for actions before the new
+    /// diagnostics arrive.
+    fn replayed(old: &str, new: &str) -> Vec<String> {
+        let uri = "file:///t/doc.ttl";
+        let before = Analysis::new(uri.into(), old, Arc::default(), true);
+        let after = Analysis::new(uri.into(), new, Arc::default(), true);
+        let k = Knowledge::default();
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: uri.parse().unwrap(),
+            },
+            range: Range::default(),
+            context: CodeActionContext {
+                diagnostics: diagnostics(&before, &k, Encoding::Utf8),
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        code_actions(&after, &k, Encoding::Utf8, &params)
+            .into_iter()
+            .map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) => c.title,
+                CodeActionOrCommand::Command(c) => c.title,
+            })
+            .collect()
+    }
+
+    /// A diagnostic made for an older text gets no fix: its range no longer
+    /// converts exactly, the declaration is used now or no longer a
+    /// duplicate, or other text stands where the replacement goes.
+    #[test]
+    fn a_diagnostic_of_an_older_text_gets_no_fix() {
+        let none = Vec::<String>::new();
+        // The removed line is shorter now: the range would clamp onto it.
+        assert_eq!(
+            replayed("@prefix p: <urn:p:> .\n", "<urn:s> <urn:p> 1 .\n"),
+            none
+        );
+        assert_eq!(replayed("foaf:x <urn:p> 1 .\n", "x\n"), none);
+        // A refused diagnostic leaves the fix to the next one of its prefix.
+        let fixes = replayed(
+            "foaf:x <urn:p> 1 .\nfoaf:y <urn:p> 2 .\n",
+            "x\nfoaf:y <urn:p> 2 .\n",
+        );
+        assert_eq!(fixes.len(), 1, "{fixes:?}");
+        assert!(fixes[0].starts_with("Add @prefix foaf:"), "{fixes:?}");
+        // The same span, but the prefix is used now.
+        assert_eq!(
+            replayed(
+                "@prefix p: <urn:p:> .\n<urn:s> <urn:p> 1 .\n",
+                "@prefix p: <urn:p:> .\np:s <urn:p> 1 .\n"
+            ),
+            none
+        );
+        // The same span, but it binds another namespace than the first.
+        assert_eq!(
+            replayed(
+                "@prefix a: <http://a/> .\n@prefix a: <http://a/> .\na:x a:p a:o .\n",
+                "@prefix a: <http://a/> .\n@prefix a: <http://b/> .\na:x a:p a:o .\n"
+            ),
+            none
+        );
+        // Other text of the same length where the term was.
+        let rdfs = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        assert_eq!(
+            replayed(
+                &format!("{rdfs}<urn:a> rdfs:labl \"x\" .\n"),
+                &format!("{rdfs}<urn:a> <urn:abc> \"x\" .\n")
+            ),
+            none
+        );
+        assert_eq!(
+            replayed(
+                &format!("{rdfs}<urn:a> rdfs:label \" x\" .\n"),
+                &format!("{rdfs}<urn:a> rdfs:label \"yx\" .\n")
+            ),
+            none
+        );
+        // The text it was made for still gets every fix.
+        for (text, title) in [
+            (
+                "@prefix p: <urn:p:> .\n<urn:s> <urn:p> 1 .\n",
+                "Remove unused prefix",
+            ),
+            (
+                "@prefix a: <http://a/> .\n@prefix a: <http://a/> .\na:x a:p a:o .\n",
+                "Remove duplicate prefix",
+            ),
+            (
+                &format!("{rdfs}<urn:a> rdfs:labl \"x\" .\n"),
+                "Change to 'rdfs:label'",
+            ),
+            (
+                &format!("{rdfs}<urn:a> rdfs:label \" x\" .\n"),
+                "Trim the label's whitespace",
+            ),
+        ] {
+            assert_eq!(replayed(text, text), [title], "{text}");
+        }
+    }
+
+    /// A position converts exactly only where it names a character boundary
+    /// of the text: what [`Analysis::offset`] clamps is `None`.
+    #[test]
+    fn an_exact_offset_is_never_clamped() {
+        let text = "ab\r\nx😀y\nz";
+        let a = Analysis::new("file:///t/doc.ttl".into(), text, Arc::default(), true);
+        let at = |enc, line, col| a.exact_offset(enc, Position::new(line, col));
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            assert_eq!(at(enc, 0, 2), Some(2), "end of a line's content");
+            assert_eq!(at(enc, 0, 3), None, "inside its line break");
+            assert_eq!(at(enc, 2, 1), Some(text.len() as u32), "end of the file");
+            assert_eq!(at(enc, 2, 2), None, "past the end of the file");
+            assert_eq!(at(enc, 3, 0), None, "a line past the end");
+        }
+        assert_eq!(at(Encoding::Utf16, 1, 3), Some(9));
+        assert_eq!(at(Encoding::Utf16, 1, 2), None, "inside a surrogate pair");
+        assert_eq!(at(Encoding::Utf8, 1, 5), Some(9));
+        assert_eq!(at(Encoding::Utf8, 1, 2), None, "inside a character");
+        assert_eq!(a.offset(Encoding::Utf8, Position::new(1, 2)), Some(5));
+    }
+
+    /// The prefix fixes hold exactly where the diagnostics do: a prefix used
+    /// only in a statement that error recovery skipped is not unused, so a
+    /// diagnostic that says so is refused.
+    #[test]
+    fn a_prefix_fix_follows_what_the_diagnostics_say_now() {
+        let text = "@prefix u: <http://u/> .\n@prefix dct: <http://purl.org/dc/terms/> .\n.ex:a) dct:title \"x\" .\n";
+        let uri: Uri = "file:///t/doc.ttl".parse().unwrap();
+        let a = Analysis::new(uri.to_string(), text, Arc::default(), true);
+        let k = Knowledge::default();
+        let fixer = Fixer::new(&a, &k, Encoding::Utf8, &uri);
+        let unused = |decl: &str| {
+            let at = text.find(decl).unwrap() as u32;
+            let span = a
+                .parsed
+                .prefixes
+                .iter()
+                .find(|p| p.span.start == at)
+                .unwrap()
+                .span;
+            Diagnostic {
+                range: a.range(Encoding::Utf8, span),
+                source: Some(SOURCE.into()),
+                code: Some(NumberOrString::String("unused-prefix".into())),
+                ..Default::default()
+            }
+        };
+        let flagged: Vec<Range> = diagnostics(&a, &k, Encoding::Utf8)
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("unused-prefix".into())))
+            .map(|d| d.range)
+            .collect();
+        assert_eq!(flagged, [unused("@prefix u:").range]);
+        assert_eq!(fixer.for_diagnostic(&unused("@prefix u:")).len(), 1);
+        assert_eq!(fixer.for_diagnostic(&unused("@prefix dct:")).len(), 0);
     }
 }
 

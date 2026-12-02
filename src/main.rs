@@ -6,7 +6,18 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(arg) => {
+                eprintln!(
+                    "turtle-lsp: argument {arg:?} is not valid UTF-8; see 'turtle-lsp --help'"
+                );
+                std::process::exit(2);
+            }
+        }
+    }
     // Everything runs on a thread with a large stack: the main thread has the
     // OS default (1 MiB on Windows), a deeply nested document comes within a
     // factor of two of it, and a stack overflow cannot be caught.

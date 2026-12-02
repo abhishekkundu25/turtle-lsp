@@ -190,6 +190,190 @@ fn a_workspace_diagnostics_thread_that_cannot_start_turns_them_off_with_a_warnin
     assert!(published, "the closed file's diagnostics went out");
 }
 
+/// A server with workspace diagnostics on and its index merged, as the
+/// initial index leaves it.
+fn wsdiag_server(root: &std::path::Path) -> (Server, wire::Outbox) {
+    let (mut s, host) = server_at(root, json!({"diagnostics": {"workspace": true}}));
+    let roots = s.ws.roots().to_vec();
+    let files = Workspace::new(roots.clone(), Default::default())
+        .parse_paths(Workspace::scan_roots(&roots));
+    s.merge_index(Ok(files));
+    (s, host)
+}
+
+/// Feed the running workspace-diagnostics pass's results to the server
+/// until the pass finishes: the files it diagnosed. A stopped pass's
+/// results are fed too (the server drops them), not counted.
+fn finish_pass(s: &mut Server) -> Vec<String> {
+    let mut diagnosed = Vec::new();
+    loop {
+        let chunk = s
+            .wsdiag
+            .results()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a pass's results");
+        let (current, finished) = (s.wsdiag.is_current(&chunk), chunk.is_finished());
+        if current {
+            diagnosed.extend(chunk.uris().map(str::to_owned));
+        }
+        s.wsdiag_chunk(Some(chunk));
+        if current && finished {
+            return diagnosed;
+        }
+    }
+}
+
+/// Whether `sent` clears the diagnostics of `uri`.
+fn cleared(sent: &[Message], uri: &str) -> bool {
+    sent.iter().any(|m| {
+        matches!(m, Message::Notification(n) if n.method == "textDocument/publishDiagnostics"
+            && n.params["uri"] == uri && n.params["diagnostics"] == json!([]))
+    })
+}
+
+/// Typing stops a full workspace-diagnostics pass; the pass that resumes
+/// still sweeps every closed file (a query deleted without a watcher to
+/// tell is found gone, and its diagnostics cleared), and does not
+/// diagnose again the files the stopped pass did, RDF or SPARQL.
+#[test]
+fn an_interrupted_workspace_pass_resumes_its_sweep_without_checking_a_file_twice() {
+    let dir = Dir::new("wsdiag-resume");
+    // More files than one chunk of results, which stops among the queries.
+    let file = |name: String, text: &str| {
+        let p = dir.0.join(name);
+        std::fs::write(&p, text).unwrap();
+        path_to_uri(&p).unwrap()
+    };
+    let closed: FxHashSet<String> = (0..4)
+        .map(|i| file(format!("f{i}.ttl"), "ex:a ex:p ex:o .\n"))
+        .chain((0..20).map(|i| file(format!("k{i:02}.rq"), "SELECT * WHERE { ?s ?p ?o }\n")))
+        .collect();
+    let query = dir.0.join("q.rq");
+    std::fs::write(&query, "SELECT WHERE {\n").unwrap();
+    let q = path_to_uri(&query).unwrap();
+    let (mut s, host) = wsdiag_server(&dir.0);
+    // An open query to type in.
+    let typed = path_to_uri(&dir.0.join("typed.rq")).unwrap();
+    let text = "SELECT * WHERE { ?s ?p ?o }\n";
+    s.notification(Notification::new(
+        "textDocument/didOpen".into(),
+        json!({"textDocument": {"uri": typed, "languageId": "sparql", "version": 1, "text": text}}),
+    ));
+    s.wsdiag_start();
+    finish_pass(&mut s);
+    assert!(s.wsdiag.shows(&q), "the query's error is shown");
+
+    // Deleted, and no watcher tells: only a full pass finds it gone.
+    std::fs::remove_file(&query).unwrap();
+    s.wsdiag.invalidate_all();
+    s.wsdiag_start();
+    let chunk = s
+        .wsdiag
+        .results()
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a pass's results");
+    assert!(s.wsdiag.is_current(&chunk) && !chunk.is_finished());
+    let before: Vec<String> = chunk.uris().map(str::to_owned).collect();
+    s.wsdiag_chunk(Some(chunk));
+    // Typing stops the pass; it resumes once typing pauses.
+    s.notification(Notification::new(
+        "textDocument/didChange".into(),
+        json!({"textDocument": {"uri": typed, "version": 2},
+               "contentChanges": [{"text": format!("# typing\n{text}")}]}),
+    ));
+    let _ = host.try_iter().count();
+    s.wsdiag_start();
+    let after = finish_pass(&mut s);
+
+    assert!(
+        after.iter().all(|u| !before.contains(u)),
+        "diagnosed twice: {before:?} {after:?}"
+    );
+    let diagnosed: FxHashSet<String> = before.into_iter().chain(after).collect();
+    assert_eq!(diagnosed, closed, "every closed file, once");
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert!(!s.wsdiag.shows(&q) && cleared(&sent, &q), "{sent:?}");
+}
+
+/// A deleted folder and a deleted query clear the workspace diagnostics
+/// shown for them, below the folder too, at once: no pass need finish.
+#[test]
+fn a_deleted_folder_and_query_clear_their_workspace_diagnostics_at_once() {
+    let dir = Dir::new("wsdiag-deleted");
+    for folder in ["gone/deep", "gone2"] {
+        std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+    }
+    let below = dir.0.join("gone/deep/b.ttl");
+    let beside = dir.0.join("gone2/c.ttl");
+    let query = dir.0.join("old.rq");
+    for p in [&below, &beside] {
+        std::fs::write(p, "ex:a ex:p ex:o .\n").unwrap();
+    }
+    std::fs::write(&query, "SELECT WHERE {\n").unwrap();
+    let uris = [&below, &beside, &query].map(|p| path_to_uri(p).unwrap());
+    let (mut s, host) = wsdiag_server(&dir.0);
+    s.wsdiag_start();
+    finish_pass(&mut s);
+    assert!(uris.iter().all(|u| s.wsdiag.shows(u)), "all three shown");
+
+    std::fs::remove_dir_all(dir.0.join("gone")).unwrap();
+    std::fs::remove_file(&query).unwrap();
+    let _ = host.try_iter().count();
+    s.watched_files_changed(vec![
+        event(&dir.0.join("gone"), FileChangeType::DELETED),
+        event(&query, FileChangeType::DELETED),
+    ]);
+    let sent: Vec<Message> = host.try_iter().collect();
+    let [below, beside, query] = uris;
+    for uri in [&below, &query] {
+        assert!(
+            !s.wsdiag.shows(uri) && cleared(&sent, uri),
+            "{uri}: {sent:?}"
+        );
+    }
+    assert!(s.wsdiag.shows(&beside), "a folder named alike stays");
+}
+
+/// A folder of queries deleted while a pass runs: what the pass read
+/// before cannot show them again. Nothing indexed was below it, so
+/// knowledge did not change.
+#[test]
+fn a_deleted_folder_of_queries_is_not_shown_again_by_the_running_pass() {
+    let dir = Dir::new("wsdiag-queries");
+    std::fs::create_dir_all(dir.0.join("queries")).unwrap();
+    let query = dir.0.join("queries/q.rq");
+    std::fs::write(&query, "SELECT WHERE {\n").unwrap();
+    let q = path_to_uri(&query).unwrap();
+    let (mut s, _host) = wsdiag_server(&dir.0);
+    s.wsdiag_start();
+    finish_pass(&mut s);
+    assert!(s.wsdiag.shows(&q));
+
+    // A pass reads the folder; its results arrive after the deletion.
+    s.wsdiag.invalidate_all();
+    s.wsdiag_start();
+    let mut chunks = Vec::new();
+    loop {
+        let chunk = s
+            .wsdiag
+            .results()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a pass's results");
+        let finished = chunk.is_finished();
+        chunks.push(chunk);
+        if finished {
+            break;
+        }
+    }
+    std::fs::remove_dir_all(dir.0.join("queries")).unwrap();
+    s.watched_files_changed(vec![event(&dir.0.join("queries"), FileChangeType::DELETED)]);
+    assert!(!s.wsdiag.shows(&q));
+    for chunk in chunks {
+        s.wsdiag_chunk(Some(chunk));
+    }
+    assert!(!s.wsdiag.shows(&q), "shown again");
+}
+
 /// Catalogs, imported RDF/XML files and JSON-LD context files count
 /// wherever the client reports them, also in folders the index skips.
 #[test]

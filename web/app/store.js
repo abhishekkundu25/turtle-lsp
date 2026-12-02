@@ -73,11 +73,13 @@ export async function readAll(name = NAME, version = VERSION) {
 }
 
 /**
- * Write in one transaction. `put`: [{ path, text, disk, rev }] where `rev` is
- * the revision this tab last saw of the file (0 for a file it made): a file
- * whose stored revision differs was changed by someone else meanwhile, and is
- * left alone (reported in `conflicts`). `del`: paths to remove. `layout`: the
- * new layout record.
+ * Write in one transaction, all or nothing. `put`: [{ path, text, disk, rev }]
+ * and `del`: [{ path, rev }], where `rev` is the revision this tab last saw of
+ * the file (0 for a file it made). A file whose stored revision differs was
+ * changed by someone else meanwhile: it is reported in `conflicts` and nothing
+ * of the transaction is written (a move never removes its source without its
+ * destination). A file already gone is no conflict for a delete. `layout`:
+ * the new layout record.
  * @returns {Promise<{ ok: boolean, revs: Map<string, number>, conflicts: string[] }>}
  */
 export async function write({ put = [], del = [], layout } = {}, name = NAME, version = VERSION) {
@@ -88,18 +90,26 @@ export async function write({ put = [], del = [], layout } = {}, name = NAME, ve
     return await new Promise((resolve) => {
       const tx = db.transaction([FILES, META], "readwrite")
       const files = tx.objectStore(FILES)
-      for (const f of put) {
+      // Each change runs once its record is read; the first conflict aborts the rest.
+      const checked = (f, change, gone = false) => {
         files.get(f.path).onsuccess = (e) => {
           const was = e.target.result?.rev ?? 0
-          if (was !== (f.rev ?? 0)) return void conflicts.push(f.path)
-          revs.set(f.path, was + 1)
-          files.put({ path: f.path, text: f.text, disk: f.disk, rev: was + 1 })
+          if (was === (f.rev ?? 0) || (gone && !e.target.result)) return change(was)
+          conflicts.push(f.path)
+          tx.abort()
         }
       }
-      for (const p of del) files.delete(p)
+      for (const f of put) {
+        checked(f, (was) => {
+          revs.set(f.path, was + 1)
+          files.put({ path: f.path, text: f.text, disk: f.disk, rev: was + 1 })
+        })
+      }
+      for (const f of del) checked(f, () => files.delete(f.path), true)
       if (layout) tx.objectStore(META).put(layout, "layout")
       tx.oncomplete = () => resolve({ ok: true, revs, conflicts })
-      tx.onerror = tx.onabort = () => resolve({ ok: false, revs: new Map(), conflicts: [] })
+      // A failed request aborts the transaction too.
+      tx.onabort = () => resolve(conflicts.length ? { ok: true, revs: new Map(), conflicts } : { ok: false, revs: new Map(), conflicts: [] })
     })
   } catch {
     return { ok: false, revs: new Map(), conflicts: [] }

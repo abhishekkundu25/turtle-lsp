@@ -31,8 +31,8 @@
 
 use super::ofn::{fits, listed, slot_of, terms, written};
 use super::{
-    Best, Candidate, Slot, finish, fuzzy, items, local_name_candidates_where,
-    namespace_terms_where, ranking,
+    Best, Candidate, Slot, finish, fuzzy, items, local_name_candidates, namespace_terms_where,
+    ranking,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::{Knowledge, namespace_of};
@@ -398,7 +398,7 @@ fn full(
         }
     }
     if !typed.contains(':') {
-        local_name_candidates_where(&mut cands, typed, slot, declared, &fits);
+        local_name_candidates(&mut cands, typed, slot, declared, &fits);
     }
     let mut seen = FxHashSet::default();
     cands.retain(|c| c.iri.as_ref().is_some_and(|i| seen.insert(i.clone())));

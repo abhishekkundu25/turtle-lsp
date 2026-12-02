@@ -935,17 +935,19 @@ fn state_at(
             return Err(Fallback::GraphBlock);
         }
         let before = g.statements.start as usize..a;
-        if before.len() > MAX_INDENT_SCAN {
-            return Err(Fallback::Unsure);
-        }
+        // The first statement that starts a line sets the indent: look at
+        // the block's first `MAX_INDENT_SCAN` statements for it.
         let mut indent = None;
-        for s in &p.statements[before] {
+        for s in p.statements[before.clone()].iter().take(MAX_INDENT_SCAN) {
             let at = token_at(toks, s.span.start).ok_or(Fallback::Unsure)?;
             let from = prev_token(toks, at).map(|i| toks[i].end);
             indent = parser::line_indent(text, from, s.span.start);
             if indent.is_some() {
                 break;
             }
+        }
+        if indent.is_none() && before.len() > MAX_INDENT_SCAN {
+            return Err(Fallback::Unsure);
         }
         start.block = Some((g.name, indent));
     }
@@ -1319,6 +1321,26 @@ mod tests {
             "ex:a ex:p _:x .\nex:b ex:p 1 .\nex:c ex:p [] .\nex:d ex:p 2 .\nex:e ex:p 3 .\n",
         );
         assert_eq!(replace(&t, Syntax::Turtle, "2", "[ ex:q 2 ]"), Ok(()));
+    }
+
+    #[test]
+    fn trig_block_edits_splice_past_the_indent_scan_limit() {
+        let mut t = format!("{HEAD}ex:g {{\n");
+        for i in 0..100 {
+            t.push_str(&format!("  ex:s{i} ex:p \"v{i}\" .\n"));
+        }
+        t.push_str("}\n");
+        assert_eq!(replace(&t, Syntax::TriG, "\"v90\"", "\"w90\""), Ok(()));
+        // No statement in the first 64 starts a line: the indent is unsure.
+        let mut t = format!("{HEAD}ex:g {{");
+        for i in 0..100 {
+            t.push_str(&format!("ex:s{i} ex:p \"v{i}\" ."));
+        }
+        t.push_str("}\n");
+        assert_eq!(
+            replace(&t, Syntax::TriG, "\"v90\"", "\"w90\""),
+            Err(Fallback::Unsure)
+        );
     }
 
     #[test]

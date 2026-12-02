@@ -11,6 +11,7 @@ pub(crate) mod names;
 mod parser;
 pub(crate) mod sniff;
 pub(crate) mod splice;
+pub(crate) mod strings;
 
 pub use iri::Iri;
 pub(crate) use iri::{IriKey, IriMap};
