@@ -817,6 +817,9 @@ fn a_query_that_keeps_too_many_rows_stops() {
         "SELECT ?s WHERE { ?s ex:next ?o } ORDER BY ?s",
         "SELECT DISTINCT ?s WHERE { ?s ex:next ?o }",
         "SELECT ?s (COUNT(*) AS ?n) WHERE { ?s ex:next ?o } GROUP BY ?s",
+        "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s ex:next ?o }",
+        "SELECT (COUNT(DISTINCT *) AS ?n) WHERE { ?s ex:next ?o }",
+        "SELECT (MIN(DISTINCT STR(?s)) AS ?n) WHERE { ?s ex:next ?o }",
         "SELECT (COUNT(*) AS ?n) WHERE { ?a ex:next ?b . ?c ex:next ?d }",
         "SELECT ?a WHERE { ?a ex:next ?b MINUS { ?c ex:next ?d } }",
         "SELECT ?a WHERE { ?a ex:next ?b MINUS { ?b ex:next ?c } }",
@@ -909,6 +912,67 @@ fn a_minus_cut_short_by_a_cancel_flag_is_an_error_in_every_form() {
             "{q}"
         );
     }
+}
+
+/// MINUS whose left side is held in memory (the sorted subquery) and whose
+/// left rows each meet every right row (no key, or one key shared by all):
+/// `n` × `n` checks with no data read, and the surviving rows go to a COUNT,
+/// not to the result loop that checks the watch. Unchecked, each query ran
+/// for seconds past the limit and gave its answer.
+#[test]
+fn timing_a_minus_in_memory_stops_at_the_time_limit() {
+    let limits = Limits {
+        timeout: Some(Duration::from_millis(100)),
+        ..Limits::default()
+    };
+    for (n, q) in [
+        (
+            40_000,
+            "SELECT (COUNT(*) AS ?n) WHERE { { SELECT ?a WHERE { ?a ex:p ?b } ORDER BY ?a } MINUS { ?c ex:q ?d } }",
+        ),
+        (
+            12_000,
+            "SELECT (COUNT(*) AS ?n) WHERE { { SELECT ?k ?a WHERE { ?a ex:p ?b BIND (ex:k AS ?k) } ORDER BY ?a } MINUS { ?c ex:q ?d BIND (ex:k AS ?k) OPTIONAL { ?c ex:p ?a } } }",
+        ),
+    ] {
+        let d = wide(n);
+        let start = Instant::now();
+        let r = run(&[&d], q, None, &ex_prefixes(), &limits);
+        let took = start.elapsed();
+        assert_eq!(r, Err(QueryError::Timeout), "{q}");
+        assert!(took < Duration::from_secs(2), "{took:?}: {q}");
+    }
+}
+
+/// A query whose cancel flag is already set stops before it builds the query
+/// graph, which checks the flag nowhere.
+#[test]
+fn a_query_cancelled_before_it_starts_builds_no_graph() {
+    let d = chain(100);
+    let limits = Limits {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..Limits::default()
+    };
+    let before = crate::rdf::graph::INDEXED.with(|c| c.get());
+    let r = run(&[&d], "ASK {}", None, &ex_prefixes(), &limits);
+    assert_eq!(r, Err(QueryError::Cancelled));
+    assert_eq!(crate::rdf::graph::INDEXED.with(|c| c.get()), before);
+}
+
+/// A join inside an `EXISTS` in an aggregate is planned as one in a FILTER
+/// is: counted against the widest join allowed.
+#[test]
+fn an_exists_in_an_aggregate_is_counted_in_the_widest_join() {
+    let q = |n: usize| {
+        let ps: Vec<String> = (0..n).map(|i| format!("?v{i} ex:p ?v{}", i + 1)).collect();
+        format!(
+            "SELECT (SAMPLE(EXISTS {{ {} }}) AS ?x) WHERE {{ ?s ?p ?o }}",
+            ps.join(" . ")
+        )
+    };
+    assert_eq!(complexity(&q(MAX_JOIN_WIDTH)), Ok(()));
+    let over = complexity(&q(MAX_JOIN_WIDTH + 1));
+    assert!(matches!(over, Err(QueryError::TooComplex(_))), "{over:?}");
 }
 
 // --- long cells --------------------------------------------------------------

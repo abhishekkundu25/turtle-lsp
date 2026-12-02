@@ -5,7 +5,9 @@
 
 use super::lexer::{Token, TokenKind};
 use spargebra::Query;
-use spargebra::algebra::{Expression, GraphPattern, OrderExpression, PropertyPathExpression};
+use spargebra::algebra::{
+    AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
+};
 use std::borrow::Cow;
 
 /// The most triple patterns, path steps and joined groups one join may hold.
@@ -89,8 +91,17 @@ fn width(p: &GraphPattern, widest: &mut usize) -> usize {
         | GraphPattern::Distinct { inner }
         | GraphPattern::Reduced { inner }
         | GraphPattern::Slice { inner, .. }
-        | GraphPattern::Group { inner, .. }
         | GraphPattern::Service { inner, .. } => width(inner, widest),
+        GraphPattern::Group {
+            inner, aggregates, ..
+        } => {
+            for (_, a) in aggregates {
+                if let AggregateExpression::FunctionCall { expr, .. } = a {
+                    expression_width(expr, widest);
+                }
+            }
+            width(inner, widest)
+        }
         GraphPattern::Values { .. } => 1,
     };
     *widest = (*widest).max(w);

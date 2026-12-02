@@ -302,6 +302,8 @@ pub fn run(
     let watch = Arc::new(Watch::new(limits));
     let parsed = parse(query, base, prefixes)?;
     check_complexity(&parsed)?;
+    // The graph build checks nothing: a query already stopped skips it.
+    watch.check_now()?;
     let mut docs = docs.to_vec();
     if inference.rules != Reasoning::Off {
         crate::reasoning::base_order(&mut docs);
