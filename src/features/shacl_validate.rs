@@ -7,8 +7,10 @@
 //! TriG / N-Triples / N-Quads dataset (and JSON-LD one with named graphs)
 //! together with them, as data and shapes graph and sends back diagnostics per
 //! document. The shared graph is built once and each dataset is read as an
-//! overlay on it ([`Graph::overlay`]), with only the nodes the dataset mentions
-//! as focus nodes, so a run costs the shared triples plus each dataset's own;
+//! overlay on it ([`Graph::overlay`]), with only the focus nodes its triples
+//! can change (those it mentions, and the shared ones they reach along a
+//! shape's paths: see [`validate_report`]), so a run costs the shared triples
+//! plus each dataset's own;
 //! `shacl.maxTriples` bounds that total (the shared triples and every dataset
 //! validated), not each dataset together with the shared ones. Each job carries
 //! a generation; a newer job makes the worker
@@ -451,9 +453,11 @@ impl<'j> Shared<'j> {
 
 /// Validate the shared graph, or with a `dataset` that dataset read together
 /// with it (an overlay: the shared graph is not rebuilt). With a dataset,
-/// only nodes it mentions are focus nodes, results in `shared_results` are
-/// dropped and the rest are placed in the dataset; without, results are added
-/// to `shared_results`. The run reads at most [`Job::max_triples`] triples in
+/// only focus nodes it can change are validated, results in `shared_results`
+/// are dropped and the rest are placed in the dataset when it mentions their
+/// focus node or a node that reached it (a shape validated on every focus
+/// node can have a result on a shared node it does not reach: that one is
+/// placed on the focus node); without, results are added to `shared_results`. The run reads at most [`Job::max_triples`] triples in
 /// all: the shared ones, and each dataset validated, counted in `spent`.
 /// `None` when cancelled.
 #[allow(clippy::too_many_arguments)]
@@ -501,7 +505,7 @@ fn validate_unit<'j>(
         }
         None => shared.graph(),
     };
-    // Only the nodes a dataset mentions are focus nodes.
+    // The nodes a dataset mentions: the focus nodes it can change start there.
     let report = match dataset {
         Some(_) => {
             let mut mine: Vec<Id> = g.added().flat_map(|(_, t)| [t.s, t.o]).collect();
@@ -519,6 +523,7 @@ fn validate_unit<'j>(
         rows: FxHashMap::default(),
         soften,
         dataset: dataset.map(|_| docs.len() as u32 - 1),
+        reached_from: &report.reached_from,
     };
     for (i, r) in report.results.iter().enumerate() {
         if i % PLACED_PER_POLL == 0 && cancelled() {
@@ -614,9 +619,16 @@ struct Placer<'p, 'g, 'a> {
     /// once however many results a row has.
     rows: FxHashMap<(Id, Iri, bool), Row>,
     soften: Option<&'p Soften>,
-    /// The number of the dataset (the last of `docs`) whose results all go in it.
+    /// The number of the dataset (the last of `docs`) whose results go in it
+    /// (see [`Placer::location`]).
     dataset: Option<u32>,
+    /// A shared focus node's results go on the dataset's node it was
+    /// reached from ([`crate::shacl::validate::Report::reached_from`]).
+    reached_from: &'p FxHashMap<Id, Id>,
 }
+
+/// A place in the documents: (document, span).
+type Place = (u32, Span);
 
 /// The first predicate a path follows, and whether it is followed backwards.
 fn first_step(p: &Path) -> Option<(Iri, bool)> {
@@ -713,7 +725,9 @@ impl Placer<'_, '_, '_> {
                 FAILURE_CODE,
                 format!("SHACL-SPARQL query failed: {}", f.message),
             ),
-            FailureKind::Cut => (DiagnosticSeverity::WARNING, FAILURE_CODE, f.message.clone()),
+            FailureKind::Cut | FailureKind::Constraint => {
+                (DiagnosticSeverity::WARNING, FAILURE_CODE, f.message.clone())
+            }
         };
         Some((
             a.uri.clone(),
@@ -729,15 +743,24 @@ impl Placer<'_, '_, '_> {
     }
 
     /// Where a result goes: (document, span). A dataset's result, caused by
-    /// its data, goes in the dataset (which mentions every focus node).
-    fn location(&mut self, r: &ValidationResult) -> Option<(u32, Span)> {
+    /// its data, goes in the dataset: on its focus node, or on the dataset's
+    /// node that reached a shared one, given second. One it neither
+    /// mentions nor reached (of a shape validated on every focus node) goes
+    /// on the focus node.
+    fn location(&mut self, r: &ValidationResult) -> Option<(Place, Option<Place>)> {
         let at = self.anywhere(r);
         if let Some(own) = self.dataset
             && at.is_none_or(|(d, _)| d != own)
         {
-            return self.description_in(own, r.focus).or(at);
+            if let Some(here) = self.description_in(own, r.focus) {
+                return Some((here, None));
+            }
+            let reached = self.reached_from.get(&r.focus);
+            if let Some(here) = reached.and_then(|&n| self.description_in(own, n)) {
+                return Some((here, at));
+            }
         }
-        at
+        Some((at?, None))
     }
 
     /// The workspace triples of `node` with predicate `p` (incoming when
@@ -863,7 +886,7 @@ impl Placer<'_, '_, '_> {
     }
 
     fn diagnostic(&mut self, r: &ValidationResult) -> Option<(String, Diagnostic)> {
-        let (d, span) = self.location(r)?;
+        let ((d, span), focus) = self.location(r)?;
         let a = self.doc(d).clone();
         let computed = r
             .computed_messages
@@ -887,18 +910,28 @@ impl Placer<'_, '_, '_> {
         }
         let (pd, ptr) = self.origin(self.shown_copy(r.param));
         let param_span = Span::new(ptr.p_span.start, ptr.o_span.end.max(ptr.p_span.end));
-        let related = if self.in_workspace(pd)
+        let mut related = Vec::new();
+        if self.in_workspace(pd)
             && let Some(uri) = navigation::uri(&self.doc(pd).uri)
         {
             let range = self.doc(pd).range(self.enc, param_span);
             let shape = self.name(pd, r.shape);
-            Some(vec![DiagnosticRelatedInformation {
+            related.push(DiagnosticRelatedInformation {
                 location: Location { uri, range },
                 message: format!("Constraint of shape {shape}"),
-            }])
-        } else {
-            None
-        };
+            });
+        }
+        if let Some((fd, fspan)) = focus
+            && let Some(uri) = navigation::uri(&self.doc(fd).uri)
+        {
+            let range = self.doc(fd).range(self.enc, fspan);
+            let node = self.name(fd, r.focus);
+            related.push(DiagnosticRelatedInformation {
+                location: Location { uri, range },
+                message: format!("Focus node {node}"),
+            });
+        }
+        let related = (!related.is_empty()).then_some(related);
         Some((
             a.uri.clone(),
             Diagnostic {
@@ -1564,6 +1597,39 @@ mod tests {
             "\"y\" (ex:age of ex:b) is not a valid xsd:integer literal"
         );
         assert_eq!(d[0].range.start.line, 2);
+    }
+
+    /// A7-2: a dataset that changes a shared node's values two steps away
+    /// makes a violation on it. It is shown in the dataset, on the node it
+    /// mentions that reached the focus node, with the focus node beside.
+    #[test]
+    fn a_dataset_validates_the_shared_nodes_its_data_reaches() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:alice ;\n  sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:alice ex:manager ex:bob .\n"),
+        );
+        let dataset = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{\n  ex:bob ex:email \"b\" .\n}}\n"),
+        );
+        let out = run(&job(vec![shapes, data, dataset], 1000), &|| false).unwrap();
+        assert!(!out.contains_key("file:///w/data.ttl"), "{out:#?}");
+        let d = &out["file:///w/g.trig"];
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert_eq!(d[0].code, Some(NumberOrString::String(CODE.into())));
+        assert_eq!(d[0].range.start.line, 3, "on ex:bob in the dataset");
+        let related = d[0].related_information.as_ref().unwrap();
+        assert_eq!(related.len(), 2, "{related:#?}");
+        let focus = &related[1];
+        assert_eq!(focus.location.uri.as_str(), "file:///w/data.ttl");
+        assert_eq!(focus.location.range.start.line, 2);
+        assert!(focus.message.contains("ex:alice"), "{}", focus.message);
     }
 
     #[test]

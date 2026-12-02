@@ -55,6 +55,11 @@ impl<'o> Sink<'o> {
         }
     }
 
+    /// The results in its output so far.
+    pub(super) fn taken(&self) -> usize {
+        self.out.len()
+    }
+
     /// The results it takes still.
     pub(super) fn room(&self) -> usize {
         self.room

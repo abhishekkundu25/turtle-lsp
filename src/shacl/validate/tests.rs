@@ -1,4 +1,5 @@
 use super::meter::POLL_EVERY;
+use super::scope::WALK_CAP;
 use super::*;
 use crate::syntax::{PrefixMap, Syntax, parse};
 use std::sync::LazyLock;
@@ -74,18 +75,10 @@ fn targets_among_some_nodes_are_those_of_the_whole_graph_that_are_among_them() {
         v.sort();
         v
     };
-    let keep = |id: Id| mine.binary_search(&id).is_ok();
-    let whole = report_over(
-        &over,
-        Arc::new(|| false),
-        &keep,
-        None,
-        MIN_BATCH,
-        Budget::default(),
-        |_| true,
-        now,
-    )
-    .unwrap();
+    let mut whole = validate_report(&over, &|| false, None, |_| true, now).unwrap();
+    whole
+        .results
+        .retain(|r| mine.binary_search(&r.focus).is_ok());
     let among = validate_report(&over, &|| false, Some(&mine), |_| true, now).unwrap();
     assert!(!whole.results.is_empty());
     assert_eq!(describe(&over, &whole), describe(&over, &among));
@@ -93,6 +86,131 @@ fn targets_among_some_nodes_are_those_of_the_whole_graph_that_are_among_them() {
     // More than the dataset's nodes: the shared ones are all of them.
     let all = validate_report(&over, &|| false, None, |_| true, now).unwrap();
     assert!(all.results.len() > among.results.len());
+}
+
+/// The results `dataset` adds to `shared` read as an overlay on it: as
+/// found with the dataset's nodes as `among`, and as found validating the
+/// whole overlay, each less the results of the shared graph alone.
+fn dataset_results(shared: &str, dataset: &str) -> (Vec<String>, Vec<String>) {
+    let shared = parse(
+        &format!("{HEAD}{shared}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let data = parse(
+        &format!("{HEAD}{dataset}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(shared.errors.is_empty() && data.errors.is_empty());
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    let mut mine: Vec<Id> = over.added().flat_map(|(_, t)| [t.s, t.o]).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    let lines = |g: &Graph, among: Option<&[Id]>| -> Vec<String> {
+        let r = validate_report(g, &|| false, among, |_| true, now).unwrap();
+        let mut v: Vec<String> = r
+            .results
+            .iter()
+            .map(|r| {
+                format!(
+                    "{:?} {:?} {:?} {}",
+                    g.term(r.focus),
+                    r.path,
+                    r.value.map(|v| g.term(v)),
+                    r.component
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = lines(&base, None);
+    let new = |all: Vec<String>| -> Vec<String> {
+        all.into_iter().filter(|r| !before.contains(r)).collect()
+    };
+    (new(lines(&over, Some(&mine))), new(lines(&over, None)))
+}
+
+/// A7-2: whatever a shape reads, the results a dataset adds on shared
+/// focus nodes are found among the dataset's nodes too.
+#[test]
+fn a_dataset_finds_the_results_it_adds_on_shared_nodes() {
+    const SUB: &str = "<http://www.w3.org/2000/01/rdf-schema#subClassOf>";
+    let team =
+        "ex:alice ex:manager ex:bob .\nex:bob ex:manager ex:carol .\nex:alice a ex:Employee .\n";
+    let cases = [
+        // A sequence path.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .",
+            "ex:bob ex:email \"b\" .",
+        ),
+        // An inverse step.
+        (
+            "ex:S sh:targetNode ex:bob ; sh:property [ sh:path ( [ sh:inversePath ex:manager ] ex:email ) ; sh:maxCount 0 ] .",
+            "ex:alice ex:email \"a\" .",
+        ),
+        // A nested node shape.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:node ex:T ] .\nex:T sh:property [ sh:path ex:email ; sh:maxCount 0 ] .",
+            "ex:bob ex:email \"b\" .",
+        ),
+        // A property shape in a property shape, two levels down.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:property [ sh:path ex:manager ; sh:property [ sh:path ex:email ; sh:maxCount 0 ] ] ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A value's type, read under sh:not.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ex:manager ; sh:not [ sh:class ex:Temp ] ] .",
+            "ex:bob a ex:Temp .",
+        ),
+        // A SPARQL constraint.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/manager>/<http://example.com/manager> ?m . ?m <http://example.com/email> ?e }\" ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A closure path.
+        (
+            "ex:S sh:targetNode ex:alice ; sh:property [ sh:path ( [ sh:oneOrMorePath ex:manager ] ex:email ) ; sh:maxCount 0 ] .",
+            "ex:carol ex:email \"c\" .",
+        ),
+        // A shape the dataset adds.
+        (
+            "",
+            "ex:S sh:targetClass ex:Employee ; sh:property [ sh:path ex:email ; sh:minCount 1 ] .",
+        ),
+        // A subclass the dataset adds, of a target class and of sh:class.
+        (
+            "ex:S sh:targetClass ex:Person ; sh:property [ sh:path ex:email ; sh:minCount 1 ] .",
+            &format!("ex:Employee {SUB} ex:Person ."),
+        ),
+        (
+            "ex:S sh:targetNode ex:alice ; sh:not [ sh:class ex:Person ] .",
+            &format!("ex:Employee {SUB} ex:Person ."),
+        ),
+    ];
+    for (shapes, dataset) in cases {
+        let (among, all) = dataset_results(&format!("{shapes}\n{team}"), dataset);
+        assert!(!all.is_empty(), "{shapes}");
+        assert_eq!(among, all, "{shapes}");
+    }
+}
+
+/// Past its cap the walk back from the dataset's nodes stops, and the
+/// shape is validated on every focus node.
+#[test]
+fn a_walk_past_its_cap_validates_every_focus_node() {
+    let mut shared = String::from(
+        "ex:S sh:targetClass ex:P ; sh:property [ sh:path ( ex:manager ex:email ) ; sh:maxCount 0 ] .\n",
+    );
+    for i in 0..(WALK_CAP + 10) {
+        shared.push_str(&format!("ex:e{i} a ex:P ; ex:manager ex:boss .\n"));
+    }
+    let (among, all) = dataset_results(&shared, "ex:boss ex:email \"b\" .");
+    assert_eq!(all.len(), WALK_CAP + 10);
+    assert_eq!(among, all);
 }
 
 #[test]
@@ -341,6 +459,105 @@ fn malformed_and_forbidden_queries_are_failures() {
     }
 }
 
+/// The results and failures of `body`, with no budget or cancel stop.
+fn counts(body: &str) -> (usize, usize) {
+    let r = bounded(body, Budget::default(), || false).unwrap();
+    (r.results.len(), r.failures.len())
+}
+
+/// Shapes `ex:I` whose check on `ex:x` has no answer: a `?failure` row, a
+/// query that does not prepare, a run-time query error, an ill-formed
+/// path and a pattern the regex engine does not take.
+const UNKNOWN_SHAPES: [&str; 5] = [
+    "ex:I sh:sparql [ sh:select \"SELECT $this ?failure WHERE { BIND(true AS ?failure) }\" ] .",
+    "ex:I sh:sparql [ sh:select \"SELECT $this WHERE { $this undeclared:p ?o }\" ] .",
+    "ex:I sh:sparql [ sh:select \"SELECT $this WHERE { BIND(<http://example.com/f>(1) AS ?x) FILTER (?x) }\" ] .",
+    "ex:I sh:path ( ) ; sh:minCount 1 .",
+    "ex:I sh:pattern \"^\\\\i$\" .",
+];
+
+/// A nested check that failed has no answer: `sh:not` over it reports
+/// the failure, never a violation, and the unknown answer is not kept for
+/// a second shape that asks again.
+#[test]
+fn a_failed_nested_check_is_unknown_not_conforming() {
+    for inner in UNKNOWN_SHAPES {
+        let body = format!("ex:S sh:targetNode ex:x ; sh:not ex:I .\n{inner}");
+        assert_eq!(counts(&body), (0, 1), "{inner}");
+        let twice = format!(
+            "ex:S1 sh:targetNode ex:x ; sh:node ex:I .\nex:S2 sh:targetNode ex:x ; sh:not ex:I .\n{inner}"
+        );
+        assert_eq!(counts(&twice), (0, 1), "{inner}");
+        // Two levels down, through a shape that is itself complete.
+        let deep =
+            format!("ex:S sh:targetNode ex:x ; sh:not ex:Mid .\nex:Mid sh:node ex:I .\n{inner}");
+        assert_eq!(counts(&deep), (0, 1), "{inner}");
+        let property = format!(
+            "ex:S sh:targetNode ex:x ; sh:not ex:Mid .\nex:Mid sh:property [ sh:path ex:p ; sh:node ex:I ] .\nex:x ex:p ex:x .\n{inner}"
+        );
+        assert_eq!(counts(&property), (0, 1), "{inner}");
+    }
+}
+
+/// The logical constraints read an unknown answer three ways: it settles
+/// nothing alone, but a known member can settle them.
+#[test]
+fn logical_constraints_use_three_valued_logic() {
+    let [inner, ..] = UNKNOWN_SHAPES;
+    // ex:T conforms, ex:F does not.
+    let shapes = format!("ex:T sh:nodeKind sh:IRI .\nex:F sh:nodeKind sh:Literal .\n{inner}\n");
+    let on_x =
+        |constraint: &str| counts(&format!("{shapes}ex:S sh:targetNode ex:x ; {constraint} ."));
+    for (constraint, results) in [
+        ("sh:node ex:I", 0),
+        ("sh:and ( ex:I ex:T )", 0),
+        ("sh:and ( ex:I ex:F )", 1),
+        ("sh:or ( ex:I ex:F )", 0),
+        ("sh:or ( ex:I ex:T )", 0),
+        ("sh:xone ( ex:I ex:T )", 0),
+        ("sh:xone ( ex:I ex:T ex:T )", 1),
+        ("sh:not ex:I", 0),
+    ] {
+        assert_eq!(on_x(constraint), (results, 1), "{constraint}");
+    }
+    // A settled answer is known: sh:not over it is a true violation.
+    assert_eq!(on_x("sh:not [ sh:or ( ex:I ex:T ) ]"), (1, 1));
+    assert_eq!(on_x("sh:not [ sh:and ( ex:I ex:F ) ]"), (0, 1));
+    // Qualified counts: ex:x has three values; one is unknown.
+    let qualified = |count: &str| {
+        counts(&format!(
+            "{shapes}ex:V sh:or ( [ sh:hasValue ex:a ] [ sh:hasValue ex:b ] [ sh:and ( [ sh:hasValue ex:c ] ex:I ) ] ) .\nex:S sh:targetNode ex:x ; sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:V ; {count} ] .\nex:x ex:p ex:a , ex:b , ex:c ."
+        ))
+    };
+    for (count, results) in [
+        ("sh:qualifiedMinCount 2", 0),
+        ("sh:qualifiedMinCount 3", 0),
+        ("sh:qualifiedMinCount 4", 1),
+        ("sh:qualifiedMaxCount 3", 0),
+        ("sh:qualifiedMaxCount 2", 0),
+        ("sh:qualifiedMaxCount 1", 1),
+    ] {
+        assert_eq!(qualified(count), (results, 1), "{count}");
+    }
+}
+
+/// A7-8: a pattern the regex engine does not take is a failure, not a
+/// check left out.
+#[test]
+fn a_pattern_that_does_not_compile_is_a_failure() {
+    let r = bounded(
+        "ex:S sh:targetNode ex:x ; sh:pattern \"^\\\\i$\" ; sh:nodeKind sh:Literal .",
+        Budget::default(),
+        || false,
+    )
+    .unwrap();
+    // The other constraints still run.
+    assert_eq!(r.results.len(), 1, "{:?}", r.results);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Constraint);
+    assert!(r.failures[0].triple.is_some());
+}
+
 /// Two paths joined with nothing in common: minutes of work, stopped at
 /// the time limit once, not once per focus node.
 #[test]
@@ -521,7 +738,6 @@ fn batched_sparql_matches_one_by_one() {
             let r = report_over(
                 &g,
                 Arc::new(|| false),
-                &|_| true,
                 None,
                 min_batch,
                 Budget::default(),
@@ -570,7 +786,6 @@ fn few_focus_nodes_in_a_large_graph_run_one_by_one() {
         report_over(
             &g,
             Arc::new(|| false),
-            &|_| true,
             None,
             min_batch,
             Budget::default(),
@@ -619,16 +834,7 @@ fn bounded(
     );
     assert!(p.errors.is_empty(), "{:?}", p.errors);
     let g = Graph::new(&[&p.triples]);
-    report_over(
-        &g,
-        Arc::new(cancel),
-        &|_| true,
-        None,
-        MIN_BATCH,
-        budget,
-        |_| true,
-        now,
-    )
+    report_over(&g, Arc::new(cancel), None, MIN_BATCH, budget, |_| true, now)
 }
 
 /// `ex:n0 ex:next ex:n1 ...` over `n` nodes, the first `typed` of them
@@ -847,7 +1053,6 @@ fn a_query_that_keeps_too_many_solutions_is_a_failure() {
         let r = report_over(
             &g,
             Arc::new(|| false),
-            &|_| true,
             None,
             MIN_BATCH,
             Budget::default(),
@@ -1274,7 +1479,6 @@ fn a_nested_check_runs_first_and_the_batch_still_serves_every_focus_node() {
     let r = report_over(
         &g,
         Arc::new(|| false),
-        &|_| true,
         None,
         1,
         Budget::default(),
@@ -1317,7 +1521,6 @@ fn the_depth_limit_is_reported_and_never_cached() {
         let r = report_over(
             &g,
             Arc::new(|| false),
-            &|_| true,
             None,
             MIN_BATCH,
             Budget::default(),
@@ -1401,16 +1604,7 @@ fn doubled_node_chain(
     );
     assert!(p.errors.is_empty(), "{:?}", p.errors);
     let g = Graph::new(&[&p.triples]);
-    report_over(
-        &g,
-        Arc::new(cancel),
-        &|_| true,
-        None,
-        MIN_BATCH,
-        budget,
-        |_| true,
-        now,
-    )
+    report_over(&g, Arc::new(cancel), None, MIN_BATCH, budget, |_| true, now)
 }
 
 #[test]
