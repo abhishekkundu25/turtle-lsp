@@ -1,6 +1,6 @@
 # Audit performance: bound first, then build
 
-Status: in progress. Tickets:
+Status: done. Tickets:
 [../tickets/audit-performance/](../tickets/audit-performance/README.md).
 Phase 2 of 2; phase 1 is [audit-essentials.md](audit-essentials.md).
 Fixes the P2 items of the audit of `e45b2821`

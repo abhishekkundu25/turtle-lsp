@@ -68,6 +68,30 @@ Fixes from a repo-wide audit of 0.21.3, one shared fix per cause
   characters and `]]>` in text, and malformed XML declarations. An imported
   ontology with such an error is now marked partial (`import-truncated`).
 
+### Faster
+
+Measured against 0.21.3 on the same machine
+([docs/tickets/audit-performance/README.md](docs/tickets/audit-performance/README.md)).
+
+- **Typing in the browser and in VS Code for the Web costs work for the
+  change, not the file:** a keystroke on the last line of a 100,000-line
+  file went from 3.1 ms to 0.07 ms of line tracking, and a Replace All of
+  10,000 changes from 16 s to 5 ms. A lone CR now ends a line there too, as
+  in the engine.
+- **Code lenses** resolve 9 to 27 times faster beside 1,000 SPARQL files:
+  they read the SPARQL file list without checking the disk each time.
+- **Semantic tokens for the visible range** of a 100,000-triple file: 1.2 ms
+  to 0.1 ms.
+- **TriG:** an edit past the 64th statement of a graph block is spliced, not
+  a full parse (12.5 ms to 4.7 ms a keystroke on a 2.4 MB file).
+- **Completion** of a typed word: 1.3 to 2.3 times faster in Turtle, JSON-LD
+  and SPARQL with many described terms; completion and hover outside a
+  string no longer look for embedded queries.
+- **Graphs with one large subject** (queries, SHACL): a 400,000-triple query
+  went from 671 ms to 276 ms (a regression in 0.21.3).
+- **RDF/XML** builds each name's IRI once per parse (17% off the parse of a
+  20 MB ontology).
+
 ## 0.21.3 — 2026-12-02
 
 ### Fixed
