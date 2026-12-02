@@ -14,6 +14,15 @@
 //!   defined prefix is a prefixed name, anything else (a term, an absolute or
 //!   relative IRI, a `@vocab`-relative word) an IRI.
 //!
+//! The prefix length of a prefixed name, and of a compact use in the
+//! index, counts bytes of the source, where an escape (`\u0065x:p`) is
+//! longer than what it writes. IRI expansions are cached by value, so the
+//! cache holds decoded lengths; [`Expander::expand_use`] and the `@type`
+//! map convert them where they meet the span. A colon written by an escape
+//! (`ex\u003ap`) has no local name after it in the source: the string's
+//! form is a full IRI, and its use's prefix part ends where the escape
+//! starts.
+//!
 //! Spans follow the crate's JSON-LD convention: an IRI or term written in a
 //! JSON string covers the string's content (no quotes); a literal covers the
 //! whole JSON token.
@@ -38,7 +47,7 @@ use super::context::{
     ActiveContext, Container, ContextError, Direction, Options, Processor, ScopedContext,
     expand_iri, has_keyword_form, is_absolute_iri, is_blank_node, is_keyword, resolve_iri,
 };
-use super::json::{Json, Member, Object, Value};
+use super::json::{self, Json, Member, Object, Value};
 use super::source::{Builder, SourceIndex, Use, UseKind, UseRole};
 use super::{DropReason, Dropped, UsedTerm};
 use crate::syntax::{Form, Severity, Span, SyntaxError};
@@ -181,14 +190,16 @@ pub(crate) struct Expanded<'a> {
     pub(crate) index: SourceIndex,
 }
 
-/// Expand the document `root`, whose URL is `base`, with contexts from
-/// `processor`.
+/// Expand the document `root`, parsed from `text`, whose URL is `base`,
+/// with contexts from `processor`.
 pub(crate) fn expand<'a>(
+    text: &'a str,
     root: &'a Json,
     base: Option<&str>,
     processor: &mut Processor,
 ) -> Expanded<'a> {
     let mut x = Expander {
+        text,
         processor,
         base,
         errors: Vec::new(),
@@ -292,20 +303,37 @@ struct Map<'a> {
 }
 
 struct Expander<'a, 'p, 'l, 'b> {
+    /// The document's text, where the spans point.
+    text: &'a str,
     processor: &'p mut Processor<'l>,
     base: Option<&'b str>,
     errors: Vec<SyntaxError>,
     dropped: Vec<Dropped>,
     used_terms: Vec<UsedTerm>,
-    /// IRI expansions without the base IRI, and how the value is written,
-    /// by (context content, `@vocab`, value): keys and types repeat across
-    /// node objects.
-    iris: FxHashMap<(u64, bool, &'a str), (Expansion, Option<UseKind>)>,
+    /// IRI expansions without the base IRI, and how the value is written
+    /// (prefix lengths in bytes of the value), by (context content,
+    /// `@vocab`, value): keys and types repeat across node objects.
+    iris: FxHashMap<(u64, bool, &'a str), (Decoded, Option<UseKind>)>,
     index: Builder,
 }
 
 /// An IRI expansion (`None`: `null`) and the form the value is written in.
 type Expansion = Option<(Arc<str>, Form)>;
+
+/// An IRI expansion (`None`: `null`) and, for a prefixed name, where its
+/// colon is in the value ([`pname_colon`]); [`Expander::form_at`] makes it
+/// the form in the source.
+type Decoded = Option<(Arc<str>, Option<u32>)>;
+
+/// Where the colon of a compact IRI is written in its string, from the
+/// string's start.
+#[derive(Clone, Copy, Debug)]
+enum Colon {
+    /// As itself: the local name follows it.
+    Written(u32),
+    /// By an escape (`\u003a`), which starts here.
+    Escaped(u32),
+}
 
 /// An object's entries as a map: with duplicate keys, the last one. A key
 /// the parser recovered from an unquoted word (`false "k": 1`) is in no
@@ -333,9 +361,9 @@ fn is_alias_with(ctx: &ActiveContext, key: &str, kw: &str) -> bool {
     ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(kw)
 }
 
-/// How `s` is written: a compact IRI whose prefix is a defined prefix term
-/// is a prefixed name.
-fn form_of(ctx: &ActiveContext, s: &str) -> Form {
+/// Where the colon of `s` is, in bytes of `s`, when `s` is a prefixed name:
+/// a compact IRI whose prefix is a defined prefix term.
+fn pname_colon(ctx: &ActiveContext, s: &str) -> Option<u32> {
     if let Some(colon) = s.find(':').filter(|&i| i > 0) {
         let (prefix, suffix) = (&s[..colon], &s[colon + 1..]);
         if prefix != "_"
@@ -345,39 +373,40 @@ fn form_of(ctx: &ActiveContext, s: &str) -> Form {
                 .term(prefix)
                 .is_some_and(|d| d.prefix && d.iri.is_some())
         {
-            return Form::PName {
-                prefix_len: colon as u32,
-            };
+            return Some(colon as u32);
         }
     }
-    Form::Iri
+    None
 }
 
 impl<'a> Expander<'a, '_, '_, '_> {
-    /// IRI Expansion (§4.3) of `s`, and the form it is written in.
+    /// IRI Expansion (§4.3) of `s`.
     fn expand_iri(
         &mut self,
         ctx: &ActiveContext,
         s: &'a str,
         document_relative: bool,
         vocab: bool,
-    ) -> Expansion {
-        self.expand_kind(ctx, s, document_relative, vocab).0
+    ) -> Option<Arc<str>> {
+        let (hit, _) = self.expand_kind(ctx, s, document_relative, vocab);
+        hit.map(|(x, _)| x)
     }
 
-    /// [`Self::expand_iri`], and how `s` is written.
+    /// [`Self::expand_iri`], and how `s` is written: its colon as a prefixed
+    /// name and its use kind, in bytes of `s`, not of the source.
     fn expand_kind(
         &mut self,
         ctx: &ActiveContext,
         s: &'a str,
         document_relative: bool,
         vocab: bool,
-    ) -> (Expansion, Option<UseKind>) {
+    ) -> (Decoded, Option<UseKind>) {
         let key = (ctx.content_id(), vocab, s);
         let (hit, kind) = match self.iris.get(&key) {
             Some(hit) => hit.clone(),
             None => {
-                let hit = expand_iri(ctx, s, false, vocab).map(|x| (Arc::from(x), form_of(ctx, s)));
+                let hit =
+                    expand_iri(ctx, s, false, vocab).map(|x| (Arc::from(x), pname_colon(ctx, s)));
                 let kind = self.index.classify(ctx, s, vocab);
                 self.iris.insert(key, (hit.clone(), kind));
                 (hit, kind)
@@ -385,13 +414,13 @@ impl<'a> Expander<'a, '_, '_, '_> {
         };
         // Only a value nothing else expands is resolved against the base.
         let hit = match (hit, ctx.base()) {
-            (Some((x, form)), Some(base))
+            (Some((x, colon)), Some(base))
                 if document_relative
                     && !is_keyword(&x)
                     && !is_absolute_iri(&x)
                     && !is_blank_node(&x) =>
             {
-                Some((Arc::from(resolve_iri(base, s)), form))
+                Some((Arc::from(resolve_iri(base, s)), colon))
             }
             (hit, _) => hit,
         };
@@ -399,7 +428,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
     }
 
     /// [`Self::expand_iri`] of `s`, written at `span` as a `role`, recorded
-    /// in the index.
+    /// in the index, and its form in the source.
     fn expand_use(
         &mut self,
         ctx: &ActiveContext,
@@ -411,6 +440,15 @@ impl<'a> Expander<'a, '_, '_, '_> {
     ) -> Expansion {
         let (hit, kind) = self.expand_kind(ctx, s, document_relative, vocab);
         if let Some(kind) = kind {
+            let kind = match kind {
+                UseKind::Compact { prefix_len, prefix } => match self.colon_at(span, prefix_len) {
+                    Some(Colon::Written(prefix_len) | Colon::Escaped(prefix_len)) => {
+                        UseKind::Compact { prefix_len, prefix }
+                    }
+                    None => UseKind::Absolute,
+                },
+                kind => kind,
+            };
             self.index.push_use(Use {
                 span,
                 role,
@@ -418,7 +456,30 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 kind,
             });
         }
-        hit
+        hit.map(|(x, colon)| (x, self.form_at(span, colon)))
+    }
+
+    /// Where the colon `colon` bytes into the value of the string whose
+    /// content is at `span` is written. `None` when the span is not on the
+    /// text.
+    fn colon_at(&self, span: Span, colon: u32) -> Option<Colon> {
+        let raw = self.text.get(span.start as usize..span.end as usize)?;
+        let at = json::source_offset(raw, colon as usize)?;
+        Some(match raw.as_bytes().get(at) {
+            Some(b':') => Colon::Written(at as u32),
+            _ => Colon::Escaped(at as u32),
+        })
+    }
+
+    /// The form in the source of the string at `span`, whose value is a
+    /// prefixed name with its colon at `colon` (else an IRI): a full IRI
+    /// when no colon is written there to split the prefix from the local
+    /// name.
+    fn form_at(&self, span: Span, colon: Option<u32>) -> Form {
+        match colon.and_then(|c| self.colon_at(span, c)) {
+            Some(Colon::Written(prefix_len)) => Form::PName { prefix_len },
+            Some(Colon::Escaped(_)) | None => Form::Iri,
+        }
     }
 
     /// Whether `key` IRI-expands (with `@vocab`) to the keyword `kw`.
@@ -427,7 +488,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             return key == kw;
         }
         self.expand_iri(ctx, key, false, true)
-            .is_some_and(|(x, _)| &*x == kw)
+            .is_some_and(|x| &*x == kw)
     }
 
     fn error(&mut self, code: &str, span: Span, message: impl std::fmt::Display) -> Skip {
@@ -1129,7 +1190,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                             iri: IriUse {
                                 iri: Arc::from(iri.as_str()),
                                 span: ispan,
-                                form: form_of(ctx, index),
+                                form: self.form_at(ispan, pname_colon(ctx, index)),
                             },
                             key: p.span,
                         },

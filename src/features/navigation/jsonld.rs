@@ -358,6 +358,23 @@ mod tests {
         out
     }
 
+    /// The use of a prefix written with an escape covers the escape: its
+    /// highlight, and the term found on it, is `\u0065x`, not `\u`. The
+    /// same compact IRI unescaped elsewhere keeps its own span.
+    #[test]
+    fn an_escaped_prefix_use_covers_the_escape() {
+        let text = r#"{"@context": {"ex": "http://ex.org/"}, "@graph": [{"@id": "ex:a", "ex:p": 1}, {"@id": "ex:b", "\u0065x:p": 2}]}"#;
+        let uri = "file:///w/a.jsonld";
+        let a = Analysis::with_syntax(uri.into(), text, Arc::default(), true, Syntax::JsonLd);
+        let at = |s: Span| &text[s.start as usize..s.end as usize];
+        let escaped = text.find(r"\u0065x:p").unwrap() as u32;
+        let t = term_at(&a, escaped + 4).expect("the prefix of \\u0065x:p");
+        assert_eq!(at(t.span), r"\u0065x");
+        assert!(term_at(&a, escaped + 8).is_none(), "the local name");
+        let spans: Vec<&str> = use_spans(&a, t.definition).map(at).collect();
+        assert_eq!(spans, ["ex", "ex", "ex", r"\u0065x"]);
+    }
+
     /// A term defined under an unquoted key is not renamed there:
     /// `http://e/` in its place would lex as a word and a comment.
     #[test]

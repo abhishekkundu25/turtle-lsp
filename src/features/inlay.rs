@@ -47,7 +47,7 @@ fn placed<'a>(syntax: Syntax, text: &'a str, r: &'a Ref) -> Option<(u32, &'a str
         // No name is written at an anchor for the label to stand beside.
         Form::A | Form::Anchor => return None,
         Form::PName { prefix_len } => {
-            &text[(r.span.start + prefix_len + 1) as usize..r.span.end as usize]
+            text.get((r.span.start + prefix_len + 1) as usize..r.span.end as usize)?
         }
         Form::Iri => local_of(&r.iri),
     };
@@ -453,6 +453,54 @@ mod tests {
         let line2 = Range::new(Position::new(2, 0), Position::new(2, 99));
         let all2 = inlay_hints(&a, &k, Encoding::Utf16, line2, InlayLabels::All);
         assert_eq!(all2.len(), 2, "{all2:?}");
+    }
+
+    /// A JSON-LD compact IRI whose prefix is written with an escape: its
+    /// local name is the one after the colon as written, not at the
+    /// decoded colon's offset (which here falls inside a `€`), and its
+    /// hint follows it as the plain spelling's does.
+    #[test]
+    fn jsonld_hints_follow_an_escaped_prefix() {
+        let text = r#"{"@context": {"A€€": "http://ex.org/", "ex": "http://ex.org/", "rdfs": "http://www.w3.org/2000/01/rdf-schema#"},
+"@graph": [{"@id": "ex:p", "rdfs:label": "pump"},
+{"@id": "ex:x", "\u0041€€:p": 1, "ex:p": 2}]}"#;
+        let a = Analysis::with_syntax(
+            "file:///w/onto".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let locals: Vec<&str> = a
+            .parsed
+            .refs
+            .iter()
+            .filter(|r| matches!(r.form, Form::PName { .. }))
+            .filter_map(|r| placed(Syntax::JsonLd, text, r).map(|(_, local)| local))
+            .collect();
+        assert_eq!(locals, ["p", "label", "x", "p", "p"]);
+        // A prefix length that puts the local name inside the `€` (the
+        // decoded one) gives no hint, not a panic.
+        let escaped = text.find(r"\u0041").unwrap() as u32;
+        let mut r = a
+            .parsed
+            .refs
+            .iter()
+            .find(|r| r.span.start == escaped)
+            .unwrap()
+            .clone();
+        r.form = Form::PName { prefix_len: 7 };
+        assert_eq!(placed(Syntax::JsonLd, text, &r), None);
+        let got = shown(text, Syntax::JsonLd, InlayLabels::Opaque, 0, 99);
+        let want = hints_after(
+            text,
+            &[
+                ("\"ex:p", "pump"),
+                ("\\u0041€€:p", "pump"),
+                ("1, \"ex:p", "pump"),
+            ],
+        );
+        assert_eq!(got, want);
     }
 
     #[test]

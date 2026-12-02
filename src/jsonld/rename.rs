@@ -615,7 +615,7 @@ pub(crate) fn term_edits(
         None => tree.root().map(|root| {
             let (loader, cache) = (NoNetwork::default(), ContextCache::new());
             let mut processor = Processor::with_cache(&loader, &cache);
-            expand::expand(root, None, &mut processor).index
+            expand::expand(tree.text, root, None, &mut processor).index
         }),
     };
     let contexts = ix.or(built.as_ref());

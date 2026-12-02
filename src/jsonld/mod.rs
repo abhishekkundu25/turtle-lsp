@@ -158,7 +158,7 @@ pub(crate) fn parse_document_with(
     let mut index = SourceIndex::default();
     if let Some(root) = &doc.root {
         let mut processor = context::Processor::with_cache(loader, cache);
-        let expanded = expand::expand(root, base, &mut processor);
+        let expanded = expand::expand(text, root, base, &mut processor);
         parsed.errors.extend(expanded.errors);
         parsed.errors.extend(processor.take_warnings());
         dropped = expanded.dropped;
@@ -187,6 +187,7 @@ pub(crate) fn parse_document_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jsonld::source::UseKind;
     use crate::syntax::{Form, GraphName, Node, Role, Severity::*};
 
     const BASE: &str = "file:///x/a.jsonld";
@@ -487,6 +488,63 @@ mod tests {
         );
         assert_eq!(d.parsed.triples.len(), 1);
         assert!(d.parsed.errors.is_empty());
+    }
+
+    /// A compact IRI written with escapes is split where its colon is
+    /// written: the prefix part of its form and of its index use covers the
+    /// escapes, whether the same value is met first unescaped or not. An
+    /// escaped colon has no local name after it as written: a full IRI,
+    /// whose use keeps its prefix part (`ex`), so a prefix rename sees it.
+    #[test]
+    fn escaped_compact_iris_split_where_the_colon_is_written() {
+        let text = r#"{"@context": {"ex": "http://ex.org/", "byType": {"@id": "ex:byType", "@container": "@type"}},
+"@graph": [{"@id": "ex:a", "ex:p": 1},
+{"@id": "\u0065x:b", "\u0065x:p": 2, "ex\u003ar": 3, "e\u0078:q": {"@type": "ex:\u0054"}, "byType": {"\u0065x:T": {"@id": "ex:c"}}}]}"#;
+        let d = parse_document(text, Some(BASE), &NoNetwork::default());
+        assert!(d.parsed.errors.is_empty(), "{:?}", d.parsed.errors);
+        let mut refs: Vec<_> = d
+            .parsed
+            .refs
+            .iter()
+            .map(|r| (r.span.start, at(text, r.span), r.form))
+            .collect();
+        refs.sort_by_key(|r| r.0);
+        let refs: Vec<_> = refs.into_iter().map(|(_, t, f)| (t, f)).collect();
+        let pn = |n| Form::PName { prefix_len: n };
+        assert_eq!(
+            refs,
+            [
+                ("ex:a", pn(2)),
+                ("ex:p", pn(2)),
+                (r"\u0065x:b", pn(7)),
+                (r"\u0065x:p", pn(7)),
+                (r"ex\u003ar", Form::Iri),
+                (r"e\u0078:q", pn(7)),
+                ("@type", Form::A),
+                (r"ex:\u0054", pn(2)),
+                ("byType", Form::Iri),
+                ("byType", Form::A),
+                (r"\u0065x:T", pn(7)),
+                ("ex:c", pn(2)),
+            ]
+        );
+        let compact: Vec<_> = d
+            .index
+            .uses
+            .iter()
+            .filter_map(|u| match u.kind {
+                UseKind::Compact { prefix_len, .. } => {
+                    Some(at(text, Span::new(u.span.start, u.span.start + prefix_len)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            compact,
+            [
+                "ex", "ex", r"\u0065x", r"\u0065x", "ex", r"e\u0078", "ex", r"\u0065x", "ex"
+            ]
+        );
     }
 
     #[test]
