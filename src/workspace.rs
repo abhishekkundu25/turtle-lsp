@@ -434,7 +434,10 @@ impl Workspace {
                 uri_to_path(&uri).is_some_and(|p| canonical(&p).starts_with(cache))
             });
         // A SPARQL document never replaces an indexed RDF copy.
-        if !cached_import && kind != DocKind::Sparql {
+        let supersedes = !cached_import && kind != DocKind::Sparql;
+        // The data changes unless the text is the indexed copy's.
+        let changed = supersedes && self.disk.get(&uri).is_none_or(|a| *a.text != *text);
+        if supersedes {
             // The open text supersedes the indexed copy (re-read on close), and
             // a second full analysis of a large file costs hundreds of MB. The
             // index keeps its contribution until the open document is analyzed.
@@ -453,7 +456,10 @@ impl Workspace {
                 kept: Kept::default(),
             },
         );
-        self.edited(&uri)
+        Effects {
+            data: changed,
+            ..self.edited(&uri)
+        }
     }
 
     /// Apply the client's edits to the open document `uri`. The document is
@@ -564,23 +570,33 @@ impl Workspace {
     /// Closing a file indexes it from disk again, when the scan would have
     /// ([`Workspace::reindex_disk_file`]). Closing a SPARQL document leaves
     /// the index untouched. Unsaved edits to a context file or a prefixes.ttl
-    /// are gone with the buffer: what they changed changes back.
+    /// are gone with the buffer: what they changed changes back. The data
+    /// changes when the buffer was not the file's text (or there is no file).
     pub(crate) fn close_doc(&mut self, uri: &str) -> Effects {
         let gone = self.open.remove(uri);
-        if !gone.is_some_and(|d| d.cached_import || d.kind == DocKind::Sparql) {
+        let mut data = false;
+        if !gone
+            .as_ref()
+            .is_some_and(|d| d.cached_import || d.kind == DocKind::Sparql)
+        {
             // Only what the scan would index goes back to the index: an RDF file
             // below a root (a .txt opened as Turtle, or a file elsewhere, does not).
             if let Some(path) = uri_to_path(uri).filter(|p| is_rdf_file(p)) {
                 self.reindex_disk_file(&path);
             }
             self.sync(uri);
+            // The data changes unless the buffer was the file's text.
+            data = gone.is_some_and(|d| self.disk.get(uri).is_none_or(|a| *a.text != *d.text));
         }
         if !self.disk.contains_key(uri) {
             // No copy left to use contexts (an `untitled:` document, a file
             // the index does not hold).
             self.record_uses(uri, Vec::new());
         }
-        let mut fx = Effects::default();
+        let mut fx = Effects {
+            data,
+            ..Effects::default()
+        };
         if self.context_changed(uri, true) {
             fx.add(Effects::knowledge());
         }

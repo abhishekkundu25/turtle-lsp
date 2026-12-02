@@ -1026,17 +1026,19 @@ impl Server {
                     } else {
                         self.spelling.insert(uri.clone(), doc.uri.to_string());
                     }
-                    let fx = self.ws.open_doc_in(
+                    let mut fx = self.ws.open_doc_in(
                         uri.clone(),
                         doc.text,
                         doc.version,
                         Some(&doc.language_id),
                     );
                     self.wsdiag_opened(&uri);
-                    self.after_edit(fx);
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
-                    self.reason_on_open_or_close(rdf);
-                    self.workspace_changed_inline(rdf);
+                    let data = self.opened_or_closed(&mut fx, rdf);
+                    self.after_edit(fx);
+                    if !data {
+                        self.reason_on_open_or_close(rdf);
+                    }
                 }
             }
             DidChangeTextDocument::METHOD => {
@@ -1071,7 +1073,8 @@ impl Server {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
-                    let fx = self.ws.close_doc(&uri);
+                    let mut fx = self.ws.close_doc(&uri);
+                    let data = self.opened_or_closed(&mut fx, rdf);
                     self.dirty.remove(&uri);
                     self.apply(fx);
                     // Clear diagnostics for the closed buffer, unless it goes
@@ -1080,8 +1083,9 @@ impl Server {
                         self.send_diagnostics(&uri, vec![], None);
                     }
                     self.spelling.remove(&uri);
-                    self.reason_on_open_or_close(rdf);
-                    self.workspace_changed_inline(rdf);
+                    if !data {
+                        self.reason_on_open_or_close(rdf);
+                    }
                 }
             }
             DidChangeConfiguration::METHOD => {
@@ -1128,24 +1132,32 @@ impl Server {
         }
     }
 
-    /// Embedded, the open documents are the whole workspace (there is no
-    /// disk to index): opening or closing one changes the data SHACL
-    /// validates and, for an RDF document (`rdf`), reasoning reads, so run
-    /// them once the host pauses, as after typing.
-    fn workspace_changed_inline(&mut self, rdf: bool) {
+    /// Opening or closing a document changes the data when the buffer is
+    /// not the file's text (`fx.data`): [`Server::apply`] validates it and
+    /// reasons over it at once, as after a save, and supersedes what typing
+    /// scheduled. Embedded, the open documents are the whole workspace (there
+    /// is no disk to index): opening or closing one changes the data SHACL
+    /// validates and, for an RDF document (`rdf`), reasoning reads, so they
+    /// run once the host pauses, as after typing, and not from `fx`. Whether
+    /// `apply` runs them.
+    fn opened_or_closed(&mut self, fx: &mut Effects, rdf: bool) -> bool {
         if self.spawn == Spawn::Inline {
+            fx.data = false;
             self.timers
                 .set(Timer::ShaclTyping, Instant::now() + SHACL_TYPING_DEBOUNCE);
             if rdf {
                 self.reason_after_typing();
             }
+        } else if fx.data {
+            self.timers.clear(Timer::ShaclTyping);
+            self.timers.clear(Timer::ReasoningTyping);
         }
+        fx.data
     }
 
-    /// Opening or closing an RDF document (`rdf`) can change the data
-    /// reasoning reads (unsaved text, a file outside the workspace) and the
-    /// documents its notes go on: reason again now. Embedded, once the host
-    /// pauses ([`Server::workspace_changed_inline`]).
+    /// Opening or closing an RDF document (`rdf`) that changes no data
+    /// changes the documents reasoning's notes go on: reason again now.
+    /// Embedded, once the host pauses ([`Server::opened_or_closed`]).
     fn reason_on_open_or_close(&mut self, rdf: bool) {
         if rdf && self.spawn == Spawn::Thread {
             self.reason();

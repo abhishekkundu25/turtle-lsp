@@ -1739,16 +1739,17 @@ fn closing_a_context_file_with_unsaved_edits_reaches_its_users() {
     let indexed = |ws: &Workspace| ws.indexed_analysis(&uri(&closed)).unwrap().clone();
     let before = indexed(&ws);
 
+    // The file is not indexed: its text is new data.
     let unsaved = r#"{"@context": {"name": null}}"#;
     assert_eq!(
         ws.open_doc(uri(&ctx), unsaved.into(), 1),
-        Effects::knowledge()
+        knowledge_and_data()
     );
     assert_eq!(triples(&mut ws), 0);
     // An edit does not parse the indexed users again.
     assert!(Arc::ptr_eq(&before, &indexed(&ws)));
 
-    assert_eq!(ws.close_doc(&uri(&ctx)), Effects::knowledge());
+    assert_eq!(ws.close_doc(&uri(&ctx)), knowledge_and_data());
     assert_eq!(triples(&mut ws), 1);
     assert!(!Arc::ptr_eq(&before, &indexed(&ws)));
 }
