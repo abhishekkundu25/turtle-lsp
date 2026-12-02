@@ -349,6 +349,7 @@ where
                 .push_str(&format!(". Did you mean '{replacement}'?"));
             FixData::Replace {
                 replace: replacement,
+                was: written.to_string(),
             }
             .attach(&mut d);
         }

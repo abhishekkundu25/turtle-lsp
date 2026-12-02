@@ -58,12 +58,14 @@ pub(crate) struct TermUse<'a, K> {
 
 /// `unknown-term` (warning, with a "did you mean" and `data.replace` in the
 /// document's own spelling) and `deprecated-term` (hint, deprecated tag) for
-/// terms of the well-known vocabularies, matched by namespace IRI. `mk`
+/// terms of the well-known vocabularies, matched by namespace IRI, in the
+/// document `text` (the fix data keeps what is written at the use). `mk`
 /// builds a diagnostic at a span (or a [`Found`]). No hint where `warned`,
 /// the spans [`own_deprecations`] reported, has the use's span: that
 /// warning says it.
 pub(crate) fn vocabulary_terms<'a, K, D>(
     uses: impl Iterator<Item = TermUse<'a, K>>,
+    text: &str,
     k: &Knowledge,
     warned: &FxHashSet<crate::syntax::Span>,
     mk: &impl Fn(crate::syntax::Span, DiagnosticSeverity, &str, String) -> D,
@@ -118,8 +120,10 @@ pub(crate) fn vocabulary_terms<'a, K, D>(
                         (None, Some(written)) => bare_replacement(&u.iri, written, v.namespace, s),
                         (None, None) => format!("<{}{s}>", v.namespace),
                     };
+                    let was = text.get(u.span.start as usize..u.span.end as usize);
                     FixData::Replace {
                         replace: replacement,
+                        was: was.unwrap_or_default().to_string(),
                     }
                     .attach(d.borrow_mut());
                 }
@@ -788,6 +792,7 @@ pub(crate) fn term_uses<'a>(
     let mut vocab = Vec::new();
     vocabulary_terms(
         refs.filter_map(|r| term_use(a, r)),
+        &a.text,
         k,
         &warned,
         &mk,
@@ -833,7 +838,7 @@ pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<
         },
     });
     let mut vocab = Vec::new();
-    vocabulary_terms(uses, k, &warned, &mk, &mut vocab);
+    vocabulary_terms(uses, &a.text, k, &warned, &mk, &mut vocab);
     (vocab, own)
 }
 

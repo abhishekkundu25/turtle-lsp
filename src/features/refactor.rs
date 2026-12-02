@@ -132,10 +132,11 @@ pub fn code_actions(
 }
 
 /// Fill in the edit of a file-wide action returned without one; none in a
-/// document that is not edited ([`super::writes`]: RDF/XML), which an action
-/// offered before the document's syntax changed can name.
+/// document without prefixes ([`Syntax::has_prefixes`]: these actions are
+/// offered in Turtle and TriG only), which an action offered before the
+/// document's syntax changed can name.
 pub(crate) fn resolve(a: &Analysis, enc: Encoding, mut action: CodeAction) -> CodeAction {
-    if !super::writes(a.parsed.syntax) {
+    if !a.parsed.syntax.has_prefixes() {
         return action;
     }
     let Some(data) = action.data.as_ref() else {
@@ -789,6 +790,38 @@ mod tests {
         };
         assert!(resolve(&ttl, Encoding::Utf16, lazy.clone()).edit.is_some());
         assert_eq!(resolve(&owl, Encoding::Utf16, lazy.clone()), lazy);
+    }
+
+    /// An Extract prefix action offered in Turtle resolves to no edit once
+    /// the document is in a syntax without prefixes: no `@prefix` is
+    /// written into JSON-LD or N-Triples.
+    #[test]
+    fn an_extract_offered_before_the_syntax_changed_resolves_to_nothing() {
+        let uri = "file:///t/doc.owl";
+        let text = "<http://example.org/ns/a> <http://example.org/ns/p> 1 .\n";
+        let ttl = Analysis::with_syntax(uri.into(), text, Arc::default(), true, Syntax::Turtle);
+        let lazy = code_actions(
+            &ttl,
+            Encoding::Utf16,
+            &params(&ttl, text.find("ns/a").unwrap()),
+            true,
+        )
+        .into_iter()
+        .find_map(|c| match c {
+            CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Extract prefix") => Some(c),
+            _ => None,
+        })
+        .unwrap();
+        assert!(lazy.edit.is_none());
+        assert!(resolve(&ttl, Encoding::Utf16, lazy.clone()).edit.is_some());
+        for (syntax, text) in [(Syntax::JsonLd, "{}"), (Syntax::NTriples, text)] {
+            let now = Analysis::with_syntax(uri.into(), text, Arc::default(), true, syntax);
+            assert_eq!(
+                resolve(&now, Encoding::Utf16, lazy.clone()),
+                lazy,
+                "{syntax:?}"
+            );
+        }
     }
 
     #[test]

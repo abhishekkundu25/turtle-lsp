@@ -667,10 +667,12 @@ pub(crate) fn whitespace(a: &Analysis, range: std::ops::Range<usize>) -> Vec<(u3
             | Syntax::OwlFunctional
             | Syntax::OwlXml => false,
         };
-        if let Some(s) = string
-            && let Some(replace) = trimmed(&a.text[s.start as usize..s.end as usize], json)
-        {
-            FixData::Replace { replace }.attach(&mut f.diagnostic);
+        if let Some(s) = string {
+            let was = &a.text[s.start as usize..s.end as usize];
+            if let Some(replace) = trimmed(was, json) {
+                let was = was.to_string();
+                FixData::Replace { replace, was }.attach(&mut f.diagnostic);
+            }
         }
         out.push((i, f));
     }

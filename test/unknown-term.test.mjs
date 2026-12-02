@@ -69,7 +69,7 @@ ex:alice a foaf:Gadget ;
       [10, "'nmae' is not defined in the foaf vocabulary <http://xmlns.com/foaf/0.1/>. Did you mean 'name'?"],
     ]
   )
-  assert.deepEqual(w[0].data, { replace: "foaf:name" })
+  assert.deepEqual(w[0].data, { replace: "foaf:name", was: "foaf:namee" })
   const actions = await s.request("textDocument/codeAction", {
     textDocument: { uri },
     range: w[0].range,
@@ -99,7 +99,7 @@ test("a local name with a colon is found: og:audio:album is known, og:audio:albm
     w.map((d) => d.message),
     ["'audio:albm' is not defined in the og vocabulary <http://ogp.me/ns#>. Did you mean 'audio:album'?"],
   )
-  assert.deepEqual(w[0].data, { replace: "og:audio:album" })
+  assert.deepEqual(w[0].data, { replace: "og:audio:album", was: "og:audio:albm" })
 })
 
 test("https://schema.org/ is the schema vocabulary", async () => {
@@ -155,7 +155,7 @@ test("EARL is checked in http://www.w3.org/ns/earl#", async () => {
     w.map((d) => [d.range.start.line, d.message]),
     [[3, "'Asertion' is not defined in the earl vocabulary <http://www.w3.org/ns/earl#>. Did you mean 'Assertion'?"]],
   )
-  assert.deepEqual(w[0].data, { replace: "earl:Assertion" })
+  assert.deepEqual(w[0].data, { replace: "earl:Assertion", was: "earl:Asertion" })
 })
 
 test("hover names the vocabulary only for a term it has", async () => {

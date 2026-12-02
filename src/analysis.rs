@@ -504,6 +504,11 @@ impl Analysis {
     pub fn offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
         offset_in(&self.lines, &self.text, enc, pos)
     }
+
+    /// [`exact_offset_in`] for this document.
+    pub(crate) fn exact_offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
+        exact_offset_in(&self.lines, &self.text, enc, pos)
+    }
 }
 
 /// The spans of the comment tokens among `tokens`.
@@ -820,6 +825,11 @@ impl SparqlAnalysis {
     pub fn offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
         offset_in(&self.lines, self.text(), enc, pos)
     }
+
+    /// [`exact_offset_in`] for this query.
+    pub(crate) fn exact_offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
+        exact_offset_in(&self.lines, self.text(), enc, pos)
+    }
 }
 
 /// Byte offset of an LSP position. Clients send positions past the end of a
@@ -839,6 +849,20 @@ pub(crate) fn offset_in(
         Encoding::Utf16 => lines.utf8_col(text, pos.line, (start, end), pos.character)?,
     };
     Some(clamped(text, start, end, col))
+}
+
+/// The byte offset of an LSP position that names a character boundary of
+/// `text` as it is: `None` for a position [`offset_in`] would clamp (past the
+/// end of its line or of the file, inside a character). A range sent back by
+/// the client, made for an older text, is checked with this.
+pub(crate) fn exact_offset_in(
+    lines: &LineIndex,
+    text: &str,
+    enc: Encoding,
+    pos: Position,
+) -> Option<u32> {
+    let offset = offset_in(lines, text, enc, pos)?;
+    (position_in(lines, text, enc, offset) == pos).then_some(offset)
 }
 
 /// The offset `col` bytes into the line `start..end` of `text`, at most the
