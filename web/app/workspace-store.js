@@ -108,6 +108,7 @@ export function claim({ locks = globalThis.navigator?.locks, name = LOCK, onOwn 
 export function createWorkspaceStore({ source, name = db.NAME, version = db.VERSION, delay = 300, maxWait = 2000, onState = () => {}, onOwnership = () => {} }) {
   const revs = new Map() // path -> the revision last read or written
   const dirty = new Set()
+  const sending = new Set() // the files of the write under way
   const conflicts = new Set()
   let layoutDirty = false
   let failed = false
@@ -172,10 +173,12 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
       if (f) put.push({ path, text: f.text, disk: f.disk, rev: revs.get(path) ?? 0 })
       else if (revs.has(path)) del.push({ path, rev: revs.get(path) })
     }
+    for (const p of paths) sending.add(p)
     writing = db.write({ put, del, layout: withLayout ? source.layout() : undefined }, name, version)
     update()
     const result = await writing
     writing = null
+    for (const p of paths) sending.delete(p)
     failed = !result.ok
     if (!result.ok) for (const p of paths) dirty.add(p)
     else if (result.conflicts.length) for (const p of paths) conflicts.add(p)
@@ -250,9 +253,9 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     get conflicts() {
       return [...conflicts]
     },
-    /** The files whose text here is not kept. */
+    /** The files whose text here is not kept: waiting, being written, refused or in conflict. */
     get unsaved() {
-      return [...new Set([...dirty, ...conflicts])]
+      return [...new Set([...dirty, ...sending, ...conflicts])]
     },
   }
 }

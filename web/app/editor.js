@@ -1570,19 +1570,28 @@ async function takeOver() {
 // this tab stops taking edits and writes everything waiting (the other tab
 // reads the workspace after); when that fails it keeps the workspace and
 // says why. Not asked (the other tab took it), it only stops writing, and
-// says what it had not kept.
+// says what it had not kept. The other tab takes it unasked also while this
+// one writes for it, when the write takes too long: what was not kept is
+// known, and told, once that write settles.
 async function handOver({ asked }) {
   if (asked && !(await ws.release())) {
+    if (ws.ownership === "reader") return (lostNotice(), true)
     ask("This tab keeps the workspace", `Another tab asked to edit it, but the changes here could not be kept: ${notKept()}. Download the file or export the workspace to keep a copy.`, ["Export Workspace as Zip", "Download File", "Close"]).then((b) =>
       b === "Export Workspace as Zip" ? exportZip() : b === "Download File" ? downloadFile() : null
     )
     return false
   }
+  const releasing = ws.ownership === "releasing"
   ws.setReadOnly(true)
   readOnlyNotice(true, true)
+  if (!releasing) lostNotice()
+  return true
+}
+
+// The files this tab no longer owns and did not keep, if any.
+function lostNotice() {
   const lost = ws.unsaved
   if (lost.length) toast(`Not kept in this browser: ${lost.join(", ")}. Download or export them to keep a copy.`, "Export", exportZip)
-  return true
 }
 
 // The language server's worker, started before Monaco loads so the engine
@@ -1690,12 +1699,13 @@ async function main() {
   monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, command: "editor.action.quickCommand" })
 
   wire()
-  // Leaving with changes not saved to disk asks first, as closing VS Code does.
+  // Leaving with changes not saved to disk asks first, as closing VS Code does;
+  // so does a tab that no longer owns the workspace with files it did not keep.
   // Monaco cancels work it no longer needs (word highlighting when the file
   // shown changes) by rejecting with "Canceled", which it treats as expected.
   addEventListener("unhandledrejection", (e) => e.reason?.name === "Canceled" && e.preventDefault())
   addEventListener("beforeunload", (e) => {
-    if ([...W.files.keys()].some(dirty)) e.preventDefault()
+    if ([...W.files.keys()].some(dirty) || (!ws.writable && ws.unsaved.length)) e.preventDefault()
   })
   if (!claimed.owner) readOnlyNotice()
   if (kept?.files) restoreWorkspace(kept)

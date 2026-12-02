@@ -494,6 +494,56 @@ test("a hand-over that cannot write keeps the workspace in the first tab, with i
   }
 })
 
+// From here on a write to database `name` in `page` takes `ms` and then fails,
+// writing nothing: its transaction's stores do nothing, and it aborts.
+const slowFailingWrites = (page, name, ms) =>
+  page.evaluate(
+    ({ name, ms }) => {
+      const transaction = IDBDatabase.prototype.transaction
+      IDBDatabase.prototype.transaction = function (stores, mode) {
+        if (mode !== "readwrite" || this.name !== name) return transaction.call(this, stores, mode)
+        const request = () => ({})
+        const tx = { objectStore: () => ({ get: request, put: request, delete: request }), abort() {} }
+        setTimeout(() => tx.onabort?.(), ms)
+        return tx
+      }
+    },
+    { name, ms }
+  )
+
+test("a hand-over whose write outlasts the wait: the other tab takes the workspace, and when the write then fails this tab says which files were not kept", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await saved(first.page)
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.waitFor()
+
+    await slowFailingWrites(first.page, "rdf-toolbox-editor", 4500)
+    await openFile(first.page, "data/people.ttl")
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# not kept\n")
+    await notice.getByRole("button", { name: "Edit here" }).click()
+
+    // The first tab does not answer in time: the second takes the workspace.
+    await second.page.locator("#toast", { hasText: "You can edit here now" }).waitFor({ timeout: 10_000 })
+    await first.page.getByRole("dialog", { name: "Editing moved to another tab" }).waitFor()
+    // The write fails after that: the first tab names the file it did not keep, and does not claim the workspace.
+    await first.page.locator("#toast", { hasText: "Not kept in this browser: data/people.ttl" }).waitFor({ timeout: 10_000 })
+    assert.equal(await first.page.getByRole("dialog").filter({ hasText: "could not be kept" }).count(), 0)
+    assert.equal(await first.page.evaluate(() => document.body.dataset.saved), "readonly")
+    // Leaving the page asks first: the file is kept nowhere.
+    const leaving = first.page.waitForEvent("dialog")
+    await first.page.close({ runBeforeUnload: true })
+    const dialog = await leaving
+    assert.equal(dialog.type(), "beforeunload")
+    await dialog.dismiss()
+  } finally {
+    await ctx.close()
+  }
+})
+
 test("deletes carry the revision they saw, and a move that hits a conflict changes nothing", async () => {
   const ctx = await newContext()
   try {
@@ -578,6 +628,31 @@ test("the workspace store: a conflict is kept until the workspace is read again;
     assert.equal(out.released, true)
     assert.deepEqual(out.after, ["reader", "readonly", false], "released, the store writes nothing more")
     assert.deepEqual(out.kept, [["a.ttl", "a from three"], ["b.ttl", "b late"]])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("the workspace store: the files of a write under way are listed as not kept until it settles, and a failed write lists them again", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await slowFailingWrites(page, "in-flight-test", 300)
+    const out = await page.evaluate(async () => {
+      const { createWorkspaceStore } = await import(location.origin + "/workspace-store.js")
+      const store = createWorkspaceStore({ name: "in-flight-test", version: 2, delay: 10_000, source: { file: () => ({ text: "a" }), layout: () => ({}) } })
+      store.touch("a.ttl")
+      const writing = store.flush()
+      const during = store.unsaved
+      // Another tab takes the workspace while the write is under way.
+      store.setReadOnly(true)
+      const kept = await writing
+      indexedDB.deleteDatabase("in-flight-test")
+      return { during, kept, after: [store.ownership, store.unsaved] }
+    })
+    assert.deepEqual(out.during, ["a.ttl"])
+    assert.equal(out.kept, false)
+    assert.deepEqual(out.after, ["reader", ["a.ttl"]])
   } finally {
     await ctx.close()
   }
