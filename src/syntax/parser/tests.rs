@@ -625,13 +625,6 @@ fn cr_only_file_keeps_its_triples_after_a_comment() {
 }
 
 #[test]
-fn string_values() {
-    assert_eq!(string_value("\"a\\nb\""), "a\nb");
-    assert_eq!(string_value("'''x''y'''"), "x''y");
-    assert_eq!(string_value("\"\\u00e9\""), "é");
-}
-
-#[test]
 fn a_base_direction_is_kept_apart_from_the_language_tag() {
     let r = p("<http://e/a> <http://e/p> \"x\"@AR--rtl, \"y\"@en--ltr, \"z\"@en, \"w\" .");
     assert!(r.errors.is_empty(), "{:?}", r.errors);

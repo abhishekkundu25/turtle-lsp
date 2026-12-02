@@ -782,22 +782,7 @@ fn turtle_literal(n: &Node, prefixes: &PrefixMap) -> Option<String> {
     else {
         return None;
     };
-    let quoted = || {
-        let mut s = String::with_capacity(value.len() + 2);
-        s.push('"');
-        for c in value.chars() {
-            match c {
-                '"' => s.push_str("\\\""),
-                '\\' => s.push_str("\\\\"),
-                '\n' => s.push_str("\\n"),
-                '\r' => s.push_str("\\r"),
-                '\t' => s.push_str("\\t"),
-                c => s.push(c),
-            }
-        }
-        s.push('"');
-        s
-    };
+    let quoted = || crate::syntax::strings::quoted(value);
     if let Some(l) = lang {
         return Some(match dir {
             Some(d) => format!("{}@{}--{d}", quoted(), &**l),

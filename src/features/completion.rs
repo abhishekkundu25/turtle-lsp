@@ -1172,6 +1172,68 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_completed_in_a_query_keeps_the_string_it_is_in() {
+        let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                     <urn:S> a sh:NodeShape ; sh:targetClass <urn:C> ;\n\
+                     \x20 sh:property [ sh:path <urn:p> ; sh:in ( \"red\" \"c:\\\\d\" ) ] .\n";
+        let query = "SELECT ?s WHERE { ?s a <urn:C> . ?s <urn:p>  }";
+        let at = query.find("<urn:p> ").unwrap() + 8;
+        for (open, close) in [
+            ("\"", "\""),
+            ("'", "'"),
+            ("\"\"\"", "\"\"\""),
+            ("'''", "'''"),
+        ] {
+            let text = format!("{shape}<urn:Q> sh:select {open}{query}{close} .\n");
+            let a = Arc::new(Analysis::new(
+                "file:///w/q.ttl".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+                true,
+            ));
+            let mut k = Knowledge::default();
+            k.set("file:///w/q.ttl", Source::Open, a.clone());
+            let offset = (text.find(query).unwrap() + at) as u32;
+            let CompletionResponse::List(l) =
+                complete(&a, &k, Encoding::Utf16, a.position(Encoding::Utf16, offset))
+            else {
+                panic!()
+            };
+            for want in ["\"red\"", "\"c:\\\\d\""] {
+                let item = l
+                    .items
+                    .iter()
+                    .find(|i| i.label == want)
+                    .unwrap_or_else(|| panic!("{open}: no {want} in {:?}", l.items));
+                let Some(CompletionTextEdit::Edit(main)) = &item.text_edit else {
+                    panic!("{want} has no edit")
+                };
+                let mut edits = vec![main.clone()];
+                edits.extend(item.additional_text_edits.iter().flatten().cloned());
+                let edited = crate::features::refactor::apply(&a, Encoding::Utf16, &edits);
+                let parsed = crate::syntax::parse(
+                    &edited,
+                    &PrefixMap::default(),
+                    crate::syntax::Syntax::Turtle,
+                );
+                assert!(
+                    parsed.errors.is_empty(),
+                    "{open}: {edited}\n{:?}",
+                    parsed.errors
+                );
+                let t = parsed.triples.last().unwrap();
+                let token = &edited[t.o_span.start as usize..t.o_span.end as usize];
+                let expected = format!("{}{want}{}", &query[..at], &query[at..]);
+                assert_eq!(
+                    crate::syntax::strings::value(token),
+                    expected,
+                    "{open}: {edited}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn outside_queries_completion_is_turtle() {
         let got = complete_at(SHAPES, "ex:T a sh:NodeShape ; ");
         let labels: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();

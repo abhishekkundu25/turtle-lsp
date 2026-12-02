@@ -12,7 +12,8 @@ use crate::analysis::{Analysis, EmbeddedQuery, Encoding, SparqlAnalysis};
 use crate::features::semantic::Raw;
 use crate::knowledge::Knowledge;
 use crate::sparql::features as sparql;
-use crate::syntax::{Iri, Node, PrefixMap, Span, Syntax, Triple};
+use crate::syntax::strings::{self, Quote, StringMap};
+use crate::syntax::{Iri, Node, PrefixMap, Span, Syntax, Triple, lexer};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, OnceLock};
@@ -275,82 +276,45 @@ fn lit_of(a: &Analysis, i: usize) -> Option<Lit<'_>> {
     Some(Lit::new(&a.text, t.o_span, literal(&t.o)?))
 }
 
-/// A query literal: its text in the document and its value.
+/// A query literal: its span in the document, its delimiter and its value.
 pub(crate) struct Lit<'a> {
-    text: &'a str,
     pub(crate) span: Span,
     /// Length of the opening quotes.
     pub(crate) quote: u32,
+    delimiter: Quote,
     pub(crate) value: &'a str,
+    /// `None` when the text is not a string encoding the value.
+    map: Option<StringMap>,
 }
 
 impl<'a> Lit<'a> {
     pub(crate) fn new(text: &'a str, span: Span, value: &'a str) -> Self {
         let src = &text[span.start as usize..span.end as usize];
-        let quote = if src.starts_with("\"\"\"") || src.starts_with("'''") {
-            3
-        } else {
-            1
-        };
+        let delimiter = Quote::of(src);
+        let quote = delimiter.width() as u32;
+        let map = src
+            .get(quote as usize..)
+            .and_then(|raw| StringMap::new(raw, value));
         Lit {
-            text,
             span,
             quote,
+            delimiter,
             value,
+            map,
         }
     }
 
-    /// The raw text after the opening quotes.
-    fn raw(&self) -> Option<&'a [u8]> {
-        let start = (self.span.start + self.quote) as usize;
-        Some(self.text.get(start..self.span.end as usize)?.as_bytes())
-    }
-
-    /// The (raw, value) lengths of the character or escape at `raw[r..]`.
-    fn step(raw: &[u8], r: usize) -> Option<(usize, usize)> {
-        if *raw.get(r)? != b'\\' {
-            return Some((1, 1));
-        }
-        Some(match raw.get(r + 1)? {
-            b'u' | b'U' => {
-                let n = if raw[r + 1] == b'u' { 4 } else { 8 };
-                let hex = std::str::from_utf8(raw.get(r + 2..r + 2 + n)?).ok()?;
-                let c = char::from_u32(u32::from_str_radix(hex, 16).ok()?)?;
-                (n + 2, c.len_utf8())
-            }
-            _ => (2, 1),
-        })
-    }
-
-    /// The document offset of byte `off` of the value, walking the escapes.
+    /// The document offset of byte `off` of the value.
     pub(crate) fn offset(&self, off: usize) -> Option<u32> {
-        let raw = self.raw()?;
-        let val = self.value.as_bytes();
-        let (mut r, mut d) = (0, 0);
-        while d < off {
-            let (rl, dl) = Self::step(raw, r)?;
-            if rl == 1 && val.get(d) != raw.get(r) {
-                return None;
-            }
-            r += rl;
-            d += dl;
-        }
-        (d == off).then_some(self.span.start + self.quote + r as u32)
+        let r = self.map.as_ref()?.raw(off)?;
+        Some(self.span.start + self.quote + r as u32)
     }
 
     /// The value offset of document offset `doc`, when it is between the
     /// quotes and not inside an escape.
     pub(crate) fn value_offset(&self, doc: u32) -> Option<usize> {
-        let start = self.span.start + self.quote;
-        let want = doc.checked_sub(start)? as usize;
-        let raw = self.raw()?;
-        let (mut r, mut d) = (0, 0);
-        while r < want {
-            let (rl, dl) = Self::step(raw, r)?;
-            r += rl;
-            d += dl;
-        }
-        (r == want && d <= self.value.len()).then_some(d)
+        let r = doc.checked_sub(self.span.start + self.quote)?;
+        self.map.as_ref()?.value(r as usize)
     }
 
     /// The span of value bytes `from..to`, or the whole literal.
@@ -384,6 +348,72 @@ impl Embedded<'_> {
         };
         Some(Range::new(at(r.start)?, at(r.end)?))
     }
+
+    /// An edit of the query, in value bytes.
+    fn cut(&self, enc: Encoding, r: Range, text: &str) -> Option<Cut> {
+        Some(Cut {
+            from: self.q.offset(enc, r.start)? as usize,
+            to: self.q.offset(enc, r.end)? as usize,
+            text: text.to_owned(),
+        })
+    }
+
+    /// The document edit that makes `c`: its range mapped, its text
+    /// escaped for the literal's delimiter.
+    fn edit(&self, a: &Analysis, enc: Encoding, c: &Cut) -> Option<TextEdit> {
+        let at = |v: usize| Some(a.position(enc, self.lit.offset(v)?));
+        Some(TextEdit {
+            range: Range::new(at(c.from)?, at(c.to)?),
+            new_text: strings::escape(&c.text, self.lit.delimiter),
+        })
+    }
+
+    /// Whether the document edits of `cuts` leave a string token whose
+    /// value is the query with `cuts` made.
+    fn keeps(&self, a: &Analysis, mut cuts: Vec<&Cut>) -> bool {
+        if cuts.is_empty() {
+            return true;
+        }
+        cuts.sort_by_key(|c| (c.from, c.to));
+        let span = self.lit.span;
+        let Some(token) = a.text.get(span.start as usize..span.end as usize) else {
+            return false;
+        };
+        let (value, mut query, mut text) = (self.lit.value, String::new(), String::new());
+        let (mut v, mut r) = (0, 0);
+        for c in cuts {
+            let (Some(from), Some(to)) = (self.lit.offset(c.from), self.lit.offset(c.to)) else {
+                return false;
+            };
+            let (from, to) = ((from - span.start) as usize, (to - span.start) as usize);
+            let (Some(kept_value), Some(kept_text)) = (value.get(v..c.from), token.get(r..from))
+            else {
+                return false;
+            };
+            query.push_str(kept_value);
+            query.push_str(&c.text);
+            text.push_str(kept_text);
+            text.push_str(&strings::escape(&c.text, self.lit.delimiter));
+            (v, r) = (c.to, to);
+        }
+        let (Some(kept_value), Some(kept_text)) = (value.get(v..), token.get(r..)) else {
+            return false;
+        };
+        query.push_str(kept_value);
+        text.push_str(kept_text);
+        lexer::tokenize(&text).first().is_some_and(|t| {
+            t.kind == lexer::Kind::String
+                && t.error().is_none()
+                && strings::value(t.text(&text)) == query
+        })
+    }
+}
+
+/// An edit of a query: its value bytes `from..to` and its text.
+struct Cut {
+    from: usize,
+    to: usize,
+    text: String,
 }
 
 /// Whether the document can embed queries the editor features map: Turtle
@@ -479,28 +509,40 @@ pub(crate) fn completion(
         },
         None => return Some(none),
     };
-    let map = |t: &mut TextEdit| -> Option<()> {
-        t.range = e.range(a, enc, t.range)?;
-        // A short string cannot hold a line break (an added PREFIX line).
-        if e.lit.quote == 1 {
-            t.new_text = t.new_text.replace('\n', "\\n");
-        }
-        Some(())
-    };
     let mapped = items
         .items
         .into_iter()
         .filter_map(|mut item| {
+            let extra = item
+                .additional_text_edits
+                .iter()
+                .flatten()
+                .map(|t| e.cut(enc, t.range, &t.new_text))
+                .collect::<Option<Vec<_>>>()?;
+            let keeps = |main: Option<&Cut>| {
+                let mut all: Vec<&Cut> = extra.iter().collect();
+                all.extend(main);
+                e.keeps(a, all)
+            };
             match &mut item.text_edit {
-                Some(CompletionTextEdit::Edit(t)) => map(t)?,
-                Some(CompletionTextEdit::InsertAndReplace(t)) => {
-                    t.insert = e.range(a, enc, t.insert)?;
-                    t.replace = e.range(a, enc, t.replace)?;
+                Some(CompletionTextEdit::Edit(t)) => {
+                    let c = e.cut(enc, t.range, &t.new_text)?;
+                    keeps(Some(&c)).then_some(())?;
+                    *t = e.edit(a, enc, &c)?;
                 }
-                None => {}
+                Some(CompletionTextEdit::InsertAndReplace(t)) => {
+                    let insert = e.cut(enc, t.insert, &t.new_text)?;
+                    let replace = e.cut(enc, t.replace, &t.new_text)?;
+                    (keeps(Some(&insert)) && keeps(Some(&replace))).then_some(())?;
+                    let (insert, replace) = (e.edit(a, enc, &insert)?, e.edit(a, enc, &replace)?);
+                    t.insert = insert.range;
+                    t.replace = replace.range;
+                    t.new_text = insert.new_text;
+                }
+                None => keeps(None).then_some(())?,
             }
-            for t in item.additional_text_edits.iter_mut().flatten() {
-                map(t)?;
+            for (t, c) in item.additional_text_edits.iter_mut().flatten().zip(&extra) {
+                *t = e.edit(a, enc, c)?;
             }
             Some(item)
         })
@@ -590,6 +632,31 @@ mod tests {
         let mut other = Vec::new();
         semantic_tokens(&b, &k, 0, text.len() as u32, &mut other);
         assert_eq!(parsed() - before, 80);
+    }
+
+    /// Mapping a token of a long query to the document is not a walk from
+    /// the literal's start (A2-5): with and without escapes.
+    #[test]
+    fn timing_semantic_tokens_of_a_long_query() {
+        for (line, sep) in [("?s ex:p ?o . ", ""), ("?s ex:p ?o .", "\\n")] {
+            let body = format!("{line}{sep}").repeat(4000);
+            let text = format!(
+                "{HEAD}ex:S sh:sparql [ sh:prefixes ex:P ; sh:select \"SELECT * WHERE {{ {body}}}\" ] .\n"
+            );
+            let a = analysis(&text);
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            let mut out = Vec::new();
+            // The query parse, cached for the timed run.
+            semantic_tokens(&a, &k, 0, u32::MAX, &mut out);
+            assert!(out.len() > 12_000, "{}", out.len());
+            let t = std::time::Instant::now();
+            out.clear();
+            semantic_tokens(&a, &k, 0, u32::MAX, &mut out);
+            let took = t.elapsed();
+            assert!(out.len() > 12_000, "{}", out.len());
+            assert!(took.as_millis() < 100, "{sep:?}: {took:?}");
+        }
     }
 
     /// What the workspace declares for a query's `sh:prefixes` node can change

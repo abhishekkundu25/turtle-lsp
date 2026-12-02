@@ -19,7 +19,7 @@ use super::Solutions;
 use crate::features::format::format;
 use crate::features::hover::short;
 use crate::layout::Options;
-use crate::syntax::{PrefixMap, Syntax, XSD, parse};
+use crate::syntax::{PrefixMap, Syntax, XSD, parse, strings};
 use serde_json::{Map, Value, json};
 use spargebra::term::{Literal, NamedOrBlankNode, Term, Triple};
 use std::fmt::Write;
@@ -47,7 +47,7 @@ fn subject_term(s: &NamedOrBlankNode, prefixes: &PrefixMap) -> String {
 /// A literal in Turtle: strings quoted, integers, decimals and booleans bare,
 /// other datatypes written by `datatype`.
 fn literal(l: &Literal, datatype: &mut dyn FnMut(&str) -> String) -> String {
-    let quoted = quote(l.value());
+    let quoted = strings::quoted(l.value());
     if let Some(lang) = l.language() {
         return match l.direction() {
             Some(d) => format!("{quoted}@{lang}--{d}"),
@@ -80,29 +80,6 @@ fn is_decimal(s: &str) -> bool {
             && !f.is_empty()
             && f.bytes().all(|b| b.is_ascii_digit())
     })
-}
-
-/// `s` as a double-quoted Turtle / SPARQL string.
-fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{C}' => out.push_str("\\f"),
-            '\0'..='\u{1F}' | '\u{7F}' => {
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// "N row(s)" / "N triple(s)".
