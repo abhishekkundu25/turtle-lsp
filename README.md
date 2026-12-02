@@ -1417,7 +1417,9 @@ other paths or with `--fix`.
 A folder scan takes at most 20,000 files, in path order, and skips files
 over 50 MB. `TURTLE_LSP_MAX_FILES=N` changes the first limit. A scan that
 stops at the limit, or skips a file, prints a warning and makes the run
-exit 2, so a CI gate never passes on files it did not check.
+exit 2, so a CI gate never passes on files it did not check. A folder or
+entry the scan cannot read is named in a warning and also makes the run
+exit 2.
 
 Output is one line per problem, sorted by file and position, with lines and
 columns starting at 1. A summary goes to stderr. The concise format prints
@@ -1443,7 +1445,7 @@ data/pumps.ttl:7:22: error[shacl-violation] obj:mill-0517 (sd:fillsPosition of o
 |---|---|---|
 | 0 | no errors, and no more warnings than `--max-warnings` | nothing would change (or every file was formatted) |
 | 1 | an error (syntax, `sh:Violation`, ...), or too many warnings | a file would change |
-| 2 | the tool failed, or did not cover everything: a bad flag, an unknown code in `--select` or `--ignore`, a file that cannot be read or is not UTF-8 (also reported as an `io` or `encoding` error), a scan that stopped at its limit, a skipped file over 50 MB, a context file that cannot be read, a `--fix` that could not be written | the same, or a file with syntax errors (it is left alone), or a file that could not be written |
+| 2 | the tool failed, or did not cover everything: a bad flag, an unknown code in `--select` or `--ignore`, a file that cannot be read or is not UTF-8 (also reported as an `io` or `encoding` error), a scan that stopped at its limit, a skipped file over 50 MB, a folder that cannot be read, a context file that cannot be read, a `--fix` that could not be written | the same, or a file with syntax errors (it is left alone), or a file that could not be written |
 
 Warnings, `sh:Warning` included, do not fail the check unless you pass
 `--max-warnings N`. `sh:Info` results and hints never do.

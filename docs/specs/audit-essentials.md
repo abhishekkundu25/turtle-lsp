@@ -1,6 +1,6 @@
 # Audit essentials: one seam per root cause
 
-Status: in progress. Tickets:
+Status: done. Tickets:
 [../tickets/audit-essentials/](../tickets/audit-essentials/README.md).
 Phase 1 of 2; phase 2 is [audit-performance.md](audit-performance.md).
 Fixes the P0 and P1 items of the repo-wide audit of `e45b2821` (version

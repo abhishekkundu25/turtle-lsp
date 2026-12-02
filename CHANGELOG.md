@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a repo-wide audit of 0.21.3, one shared fix per cause
+([docs/specs/audit-essentials.md](docs/specs/audit-essentials.md)).
+
+### Fixed
+
+- **A deep JSON-LD context no longer crashes the server or the CLI.** A long
+  chain of term definitions, in a local file or a remote context, overflowed
+  the stack; it now gives a `ContextOverflow` error at the term.
+- **`check` fails when it should.** A SHACL warning with the same range and
+  message as a violation hid the violation, and `check` exited 0; equal
+  diagnostics now keep the most severe. A folder or entry that cannot be read
+  is named, and `check`, `format` and `query` exit 2 (before, it was skipped
+  without a word). `check --fix` writes each file's own fixes even when two
+  file names print the same. A non-UTF-8 argument is a usage error (exit 2),
+  not a panic.
+- **Edits apply only to the text they were made for.** A quick fix from a
+  diagnostic of an older text does nothing (it could delete the triple that
+  replaced the line), in Turtle and in SPARQL; Replace fixes carry the text
+  they replace (`data.was`). VS Code for the Web refuses a rename computed
+  for an older text (ContentModified) instead of applying it at the wrong
+  place. Closing an edited file without saving, or reopening an unsaved
+  buffer, runs SHACL and reasoning again, so no stale results stay on other
+  files. Typing during a workspace-diagnostics pass no longer leaves the
+  diagnostics of deleted files and folders, and a file that can no longer be
+  read stops giving its old triples.
+- **The browser Editor keeps your work.** A second, read-only tab can no
+  longer save, replace or revert files on disk. Save asks before it
+  overwrites a file that changed on disk (Compare, Overwrite, Cancel). A
+  workspace hand-over completes only after the tab's edits are stored, and a
+  failed one keeps the workspace and the text in the first tab. A store
+  conflict stays shown, and a move is all or nothing.
+- **Prefixes resolve where they are used.** Rename, go-to-definition,
+  hover, organise prefixes and completion use the prefixes in scope at the
+  cursor, not those at the end of the file, in Turtle, SPARQL and JSON-LD.
+  Renaming a `prefixes.ttl` prefix renames the uses in every Turtle file up to
+  its own redeclaration and in the queries that use it. Organise prefixes
+  keeps a prefix a broken statement uses. JSON-LD hover on a prefix shows its
+  namespace. Completion of an `https://schema.org/` term imports
+  `https://schema.org/`, and JSON-LD completion no longer adds a prefix under
+  the name of an existing context term.
+- **Inserted text is escaped for where it goes.** Completion inside a
+  SPARQL query in a Turtle string escapes for the string's delimiter (a
+  quote or backslash could end the string). JSON-LD key completion and
+  rename escape and compare keys as JSON; a JSON-LD rename that cannot be
+  written correctly is refused. An escaped JSON-LD prefix gives the right
+  ranges and no longer panics in inlay hints.
+- **SHACL answers.** A failed nested check (a SPARQL error or timeout, a bad
+  path or pattern, `?failure`) is reported as a failure, not counted as
+  "conforms", so `sh:not` and `sh:or` give no false violations. A dataset now
+  reports the violations it causes on shared nodes. A `sh:pattern` the regex
+  engine does not take is a failure, not a silently dropped check.
+- **Limits hold.** `sh:lessThan` on large value sets, a cyclic `sh:path`,
+  many results on one row, the class walk and SHACL-SPARQL stop at the
+  budget and on cancel. In queries, `COUNT(DISTINCT …)` counts toward
+  `query.maxBufferedRows`, `MINUS` stops at the time limit and on cancel,
+  and `EXISTS` inside an aggregate counts toward the join-width limit.
+- **Queries match RDF 1.2 triple terms** given as constants, in `VALUES` or
+  from `TRIPLE()`.
+- **Readers say when input is invalid.** N-Triples and N-Quads keep absolute
+  IRIs as written (`/./` and `/../` were removed). A prefixed name whose
+  escapes make an invalid IRI gets a warning. RDF/XML reports `rdf:datatype`
+  with `rdf:resource`, property attributes on a node element (the common
+  `<owl:Class rdf:resource="…"/>`), names that are not QNames, control
+  characters and `]]>` in text, and malformed XML declarations. An imported
+  ontology with such an error is now marked partial (`import-truncated`).
+
 ## 0.21.3 — 2026-12-02
 
 ### Fixed
