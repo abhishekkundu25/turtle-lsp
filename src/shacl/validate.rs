@@ -17,11 +17,13 @@
 //!   while it is being checked) conforms; a nesting deeper than 64 shapes is
 //!   cut short and reported as a [`Failure`], and what it cut is never cached;
 //! - a shape whose `sh:path` is ill-formed (including one nested deeper than
-//!   64 levels) is skipped with a [`Failure`] that is an error, as is a
+//!   64 levels, one that contains itself, and one too large: see
+//!   [`model::path`]) is skipped with a [`Failure`] that is an error, as is a
 //!   property-shape-only parameter on a node shape;
 //! - a validation has a [`Budget`]: past its result cap it stops with
-//!   [`Report::capped`] set, past its steps (of path evaluation, and one
-//!   per shape check) with a [`Failure`];
+//!   [`Report::capped`] set, past its steps (of path evaluation, one per
+//!   shape check, and of the constraints [`meter`] names) with a
+//!   [`Failure`];
 //! - an implicit class target is also taken from `owl:Class` (common in
 //!   ontologies that type their shapes' classes with OWL);
 //! - `sh:pattern` uses the `regex` crate (linear time); XPath's `x` flag
@@ -36,6 +38,7 @@ use super::vocab::{self, Param};
 use crate::rdf::Index;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::syntax::Iri;
+use meter::{Sink, Values};
 use regex::{Regex, RegexBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
 use spareval::QuerySolution;
@@ -558,7 +561,7 @@ impl Compiler<'_, '_> {
                 node,
                 triple: s.path.as_ref().map(|p| p.1),
                 message: format!(
-                    "sh:path is not a well-formed property path (empty, not a path, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
+                    "sh:path is not a well-formed property path (empty, not a path, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
                 ),
                 kind: FailureKind::Path,
             });
@@ -830,9 +833,9 @@ impl Compiler<'_, '_> {
 
 /// What one validation may spend before it stops: results kept, and steps:
 /// those of path evaluation (closure and sequence work, which a graph can
-/// make quadratic or worse) and one per shape check (shape-valued
-/// constraints past the depth limit, never cached, can make those
-/// exponential).
+/// make quadratic or worse), one per shape check (shape-valued constraints
+/// past the depth limit, never cached, can make those exponential), and
+/// those of constraints whose work can exceed their values (see [`meter`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Budget {
     pub(crate) results: usize,
@@ -848,9 +851,6 @@ impl Default for Budget {
     }
 }
 
-/// Steps between two polls of the cancel check.
-const POLL_EVERY: u64 = 4096;
-
 /// Ids kept in [`Run::memo`] at most; past that it starts over.
 const MEMO_IDS: usize = 8 << 20;
 
@@ -864,13 +864,21 @@ thread_local! {
     pub(crate) static TARGETS_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// SPARQL checks run for one focus node, and run once for a batch.
     static QUERIES_RUN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// Results made, taken by a sink or not.
+    static RESULTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Nodes looked at to find the subclasses of a class.
+    static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {
     g: &'g Graph<'a>,
     shapes: &'r [Shape],
     stack: Vec<(ShapeIx, Id)>,
-    supers: FxHashMap<Id, Rc<FxHashSet<Id>>>,
+    /// The root shape being validated: steps spent outside its checks
+    /// (finding its focus nodes) count for it.
+    root: ShapeIx,
+    /// A class and its subclasses, by class.
+    subclasses: FxHashMap<Id, Rc<FxHashSet<Id>>>,
     conforms: FxHashMap<(ShapeIx, Id), bool>,
     /// The values along a path from a node, by path (the address of the
     /// [`Path`] in its shape), node and direction. Closures and sequences
@@ -888,8 +896,6 @@ struct Run<'r, 'g, 'a> {
     since_poll: u64,
     /// The step budget ran out.
     exhausted: bool,
-    /// The result budget ran out.
-    capped: bool,
     /// Checks cut short by the depth limit so far.
     cuts: u64,
     failures: Vec<Failure>,
@@ -937,45 +943,6 @@ fn dedup(v: &mut Vec<Id>) {
 }
 
 impl Run<'_, '_, '_> {
-    /// Whether validation must stop: cancelled, out of steps or results.
-    fn halted(&self) -> bool {
-        self.stopped || self.exhausted || self.capped
-    }
-
-    /// Counts `n` steps of path evaluation, for the shape being checked.
-    fn charge(&mut self, n: usize) {
-        let at = self.stack.last().map(|&(si, _)| si);
-        self.spend(n as u64, at);
-    }
-
-    /// Counts `n` steps made for shape `at`: polls the cancel check every
-    /// few thousand, and stops everything once the budget is spent.
-    fn spend(&mut self, n: u64, at: Option<ShapeIx>) {
-        self.steps = self.steps.saturating_sub(n);
-        self.since_poll += n;
-        if self.since_poll >= POLL_EVERY {
-            self.since_poll = 0;
-            if (self.cancel)() {
-                self.stopped = true;
-            }
-        }
-        if self.steps == 0 && !self.exhausted {
-            self.exhausted = true;
-            if let Some(si) = at {
-                let node = self.shapes[si as usize].node;
-                self.fail_with(
-                    node,
-                    None,
-                    format!(
-                        "validation took more than {} steps (of property paths and shape checks), the limit for one validation: this shape and the ones after it are not fully validated",
-                        self.budget.steps
-                    ),
-                    FailureKind::Cut,
-                );
-            }
-        }
-    }
-
     /// The values reached from `x` along `path` (backwards when `inv`).
     fn values(&mut self, path: &Path, x: Id, inv: bool) -> Rc<[Id]> {
         match path {
@@ -1098,28 +1065,37 @@ impl Run<'_, '_, '_> {
         out
     }
 
-    /// `c` and its superclasses (rdfs:subClassOf*).
-    fn supers(&mut self, c: Id) -> Rc<FxHashSet<Id>> {
-        if let Some(s) = self.supers.get(&c) {
+    /// `class` and its subclasses (rdfs:subClassOf*, backwards): walked
+    /// once per class asked for, each node a step.
+    fn subclasses(&mut self, class: Id) -> Rc<FxHashSet<Id>> {
+        if let Some(s) = self.subclasses.get(&class) {
             return s.clone();
         }
         let sub = vocab::get().sub_class_of;
         let mut seen = FxHashSet::default();
-        let mut todo = vec![c];
+        let mut todo = vec![class];
         while let Some(x) = todo.pop() {
+            #[cfg(test)]
+            CLASS_NODES_WALKED.with(|c| c.set(c.get() + 1));
+            self.charge(1);
             if seen.insert(x) {
-                todo.extend(self.g.objects(x, sub));
+                todo.extend(self.g.subjects(sub, x));
             }
         }
         let s = Rc::new(seen);
-        self.supers.insert(c, s.clone());
+        // A walk a stop cut short is not the answer.
+        if !self.halted() {
+            self.subclasses.insert(class, s.clone());
+        }
         s
     }
 
     /// Whether `x` is a SHACL instance of `class`.
     fn is_instance(&mut self, x: Id, class: Id) -> bool {
-        let types: Vec<Id> = self.g.objects(x, vocab::get().rdf_type).collect();
-        types.into_iter().any(|t| self.supers(t).contains(&class))
+        let subclasses = self.subclasses(class);
+        self.g
+            .objects(x, vocab::get().rdf_type)
+            .any(|t| subclasses.contains(&t))
     }
 
     fn compare(&self, a: Id, b: Id) -> Option<Ordering> {
@@ -1141,7 +1117,7 @@ impl Run<'_, '_, '_> {
         }
         let mut tmp = Vec::new();
         let recursive = self.stack.contains(&(si, focus));
-        let truncated = self.check(si, focus, &mut tmp, false);
+        let truncated = self.check(si, focus, &mut Sink::new(&mut tmp, 1));
         let ok = tmp.is_empty();
         // A check the depth limit or a stop cut short has not said whether
         // the shape conforms; remembering its answer would make later
@@ -1152,16 +1128,10 @@ impl Run<'_, '_, '_> {
         ok
     }
 
-    /// Validate `focus` against shape `si`, adding its results to `out`. When
-    /// `collect` is false, stop at the first result. Whether the depth limit
-    /// cut the check, or something it checks, short.
-    fn check(
-        &mut self,
-        si: ShapeIx,
-        focus: Id,
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
-    ) -> bool {
+    /// Validate `focus` against shape `si`, adding its results to `sink`
+    /// until it is full. Whether the depth limit cut the check, or something
+    /// it checks, short.
+    fn check(&mut self, si: ShapeIx, focus: Id, sink: &mut Sink) -> bool {
         let shapes = self.shapes;
         let shape = &shapes[si as usize];
         if self.halted() {
@@ -1170,7 +1140,7 @@ impl Run<'_, '_, '_> {
         // Checks the depth limit cut are never cached, so shape-valued
         // constraints met again and again can make checks exponential
         // without a path step: each check is a step.
-        self.spend(1, Some(si));
+        self.spend(1, si);
         if self.halted() || shape.skip || self.stack.contains(&(si, focus)) {
             return false;
         }
@@ -1188,18 +1158,13 @@ impl Run<'_, '_, '_> {
         }
         let cuts = self.cuts;
         self.stack.push((si, focus));
-        let values = match &shape.path {
+        let values = Values::new(match &shape.path {
             None => Rc::from([focus]),
             Some(p) => self.values(p, focus, false),
-        };
+        });
         for (c, param) in &shape.constraints {
-            let before = out.len();
-            self.constraint(shape, c, *param, focus, &values, out, collect);
-            if self.halted() || (!collect && out.len() > before) {
-                break;
-            }
-            if collect && out.len() > self.budget.results {
-                self.capped = true;
+            self.constraint(shape, c, *param, focus, &values, sink);
+            if self.halted() || sink.full() {
                 break;
             }
         }
@@ -1207,65 +1172,60 @@ impl Run<'_, '_, '_> {
         self.cuts != cuts
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn constraint(
         &mut self,
         shape: &Shape,
         c: &C,
         param: u32,
         focus: Id,
-        values: &[Id],
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
+        values: &Values,
+        sink: &mut Sink,
     ) {
         let g = self.g;
-        let emit = |out: &mut Vec<ValidationResult>, value: Option<Id>, path: Option<Path>| {
-            out.push(ValidationResult {
-                focus,
-                path: path.or_else(|| shape.path.clone()),
-                value,
-                shape: shape.node,
-                component: c.component(),
-                severity: shape.severity,
-                messages: shape.messages.clone(),
-                computed_messages: Vec::new(),
-                constraint: None,
-                param,
+        let result = |value: Option<Id>, path: Option<Path>| ValidationResult {
+            focus,
+            path: path.or_else(|| shape.path.clone()),
+            value,
+            shape: shape.node,
+            component: c.component(),
+            severity: shape.severity,
+            messages: shape.messages.clone(),
+            computed_messages: Vec::new(),
+            constraint: None,
+            param,
+        };
+        // A result for each value that `bad` says fails.
+        let flag = |run: &mut Self, sink: &mut Sink, bad: &dyn Fn(&Self, Id) -> bool| {
+            run.each(values, sink, |run, x, sink| {
+                if bad(run, x) {
+                    sink.push(result(Some(x), None));
+                }
             });
         };
-        let each = |out: &mut Vec<ValidationResult>, bad: &mut dyn FnMut(Id) -> bool| {
-            for &x in values {
-                if bad(x) {
-                    emit(out, Some(x), None);
-                }
-            }
-        };
         match c {
-            C::Class(class) => {
-                for &x in values {
-                    if !self.is_instance(x, *class) {
-                        emit(out, Some(x), None);
-                    }
+            C::Class(class) => self.each(values, sink, |run, x, sink| {
+                if !run.is_instance(x, *class) && !run.halted() {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::Datatype(dt) => each(out, &mut |x| {
+            }),
+            C::Datatype(dt) => flag(self, sink, &|run, x| {
                 !g.term(x)
                     .literal()
-                    .is_some_and(|(lex, d, _)| d == *dt && literal::well_formed(&d, lex, self.json))
+                    .is_some_and(|(lex, d, _)| d == *dt && literal::well_formed(&d, lex, run.json))
             }),
-            C::NodeKind(bits) => each(out, &mut |x| kind_bits(g.term(x)) & bits == 0),
+            C::NodeKind(bits) => flag(self, sink, &|_, x| kind_bits(g.term(x)) & bits == 0),
             C::MinCount(n) => {
                 if (values.len() as u64) < *n {
-                    emit(out, None, None);
+                    sink.push(result(None, None));
                 }
             }
             C::MaxCount(n) => {
                 if values.len() as u64 > *n {
-                    emit(out, None, None);
+                    sink.push(result(None, None));
                 }
             }
-            C::Range(bound, b) => each(out, &mut |x| {
-                let ord = self.compare(x, *b);
+            C::Range(bound, b) => flag(self, sink, &|run, x| {
+                let ord = run.compare(x, *b);
                 !match bound {
                     Bound::MinExclusive => ord == Some(Ordering::Greater),
                     Bound::MinInclusive => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
@@ -1273,122 +1233,111 @@ impl Run<'_, '_, '_> {
                     Bound::MaxInclusive => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
                 }
             }),
-            C::MinLength(n) => each(out, &mut |x| {
-                self.text(x).is_none_or(|s| (s.chars().count() as u64) < *n)
+            C::MinLength(n) => flag(self, sink, &|run, x| {
+                run.text(x).is_none_or(|s| (s.chars().count() as u64) < *n)
             }),
-            C::MaxLength(n) => each(out, &mut |x| {
-                self.text(x).is_none_or(|s| s.chars().count() as u64 > *n)
+            C::MaxLength(n) => flag(self, sink, &|run, x| {
+                run.text(x).is_none_or(|s| s.chars().count() as u64 > *n)
             }),
-            C::Pattern(re) => each(out, &mut |x| {
-                matches!(g.term(x), Term::Blank(_)) || self.text(x).is_none_or(|s| !re.is_match(s))
+            C::Pattern(re) => flag(self, sink, &|run, x| {
+                matches!(g.term(x), Term::Blank(_)) || run.text(x).is_none_or(|s| !re.is_match(s))
             }),
-            C::LanguageIn(ranges) => each(out, &mut |x| {
+            C::LanguageIn(ranges) => flag(self, sink, &|_, x| {
                 !g.term(x)
                     .literal()
                     .and_then(|l| l.2)
                     .is_some_and(|tag| ranges.iter().any(|r| lang_matches(&tag, r)))
             }),
             C::UniqueLang => {
-                let mut counts: Vec<(String, u32)> = Vec::new();
-                for &x in values {
+                let mut counts: FxHashMap<String, u32> = FxHashMap::default();
+                self.each(values, sink, |run, x, _| {
+                    run.charge(1);
                     if let Some(tag) = g.term(x).literal().and_then(|l| l.2) {
-                        let tag = tag.to_ascii_lowercase();
-                        match counts.iter_mut().find(|c| c.0 == tag) {
-                            Some(c) => c.1 += 1,
-                            None => counts.push((tag, 1)),
-                        }
+                        *counts.entry(tag.to_ascii_lowercase()).or_default() += 1;
                     }
+                });
+                if self.halted() {
+                    return;
                 }
-                for _ in counts.iter().filter(|c| c.1 > 1) {
-                    emit(out, None, None);
+                let repeated = counts.values().filter(|&&n| n > 1).count();
+                for _ in 0..repeated.min(sink.room()) {
+                    sink.push(result(None, None));
                 }
             }
             C::Equals(p) => {
                 let others: Vec<Id> = g.objects(focus, *p).collect();
                 let in_others: FxHashSet<Id> = others.iter().copied().collect();
-                let in_values: FxHashSet<Id> = values.iter().copied().collect();
-                for &x in values.iter().filter(|x| !in_others.contains(x)) {
-                    emit(out, Some(x), None);
+                let mut in_values = FxHashSet::default();
+                self.each(values, sink, |_, x, sink| {
+                    in_values.insert(x);
+                    if !in_others.contains(&x) {
+                        sink.push(result(Some(x), None));
+                    }
+                });
+                if self.halted() || sink.full() {
+                    return;
                 }
-                for &o in others.iter().filter(|o| !in_values.contains(o)) {
-                    emit(out, Some(o), None);
-                }
+                self.each(&Values::new(others), sink, |_, o, sink| {
+                    if !in_values.contains(&o) {
+                        sink.push(result(Some(o), None));
+                    }
+                });
             }
             C::Disjoint(p) => {
                 let others: FxHashSet<Id> = g.objects(focus, *p).collect();
-                each(out, &mut |x| others.contains(&x));
+                flag(self, sink, &|_, x| others.contains(&x));
             }
+            // Every value against every other: each pair a step.
             C::LessThan(p, or_equal) => {
-                let others: Vec<Id> = g.objects(focus, *p).collect();
-                for &x in values {
-                    for &o in &others {
-                        let ord = self.compare(x, o);
+                let others = Values::new(g.objects(focus, *p).collect::<Vec<_>>());
+                self.each(values, sink, |run, x, sink| {
+                    run.each(&others, sink, |run, o, sink| {
+                        run.charge(1);
+                        let ord = run.compare(x, o);
                         let ok = ord == Some(Ordering::Less)
                             || (*or_equal && ord == Some(Ordering::Equal));
                         if !ok {
-                            emit(out, Some(x), None);
+                            sink.push(result(Some(x), None));
                         }
-                    }
-                }
+                    });
+                });
             }
             // A shape checked after validation halted has not said whether
             // it conforms: nothing follows from its answer.
-            C::Not(s) => {
-                for &x in values {
-                    let conforms = self.conforms(*s, x);
-                    if self.halted() {
-                        return;
+            C::Not(s) => self.each(values, sink, |run, x, sink| {
+                if run.conforms(*s, x) && !run.halted() {
+                    sink.push(result(Some(x), None));
+                }
+            }),
+            C::And(ss) | C::Or(ss) | C::Xone(ss) => self.each(values, sink, |run, x, sink| {
+                let mut n = 0;
+                for &s in ss {
+                    if run.conforms(s, x) {
+                        n += 1;
+                    } else if matches!(c, C::And(_)) {
+                        break;
                     }
-                    if conforms {
-                        emit(out, Some(x), None);
+                    if matches!(c, C::Or(_)) && n > 0 {
+                        break;
                     }
                 }
-            }
-            C::And(ss) | C::Or(ss) | C::Xone(ss) => {
-                for &x in values {
-                    let mut n = 0;
-                    for &s in ss {
-                        if self.conforms(s, x) {
-                            n += 1;
-                        } else if matches!(c, C::And(_)) {
-                            break;
-                        }
-                        if matches!(c, C::Or(_)) && n > 0 {
-                            break;
-                        }
-                    }
-                    if self.halted() {
-                        return;
-                    }
-                    let ok = match c {
-                        C::And(_) => n == ss.len(),
-                        C::Or(_) => n > 0,
-                        _ => n == 1,
-                    };
-                    if !ok {
-                        emit(out, Some(x), None);
-                    }
+                let ok = match c {
+                    C::And(_) => n == ss.len(),
+                    C::Or(_) => n > 0,
+                    _ => n == 1,
+                };
+                if !ok && !run.halted() {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::Node(s) => {
-                for &x in values {
-                    let conforms = self.conforms(*s, x);
-                    if self.halted() {
-                        return;
-                    }
-                    if !conforms {
-                        emit(out, Some(x), None);
-                    }
+            }),
+            C::Node(s) => self.each(values, sink, |run, x, sink| {
+                if !run.conforms(*s, x) && !run.halted() {
+                    sink.push(result(Some(x), None));
                 }
-            }
-            C::Property(s) => {
-                for &x in values {
-                    self.check(*s, x, out, collect);
-                    if self.halted() || (!collect && !out.is_empty()) {
-                        return;
-                    }
-                }
-            }
+            }),
+            C::Property(s) => self.each(values, sink, |run, x, sink| {
+                run.check(*s, x, sink);
+            }),
             C::Qualified {
                 shape: q,
                 siblings,
@@ -1396,34 +1345,37 @@ impl Run<'_, '_, '_> {
                 max,
             } => {
                 let mut n = 0u64;
-                for &x in values {
-                    if self.conforms(*q, x) && !siblings.iter().any(|&s| self.conforms(s, x)) {
+                self.each(values, sink, |run, x, _| {
+                    if run.conforms(*q, x) && !siblings.iter().any(|&s| run.conforms(s, x)) {
                         n += 1;
                     }
-                }
+                });
                 if self.halted() {
                     return;
                 }
                 if (*max && n > *count) || (!*max && n < *count) {
-                    emit(out, None, None);
+                    sink.push(result(None, None));
                 }
             }
-            C::Closed(allowed) => {
-                for &x in values {
-                    for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
-                        if !allowed.contains(&t.p) {
-                            emit(out, Some(t.o), Some(Path::Predicate(t.p)));
-                        }
+            // Each value's triples: each a step.
+            C::Closed(allowed) => self.each(values, sink, |run, x, sink| {
+                for (_, t) in g.out(x).filter(|t| !g.is_repeat(t.0)) {
+                    run.charge(1);
+                    if run.halted() || sink.full() {
+                        return;
+                    }
+                    if !allowed.contains(&t.p) {
+                        sink.push(result(Some(t.o), Some(Path::Predicate(t.p))));
                     }
                 }
-            }
+            }),
             C::HasValue(h) => {
-                if !values.contains(h) {
-                    emit(out, None, None);
+                if !values.contains(*h) {
+                    sink.push(result(None, None));
                 }
             }
-            C::In(set) => each(out, &mut |x| !set.contains(&x)),
-            C::Sparql(check) => self.sparql(shape, check, param, focus, values, out, collect),
+            C::In(set) => flag(self, sink, &|_, x| !set.contains(&x)),
+            C::Sparql(check) => self.sparql(shape, check, param, focus, values, sink),
         }
     }
 
@@ -1453,17 +1405,15 @@ impl Run<'_, '_, '_> {
     }
 
     /// Runs a SPARQL check on `focus`: a SELECT query once, an ASK query once
-    /// per value node. Past the result budget it stops reading solutions.
-    #[allow(clippy::too_many_arguments)]
+    /// per value node. It reads no more solutions than `sink` has room for.
     fn sparql(
         &mut self,
         shape: &Shape,
         check: &Check,
         param: u32,
         focus: Id,
-        values: &[Id],
-        out: &mut Vec<ValidationResult>,
-        collect: bool,
+        values: &Values,
+        sink: &mut Sink,
     ) {
         let Some(ix) = self.ix else { return };
         let g = self.g;
@@ -1502,26 +1452,12 @@ impl Run<'_, '_, '_> {
             constraint: check.constraint,
             param,
         };
-        let asks: Vec<Option<Id>> = if check.ask {
-            values.iter().map(|&x| Some(x)).collect()
-        } else {
-            vec![None]
-        };
-        for value in asks {
-            if self.halted() {
+        let query = |run: &mut Self, value: Option<Id>, sink: &mut Sink| {
+            if (run.cancel)() {
+                run.stopped = true;
                 return;
             }
-            if (self.cancel)() {
-                self.stopped = true;
-                return;
-            }
-            // Room for one more result than the budget keeps, to tell
-            // that there are more; a nested check needs one to say no.
-            let room = if collect {
-                (self.budget.results + 1).saturating_sub(out.len())
-            } else {
-                1
-            };
+            let room = sink.room();
             let mut bindings = base.clone();
             if let Some(x) = value {
                 bindings.push((var("value"), ix.term(x)));
@@ -1533,7 +1469,7 @@ impl Run<'_, '_, '_> {
                     .map(|b| b.1.clone())
             };
             let answer = match value {
-                None => self.batched(ix, shape, check, focus, &base[1..]),
+                None => run.batched(ix, shape, check, focus, &base[1..]),
                 Some(_) => None,
             };
             let answer = match answer {
@@ -1544,21 +1480,20 @@ impl Run<'_, '_, '_> {
                 None => {
                     #[cfg(test)]
                     QUERIES_RUN.with(|c| c.set((c.get().0 + 1, c.get().1)));
-                    self.ev.run(ix, &check.query, bindings.clone(), room)
+                    run.ev.run(ix, &check.query, bindings.clone(), room)
                 }
             };
             match answer {
-                Err(why) => self.query_failed(check.source, why),
+                Err(why) => run.query_failed(check.source, why),
                 Ok(Answer::Boolean(true)) => {}
                 Ok(Answer::Boolean(false)) => {
-                    out.push(result(value, shape.path.clone(), fill(&lookup_base)));
+                    sink.push(result(value, shape.path.clone(), fill(&lookup_base)));
                 }
                 Ok(Answer::Solutions { rows, more }) => {
-                    self.capped |= collect && more;
                     for sol in rows.into_iter().take(room) {
                         if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true")
                         {
-                            self.fail(check.source, "a solution bound ?failure to true".into());
+                            run.fail(check.source, "a solution bound ?failure to true".into());
                             continue;
                         }
                         let value = match sol.get("value") {
@@ -1577,14 +1512,18 @@ impl Run<'_, '_, '_> {
                             }
                             _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
                         };
-                        out.push(result(value, path, computed));
+                        sink.push(result(value, path, computed));
+                    }
+                    if more {
+                        sink.overflow();
                     }
                 }
             }
-            if collect && out.len() > self.budget.results {
-                self.capped = true;
-                return;
-            }
+        };
+        if check.ask {
+            self.each(values, sink, |run, x, sink| query(run, Some(x), sink));
+        } else {
+            query(self, None, sink);
         }
     }
 
@@ -1688,17 +1627,10 @@ impl Run<'_, '_, '_> {
         let v = vocab::get();
         let node = s.node;
         let mut out = Vec::new();
-        let types: Vec<Id> = g.objects(node, v.rdf_type).collect();
-        let is_class = types.iter().any(|&o| {
-            g.as_iri(o)
-                .is_some_and(|c| c == v.rdfs_class || c == v.owl_class)
-        }) || {
-            let classes = [v.rdfs_class, v.owl_class].map(|c| g.iri(c));
-            types.into_iter().any(|t| {
-                let s = self.supers(t);
-                classes.iter().flatten().any(|c| s.contains(c))
-            })
-        };
+        let is_class = [v.rdfs_class, v.owl_class]
+            .into_iter()
+            .filter_map(|c| g.iri(c))
+            .any(|c| self.is_instance(node, c));
         if is_class {
             out.extend(self.instances(node));
         }
@@ -1837,8 +1769,8 @@ pub(crate) fn acts_on(used: &dyn Fn(Iri) -> bool) -> bool {
 }
 
 /// Validate `g` against the shapes in it. `cancelled` is polled between
-/// focus nodes, between SPARQL queries, every few thousand steps (of path
-/// evaluation and shape checks), and inside a running query; a run it
+/// focus nodes, between SPARQL queries, every few thousand steps and values
+/// looked at, and inside a running query; a run it
 /// stops returns `None`. `json` says whether a text is JSON, for `rdf:JSON`;
 /// `now` is the time, for the SPARQL time limit.
 /// The [`Failure`]s are the queries and shapes that could not be validated.
@@ -1903,7 +1835,8 @@ fn report_over(
         g,
         shapes: &shapes,
         stack: Vec::new(),
-        supers: FxHashMap::default(),
+        root: 0,
+        subclasses: FxHashMap::default(),
         conforms: FxHashMap::default(),
         memo: FxHashMap::default(),
         memo_ids: 0,
@@ -1915,7 +1848,6 @@ fn report_over(
         steps: budget.steps,
         since_poll: 0,
         exhausted: false,
-        capped: false,
         cuts: 0,
         failures: comp.failures,
         min_batch,
@@ -1926,10 +1858,12 @@ fn report_over(
         json,
     };
     let mut out = Vec::new();
+    let mut capped = false;
     'shapes: for (si, root) in roots {
         if shapes[si as usize].skip {
             continue;
         }
+        run.root = si;
         let focus_nodes = run.focus_nodes(root);
         run.set_batch(focus_nodes.iter().copied().filter(|&f| keep(f)).collect());
         for focus in focus_nodes {
@@ -1940,7 +1874,11 @@ fn report_over(
                 continue;
             }
             let before = out.len();
-            run.check(si, focus, &mut out, true);
+            // Room for one more result than the budget keeps, to tell that
+            // there are more.
+            let mut sink = Sink::new(&mut out, budget.results + 1 - before);
+            run.check(si, focus, &mut sink);
+            capped = sink.full();
             if run.stopped {
                 return None;
             }
@@ -1950,7 +1888,7 @@ fn report_over(
                 // false. The Cut failure says the rest is not validated.
                 out.truncate(before);
             }
-            if run.halted() {
+            if run.halted() || capped {
                 break 'shapes;
             }
         }
@@ -1958,7 +1896,6 @@ fn report_over(
     if run.stopped {
         return None;
     }
-    let capped = run.capped || out.len() > budget.results;
     out.truncate(budget.results);
     let mut failures = run.failures;
     failures.dedup();
@@ -1968,6 +1905,8 @@ fn report_over(
         capped,
     })
 }
+
+mod meter;
 
 #[cfg(test)]
 mod tests;

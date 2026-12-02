@@ -1,3 +1,4 @@
+use super::meter::POLL_EVERY;
 use super::*;
 use crate::syntax::{PrefixMap, Syntax, parse};
 use std::sync::LazyLock;
@@ -807,6 +808,59 @@ fn timing_a_cartesian_select_stops_at_the_result_budget() {
     assert_eq!((r.results.len(), r.capped), (100, true));
 }
 
+/// A SELECT that sorts every pair of triples keeps them all in memory
+/// before it gives one: 160,000 over 400, more than it may keep (100,000
+/// in tests). It stops with a failure.
+#[test]
+fn a_query_that_keeps_too_many_solutions_is_a_failure() {
+    let mut data = String::from(
+        "ex:S sh:targetNode ex:x ; sh:sparql [ sh:select \"SELECT $this ?value WHERE { ?a ?p ?o . ?value ?q ?r } ORDER BY ?a ?value\" ] .\n",
+    );
+    for i in 0..400 {
+        data.push_str(&format!("ex:s{i} ex:p {i} .\n"));
+    }
+    let r = bounded(&data, Budget::default(), || false).unwrap();
+    assert_eq!(r.results.len(), 0);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Query);
+    assert!(
+        r.failures[0].message.contains("in memory"),
+        "{}",
+        r.failures[0].message
+    );
+    // Then it fails at once, as one that took its time limit does: two
+    // focus nodes read the clock as often as one.
+    static CLOCK_READS: AtomicUsize = AtomicUsize::new(0);
+    fn counted_now() -> Duration {
+        CLOCK_READS.fetch_add(1, Ordering::Relaxed);
+        now()
+    }
+    let reads = |targets: &str| {
+        let body = data.replace("sh:targetNode ex:x", &format!("sh:targetNode {targets}"));
+        let p = parse(
+            &format!("{HEAD}{body}"),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        let g = Graph::new(&[&p.triples]);
+        CLOCK_READS.store(0, Ordering::Relaxed);
+        let r = report_over(
+            &g,
+            Arc::new(|| false),
+            &|_| true,
+            None,
+            MIN_BATCH,
+            Budget::default(),
+            |_| true,
+            counted_now,
+        )
+        .unwrap();
+        assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+        CLOCK_READS.load(Ordering::Relaxed)
+    };
+    assert_eq!(reads("ex:x , ex:y"), reads("ex:x"));
+}
+
 #[test]
 fn core_results_stop_at_the_budget_too() {
     let mut data =
@@ -831,6 +885,273 @@ fn core_results_stop_at_the_budget_too() {
     )
     .unwrap();
     assert_eq!((r.results.len(), r.capped), (500, false));
+}
+
+/// `sh:lessThan` compares every value with every other: 9 million
+/// failing pairs here. It stops at the result budget, not after making a
+/// result for each pair.
+#[test]
+fn less_than_stops_at_the_result_budget() {
+    let mut data = String::from(
+        "ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:a ; sh:lessThan ex:b ] .\n",
+    );
+    for i in 0..3_000 {
+        data.push_str(&format!("ex:x ex:a {} ; ex:b {i} .\n", i + 3_000));
+    }
+    let budget = Budget {
+        results: 10,
+        ..Budget::default()
+    };
+    RESULTS_MADE.with(|c| c.set(0));
+    let r = bounded(&data, budget, || false).unwrap();
+    assert_eq!((r.results.len(), r.capped), (10, true));
+    assert!(
+        RESULTS_MADE.with(|c| c.get()) <= 11,
+        "{}",
+        RESULTS_MADE.with(|c| c.get())
+    );
+}
+
+/// Values per row of [`large`].
+const MANY: usize = 20_000;
+
+/// `each(i)` for every `i` below [`MANY`].
+fn lines(each: impl Fn(usize) -> String) -> String {
+    (0..MANY).map(each).collect()
+}
+
+/// `param` on a property shape over the many values of one focus node.
+fn on_values(param: &str, data: String) -> String {
+    format!(
+        "ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:p ; {param} ] .\nex:T sh:nodeKind sh:Literal .\nex:U sh:nodeKind sh:IRI .\n{data}"
+    )
+}
+
+/// `param` on a property shape over many focus nodes with the value 0 each.
+fn on_focus_nodes(param: &str) -> String {
+    format!(
+        "ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; {param} ] .\n{}",
+        lines(|i| format!("ex:f{i} a ex:C ; ex:p 0 .\n"))
+    )
+}
+
+const XSD_INTEGER: &str = "<http://www.w3.org/2001/XMLSchema#integer>";
+
+/// How a row of [`large`] is metered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meter {
+    /// Linear in its values: polled, never cut by the step budget.
+    Poll,
+    /// Its work can exceed its values (or is a shape check a value): it
+    /// spends steps.
+    Charge,
+}
+
+/// An input that gives constraint `c` work in proportion to [`MANY`], all
+/// of it conforming, and how that work is metered. A new constraint does
+/// not compile until it has a row here.
+fn large(c: &C) -> (Meter, String) {
+    use Meter::{Charge, Poll};
+    let ints = || lines(|i| format!("ex:x ex:p {i} .\n"));
+    match c {
+        C::Class(_) => (
+            Poll,
+            on_values(
+                "sh:class ex:C",
+                lines(|i| format!("ex:x ex:p ex:v{i} .\nex:v{i} a ex:C .\n")),
+            ),
+        ),
+        C::Datatype(_) => (
+            Poll,
+            on_values(&format!("sh:datatype {XSD_INTEGER}"), ints()),
+        ),
+        C::NodeKind(_) => (Poll, on_values("sh:nodeKind sh:Literal", ints())),
+        C::MinCount(_) => (Charge, on_focus_nodes("sh:minCount 1")),
+        C::MaxCount(_) => (Charge, on_focus_nodes("sh:maxCount 1")),
+        C::Range(..) => (Poll, on_values("sh:minInclusive 0", ints())),
+        C::MinLength(_) => (
+            Poll,
+            on_values(
+                "sh:minLength 1",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::MaxLength(_) => (
+            Poll,
+            on_values(
+                "sh:maxLength 10",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::Pattern(_) => (
+            Poll,
+            on_values(
+                "sh:pattern \"^s\"",
+                lines(|i| format!("ex:x ex:p \"s{i}\" .\n")),
+            ),
+        ),
+        C::LanguageIn(_) => (
+            Poll,
+            on_values(
+                "sh:languageIn ( \"en\" )",
+                lines(|i| format!("ex:x ex:p \"s{i}\"@en .\n")),
+            ),
+        ),
+        C::UniqueLang => (
+            Charge,
+            on_values(
+                "sh:uniqueLang true",
+                lines(|i| format!("ex:x ex:p \"s\"@en-x-a{i} .\n")),
+            ),
+        ),
+        C::Equals(_) => (
+            Poll,
+            on_values(
+                "sh:equals ex:q",
+                lines(|i| format!("ex:x ex:p {i} ; ex:q {i} .\n")),
+            ),
+        ),
+        C::Disjoint(_) => (Poll, on_values("sh:disjoint ex:q", ints())),
+        C::LessThan(..) => (
+            Charge,
+            on_values(
+                "sh:lessThan ex:q",
+                format!("{}ex:x ex:q 1000000 .\n", ints()),
+            ),
+        ),
+        C::Not(_) => (Charge, on_values("sh:not ex:U", ints())),
+        C::And(_) => (Charge, on_values("sh:and ( ex:T )", ints())),
+        C::Or(_) => (Charge, on_values("sh:or ( ex:T )", ints())),
+        C::Xone(_) => (Charge, on_values("sh:xone ( ex:T )", ints())),
+        C::Node(_) => (Charge, on_values("sh:node ex:T", ints())),
+        C::Property(_) => (
+            Charge,
+            on_values("sh:property [ sh:path ex:r ; sh:maxCount 1 ]", ints()),
+        ),
+        C::Qualified { .. } => (
+            Charge,
+            on_values(
+                "sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 0",
+                ints(),
+            ),
+        ),
+        C::Closed(_) => (
+            Charge,
+            format!(
+                "ex:S sh:targetNode ex:x ; sh:closed true ; sh:ignoredProperties ( ex:p ) .\n{}",
+                ints()
+            ),
+        ),
+        C::HasValue(_) => (Charge, on_focus_nodes("sh:hasValue 0")),
+        C::In(_) => (
+            Poll,
+            on_values(&format!("sh:in ( {} )", lines(|i| format!("{i} "))), ints()),
+        ),
+        C::Sparql(_) => (
+            Poll,
+            on_values(
+                "sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/p> ?v . FILTER (?v < 0) }\" ]",
+                ints(),
+            ),
+        ),
+    }
+}
+
+/// One of each constraint, by kind (the arms of [`large`]).
+const CATALOG: &str = "ex:K a sh:NodeShape ; sh:class ex:C ; sh:datatype ex:d ; sh:nodeKind sh:Literal ; sh:minInclusive 0 ; sh:minLength 1 ; sh:maxLength 1 ; sh:pattern \"a\" ; sh:languageIn ( \"en\" ) ; sh:equals ex:q ; sh:disjoint ex:q ; sh:not ex:T ; sh:and ( ex:T ) ; sh:or ( ex:T ) ; sh:xone ( ex:T ) ; sh:node ex:T ; sh:property ex:P ; sh:closed true ; sh:hasValue 1 ; sh:in ( 1 ) ; sh:sparql [ sh:select \"SELECT $this WHERE { $this ?p ?o }\" ] .\nex:P sh:path ex:p ; sh:minCount 1 ; sh:maxCount 1 ; sh:uniqueLang true ; sh:lessThan ex:q ; sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 1 .\nex:T sh:nodeKind sh:IRI .\n";
+
+/// The kinds of [`C`]: the arms of [`large`].
+const CONSTRAINT_KINDS: usize = 25;
+
+/// Every constraint, on a large input with a small budget, ends capped,
+/// cut by the step budget or cancelled at the second poll: none loops over
+/// its values without the meter. Not cancelled, a row that only polls
+/// finishes (a large valid input is not cut short) and one that charges
+/// is cut.
+#[test]
+fn every_constraint_loop_is_metered() {
+    let p = parse(
+        &format!("{HEAD}{CATALOG}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let model = Shapes::new(&g);
+    let mut comp = Compiler {
+        g: &g,
+        model: &model,
+        shapes: Vec::new(),
+        index: FxHashMap::default(),
+        pending: Vec::new(),
+        components: components(&g),
+        failures: Vec::new(),
+    };
+    for s in roots(&g, &model) {
+        comp.shape(s.node);
+    }
+    comp.build_pending();
+    let mut kinds = FxHashSet::default();
+    let mut rows = Vec::new();
+    for (c, _) in comp.shapes.iter().flat_map(|s| &s.constraints) {
+        if kinds.insert(std::mem::discriminant(c)) {
+            let (meter, body) = large(c);
+            rows.push((c.component(), meter, body));
+        }
+    }
+    assert_eq!(kinds.len(), CONSTRAINT_KINDS);
+    let budget = Budget {
+        steps: 10_000,
+        results: 3,
+    };
+    let mut unmetered = Vec::new();
+    for (component, meter, body) in rows {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let counted = polls.clone();
+        let cancel = move || counted.fetch_add(1, Ordering::Relaxed) + 1 >= 2;
+        let ended = match bounded(&body, budget, cancel) {
+            None => "cancelled",
+            Some(r) if r.capped => "capped",
+            Some(r) if cut_by_steps(&r) => "cut",
+            Some(r) => {
+                assert!(r.results.is_empty(), "{component}: {:?}", r.results);
+                "finished"
+            }
+        };
+        let polls = polls.load(Ordering::Relaxed);
+        if ended == "finished" || polls > 2 {
+            unmetered.push(format!("{component}: {ended} after {polls} polls"));
+        }
+        let r = bounded(&body, budget, || false).unwrap();
+        if cut_by_steps(&r) != (meter == Meter::Charge) || r.capped {
+            unmetered.push(format!("{component}: {meter:?} row, {:?}", r.failures));
+        }
+    }
+    assert!(unmetered.is_empty(), "{unmetered:#?}");
+}
+
+/// A chain of 2,000 classes with an instance of each, checked against the
+/// top one: the walk up from each instance's class cached the whole chain
+/// above it (2 million nodes). The subclasses of the class asked for are
+/// found once.
+#[test]
+fn a_class_hierarchy_is_walked_once_per_class_asked_for() {
+    let n = 2_000;
+    let mut data = String::from("ex:S sh:targetClass ex:C0 ; sh:class ex:C0 .\n");
+    for i in 0..n {
+        data.push_str(&format!("ex:i{i} a ex:C{i} .\n"));
+        if i > 0 {
+            data.push_str(&format!(
+                "ex:C{i} <http://www.w3.org/2000/01/rdf-schema#subClassOf> ex:C{} .\n",
+                i - 1
+            ));
+        }
+    }
+    CLASS_NODES_WALKED.with(|c| c.set(0));
+    let r = bounded(&data, Budget::default(), || false).unwrap();
+    assert_eq!((r.results.len(), r.failures.len()), (0, 0));
+    let walked = CLASS_NODES_WALKED.with(|c| c.get());
+    assert!(walked <= 3 * n, "{walked}");
 }
 
 /// A query running for good, stopped by the job being superseded rather
@@ -1119,11 +1440,12 @@ fn shape_checks_stop_at_the_step_budget() {
     // to ex:S1: a false violation.
     assert!(r.results.is_empty(), "{:?}", r.results);
     assert!(cut_by_steps(&r), "{:?}", r.failures);
-    // The poll before the focus node, then one per POLL_EVERY steps up
-    // to the budget: no check ran past it.
+    // The poll before the focus node, then one per POLL_EVERY steps and
+    // values looked at (one value a check) up to the budget: no check ran
+    // past it.
     assert_eq!(
         polls.load(Ordering::Relaxed) as u64,
-        1 + budget.steps / POLL_EVERY
+        1 + 2 * budget.steps / POLL_EVERY
     );
 }
 
@@ -1149,6 +1471,27 @@ fn long_path(n: usize) -> String {
     // n + 1 inverses in all.
     body.push_str(&format!("_:b{n} sh:inversePath ex:p .\n"));
     body
+}
+
+/// A path that contains itself expanded without end before validation
+/// started. It is a failure on the shape's `sh:path`.
+#[test]
+fn a_cyclic_path_is_a_failure_that_says_so() {
+    let r = bounded(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path _:a ; sh:minCount 1 ] .\n_:a sh:alternativePath ( _:a _:a ) .",
+        Budget::default(),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(r.results.len(), 0);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert_eq!(r.failures[0].kind, FailureKind::Path);
+    assert!(r.failures[0].triple.is_some());
+    assert!(
+        r.failures[0].message.contains("too large"),
+        "{}",
+        r.failures[0].message
+    );
 }
 
 #[test]

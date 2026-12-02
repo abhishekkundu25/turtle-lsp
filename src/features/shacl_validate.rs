@@ -490,10 +490,14 @@ fn validate_unit<'j>(
         docs: &docs,
         enc: job.enc,
         prefixes: FxHashMap::default(),
+        rows: FxHashMap::default(),
         soften,
         dataset: dataset.map(|_| docs.len() as u32 - 1),
     };
-    for r in &report.results {
+    for (i, r) in report.results.iter().enumerate() {
+        if i % PLACED_PER_POLL == 0 && cancelled() {
+            return None;
+        }
         let key = result_key(g, &docs, r);
         if dataset.is_some() {
             if shared_results.contains(&key) {
@@ -556,11 +560,33 @@ fn skipped(a: &Analysis, enc: Encoding, total: u64, max: u64) -> Diagnostic {
     }
 }
 
+/// Results placed between two polls of the cancel check.
+const PLACED_PER_POLL: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// Triples of a row read to place results on it.
+    static ROW_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The workspace triples of one row of the graph: a node's triples with one
+/// predicate, outgoing or incoming.
+#[derive(Default)]
+struct Row {
+    /// The first.
+    first: Option<u32>,
+    /// The first to each node at the other end.
+    to: FxHashMap<Id, u32>,
+}
+
 struct Placer<'p, 'g, 'a> {
     g: &'g Graph<'a>,
     docs: &'p [&'p (Source, Arc<Analysis>)],
     enc: Encoding,
     prefixes: FxHashMap<u32, PrefixMap>,
+    /// The rows results were placed on, by (node, predicate, incoming): read
+    /// once however many results a row has.
+    rows: FxHashMap<(Id, Iri, bool), Row>,
     soften: Option<&'p Soften>,
     /// The number of the dataset (the last of `docs`) whose results all go in it.
     dataset: Option<u32>,
@@ -678,7 +704,7 @@ impl Placer<'_, '_, '_> {
 
     /// Where a result goes: (document, span). A dataset's result, caused by
     /// its data, goes in the dataset (which mentions every focus node).
-    fn location(&self, r: &ValidationResult) -> Option<(u32, Span)> {
+    fn location(&mut self, r: &ValidationResult) -> Option<(u32, Span)> {
         let at = self.anywhere(r);
         if let Some(own) = self.dataset
             && at.is_none_or(|(d, _)| d != own)
@@ -688,31 +714,50 @@ impl Placer<'_, '_, '_> {
         at
     }
 
-    fn anywhere(&self, r: &ValidationResult) -> Option<(u32, Span)> {
-        let g = self.g;
+    /// The workspace triples of `node` with predicate `p` (incoming when
+    /// `inverse`).
+    fn row(&mut self, node: Id, p: Iri, inverse: bool) -> &Row {
+        let (g, docs) = (self.g, self.docs);
+        self.rows.entry((node, p, inverse)).or_insert_with(|| {
+            let mut row = Row::default();
+            let mut add = |t: u32, other: Id| {
+                #[cfg(test)]
+                ROW_ENTRIES_READ.with(|c| c.set(c.get() + 1));
+                if docs[g.origin(t).0 as usize].0 != Source::External {
+                    row.first.get_or_insert(t);
+                    row.to.entry(other).or_insert(t);
+                }
+            };
+            if inverse {
+                for (t, x) in g.incoming(node).filter(|t| t.1.p == p) {
+                    add(t, x.s);
+                }
+            } else {
+                for (t, x) in g.out(node).filter(|t| t.1.p == p) {
+                    add(t, x.o);
+                }
+            }
+            row
+        })
+    }
+
+    fn anywhere(&mut self, r: &ValidationResult) -> Option<(u32, Span)> {
         let step = r.path.as_ref().and_then(first_step);
         if let Some((p, inverse)) = step {
             let single = matches!(r.path, Some(Path::Predicate(_)))
                 || matches!(&r.path, Some(Path::Inverse(q)) if matches!(**q, Path::Predicate(_)));
-            let candidates: Vec<(u32, bool)> = if inverse {
-                g.incoming(r.focus)
-                    .filter(|t| t.1.p == p)
-                    .map(|t| (t.0, single && Some(t.1.s) == r.value))
-                    .collect()
-            } else {
-                g.out(r.focus)
-                    .filter(|t| t.1.p == p)
-                    .map(|t| (t.0, single && Some(t.1.o) == r.value))
-                    .collect()
-            };
-            let ws = |&&(t, _): &&(u32, bool)| self.in_workspace(self.g.origin(t).0);
-            let exact = candidates.iter().filter(ws).find(|c| c.1);
-            if let Some(&(t, _)) = exact {
+            let row = self.row(r.focus, p, inverse);
+            let exact = r
+                .value
+                .filter(|_| single)
+                .and_then(|v| row.to.get(&v).copied());
+            let first = row.first;
+            if let Some(t) = exact {
                 let (d, tr) = self.origin(t);
                 return Some((d, if inverse { tr.p_span } else { tr.o_span }));
             }
             if (r.value.is_none() || !single)
-                && let Some(&(t, _)) = candidates.iter().find(ws)
+                && let Some(t) = first
             {
                 let (d, tr) = self.origin(t);
                 return Some((d, tr.p_span));
@@ -1176,6 +1221,42 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:#?}");
         assert_eq!(notes[0].severity, Some(DiagnosticSeverity::INFORMATION));
         assert!(all.len() <= 2 * (MAX_PER_DOC + 1), "{}", all.len());
+    }
+
+    /// 20,000 ill-typed values of one property: each result is placed on
+    /// its own triple. Each used to read the whole row (400 million
+    /// triples); the row is read once. Placing polls the cancel check.
+    #[test]
+    fn ill_typed_values_of_one_row_place_in_linear_time() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:x ;\n  sh:property [ sh:path ex:p ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .\n"
+            ),
+        );
+        let n = 20_000;
+        let mut data = HEAD.to_string();
+        for i in 0..n {
+            data.push_str(&format!("ex:x ex:p \"a{i}\" .\n"));
+        }
+        let data = analysis("file:///w/data.ttl", &data);
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = polls.clone();
+        let cancelled = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        };
+        ROW_ENTRIES_READ.with(|c| c.set(0));
+        let out = run(&job(vec![shapes, data], 100_000), &cancelled).unwrap();
+        let d = &out["file:///w/data.ttl"];
+        assert_eq!(d.len(), MAX_PER_DOC + 1);
+        // On the value: line 2 is the first triple, after the prefixes.
+        assert_eq!(d[0].range.start.line, 2, "{:?}", d[0]);
+        assert_eq!(d[0].range.start.character, 10, "{:?}", d[0]);
+        let read = ROW_ENTRIES_READ.with(|c| c.get());
+        assert!(read <= 2 * n, "{read}");
+        let polls = polls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(polls > n / 256, "{polls}");
     }
 
     /// The per-file limit keeps the most severe results, not the first.

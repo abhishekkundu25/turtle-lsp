@@ -248,47 +248,79 @@ pub(crate) fn list(g: &Graph, head: Id) -> Vec<u32> {
 
 /// The property path whose root is `node`, as written: nested repetitions
 /// stay nested (the validator merges them, see
-/// `validate::parse_path`). Recursion stops past 64 levels with
+/// `validate::parse_path`). A path nested deeper than 64 levels, one that
+/// contains itself, or one of more than [`MAX_PATH_NODES`] nodes (members
+/// shared down many levels expand to a tree that doubles with each) is
 /// [`Path::Invalid`].
 pub(crate) fn path(g: &Graph, node: Id) -> Path {
-    path_at(g, node, 0)
+    PathReader {
+        g,
+        visiting: FxHashSet::default(),
+        left: MAX_PATH_NODES,
+    }
+    .at(node, 0)
 }
 
-fn path_at(g: &Graph, node: Id, depth: u32) -> Path {
-    let v = vocab::get();
-    if depth > MAX_DEPTH {
-        return Path::Invalid;
-    }
-    match g.term(node) {
-        Term::Iri(i) if i == v.rdf_nil => Path::Invalid,
-        Term::Iri(i) => Path::Predicate(i),
-        Term::Blank(_) => {
-            let members = |head: Id| -> Vec<Path> {
-                list(g, head)
-                    .into_iter()
-                    .map(|m| path_at(g, g.triple_at(m).o, depth + 1))
-                    .collect()
-            };
-            if g.out(node).any(|(_, t)| t.p == v.rdf_first) {
-                return Path::Sequence(members(node));
-            }
-            for (_, t) in g.out(node) {
-                let inner = || Box::new(path_at(g, t.o, depth + 1));
-                if t.p == v.inverse_path {
-                    return Path::Inverse(inner());
-                } else if t.p == v.alternative_path {
-                    return Path::Alternative(members(t.o));
-                } else if t.p == v.zero_or_more_path {
-                    return Path::ZeroOrMore(inner());
-                } else if t.p == v.one_or_more_path {
-                    return Path::OneOrMore(inner());
-                } else if t.p == v.zero_or_one_path {
-                    return Path::ZeroOrOne(inner());
-                }
-            }
-            Path::Invalid
+/// The most nodes one path may have, counted as the tree it expands to.
+const MAX_PATH_NODES: u32 = 1024;
+
+struct PathReader<'r, 'a> {
+    g: &'r Graph<'a>,
+    /// The nodes being read, from the root down to this one.
+    visiting: FxHashSet<Id>,
+    /// Nodes the path may still have.
+    left: u32,
+}
+
+impl PathReader<'_, '_> {
+    fn at(&mut self, node: Id, depth: u32) -> Path {
+        if depth > MAX_DEPTH || self.left == 0 || !self.visiting.insert(node) {
+            return Path::Invalid;
         }
-        Term::Value(_) => Path::Invalid,
+        self.left -= 1;
+        let path = self.read(node, depth);
+        self.visiting.remove(&node);
+        path
+    }
+
+    fn read(&mut self, node: Id, depth: u32) -> Path {
+        let g = self.g;
+        let v = vocab::get();
+        match g.term(node) {
+            Term::Iri(i) if i == v.rdf_nil => Path::Invalid,
+            Term::Iri(i) => Path::Predicate(i),
+            Term::Blank(_) => {
+                if g.out(node).any(|(_, t)| t.p == v.rdf_first) {
+                    return Path::Sequence(self.members(node, depth));
+                }
+                for (_, t) in g.out(node) {
+                    let wrap: fn(Box<Path>) -> Path = if t.p == v.inverse_path {
+                        Path::Inverse
+                    } else if t.p == v.zero_or_more_path {
+                        Path::ZeroOrMore
+                    } else if t.p == v.one_or_more_path {
+                        Path::OneOrMore
+                    } else if t.p == v.zero_or_one_path {
+                        Path::ZeroOrOne
+                    } else if t.p == v.alternative_path {
+                        return Path::Alternative(self.members(t.o, depth));
+                    } else {
+                        continue;
+                    };
+                    return wrap(Box::new(self.at(t.o, depth + 1)));
+                }
+                Path::Invalid
+            }
+            Term::Value(_) => Path::Invalid,
+        }
+    }
+
+    /// The paths of the members of the list at `head`.
+    fn members(&mut self, head: Id, depth: u32) -> Vec<Path> {
+        list(self.g, head)
+            .into_iter()
+            .map(|m| self.at(self.g.triple_at(m).o, depth + 1))
+            .collect()
     }
 }
 
@@ -359,6 +391,63 @@ mod tests {
                 OneOrMore(b(Predicate(ex("e")))),
                 ZeroOrOne(b(Predicate(ex("f")))),
             ])
+        );
+    }
+
+    /// The path of the one property shape in `body`.
+    fn only_path(body: &str) -> Path {
+        let p = parsed(body);
+        let g = Graph::new(&[&p.triples]);
+        let s = Shapes::new(&g);
+        let ps = s.shapes.iter().find(|x| x.path.is_some()).unwrap();
+        ps.path.as_ref().unwrap().0.clone()
+    }
+
+    /// The nodes of `p` and whether one of them is [`Path::Invalid`].
+    fn size(p: &Path) -> (usize, bool) {
+        let all = |ps: &[Path]| {
+            ps.iter()
+                .map(size)
+                .fold((1, false), |a, b| (a.0 + b.0, a.1 || b.1))
+        };
+        match p {
+            Path::Predicate(_) => (1, false),
+            Path::Invalid => (1, true),
+            Path::Sequence(ps) | Path::Alternative(ps) => all(ps),
+            Path::Inverse(q) | Path::ZeroOrMore(q) | Path::OneOrMore(q) | Path::ZeroOrOne(q) => {
+                all(std::slice::from_ref(q))
+            }
+        }
+    }
+
+    /// A path node that is its own member, or members shared down 40
+    /// levels, expanded to a tree without end (2^64 nodes, 2^40 nodes): an
+    /// invalid path, found fast. A member shared once is still a path.
+    #[test]
+    fn a_cyclic_or_too_large_path_is_invalid() {
+        let shape = "ex:S sh:property [ sh:path _:a ] .\n";
+        let cyclic = only_path(&format!("{shape}_:a sh:alternativePath ( _:a _:a ) ."));
+        assert_eq!(
+            cyclic,
+            Path::Alternative(vec![Path::Invalid, Path::Invalid])
+        );
+        let mut shared = shape.to_string();
+        for i in 0..40 {
+            let n = if i == 0 { "a".into() } else { format!("n{i}") };
+            shared.push_str(&format!(
+                "_:{n} sh:alternativePath ( _:n{j} _:n{j} ) .\n",
+                j = i + 1
+            ));
+        }
+        shared.push_str("_:n40 sh:inversePath ex:p .\n");
+        let (nodes, invalid) = size(&only_path(&shared));
+        assert!(invalid && nodes <= MAX_PATH_NODES as usize * 2, "{nodes}");
+        let inverse = Path::Inverse(Box::new(Path::Predicate(ex("p"))));
+        assert_eq!(
+            only_path(&format!(
+                "{shape}_:a sh:alternativePath ( _:x _:x ) .\n_:x sh:inversePath ex:p ."
+            )),
+            Path::Alternative(vec![inverse.clone(), inverse])
         );
     }
 
