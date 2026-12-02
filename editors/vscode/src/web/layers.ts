@@ -19,7 +19,8 @@
 // The versions the server sees are its own: they rise by one per message for
 // each URI, across opens and closes. The client's versions are kept for the
 // edits the server computes (`forClient`): an edit is for the client's version
-// that the server's version was sent for, and one for any other text is refused. URIs are the client's; the caller
+// that the server's version was sent for (none for a closed file), and one for
+// any other text is refused. URIs are the client's; the caller
 // maps them for the server.
 
 import { track } from "../../../../web/app/lsp-host.js"
@@ -47,7 +48,7 @@ type EditorDoc = Omit<TextDocumentItem, "uri">
 /** The error code for an edit computed for a text the client no longer has. */
 export const ContentModified = -32801
 
-/** An edit the server computed for an older text, or for a document the client does not have open. */
+/** An edit the server computed for an older text, or for a file gone since. */
 export class StaleEdit extends Error {
   readonly code = ContentModified
   constructor(uri: string) {
@@ -117,10 +118,11 @@ export class Layers {
    * `value` (an answer of the server, URIs mapped back) with each versioned
    * document of a workspace edit's `documentChanges` given the client's
    * version it was computed for. The server's versions mean nothing to the
-   * client, which refuses an edit whose version is not its document's, so an
-   * edit for any other text (an older version, the disk text, a document the
-   * client does not have open) throws `StaleEdit`: the caller answers
-   * ContentModified.
+   * client, which refuses an edit whose version is not its document's. An
+   * edit for the text the server has now gets the client's version of it, or
+   * no version for a file the client does not have open (the disk text). An
+   * edit for any other text (an older version, a file changed or gone since)
+   * throws `StaleEdit`: the caller answers ContentModified.
    */
   forClient<T>(value: T): T {
     const fix = (v: unknown): unknown => {
@@ -166,8 +168,12 @@ export class Layers {
     const doc = (entry as { textDocument?: { uri?: unknown; version?: unknown } } | null)?.textDocument
     if (typeof doc?.uri !== "string" || doc.version === undefined) return entry
     const sent = this.versions.get(doc.uri)
-    const version = sent?.server === doc.version ? sent.client : null
-    if (version === null || !this.editor.open.has(doc.uri)) throw new StaleEdit(doc.uri)
-    return { ...(entry as object), textDocument: { ...doc, version } }
+    // The server's text is no longer the one the edit was computed for: changed since, or gone.
+    if (!sent || sent.server !== doc.version || !this.has(doc.uri)) throw new StaleEdit(doc.uri)
+    // Open in the editor: the client's version of that text. Closed: the
+    // server's text is the disk text, which the client edits as a file.
+    const open = this.editor.open.has(doc.uri)
+    if (open && sent.client === null) throw new StaleEdit(doc.uri)
+    return { ...(entry as object), textDocument: { ...doc, version: open ? sent.client : null } }
   }
 }

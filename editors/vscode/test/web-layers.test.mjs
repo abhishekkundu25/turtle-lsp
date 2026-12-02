@@ -153,20 +153,26 @@ test("an edit computed by the server carries the client's version for the server
   assert.deepEqual(l.forClient(changes), changes)
 })
 
-test("an edit computed for an older text is refused with ContentModified, never given a null version", () => {
+test("an edit computed for an older text, or for a file that changed or went since, is refused with ContentModified; a closed file still as computed gets a null version", () => {
   const l = new Layers()
   const B = "vscode-test-web://mount/b.ttl"
   l.diskChanged(A, DISK)
-  l.diskChanged(B, DISK)
+  l.diskChanged(B, DISK) // server v1
   editorOpen(l, EDITED, 5) // server v2, client v5
   l.didChange(A, 6, [{ text: DISK }]) // server v3, client v6
   const edit = (uri, version) => ({ documentChanges: [{ textDocument: { uri, version }, edits: [] }] })
   const stale = { code: -32801, name: "StaleEdit" }
   assert.throws(() => l.forClient(edit(A, 2)), stale) // computed for client v5
   assert.throws(() => l.forClient(edit(A, 1)), stale) // computed for the disk text
-  assert.throws(() => l.forClient(edit(B, 1)), stale) // the client does not have B open
-  // The client closes it: its last version is gone.
-  l.didClose(A) // the texts are equal: nothing is sent, but the client has closed it
-  assert.throws(() => l.forClient(edit(A, 3)), stale)
+  // B is not open in the editor: the edit is for its disk text, which the client edits as a closed file.
+  assert.deepEqual(l.forClient(edit(B, 1)), edit(B, null))
+  l.diskChanged(B, EDITED) // server v2
+  assert.throws(() => l.forClient(edit(B, 1)), stale) // computed for the old disk text
+  assert.deepEqual(l.forClient(edit(B, 2)), edit(B, null))
+  l.diskDeleted(B)
+  assert.throws(() => l.forClient(edit(B, 2)), stale) // the file is gone
+  // The client closes A: the texts are equal, so nothing is sent and the server's v3 is the disk text.
+  l.didClose(A)
+  assert.deepEqual(l.forClient(edit(A, 3)), edit(A, null))
   assert.throws(() => l.forClient(edit(A, 4)), stale)
 })
