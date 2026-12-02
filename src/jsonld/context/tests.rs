@@ -475,6 +475,25 @@ fn a_context_including_itself_overflows() {
 }
 
 #[test]
+fn a_chain_of_term_definitions_overflows_instead_of_the_stack() {
+    // `t0` is defined by `t1`, `t1` by `t2`, and so on: JSON depth stays 2,
+    // and a stack overflow would abort the process, so run on a small stack
+    // (a level takes about 1.5 KiB, so 256 levels fit in 512 KiB).
+    let mut text = String::from(r#"{"@context": {"@vocab": "http://example.org/""#);
+    for i in 0..10_000 {
+        text.push_str(&format!(r#", "t{i}": "t{}""#, i + 1));
+    }
+    text.push_str("}}");
+    let code = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || process(&text).err().map(|e| e.code))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(code, Some(ErrorCode::ContextOverflow));
+}
+
+#[test]
 fn cyclic_definitions() {
     assert_eq!(
         fails(r#"{"@context": {"a": "b:x", "b": "a:y"}}"#),

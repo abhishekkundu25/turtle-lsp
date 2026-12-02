@@ -1096,6 +1096,10 @@ pub(crate) struct Processor<'l> {
     /// Steps taken for the context being processed, against
     /// [`MAX_CONTEXT_STEPS`].
     steps: usize,
+    /// How many term definitions are being made inside one another (a term
+    /// defined by a term, or by a scoped context), against
+    /// [`super::json::MAX_DEPTH`].
+    depth: u32,
     /// The key of the term being defined, without its quotes: where errors
     /// inside its definition go.
     term_at: Option<Span>,
@@ -1200,6 +1204,7 @@ impl<'l> Processor<'l> {
             log: Vec::new(),
             scoped: FxHashMap::default(),
             steps: 0,
+            depth: 0,
             term_at: None,
             written: Vec::new(),
         }
@@ -1876,9 +1881,21 @@ impl<'l> Processor<'l> {
         let Some(e) = f.local.get(term) else {
             return Ok(());
         };
+        if self.depth >= super::json::MAX_DEPTH {
+            return Err(self.err(
+                ErrorCode::ContextOverflow,
+                e.key_inner,
+                format!(
+                    "term definitions nested more than {} levels deep (is a chain of terms defined by one another?)",
+                    super::json::MAX_DEPTH
+                ),
+            ));
+        }
         let saved = self.enter(f.local, e);
         let term_at = self.term_at.replace(e.key_inner);
+        self.depth += 1;
         let r = self.define_entry(result, f, e, defined);
+        self.depth -= 1;
         self.term_at = term_at;
         self.site = saved;
         r
