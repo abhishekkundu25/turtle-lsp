@@ -95,9 +95,12 @@ test("defaults, types and choices agree with the VS Code settings", () => {
     assert.deepEqual(errors({ [key]: setting.default }), [], key)
   }
   // lint.enable offers the off-by-default codes (features::curation::OPT_IN).
-  const curation = read("../../../src/features/curation.rs")
-  const names = Object.fromEntries([...curation.matchAll(/const (\w+): &str = "([\w-]+)"/g)].map((m) => [m[1], m[2]]))
-  const optIn = curation.match(/OPT_IN: &\[&str\] = &\[([^\]]*)\]/)[1].match(/\w+/g).map((n) => names[n])
+  // And the SKOS structure checks (features::skos_structure::OPT_IN).
+  const optIn = ["curation", "skos_structure"].flatMap((module) => {
+    const source = read(`../../../src/features/${module}.rs`)
+    const names = Object.fromEntries([...source.matchAll(/const (\w+): &str = "([\w-]+)"/g)].map((m) => [m[1], m[2]]))
+    return source.match(/OPT_IN: &\[&str\] = &\[([^\]]*)\]/)[1].match(/\w+/g).map((n) => names[n])
+  })
   assert.deepEqual([...leaves["lint.enable"].items.enum].sort(), [...optIn].sort())
 })
 

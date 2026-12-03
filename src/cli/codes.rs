@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(lines.len(), CODES.len());
         for (line, (c, d)) in lines.iter().zip(CODES) {
             let words: Vec<&str> = line.split_whitespace().collect();
-            let on = !OPT_IN.contains(c);
+            let on = !OPT_IN.contains(c) && !crate::features::skos_structure::OPT_IN.contains(c);
             assert_eq!(words[..2], [*c, if on { "on" } else { "off" }], "{line}");
             assert!(line.ends_with(d), "{line}");
         }

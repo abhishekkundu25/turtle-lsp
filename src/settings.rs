@@ -290,7 +290,9 @@ impl Settings {
         let listed = |l: &[String]| l.iter().any(|c| c == code);
         !listed(&self.lint_ignore)
             && (self.lint_undescribed_terms || code != crate::features::lint::CODE)
-            && (!crate::features::curation::OPT_IN.contains(&code) || listed(&self.lint_enable))
+            && (!(crate::features::curation::OPT_IN.contains(&code)
+                || crate::features::skos_structure::OPT_IN.contains(&code))
+                || listed(&self.lint_enable))
     }
 
     fn apply_layer(&mut self, layer: Layer, v: &Value, ignored: &mut Ignored) {

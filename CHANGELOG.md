@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **SKOS structure checks.** `skos-label-overlap` (on by default) warns on a
+  concept that has one text, in one language, as two of `skos:prefLabel`,
+  `skos:altLabel` and `skos:hiddenLabel`, which SKOS rule S13 makes disjoint.
+  `skos-broader-cycle` and `skos-orphan-concept` are off until `lint.enable`
+  lists them: the first for a `skos:broader` or `skos:narrower` statement on a
+  loop, the second for a `skos:Concept` that no workspace document places in a
+  hierarchy or a scheme.
+
 ### Fixed
 
 - **`shacl::validate_report` with `among` validates only those nodes

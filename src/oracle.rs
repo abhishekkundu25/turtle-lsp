@@ -194,6 +194,7 @@ fn settings() -> Settings {
     Settings {
         lint_enable: crate::features::curation::OPT_IN
             .iter()
+            .chain(crate::features::skos_structure::OPT_IN)
             .map(|c| c.to_string())
             .collect(),
         ..Settings::default()
