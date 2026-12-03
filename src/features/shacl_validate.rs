@@ -9,7 +9,7 @@
 //! document. The shared graph is built once and each dataset is read as an
 //! overlay on it ([`Graph::overlay`]), with only the focus nodes its triples
 //! can change (those it mentions, and the shared ones they reach along a
-//! shape's paths: see [`validate_report`]), so a run costs the shared triples
+//! shape's paths: see [`validate_dataset`]), so a run costs the shared triples
 //! plus each dataset's own;
 //! `shacl.maxTriples` bounds that total (the shared triples and every dataset
 //! validated), not each dataset together with the shared ones. Each job carries

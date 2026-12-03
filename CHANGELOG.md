@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`shacl::validate_report` with `among` validates only those nodes
+  again**, as in 0.21. In 0.22.0 the library function ignored `among` on a
+  graph built with `Graph::new` and validated every focus node of every
+  shape, so a caller that asked about a few nodes got results for all of
+  them. The editor's dataset scope (a `.trig` or `.nq` file read over the
+  shared graph, with the shared nodes its triples reach) is unchanged and
+  no longer shared with the library function. As in 0.21, a nested shape's
+  result can name a node outside `among`, and a node outside it that a
+  shape targets is not validated: add such nodes to `among`, or validate
+  with `None`.
+
 ## 0.22.0 — 2026-12-02
 
 Fixes from a repo-wide audit of 0.21.3, one shared fix per cause
@@ -94,6 +109,12 @@ Measured against 0.21.3 on the same machine
   skips text with nothing to act on: a keystroke in a 2.4 MB RDF/XML file
   15.5 ms to 13.5 ms, completion in large RDF/XML and OWL/XML files about
   15% faster.
+
+### Changed (library)
+
+- `batch::Fix::edits` (the `check --fix` helper) changed from
+  `(file, edits)` to `(input index, file, edits)`, so that two inputs with
+  the same name keep their own fixes. Not listed when 0.22.0 was released.
 
 ## 0.21.3 — 2026-12-02
 

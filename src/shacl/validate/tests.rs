@@ -88,6 +88,89 @@ fn targets_among_some_nodes_are_those_of_the_whole_graph_that_are_among_them() {
     assert!(all.results.len() > among.results.len());
 }
 
+/// The public `among` is exact on a graph built whole (`Graph::new`, the one
+/// a library caller can build): only those nodes are focus nodes, and the
+/// class target looks only at them. 0.22.0 validated every focus node here.
+#[test]
+fn the_public_among_validates_exactly_those_nodes() {
+    let mut text = format!(
+        "{HEAD}ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:p ; sh:class ex:C ] .\nex:b a ex:P ; ex:p ex:x .\n"
+    );
+    for i in 0..200 {
+        text.push_str(&format!("ex:n{i} a ex:P ; ex:p ex:x .\n"));
+    }
+    let p = parse(&text, &PrefixMap::default(), Syntax::Turtle);
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let id = |name: &str| {
+        g.iri(Iri::intern(&format!("http://example.com/{name}")))
+            .unwrap()
+    };
+    let (x, b) = (id("x"), id("b"));
+    let focus = |r: &Report| r.results.iter().map(|r| r.focus).collect::<Vec<Id>>();
+    // ex:x is no ex:P: no focus node, though ex:b's shape reads it.
+    let exact = validate_report(&g, &|| false, Some(&[x]), |_| true, now).unwrap();
+    assert!(exact.results.is_empty(), "{:?}", exact.results);
+    // ex:b alone: its result, none of the 200 others', and one node looked at.
+    let before = TARGETS_LOOKED_AT.with(|c| c.get());
+    let only_b = validate_report(&g, &|| false, Some(&[b]), |_| true, now).unwrap();
+    assert_eq!(TARGETS_LOOKED_AT.with(|c| c.get()) - before, 1);
+    assert_eq!(focus(&only_b), [b]);
+    assert!(only_b.reached_from.is_empty());
+    // None: all 201.
+    let all = validate_report(&g, &|| false, None, |_| true, now).unwrap();
+    assert_eq!(all.results.len(), 201);
+}
+
+/// On a dataset read over a shared graph the public `among` stays exact too;
+/// the dataset scope ([`validate_dataset`]) is the one that walks back from
+/// `ex:x` to `ex:b`, whose `ex:p` value is not an `ex:C`.
+#[test]
+fn the_dataset_scope_is_not_the_public_among() {
+    let shared = parse(
+        &format!(
+            "{HEAD}ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:p ; sh:class ex:C ] .\nex:b a ex:P ; ex:p ex:x .\n"
+        ),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let data = parse(
+        &format!("{HEAD}ex:x ex:note 1 ."),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let base = Arc::new(Graph::new(&[&shared.triples]));
+    let over = Graph::overlay(&base, &data.triples);
+    let x = over.iri(Iri::intern("http://example.com/x")).unwrap();
+    let b = over.iri(Iri::intern("http://example.com/b")).unwrap();
+    let exact = validate_report(&over, &|| false, Some(&[x]), |_| true, now).unwrap();
+    assert!(exact.results.is_empty(), "{:?}", exact.results);
+    let dataset = validate_dataset(&over, &|| false, &[x], None, |_| true, now).unwrap();
+    let focus: Vec<Id> = dataset.results.iter().map(|r| r.focus).collect();
+    assert_eq!(focus, [b]);
+}
+
+/// A nested property shape reports on the value it reaches: with `among`
+/// holding only the root's focus node, the result names its child, and it
+/// is kept.
+#[test]
+fn a_nested_result_with_among_names_the_child() {
+    let p = parse(
+        &format!(
+            "{HEAD}ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:child ; sh:property [ sh:path ex:email ; sh:minCount 1 ] ] .\nex:a ex:child ex:b .\n"
+        ),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let a = g.iri(Iri::intern("http://example.com/a")).unwrap();
+    let b = g.iri(Iri::intern("http://example.com/b")).unwrap();
+    let r = validate_report(&g, &|| false, Some(&[a]), |_| true, now).unwrap();
+    let focus: Vec<Id> = r.results.iter().map(|r| r.focus).collect();
+    assert_eq!(focus, [b]);
+}
+
 /// The results `dataset` adds to `shared` read as an overlay on it: as
 /// found with the dataset's nodes as `among`, and as found validating the
 /// whole overlay, each less the results of the shared graph alone.
@@ -109,7 +192,11 @@ fn dataset_results(shared: &str, dataset: &str) -> (Vec<String>, Vec<String>) {
     mine.sort_unstable();
     mine.dedup();
     let lines = |g: &Graph, among: Option<&[Id]>| -> Vec<String> {
-        let r = validate_report(g, &|| false, among, |_| true, now).unwrap();
+        let r = match among {
+            Some(among) => validate_dataset(g, &|| false, among, None, |_| true, now),
+            None => validate_report(g, &|| false, None, |_| true, now),
+        }
+        .unwrap();
         let mut v: Vec<String> = r
             .results
             .iter()
@@ -251,7 +338,7 @@ fn a_cancel_stops_the_walk_back_from_a_dataset() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    let report = validate_dataset(&over, &|| true, &mentioned(&over), None, |_| true, now);
     let read = ROWS_WALKED.get();
     assert!(read <= POLL_EVERY as usize, "{read} rows read");
     assert!(report.is_none());
@@ -275,7 +362,7 @@ fn a_walk_past_its_rows_validates_every_focus_node() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let r = validate_report(&over, &|| false, Some(&mentioned(&over)), |_| true, now).unwrap();
+    let r = validate_dataset(&over, &|| false, &mentioned(&over), None, |_| true, now).unwrap();
     assert!(ROWS_WALKED.get() <= READ_CAP + 1, "{}", ROWS_WALKED.get());
     let focus: Vec<_> = r.results.iter().map(|r| over.term(r.focus)).collect();
     assert_eq!(
@@ -312,7 +399,7 @@ fn a_cancel_stops_the_walk_on_rowless_frontier_nodes() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let report = validate_report(&over, &|| true, Some(&mentioned(&over)), |_| true, now);
+    let report = validate_dataset(&over, &|| true, &mentioned(&over), None, |_| true, now);
     assert!(report.is_none());
     assert_eq!(ROWS_WALKED.get(), 0, "stopped before reaching ex:x's rows");
 }
