@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 — 2026-12-03
 
 ### Added
 
@@ -11,6 +11,9 @@
   lists them: the first for a `skos:broader` or `skos:narrower` statement on a
   loop, the second for a `skos:Concept` that no workspace document places in a
   hierarchy or a scheme.
+  `skos-label-overlap` is a new warning on by default, so `check
+  --max-warnings` can now fail on a vocabulary that passed before: add it to
+  `lint.ignore`, or pass `--ignore skos-label-overlap`.
 
 ### Fixed
 
