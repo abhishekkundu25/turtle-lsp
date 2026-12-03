@@ -32,6 +32,7 @@ const CURATION_NEEDS_INDEX: &[&str] = &[
     crate::features::curation::MISSING_ONTOLOGY_TITLE,
     crate::features::curation::MISSING_ONTOLOGY_DESCRIPTION,
     crate::features::curation::MISSING_ONTOLOGY_LICENSE,
+    crate::features::skos_structure::SKOS_ORPHAN_CONCEPT,
 ];
 
 pub(crate) fn needs_index(d: &Diagnostic) -> bool {
@@ -198,6 +199,10 @@ pub struct Options {
     /// ([`crate::features::curation::OPT_IN`]); without one they are not
     /// computed. Which codes are reported is decided by the composer.
     pub house_style: bool,
+    /// `skos-broader-cycle` is enabled: without it the check is not run.
+    pub skos_cycles: bool,
+    /// `skos-orphan-concept` is enabled: without it the check is not run.
+    pub skos_orphans: bool,
     /// At most this many syntax errors and warnings of a Turtle-family
     /// document: past it, the ones that start first in the text (the first
     /// found, on a tie), in the order found, and one error that says there
@@ -212,6 +217,8 @@ impl Default for Options {
         Options {
             lint_undescribed_terms: true,
             house_style: false,
+            skos_cycles: false,
+            skos_orphans: false,
             max_syntax_errors: Some(MAX_SYNTAX_ERRORS),
         }
     }
@@ -224,6 +231,8 @@ impl Options {
             house_style: crate::features::curation::OPT_IN
                 .iter()
                 .any(|c| s.lint_on(c)),
+            skos_cycles: s.lint_on(crate::features::skos_structure::SKOS_BROADER_CYCLE),
+            skos_orphans: s.lint_on(crate::features::skos_structure::SKOS_ORPHAN_CONCEPT),
             ..Options::default()
         }
     }
@@ -535,7 +544,13 @@ pub(crate) fn diagnostics_kept(
                 out.extend(crate::features::curation::house_style(a, k, enc));
             }
             Check::SkosStructure => {
-                out.extend(crate::features::skos_structure::diagnostics(a, k, enc));
+                out.extend(crate::features::skos_structure::diagnostics(
+                    a,
+                    k,
+                    enc,
+                    opts.skos_cycles,
+                    opts.skos_orphans,
+                ));
             }
             Check::UndescribedTerms | Check::HouseStyle => {}
             Check::TermUses
@@ -1518,6 +1533,8 @@ mod tests {
         let opts = Options {
             lint_undescribed_terms: true,
             house_style: true,
+            skos_cycles: true,
+            skos_orphans: true,
             max_syntax_errors: Some(1),
         };
         let codes = |a: &Analysis| codes_of(&diagnostics_with(a, &k, Encoding::Utf8, &opts));

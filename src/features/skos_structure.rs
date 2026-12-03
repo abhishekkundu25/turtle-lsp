@@ -43,6 +43,9 @@ struct Vocab {
     narrower: Iri,
     broader_transitive: Iri,
     narrower_transitive: Iri,
+    /// Sub-properties of `broader` and `narrower`: they place a concept too.
+    broad_match: Iri,
+    narrow_match: Iri,
     top_concept_of: Iri,
     has_top_concept: Iri,
 }
@@ -59,14 +62,24 @@ fn vocab() -> &'static Vocab {
             narrower: skos("narrower"),
             broader_transitive: skos("broaderTransitive"),
             narrower_transitive: skos("narrowerTransitive"),
+            broad_match: skos("broadMatch"),
+            narrow_match: skos("narrowMatch"),
             top_concept_of: skos("topConceptOf"),
             has_top_concept: skos("hasTopConcept"),
         }
     })
 }
 
-/// The SKOS structure diagnostics of `a`.
-pub(crate) fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic> {
+/// The SKOS structure diagnostics of `a`: the label check always, the
+/// cycle check when `cycles` and the orphan check when `orphans` (they are
+/// off by default, so they are not computed unless asked for).
+pub(crate) fn diagnostics(
+    a: &Analysis,
+    k: &Knowledge,
+    enc: Encoding,
+    cycles: bool,
+    orphans: bool,
+) -> Vec<Diagnostic> {
     let v = vocab();
     // Nothing to read in a document that never names SKOS.
     let names_skos = |t: &crate::syntax::Triple| {
@@ -80,8 +93,12 @@ pub(crate) fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Dia
     let mut c = Structure { a, names: None };
     let mut out = Vec::new();
     c.label_overlap(&mut out);
-    c.broader_cycles(&mut out);
-    c.orphans(k, &mut out);
+    if cycles {
+        c.broader_cycles(&mut out);
+    }
+    if orphans {
+        c.orphans(k, &mut out);
+    }
     out.into_iter().map(|f| f.into_diagnostic(a, enc)).collect()
 }
 
@@ -92,11 +109,22 @@ fn is_hierarchy(v: &Vocab, p: Iri) -> bool {
         v.narrower,
         v.broader_transitive,
         v.narrower_transitive,
+        v.broad_match,
+        v.narrow_match,
         v.top_concept_of,
         v.has_top_concept,
     ]
     .contains(&p)
 }
+
+/// What makes two labels the same: subject, text, datatype, language, direction.
+type Key<'a> = (
+    Iri,
+    &'a str,
+    Iri,
+    Option<Iri>,
+    Option<crate::syntax::Direction>,
+);
 
 struct Structure<'a> {
     a: &'a Analysis,
@@ -120,23 +148,34 @@ impl Structure<'_> {
     /// as two of the three label properties. Reported on the weaker one.
     fn label_overlap(&mut self, out: &mut Vec<Found>) {
         let v = vocab();
-        // (subject, language, text) -> the strongest property that gave it.
-        let mut strongest: FxHashMap<(Iri, Option<Iri>, &str), usize> = FxHashMap::default();
-        let mut given: Vec<(Iri, Option<Iri>, &str, usize, Span)> = Vec::new();
+        // (subject, text, datatype, language, direction) -> the strongest property that gave it.
+        let mut strongest: FxHashMap<Key, usize> = FxHashMap::default();
+        let mut given: Vec<(Key, usize, Span)> = Vec::new();
         for t in &self.a.parsed.triples {
             let Some(rank) = v.labels.iter().position(|p| *p == t.p) else {
                 continue;
             };
-            let (Node::Iri(s), Node::Literal { value, lang, .. }) = (&t.s, &t.o) else {
+            let (
+                Node::Iri(s),
+                Node::Literal {
+                    value,
+                    datatype,
+                    lang,
+                    dir,
+                },
+            ) = (&t.s, &t.o)
+            else {
                 continue;
             };
-            let slot = strongest.entry((*s, *lang, value)).or_insert(rank);
+            let key = (*s, &**value, *datatype, *lang, *dir);
+            let slot = strongest.entry(key).or_insert(rank);
             *slot = (*slot).min(rank);
-            given.push((*s, *lang, value, rank, t.o_span));
+            given.push((key, rank, t.o_span));
         }
         let mut seen: FxHashSet<(Span, usize)> = FxHashSet::default();
-        for (s, lang, value, rank, span) in given {
-            let first = strongest[&(s, lang, value)];
+        for (key, rank, span) in given {
+            let (s, value, ..) = key;
+            let first = strongest[&key];
             if rank == first || !seen.insert((span, rank)) {
                 continue;
             }
@@ -189,9 +228,29 @@ impl Structure<'_> {
 
     /// `skos-orphan-concept`: a concept typed `skos:Concept` here that no
     /// document of the workspace places in a hierarchy or a scheme.
+    ///
+    /// One pass over this document gives the IRIs it places; each other
+    /// document that mentions a candidate is read once, however many
+    /// candidates it mentions.
     fn orphans(&mut self, k: &Knowledge, out: &mut Vec<Found>) {
         let v = vocab();
         let a = self.a;
+        let placed_here = placed(v, a);
+        let mut seen: FxHashSet<Iri> = FxHashSet::default();
+        let mut candidates: Vec<(Iri, Span)> = Vec::new();
+        for t in &a.parsed.triples {
+            let Node::Iri(s) = &t.s else { continue };
+            if t.p == v.rdf_type
+                && t.o == Node::Iri(v.concept)
+                && !placed_here.contains(s)
+                && seen.insert(*s)
+            {
+                candidates.push((*s, t.p_span));
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
         let spans: FxHashMap<Iri, Span> = a
             .parsed
             .refs
@@ -201,29 +260,39 @@ impl Structure<'_> {
                 m.entry(r.iri).or_insert(r.span);
                 m
             });
-        let mut seen: FxHashSet<Iri> = FxHashSet::default();
-        for t in &a.parsed.triples {
-            let Node::Iri(s) = &t.s else { continue };
-            if t.p != v.rdf_type || t.o != Node::Iri(v.concept) || !seen.insert(*s) {
+        let mut elsewhere: FxHashMap<*const Analysis, FxHashSet<Iri>> = FxHashMap::default();
+        for (s, typed_at) in candidates {
+            let placed_elsewhere = k.docs_referencing(&s).any(|(_, _, d)| {
+                elsewhere
+                    .entry(std::ptr::from_ref(d))
+                    .or_insert_with(|| placed(v, d))
+                    .contains(&s)
+            });
+            if placed_elsewhere {
                 continue;
             }
-            let placed = |d: &Analysis| {
-                d.parsed
-                    .triples
-                    .iter()
-                    .any(|t| is_hierarchy(v, t.p) && (t.s == Node::Iri(*s) || t.o == Node::Iri(*s)))
-            };
-            if placed(a) || k.docs_referencing(s).any(|(_, _, d)| placed(d)) {
-                continue;
-            }
-            let span = spans.get(s).copied().unwrap_or(t.p_span);
+            let span = spans.get(&s).copied().unwrap_or(typed_at);
             let message = format!(
                 "{} has no broader or narrower concept and is in no scheme as a top concept",
-                self.name(s)
+                self.name(&s)
             );
             out.push(Self::warning(span, SKOS_ORPHAN_CONCEPT, message));
         }
     }
+}
+
+/// The IRIs `d` places in a hierarchy or a scheme, as either end of a
+/// statement.
+fn placed(v: &Vocab, d: &Analysis) -> FxHashSet<Iri> {
+    let mut set = FxHashSet::default();
+    for t in d.parsed.triples.iter().filter(|t| is_hierarchy(v, t.p)) {
+        for n in [&t.s, &t.o] {
+            if let Node::Iri(i) = n {
+                set.insert(*i);
+            }
+        }
+    }
+    set
 }
 
 /// The strongly connected component of every node of `edges` (child to
@@ -334,7 +403,7 @@ mod tests {
         let text = format!("{PREFIXES}{body}");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
         let k = Knowledge::default();
-        let mut all: Vec<(String, String)> = diagnostics(&a, &k, Encoding::Utf16)
+        let mut all: Vec<(String, String)> = diagnostics(&a, &k, Encoding::Utf16, true, true)
             .into_iter()
             .map(|d| {
                 let Some(NumberOrString::String(code)) = d.code else {
@@ -357,7 +426,7 @@ mod tests {
         let text =
             format!("{PREFIXES}ex:a skos:prefLabel \"Pump\"@en ; skos:altLabel \"Pump\"@en .\n");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
-        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16);
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true, true);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         // On the second text, the one after skos:altLabel.
@@ -425,7 +494,7 @@ mod tests {
     fn a_concept_broader_than_itself_has_its_own_message() {
         let text = format!("{PREFIXES}ex:a skos:broader ex:a .\n");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
-        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16);
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true, true);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].message, "ex:a is broader than itself");
     }
@@ -479,5 +548,132 @@ mod tests {
         assert!(on.lint_on(SKOS_BROADER_CYCLE));
         assert!(on.lint_on(SKOS_ORPHAN_CONCEPT));
         assert!(!on.lint_on(SKOS_LABEL_OVERLAP), "lint.ignore wins");
+    }
+
+    #[test]
+    fn labels_that_differ_in_datatype_or_direction_do_not_overlap() {
+        assert!(
+            codes("ex:a skos:prefLabel \"x\"@ar--ltr ; skos:altLabel \"x\"@ar--rtl .\n").is_empty()
+        );
+        assert!(
+            codes("ex:a skos:prefLabel \"1\"^^<http://e/t> ; skos:altLabel \"1\" .\n").is_empty()
+        );
+        assert_eq!(
+            codes("ex:a skos:prefLabel \"x\"@ar--ltr ; skos:altLabel \"x\"@ar--ltr .\n"),
+            [SKOS_LABEL_OVERLAP]
+        );
+    }
+
+    #[test]
+    fn broad_match_and_narrow_match_place_a_concept_too() {
+        assert!(
+            codes(
+                "ex:a a skos:Concept ; skos:broadMatch ex:x .
+ex:b a skos:Concept .
+ex:y skos:narrowMatch ex:b .
+"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn timing_20000_typed_concepts_are_not_quadratic() {
+        let body: String = (0..20_000)
+            .map(|i| format!("ex:c{i} a skos:Concept .\n"))
+            .collect();
+        let text = format!("{PREFIXES}{body}");
+        let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
+        let start = std::time::Instant::now();
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true, true);
+        let took = start.elapsed();
+        assert_eq!(d.len(), 20_000);
+        assert!(took.as_millis() < 500, "took {took:?}");
+    }
+
+    // The composed diagnostics of a workspace document, as the editor gets them.
+
+    fn workspace(files: &[(&str, &str)]) -> crate::workspace::Workspace {
+        let mut ws = crate::workspace::Workspace::new(Vec::new(), Default::default());
+        for (name, body) in files {
+            ws.open_doc(format!("file:///w/{name}"), format!("{PREFIXES}{body}"), 1);
+        }
+        ws
+    }
+
+    fn settings(enable: &[&str], ignore: &[&str]) -> crate::settings::Settings {
+        let v = serde_json::json!({ "lint": { "enable": enable, "ignore": ignore } });
+        crate::settings::Settings::from_layers([(crate::settings::Layer::File, &v)])
+    }
+
+    fn composed(
+        ws: &mut crate::workspace::Workspace,
+        name: &str,
+        s: &crate::settings::Settings,
+    ) -> Vec<String> {
+        use crate::diagnose::{DiagnosticInputs, Doc, document};
+        let a = ws.analysis(&format!("file:///w/{name}")).unwrap();
+        let k = ws.knowledge();
+        let inputs = DiagnosticInputs::new(s);
+        let mut codes: Vec<String> = document(Doc::Rdf(&a), k, Encoding::Utf16, &inputs)
+            .into_iter()
+            .filter_map(|d| match d.code {
+                Some(NumberOrString::String(c)) if c.starts_with("skos-") => Some(c),
+                _ => None,
+            })
+            .collect();
+        codes.sort();
+        codes
+    }
+
+    const ALL_THREE: &str = "ex:a skos:prefLabel \"A\" ; skos:altLabel \"A\" .\nex:b skos:broader ex:b .\nex:c a skos:Concept .\n";
+
+    #[test]
+    fn composed_defaults_give_only_the_label_check() {
+        let mut ws = workspace(&[("a.ttl", ALL_THREE)]);
+        assert_eq!(
+            composed(&mut ws, "a.ttl", &settings(&[], &[])),
+            [SKOS_LABEL_OVERLAP]
+        );
+    }
+
+    #[test]
+    fn composed_lint_enable_adds_each_check_alone() {
+        let mut ws = workspace(&[("a.ttl", ALL_THREE)]);
+        assert_eq!(
+            composed(&mut ws, "a.ttl", &settings(&[SKOS_BROADER_CYCLE], &[])),
+            [SKOS_BROADER_CYCLE, SKOS_LABEL_OVERLAP]
+        );
+        assert_eq!(
+            composed(&mut ws, "a.ttl", &settings(&[SKOS_ORPHAN_CONCEPT], &[])),
+            [SKOS_LABEL_OVERLAP, SKOS_ORPHAN_CONCEPT]
+        );
+    }
+
+    #[test]
+    fn composed_lint_ignore_wins_over_lint_enable() {
+        let mut ws = workspace(&[("a.ttl", ALL_THREE)]);
+        let s = settings(OPT_IN, &[SKOS_LABEL_OVERLAP, SKOS_BROADER_CYCLE]);
+        assert_eq!(composed(&mut ws, "a.ttl", &s), [SKOS_ORPHAN_CONCEPT]);
+    }
+
+    #[test]
+    fn a_concept_placed_in_another_file_is_not_an_orphan() {
+        let s = settings(&[SKOS_ORPHAN_CONCEPT], &[]);
+        let mut ws = workspace(&[
+            ("a.ttl", "ex:c a skos:Concept .\nex:d a skos:Concept .\n"),
+            ("b.ttl", "ex:c skos:broader ex:top .\n"),
+        ]);
+        let found = composed(&mut ws, "a.ttl", &s);
+        assert_eq!(found, [SKOS_ORPHAN_CONCEPT], "only ex:d");
+    }
+
+    #[test]
+    fn the_orphan_finding_waits_for_the_index() {
+        let orphan = Diagnostic {
+            code: Some(NumberOrString::String(SKOS_ORPHAN_CONCEPT.to_string())),
+            ..Diagnostic::default()
+        };
+        assert!(crate::features::diagnostics::needs_index(&orphan));
     }
 }
