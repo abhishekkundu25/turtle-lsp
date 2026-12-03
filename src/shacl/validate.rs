@@ -123,8 +123,8 @@ pub struct Report {
     /// Validation stopped at [`Budget::results`]: there are more results.
     pub(crate) capped: bool,
     /// For a focus node with results that the dataset's nodes reached
-    /// (see [`validate_report`]) without mentioning it: the dataset's node
-    /// it was reached from.
+    /// (see [`validate_dataset`]) without mentioning it: the dataset's node
+    /// it was reached from. Empty for [`validate_report`].
     pub(crate) reached_from: FxHashMap<Id, Id>,
 }
 
@@ -974,7 +974,7 @@ struct Run<'r, 'g, 'a> {
     min_batch: usize,
     /// Only these nodes (sorted) can be focus nodes of the root shape being
     /// validated; targets are looked for among them rather than in the
-    /// whole graph. See [`validate_report`].
+    /// whole graph. See [`Focus`].
     among: Option<Rc<[Id]>>,
     batch: Vec<Id>,
     in_batch: FxHashSet<Id>,
@@ -2007,15 +2007,20 @@ pub(crate) fn acts_on(used: &dyn Fn(Iri) -> bool) -> bool {
 /// `now` is the time, for the SPARQL time limit.
 /// The [`Failure`]s are the queries and shapes that could not be validated.
 ///
-/// With `among`, `g` is a dataset read over a shared graph
-/// ([`Graph::overlay`]) and `among` the nodes its own triples mention
-/// (sorted): only the results the dataset can change are looked for. A
-/// shape's focus nodes are then those nodes, and those a walk back along
-/// its paths from them reaches ([`Report::reached_from`]); its targets are
-/// found among them, not by walking the whole graph, so a few nodes of a
-/// large graph cost in proportion to themselves. A shape that reads the
-/// graph without such a bound, or one the dataset changes everywhere,
-/// validates every focus node (the `scope` module says which).
+/// With `among` (sorted), only those nodes are focus nodes of the shapes that
+/// target them, and the targets are found among them rather than by walking
+/// the whole graph: a class target checks each node's types, a subject or
+/// object target reads each node's triples. A SPARQL target is the
+/// exception: its query runs over the graph, and its answers are then kept
+/// to `among`.
+///
+/// Results come from validating those focus nodes, so a nested shape's
+/// result can name a node outside `among` (a `sh:property` inside a
+/// property shape reports on the value it reaches): keep every result, not
+/// only those whose focus node is among the nodes. A node outside `among`
+/// that a shape targets is not validated, even when a change to a node in
+/// `among` breaks that shape there (a parent whose property points at a
+/// changed node): add such nodes to `among`, or validate with `None`.
 pub fn validate_report(
     g: &Graph,
     cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
@@ -2034,10 +2039,28 @@ pub fn validate_report(
     )
 }
 
-/// [`validate_report`] of a dataset read over a shared graph
-/// ([`Graph::overlay`]) among `among`, the nodes it mentions, leaving out
-/// the results `known` names (those the shared graph's run found): they do
-/// not count toward the result limit.
+/// Which focus nodes a run validates.
+#[derive(Clone, Copy)]
+enum Focus<'a> {
+    /// Every focus node of the graph.
+    All,
+    /// Only these nodes (sorted); the targets are found among them
+    /// ([`validate_report`]).
+    Only(&'a [Id]),
+    /// A dataset read over a shared graph ([`Graph::overlay`]) and the nodes
+    /// its own triples mention (sorted): the results the dataset can change.
+    /// A shape's focus nodes are those nodes and the ones a walk back along
+    /// its paths from them reaches ([`Report::reached_from`]); a shape that
+    /// reads the graph without such a bound, or one the dataset changes
+    /// everywhere, validates every focus node (the `scope` module says
+    /// which).
+    Dataset(&'a [Id]),
+}
+
+/// The results a dataset read over a shared graph ([`Graph::overlay`]) can
+/// change ([`Focus::Dataset`]), `among` being the nodes it mentions, leaving
+/// out the results `known` names (those the shared graph's run found): they
+/// do not count toward the result limit.
 pub(crate) fn validate_dataset(
     g: &Graph,
     cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
@@ -2049,7 +2072,7 @@ pub(crate) fn validate_dataset(
     report_known(
         g,
         Arc::new(cancelled.clone()),
-        Some(among),
+        Focus::Dataset(among),
         MIN_BATCH,
         Budget::default(),
         known,
@@ -2068,14 +2091,15 @@ fn report_over(
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
-    report_known(g, cancel, among, min_batch, budget, None, json, now)
+    let focus = among.map_or(Focus::All, Focus::Only);
+    report_known(g, cancel, focus, min_batch, budget, None, json, now)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report_known(
     g: &Graph,
     cancel: Cancel,
-    among: Option<&[Id]>,
+    focus: Focus<'_>,
     min_batch: usize,
     budget: Budget,
     known: Option<&dyn Fn(&ValidationResult) -> bool>,
@@ -2130,7 +2154,14 @@ fn report_known(
         batched: FxHashMap::default(),
         json,
     };
-    let added = among.map(|nodes| Added::new(g, &model, nodes));
+    let added = match focus {
+        Focus::Dataset(nodes) => Some(Added::new(g, &model, nodes)),
+        Focus::All | Focus::Only(_) => None,
+    };
+    let only: Option<Rc<[Id]>> = match focus {
+        Focus::Only(nodes) => Some(Rc::from(nodes)),
+        Focus::All | Focus::Dataset(_) => None,
+    };
     let mut reaches = Reaches::default();
     let mut reached_from = FxHashMap::default();
     let mut out = Vec::new();
@@ -2155,12 +2186,15 @@ fn report_known(
         if run.exhausted {
             break;
         }
-        run.among = scope.as_ref().map(|s| s.nodes.clone());
+        let nodes = only
+            .clone()
+            .or_else(|| scope.as_ref().map(|s| s.nodes.clone()));
         let keep = |id: Id| {
-            scope
-                .as_ref()
-                .is_none_or(|s| s.nodes.binary_search(&id).is_ok())
+            nodes
+                .as_deref()
+                .is_none_or(|n| n.binary_search(&id).is_ok())
         };
+        run.among = nodes.clone();
         let focus_nodes = run.focus_nodes(root);
         run.set_batch(focus_nodes.iter().copied().filter(|&f| keep(f)).collect());
         for focus in focus_nodes {
