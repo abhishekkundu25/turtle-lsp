@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **An RDF/XML, OWL Functional or OWL/XML import with the language tag
+  `prefix`, `base` or `version`** lost that triple: the import cache wrote
+  `"x"@prefix`, which Turtle reads as a directive, so the cached copy had a
+  syntax error. The cache now writes such a tag in capitals, which reads back
+  as the same literal.
+
 ## 0.23.0 — 2026-12-03
 
 ### Added

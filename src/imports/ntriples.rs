@@ -59,10 +59,43 @@ fn ntriples(text: &str, parsed: Parsed) -> Result<(String, Option<String>), Stri
         if check && !(is_iri(t.p) && writable(&t.s) && writable(&t.o)) {
             continue;
         }
-        let (s, o) = (node_term(&t.s, 0), node_term(&t.o, 0));
+        let (s, o) = (turtle_safe(&t.s), turtle_safe(&t.o));
+        let s = node_term(s.as_ref().unwrap_or(&t.s), 0);
+        let o = node_term(o.as_ref().unwrap_or(&t.o), 0);
         let _ = writeln!(out, "{s} <{}> {o} .", t.p);
     }
     Ok((out, stop))
+}
+
+/// `n` with each language tag that Turtle reads as a directive (`"x"@prefix`,
+/// `@base`, `@version`) in capitals, or `None` when it has none. The cache
+/// file is read as Turtle, and the parser lowercases a language tag, so
+/// `"x"@PREFIX` reads back as the same literal.
+fn turtle_safe(n: &Node) -> Option<Node> {
+    match n {
+        Node::Literal {
+            value,
+            datatype,
+            lang: Some(l),
+            dir: None,
+        } if matches!(l.as_str(), "prefix" | "base" | "version") => Some(Node::Literal {
+            value: value.clone(),
+            datatype: *datatype,
+            lang: Some(Iri::intern(&l.as_str().to_ascii_uppercase())),
+            dir: None,
+        }),
+        Node::Triple(t) => {
+            let (s, o) = (turtle_safe(&t.0), turtle_safe(&t.2));
+            (s.is_some() || o.is_some()).then(|| {
+                Node::Triple(Box::new((
+                    s.unwrap_or_else(|| t.0.clone()),
+                    t.1,
+                    o.unwrap_or_else(|| t.2.clone()),
+                )))
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether N-Triples can hold `n` as it is: its IRIs are absolute IRIs and
@@ -190,6 +223,42 @@ mod tests {
         let e =
             rdf_xml_to_ntriples(b"<rdf:RDF ex:p='a\xFFb'/>", "http://example.org/").unwrap_err();
         assert_eq!(e, "not valid UTF-8 (first bad byte at offset 16)");
+    }
+
+    #[test]
+    fn a_language_tag_spelled_as_a_directive_reads_back() {
+        // From the nightly chaos run, seed 47267046513, iteration 173763.
+        let xml = format!(
+            "<rdf:RDF {RDF} xmlns:ex=\"http://example.org/\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\" rdf:version=\"1.2\">\n  <rdf:Description rdf:about=\"http://example.org/a\">\n    <ex:p xml:lang=\"prefix\">one</ex:p>\n    <ex:p xml:lang=\"Base\">two</ex:p>\n    <ex:p xml:lang=\"version\">three</ex:p>\n    <ex:p xml:lang=\"prefix\" its:dir=\"ltr\">four</ex:p>\n    <ex:q rdf:parseType=\"Triple\"><rdf:Description rdf:about=\"http://example.org/s\"><ex:p xml:lang=\"base\">five</ex:p></rdf:Description></ex:q>\n  </rdf:Description>\n</rdf:RDF>\n"
+        );
+        let nt = ntriples(&xml);
+        let o = parse(nt.as_bytes(), Format::Turtle, "http://example.org/x", false).unwrap();
+        assert!(o.analysis.parsed.errors.is_empty(), "{nt}");
+        let langs: Vec<_> = o
+            .analysis
+            .parsed
+            .triples
+            .iter()
+            .filter_map(|t| match &t.o {
+                Node::Literal { lang, .. } => Some(lang.map(|l| l.as_str())),
+                Node::Triple(q) => match &q.2 {
+                    Node::Literal { lang, .. } => Some(lang.map(|l| l.as_str())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            langs,
+            [
+                Some("prefix"),
+                Some("base"),
+                Some("version"),
+                Some("prefix"),
+                Some("base")
+            ],
+            "{nt}"
+        );
     }
 
     #[test]
