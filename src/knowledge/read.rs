@@ -165,6 +165,30 @@ impl Knowledge {
         self.collect(iri, |s, k| s.analysis.types.get(&k).map(Vec::as_slice))
     }
 
+    /// Calls `f` with each type a workspace document gives `iri`, with no
+    /// order and repeats kept: [`Knowledge::types`] without the allocations,
+    /// for a caller that asks about every subject of a large document.
+    pub(crate) fn for_each_type<K: IriKey + ?Sized>(&self, iri: &K, mut f: impl FnMut(Iri)) {
+        let Some(key) = iri.iri_key() else {
+            return;
+        };
+        let Some(entry) = self.entries.get(&key) else {
+            return;
+        };
+        for id in &entry.subject {
+            for ty in self
+                .slot(*id)
+                .analysis
+                .types
+                .get(&key)
+                .into_iter()
+                .flatten()
+            {
+                f(*ty);
+            }
+        }
+    }
+
     /// Direct super classes / properties stated in the workspace, then from
     /// well-known vocabularies.
     pub(crate) fn supers<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {

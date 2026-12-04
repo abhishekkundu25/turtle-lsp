@@ -21,7 +21,7 @@ use crate::knowledge::Knowledge;
 use crate::syntax::names::shorten;
 use crate::syntax::{Iri, Node, PrefixMap, Role, Span};
 use lsp_types::{Diagnostic, DiagnosticSeverity};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
 pub(crate) const NON_HTTP_IRI: &str = "non-http-iri";
@@ -65,6 +65,15 @@ enum Bucket {
 }
 
 impl Bucket {
+    /// Every kind, in the order the derived `Ord` gives.
+    const ALL: [Bucket; 5] = [
+        Bucket::Concept,
+        Bucket::Scheme,
+        Bucket::Class,
+        Bucket::Individual,
+        Bucket::Property,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Bucket::Concept => "concept",
@@ -126,29 +135,35 @@ fn vocab() -> &'static Vocab {
     })
 }
 
-/// The IRI hygiene diagnostics of `a`.
-pub(crate) fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic> {
-    let v = vocab();
-    let typed = typed_subjects(a, v);
-    if typed.is_empty() {
-        return Vec::new();
-    }
+/// The IRI hygiene diagnostics of `a`: `incompatible-entity-types`, and the
+/// three naming checks when `naming` (they are off by default, so they are
+/// not computed unless asked for: this runs on every keystroke).
+pub(crate) fn diagnostics(
+    a: &Analysis,
+    k: &Knowledge,
+    enc: Encoding,
+    naming: bool,
+) -> Vec<Diagnostic> {
     let mut c = Hygiene {
         a,
-        spans: subject_spans(a),
+        spans: None,
         names: None,
     };
     let mut out = Vec::new();
-    let entities: Vec<Iri> = typed
-        .iter()
-        .filter(|(_, types)| types.iter().any(|t| v.leaves.contains(t)))
-        .map(|(s, _)| *s)
-        .filter(|s| !is_external(s))
-        .collect();
-    c.non_http(&entities, &mut out);
-    c.separators(&entities, &mut out);
-    c.base(&entities, &typed, &mut out);
-    c.incompatible_types(k, &typed, &mut out);
+    if naming {
+        let v = vocab();
+        let typed = typed_subjects(a, v);
+        let entities: Vec<Iri> = typed
+            .iter()
+            .filter(|(_, types)| types.iter().any(|t| v.leaves.contains(t)))
+            .map(|(s, _)| *s)
+            .filter(|s| !is_external(s))
+            .collect();
+        c.non_http(&entities, &mut out);
+        c.separators(&entities, &mut out);
+        c.base(&entities, &typed, &mut out);
+    }
+    c.incompatible_types(k, &mut out);
     out.into_iter().map(|f| f.into_diagnostic(a, enc)).collect()
 }
 
@@ -200,7 +215,8 @@ fn under(iri: &str, base: &str) -> bool {
 
 struct Hygiene<'a> {
     a: &'a Analysis,
-    spans: FxHashMap<Iri, Span>,
+    /// Where each subject is first written, read when a finding needs one.
+    spans: Option<FxHashMap<Iri, Span>>,
     /// The prefixes messages write IRIs with, read on first use.
     names: Option<PrefixMap>,
 }
@@ -212,8 +228,10 @@ impl Hygiene<'_> {
         shorten(iri, prefixes).unwrap_or_else(|| format!("<{iri}>"))
     }
 
-    fn span(&self, s: Iri) -> Span {
-        self.spans.get(&s).copied().unwrap_or_default()
+    fn span(&mut self, s: Iri) -> Span {
+        let a = self.a;
+        let spans = self.spans.get_or_insert_with(|| subject_spans(a));
+        spans.get(&s).copied().unwrap_or_default()
     }
 
     fn warning(span: Span, code: &str, message: String) -> Found {
@@ -286,39 +304,47 @@ impl Hygiene<'_> {
     /// that are not a concept and a class, or a class and an individual.
     /// The types come from every workspace document, so one file can clash
     /// with another.
-    fn incompatible_types(
-        &mut self,
-        k: &Knowledge,
-        typed: &[(Iri, Vec<Iri>)],
-        out: &mut Vec<Found>,
-    ) {
+    ///
+    /// This runs on every keystroke, over every subject of the document, so
+    /// it reads the types the analysis already holds and keeps the kinds in
+    /// a bit set: only a clash, which is rare, allocates.
+    fn incompatible_types(&mut self, k: &Knowledge, out: &mut Vec<Found>) {
         let v = vocab();
-        let mut seen: FxHashSet<Iri> = FxHashSet::default();
-        for (s, own) in typed {
-            if !seen.insert(*s) {
+        let mut clashes: Vec<(Iri, Vec<Bucket>)> = Vec::new();
+        for (s, own) in self.a.types.iter() {
+            let mut seen = 0u8;
+            let mut add = |t: &Iri| {
+                if let Some((_, b)) = v.buckets.iter().find(|(ty, _)| ty == t) {
+                    seen |= 1 << (*b as u8);
+                }
+            };
+            own.iter().for_each(&mut add);
+            k.for_each_type(s, |t| add(&t));
+            if seen.count_ones() < 2 {
                 continue;
             }
-            let mut kinds: Vec<Bucket> = own
-                .iter()
-                .chain(&k.types(s))
-                .filter_map(|t| v.buckets.iter().find(|(ty, _)| ty == t).map(|(_, b)| *b))
+            let kinds: Vec<Bucket> = Bucket::ALL
+                .into_iter()
+                .filter(|b| seen & (1 << (*b as u8)) != 0)
                 .collect();
-            kinds.sort();
-            kinds.dedup();
-            if kinds.len() < 2 || Bucket::is_allowed_pun(&kinds) {
-                continue;
+            if !Bucket::is_allowed_pun(&kinds) {
+                clashes.push((*s, kinds));
             }
+        }
+        // The map has no order; findings go in the order the subjects are first written.
+        let mut clashes: Vec<(Span, Iri, Vec<Bucket>)> = clashes
+            .into_iter()
+            .map(|(s, kinds)| (self.span(s), s, kinds))
+            .collect();
+        clashes.sort_by_key(|(span, ..)| span.start);
+        for (span, s, kinds) in clashes {
             let names: Vec<&str> = kinds.iter().map(|b| b.name()).collect();
             let message = format!(
                 "{} is declared as {}; only a concept and a class, or a class and an individual, may share an IRI",
-                self.name(s),
+                self.name(&s),
                 names.join(", ")
             );
-            out.push(Self::warning(
-                self.span(*s),
-                INCOMPATIBLE_ENTITY_TYPES,
-                message,
-            ));
+            out.push(Self::warning(span, INCOMPATIBLE_ENTITY_TYPES, message));
         }
     }
 }
@@ -336,7 +362,7 @@ mod tests {
         let text = format!("{PREFIXES}{body}");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
         let mut all: Vec<(String, String)> =
-            diagnostics(&a, &Knowledge::default(), Encoding::Utf16)
+            diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true)
                 .into_iter()
                 .map(|d| {
                     let Some(NumberOrString::String(code)) = d.code else {
@@ -468,7 +494,7 @@ mod tests {
     fn the_message_names_the_kinds() {
         let text = format!("{PREFIXES}ex:a a skos:ConceptScheme, owl:ObjectProperty .\n");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
-        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16);
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, false);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(
@@ -491,12 +517,41 @@ mod tests {
             1,
         );
         let a = ws.analysis("file:///w/a.ttl").unwrap();
-        let d = diagnostics(&a, ws.knowledge(), Encoding::Utf16);
+        let d = diagnostics(&a, ws.knowledge(), Encoding::Utf16, false);
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(
             d[0].message
                 .starts_with("ex:a is declared as concept, property")
         );
+    }
+
+    /// A concept whose IRI is not http and that is also a property: one
+    /// finding of each kind, so which ones ran shows in the codes.
+    const MIXED: &str = "<urn:x:a> a skos:Concept, owl:ObjectProperty .\n";
+
+    fn codes_with(naming: bool) -> Vec<String> {
+        let text = format!("{PREFIXES}{MIXED}");
+        let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
+        let mut codes: Vec<String> =
+            diagnostics(&a, &Knowledge::default(), Encoding::Utf16, naming)
+                .into_iter()
+                .filter_map(|d| match d.code {
+                    Some(NumberOrString::String(code)) => Some(code),
+                    _ => None,
+                })
+                .collect();
+        codes.sort();
+        codes
+    }
+
+    #[test]
+    fn the_naming_checks_are_not_computed_unless_asked_for() {
+        assert_eq!(codes_with(false), [INCOMPATIBLE_ENTITY_TYPES]);
+    }
+
+    #[test]
+    fn the_naming_checks_run_when_asked_for_beside_the_types_check() {
+        assert_eq!(codes_with(true), [INCOMPATIBLE_ENTITY_TYPES, NON_HTTP_IRI]);
     }
 
     #[test]
