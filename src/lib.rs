@@ -11,6 +11,18 @@
 //! `owx`, `rdfxml`, `reasoning`, `vocab`, `worker` and `workspace` are
 //! private to the crate: no consumer uses them.
 //!
+//! # Memory
+//!
+//! Parsing and SHACL validation of a large graph make large temporary
+//! allocations and free them all: the test `tests/memory_growth.rs` checks
+//! that repeating the work keeps no memory. The IRI interner is the
+//! exception: it keeps each distinct IRI it has seen for the life of the
+//! process. A program that repeats the work on a large graph should use
+//! mimalloc as its global allocator, as `src/main.rs` does. The macOS system
+//! allocator keeps freed large blocks: a server that parsed and validated
+//! a 220 MB N-Triples file over and over grew by about 210 MB a run with it,
+//! and stayed flat after the second run with mimalloc.
+//!
 //! # Public interface
 //!
 //! The consumers are the browser engine (`web/engine`), the examples
@@ -91,7 +103,7 @@
 //! use turtle_lsp::jsonld::json::Value as _; // tests
 //! use turtle_lsp::jsonld::json::parse as _; // tests
 //! use turtle_lsp::jsonld::json::tokens as _; // tests
-//! use turtle_lsp::jsonld::json::valid as _; // examples
+//! use turtle_lsp::jsonld::json::valid as _; // examples, tests
 //! use turtle_lsp::jsonld::parse as _; // tests
 //! use turtle_lsp::knowledge::Knowledge as _; // tests
 //! use turtle_lsp::knowledge::Source as _; // tests
