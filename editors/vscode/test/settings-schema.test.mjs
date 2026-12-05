@@ -96,7 +96,7 @@ test("defaults, types and choices agree with the VS Code settings", () => {
   }
   // lint.enable offers the off-by-default codes (features::curation::OPT_IN).
   // And the SKOS structure checks (features::skos_structure::OPT_IN).
-  const optIn = ["curation", "skos_structure"].flatMap((module) => {
+  const optIn = ["curation", "skos_structure", "iri_hygiene"].flatMap((module) => {
     const source = read(`../../../src/features/${module}.rs`)
     const names = Object.fromEntries([...source.matchAll(/const (\w+): &str = "([\w-]+)"/g)].map((m) => [m[1], m[2]]))
     return source.match(/OPT_IN: &\[&str\] = &\[([^\]]*)\]/)[1].match(/\w+/g).map((n) => names[n])

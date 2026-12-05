@@ -1497,3 +1497,49 @@ fn the_shapes_build_no_graph_per_edit() {
     assert_eq!(shapes_from_the_model(&a).0.len(), 50);
     assert_eq!(indexed() - before, a.parsed.triples.len() as u64);
 }
+
+#[test]
+fn for_each_type_gives_every_type_any_document_gives_the_iri() {
+    let ext = Arc::new(PrefixMap::default());
+    let mut k = Knowledge::default();
+    let prefixes = "@prefix ex: <http://e.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n";
+    for (uri, body) in [
+        ("file:///a.ttl", "ex:x a owl:Class .\nex:y a owl:Class .\n"),
+        ("file:///b.ttl", "ex:x a skos:Concept, owl:Class .\n"),
+    ] {
+        k.set(
+            uri,
+            Source::Disk,
+            analysis(uri, &format!("{prefixes}{body}"), &ext),
+        );
+    }
+    let types_of = |iri: &str| {
+        let mut got = Vec::new();
+        k.for_each_type(iri, |t| got.push(t.to_string()));
+        got.sort();
+        got
+    };
+    // The class once per document that says it, the concept once.
+    assert_eq!(
+        types_of("http://e.org/x"),
+        [
+            "http://www.w3.org/2002/07/owl#Class",
+            "http://www.w3.org/2002/07/owl#Class",
+            "http://www.w3.org/2004/02/skos/core#Concept",
+        ]
+    );
+    assert_eq!(
+        types_of("http://e.org/y"),
+        ["http://www.w3.org/2002/07/owl#Class"]
+    );
+    // An IRI no document describes gives nothing.
+    assert!(types_of("http://e.org/unknown").is_empty());
+    // The same set as `types`, which removes the repeats.
+    let mut all: Vec<String> = k
+        .types("http://e.org/x")
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    all.sort();
+    assert_eq!(all.len(), 2);
+}

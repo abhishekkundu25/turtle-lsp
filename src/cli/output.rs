@@ -435,6 +435,22 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "A skos:Concept has no broader or narrower concept and is no top concept (off by default)",
     ),
     (
+        "incompatible-entity-types",
+        "An IRI is typed as two kinds of entity that may not share one",
+    ),
+    (
+        "non-http-iri",
+        "An entity's IRI is not an http or https IRI (off by default)",
+    ),
+    (
+        "inconsistent-separator",
+        "Some entities separate their name with '#' and others with '/' (off by default)",
+    ),
+    (
+        "iri-outside-ontology-base",
+        "An entity's IRI is not under the IRI of a declared ontology or scheme (off by default)",
+    ),
+    (
         "unresolved-import",
         "An owl:imports target could not be loaded",
     ),

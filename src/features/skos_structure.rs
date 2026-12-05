@@ -17,7 +17,7 @@ use crate::features::curation::prefixes_of;
 use crate::features::diagnostics::Found;
 use crate::knowledge::Knowledge;
 use crate::syntax::names::shorten;
-use crate::syntax::{Iri, Node, PrefixMap, Role, Span};
+use crate::syntax::{Iri, Node, PrefixMap, Span};
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
@@ -251,15 +251,7 @@ impl Structure<'_> {
         if candidates.is_empty() {
             return;
         }
-        let spans: FxHashMap<Iri, Span> = a
-            .parsed
-            .refs
-            .iter()
-            .filter(|r| r.role == Role::Subject)
-            .fold(FxHashMap::default(), |mut m, r| {
-                m.entry(r.iri).or_insert(r.span);
-                m
-            });
+        let spans = crate::features::iri_hygiene::subject_spans(a);
         let mut elsewhere: FxHashMap<*const Analysis, FxHashSet<Iri>> = FxHashMap::default();
         for (s, typed_at) in candidates {
             let placed_elsewhere = k.docs_referencing(&s).any(|(_, _, d)| {

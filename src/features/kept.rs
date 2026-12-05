@@ -146,7 +146,8 @@ impl Kept {
             | Check::ShaclLint
             | Check::UndescribedTerms
             | Check::HouseStyle
-            | Check::SkosStructure => Box::new(std::iter::empty()),
+            | Check::SkosStructure
+            | Check::IriHygiene => Box::new(std::iter::empty()),
         }
     }
 

@@ -308,12 +308,15 @@
           "missing-ontology-description",
           "missing-ontology-license",
           "skos-broader-cycle",
-          "skos-orphan-concept"
+          "skos-orphan-concept",
+          "non-http-iri",
+          "inconsistent-separator",
+          "iri-outside-ontology-base"
         ]
       },
       "default": [],
-      "description": "Off-by-default checks to switch on: missing-label, missing-definition, multiple-definitions, duplicate-definition, lowercase-definition, missing-ontology-title, missing-ontology-description, missing-ontology-license, skos-broader-cycle and skos-orphan-concept. Adds to the editor's lint.enable. A code in lint.ignore stays off.",
-      "markdownDescription": "Off-by-default checks to switch on: `missing-label`, `missing-definition`, `multiple-definitions`, `duplicate-definition`, `lowercase-definition`, `missing-ontology-title`, `missing-ontology-description`, `missing-ontology-license`, `skos-broader-cycle` and `skos-orphan-concept`. Adds to the editor's `lint.enable`. A code in `lint.ignore` stays off."
+      "description": "Off-by-default checks to switch on: missing-label, missing-definition, multiple-definitions, duplicate-definition, lowercase-definition, missing-ontology-title, missing-ontology-description, missing-ontology-license, skos-broader-cycle, skos-orphan-concept, non-http-iri, inconsistent-separator and iri-outside-ontology-base. Adds to the editor's lint.enable. A code in lint.ignore stays off.",
+      "markdownDescription": "Off-by-default checks to switch on: `missing-label`, `missing-definition`, `multiple-definitions`, `duplicate-definition`, `lowercase-definition`, `missing-ontology-title`, `missing-ontology-description`, `missing-ontology-license`, `skos-broader-cycle`, `skos-orphan-concept`, `non-http-iri`, `inconsistent-separator` and `iri-outside-ontology-base`. Adds to the editor's `lint.enable`. A code in `lint.ignore` stays off."
     },
     "lint": {
       "type": "object",
