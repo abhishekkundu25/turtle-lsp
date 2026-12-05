@@ -1,5 +1,6 @@
 package io.github.abhishekkundu25.turtlelsp;
 
+import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.psi.PsiFile;
 import com.intellij.testFramework.PlatformTestUtil;
@@ -12,6 +13,7 @@ import com.intellij.testFramework.fixtures.impl.TempDirTestFixtureImpl;
 import com.redhat.devtools.lsp4ij.LanguageServerItem;
 import com.redhat.devtools.lsp4ij.LanguageServerWrapper;
 import com.redhat.devtools.lsp4ij.LanguageServiceAccessor;
+import com.redhat.devtools.lsp4ij.commands.editor.ShowReferencesAction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -161,6 +163,11 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         diagnosticsUntil(file, () -> accessor.getStartedServers().stream()
                 .filter(w -> w.getServerDefinition().getId().equals(TurtleLanguageServerFactory.SERVER_ID))
                 .toList(), ServerInTheIdeTest::hasError);
+    }
+
+    /** A reference lens runs `turtle.showReferences`, a client command: LSP4IJ looks it up as an action. */
+    public void testTheReferenceLensCommandIsAnAction() {
+        assertInstanceOf(ActionManager.getInstance().getAction("turtle.showReferences"), ShowReferencesAction.class);
     }
 
     public void testAnUndeclaredPrefixInTurtleIsAnError() {

@@ -55,4 +55,11 @@
         <fileNamePatternMapping patterns="*.rdf;*.owl;*.owx" serverId="turtleLsp" languageId="xml"/>
         <fileNamePatternMapping patterns="*.rq;*.sparql;*.ru" serverId="turtleLsp" languageId="sparql"/>
     </extensions>
+
+    <actions>
+        <!-- The client command of the server's reference lenses (src/features/lens.rs), with
+             arguments [uri, position, locations]: those of VS Code's editor.action.showReferences,
+             which LSP4IJ implements with this class. -->
+        <action id="turtle.showReferences" class="com.redhat.devtools.lsp4ij.commands.editor.ShowReferencesAction"/>
+    </actions>
 </idea-plugin>
