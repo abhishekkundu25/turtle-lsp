@@ -179,11 +179,15 @@ tasks {
         // keep the executable bit that prepareSandbox gives them.
         useFileSystemPermissions()
     }
+    val testCacheDir = layout.buildDirectory.dir("tmp/turtle-lsp-cache")
     test {
         systemProperty("turtle.lsp.test.server", testServer.get())
         // Background tasks stay in the background, as in the IDE. In test mode the
         // platform runs them on the calling thread: LSP4IJ's task for the
         // server's $/progress then holds the message reader until the test ends.
         systemProperty("intellij.progress.task.ignoreHeadless", "true")
+        // Isolate the server cache and allow loopback listeners for fetch-import tests.
+        environment("TURTLE_LSP_CACHE_DIR", testCacheDir.get().asFile.absolutePath)
+        environment("TURTLE_LSP_ALLOW_PRIVATE_HOSTS", "1")
     }
 }
