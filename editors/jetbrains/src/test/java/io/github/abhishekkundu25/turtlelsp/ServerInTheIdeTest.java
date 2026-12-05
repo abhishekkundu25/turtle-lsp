@@ -1,7 +1,9 @@
 package io.github.abhishekkundu25.turtlelsp;
 
+import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.command.WriteCommandAction;
+import com.intellij.openapi.editor.colors.CodeInsightColors;
 import com.intellij.openapi.editor.highlighter.HighlighterIterator;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.psi.PsiFile;
@@ -293,5 +295,51 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         WriteCommandAction.runWriteCommandAction(fixture.getProject(), () ->
                 fixture.getEditor().getDocument().insertString(0, "@prefix ex: <http://example.org/> .\n"));
         diagnosticsUntil(file, ds -> !hasError(ds));
+    }
+
+    /**
+     * Semantic tokens with the {@code deprecated} or {@code undescribed}
+     * modifier must get {@link CodeInsightColors#DEPRECATED_ATTRIBUTES}, as
+     * LSP4IJ's default colours provider ignores both modifiers.
+     */
+    public void testDeprecatedAndUndescribedSemanticTokensUseDeprecatedStyle() {
+        StringBuilder defsText = new StringBuilder(
+                "@prefix ex: <http://example.org/> .\n"
+                        + "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+                        + "ex:RealClass a owl:Class .\n"
+                        + "ex:OldClass a owl:Class ; owl:deprecated true .\n");
+        // Enough described terms so ex: counts as an own namespace (80%).
+        for (int i = 0; i < 8; i++) {
+            defsText.append("ex:Term").append(i).append(" a owl:Class .\n");
+        }
+        PsiFile defs = fixture.addFileToProject("sem_defs.ttl", defsText.toString());
+        PsiFile use = fixture.addFileToProject("sem_use.ttl",
+                "@prefix ex: <http://example.org/> .\n"
+                        + "ex:Term0 a ex:RealClass, ex:OldClass, ex:GhostClass .\n");
+        servers(defs);
+        servers(use);
+        List<HighlightInfo> highlights = List.of();
+        long end = System.nanoTime() + 15_000_000_000L;
+        while (System.nanoTime() < end) {
+            highlights = fixture.doHighlighting();
+            boolean hasReal = highlights.stream()
+                    .anyMatch(h -> "RealClass".equals(h.getText())
+                            && h.forcedTextAttributesKey != null
+                            && !CodeInsightColors.DEPRECATED_ATTRIBUTES.equals(h.forcedTextAttributesKey));
+            boolean hasDeprecated = highlights.stream()
+                    .anyMatch(h -> "OldClass".equals(h.getText())
+                            && CodeInsightColors.DEPRECATED_ATTRIBUTES.equals(h.forcedTextAttributesKey));
+            boolean hasUndescribed = highlights.stream()
+                    .anyMatch(h -> "GhostClass".equals(h.getText())
+                            && CodeInsightColors.DEPRECATED_ATTRIBUTES.equals(h.forcedTextAttributesKey));
+            if (hasReal && hasDeprecated && hasUndescribed) return;
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            sleep(150);
+        }
+        List<String> seen = highlights.stream()
+                .filter(h -> h.forcedTextAttributesKey != null)
+                .map(h -> h.getText() + "->" + h.forcedTextAttributesKey.getExternalName())
+                .toList();
+        fail("expected OldClass and GhostClass to use DEPRECATED_ATTRIBUTES; got " + seen);
     }
 }

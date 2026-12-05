@@ -41,6 +41,8 @@
             turtle-lsp: RDF (Turtle, TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional, OWL/XML) and SPARQL.
             ]]></description>
         </server>
+        <semanticTokensColorsProvider serverId="turtleLsp"
+                                      class="io.github.abhishekkundu25.turtlelsp.TurtleSemanticTokensColorsProvider"/>
         <!-- The language ids the server reads (Syntax::from_language_id); the
              extension decides the rest (src/workspace/kinds.rs). -->
         <fileNamePatternMapping patterns="*.ttl;*.turtle;*.TTL" serverId="turtleLsp" languageId="turtle"/>
