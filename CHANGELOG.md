@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The VS Code extension on Open VSX**, for VSCodium, Cursor, Windsurf,
+  Eclipse Theia and Gitpod: each release publishes the same `.vsix` files
+  there as to the VS Code Marketplace.
+
 ## 0.24.0 — 2026-12-05
 
 ### Added
