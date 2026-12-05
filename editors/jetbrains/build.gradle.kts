@@ -1,0 +1,158 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
+
+plugins {
+    id("java")
+    id("org.jetbrains.intellij.platform") version "2.20.1"
+}
+
+group = "io.github.abhishekkundu25"
+version = providers.gradleProperty("pluginVersion").get()
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+repositories {
+    mavenCentral()
+    intellijPlatform { defaultRepositories() }
+}
+
+dependencies {
+    intellijPlatform {
+        intellijIdeaCommunity(providers.gradleProperty("platformVersion"))
+        plugin("com.redhat.devtools.lsp4ij", providers.gradleProperty("lsp4ijVersion").get())
+        bundledPlugin("org.jetbrains.plugins.textmate")
+        testFramework(TestFrameworkType.Platform)
+        pluginVerifier()
+    }
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.opentest4j:opentest4j:1.3.0")
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        version = providers.gradleProperty("pluginVersion")
+        ideaVersion {
+            sinceBuild = providers.gradleProperty("sinceBuild")
+            untilBuild = provider { null }
+        }
+        changeNotes = provider {
+            // The section of CHANGELOG.md for this version, as plain paragraphs.
+            val v = providers.gradleProperty("pluginVersion").get()
+            val lines = rootDir.resolve("../../CHANGELOG.md").readLines()
+            val start = lines.indexOfFirst { it.startsWith("## $v ") }
+            if (start < 0) "" else lines.drop(start + 1).takeWhile { !it.startsWith("## ") }
+                .joinToString("\n").trim()
+                .let { "<pre>" + it.replace("&", "&amp;").replace("<", "&lt;") + "</pre>" }
+        }
+    }
+    pluginVerification {
+        ides {
+            // The oldest build the plugin supports, and the newest release: from
+            // 2025.3 IntelliJ IDEA is one product, with no Community download.
+            create(IntelliJPlatformType.IntellijIdeaCommunity, providers.gradleProperty("platformVersion").get())
+            create(IntelliJPlatformType.IntellijIdea, "2026.3.1")
+        }
+    }
+    publishing {
+        token = providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
+    }
+}
+
+// The TextMate bundle: the VS Code extension's grammars and language
+// configurations, under a package.json that lists only those. One copy of the
+// grammars, in editors/vscode.
+val vscode = layout.projectDirectory.dir("../vscode")
+val textmate = layout.buildDirectory.dir("textmate/turtle-lsp")
+val textmateBundle = tasks.register("textmateBundle") {
+    // Plain values, not the script's: the configuration cache keeps them.
+    val pkg = vscode.file("package.json").asFile
+    val syntaxes = vscode.dir("syntaxes").asFile
+    val configs = vscode.asFileTree.matching { include("*language-configuration.json") }
+    val outDir = textmate
+    inputs.file(pkg)
+    inputs.dir(syntaxes)
+    inputs.files(configs)
+    outputs.dir(outDir)
+    doLast {
+        val out = outDir.get().asFile
+        out.deleteRecursively()
+        @Suppress("UNCHECKED_CAST")
+        val manifest = JsonSlurper().parse(pkg) as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val contributes = manifest["contributes"] as Map<String, Any?>
+        val bundle = mapOf(
+            "name" to "turtle-lsp",
+            "displayName" to "RDF and SPARQL",
+            "version" to manifest["version"],
+            "contributes" to mapOf(
+                "languages" to contributes["languages"],
+                "grammars" to contributes["grammars"],
+            ),
+        )
+        out.mkdirs()
+        out.resolve("package.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(bundle)))
+        syntaxes.copyRecursively(out.resolve("syntaxes"))
+        configs.files.forEach { it.copyTo(out.resolve(it.name)) }
+    }
+}
+
+val serverDir = providers.gradleProperty("serverDir").orElse("")
+// The server the tests start: the one this repository builds, or -PtestServer.
+val testServer = providers.gradleProperty("testServer")
+    .orElse(rootDir.resolve("../../target/release/turtle-lsp").absolutePath)
+// This machine's folder under server/, named as ServerLocator.platform names it.
+val hostPlatform = run {
+    val os = System.getProperty("os.name").lowercase()
+    val arch = System.getProperty("os.arch")
+    val o = when {
+        os.startsWith("mac") -> "darwin"
+        os.startsWith("windows") -> "win32"
+        else -> "linux"
+    }
+    "$o-" + (if (arch == "aarch64" || arch == "arm64") "arm64" else "x64")
+}
+
+tasks {
+    // Every sandbox (buildPlugin's, runIde's, the tests') gets the grammars,
+    // and the servers when -PserverDir names a folder of <platform>/turtle-lsp.
+    withType<PrepareSandboxTask>().configureEach {
+        dependsOn(textmateBundle)
+        from(textmate) { into(pluginName.map { "$it/textmate/turtle-lsp" }) }
+        val dir = serverDir.get()
+        if (dir.isNotBlank()) {
+            from(dir) {
+                into(pluginName.map { "$it/server" })
+                filePermissions { unix("rwxr-xr-x") }
+            }
+        }
+    }
+    // The tests' sandbox bundles the test server for this machine, so a test
+    // with no configured path starts it as an installed plugin would.
+    prepareTestSandbox {
+        // Plain values, not the script's: the configuration cache keeps them.
+        val platform = hostPlatform
+        val exe = if (platform.startsWith("win32")) "turtle-lsp.exe" else "turtle-lsp"
+        from(testServer) {
+            into(pluginName.map { "$it/server/$platform" })
+            rename { exe }
+            filePermissions { unix("rwxr-xr-x") }
+        }
+    }
+    buildPlugin {
+        // Since Gradle 9 an archive gets fixed permissions; the servers must
+        // keep the executable bit that prepareSandbox gives them.
+        useFileSystemPermissions()
+    }
+    test {
+        systemProperty("turtle.lsp.test.server", testServer.get())
+        // Background tasks stay in the background, as in the IDE. In test mode the
+        // platform runs them on the calling thread: LSP4IJ's task for the
+        // server's $/progress then holds the message reader until the test ends.
+        systemProperty("intellij.progress.task.ignoreHeadless", "true")
+    }
+}
