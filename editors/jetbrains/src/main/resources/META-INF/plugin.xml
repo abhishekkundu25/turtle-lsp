@@ -1,23 +1,28 @@
 <idea-plugin>
     <id>io.github.abhishekkundu25.turtle-lsp</id>
-    <name>RDF and SPARQL (turtle-lsp)</name>
-    <vendor url="https://github.com/abhishekkundu25/turtle-lsp">abhishekkundu25</vendor>
+    <name>Turtle RDF, SPARQL &amp; JSON-LD</name>
+    <vendor url="https://github.com/abhishekkundu25/turtle-lsp">Abhishek Kundu</vendor>
 
     <description><![CDATA[
-    <p>Language support for RDF and SPARQL from
-    <a href="https://github.com/abhishekkundu25/turtle-lsp">turtle-lsp</a>, a fast language server written in Rust:
-    Turtle, TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional and OWL/XML, SPARQL queries and updates.</p>
-    <ul>
-      <li>Syntax errors, undeclared and unused prefixes, unknown vocabulary terms with a suggested fix, SHACL
-          validation and lint checks</li>
-      <li>Completion of prefixes, terms and SHACL <code>sh:in</code> values</li>
-      <li>Hover, go to definition, references, rename across the workspace, document outline</li>
-      <li>Formatting, semantic colouring, folding, code lenses</li>
-    </ul>
-    <p>The server is bundled for macOS, Linux and Windows (x64 and arm64). Settings | Tools | turtle-lsp takes
-    the path of another binary. Project settings go in <code>turtle-lsp.json</code> at the project root.</p>
-    <p>Runs on <a href="https://plugins.jetbrains.com/plugin/23257-lsp4ij">LSP4IJ</a>, so it works in every
-    JetBrains IDE, free editions included.</p>
+    <p>Fast RDF and SPARQL support from <a href="https://github.com/abhishekkundu25/turtle-lsp">turtle-lsp</a>,
+    a language server written in Rust: error checking, SHACL validation, OWL 2 RL reasoning, completion of 80+
+    vocabularies, hover, navigation, rename and formatting.</p>
+    <table>
+      <tr><th></th><th>Turtle, TriG</th><th>N-Triples, N-Quads</th><th>JSON-LD</th><th>RDF/XML</th><th>OWL Functional</th><th>OWL/XML</th><th>SPARQL</th></tr>
+      <tr><td>Errors, hover, definition, references, outline, folding</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Its data read by reasoning, SHACL validation and queries</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+      <tr><td>Label and house-style checks</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+      <tr><td>SHACL shape checks</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>Prefix checks</td><td>✓</td><td></td><td></td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Completion</td><td>✓</td><td></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Rename</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Formatting, quick fixes</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Label hints</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Semantic colours</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Run the query over the workspace</td><td></td><td></td><td></td><td></td><td></td><td></td><td>✓</td></tr>
+    </table>
+    <p>The server is bundled for macOS, Linux and Windows. Project settings go in <code>turtle-lsp.json</code>.
+    Runs on <a href="https://plugins.jetbrains.com/plugin/23257-lsp4ij">LSP4IJ</a>, in every JetBrains IDE.</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
