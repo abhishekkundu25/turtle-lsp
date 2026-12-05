@@ -85,18 +85,49 @@ val textmateBundle = tasks.register("textmateBundle") {
         val manifest = JsonSlurper().parse(pkg) as Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val contributes = manifest["contributes"] as Map<String, Any?>
+        // OWL/XML (.owx) is associated with xml via configurationDefaults in VS Code,
+        // and IntelliJ's bundled xml TextMate grammar lists .rdf and .owl but not .owx.
+        // Delegate .owx to text.xml here so it gets XML colours like .rdf and .owl.
+        @Suppress("UNCHECKED_CAST")
+        val languages = (contributes["languages"] as List<Any?>) + listOf(
+            mapOf(
+                "id" to "owx",
+                "aliases" to listOf("OWL/XML", "owx"),
+                "extensions" to listOf(".owx"),
+            )
+        )
+        @Suppress("UNCHECKED_CAST")
+        val grammars = (contributes["grammars"] as List<Any?>) + listOf(
+            mapOf(
+                "language" to "owx",
+                "scopeName" to "text.xml.owx",
+                "path" to "./syntaxes/owx.tmLanguage.json",
+            )
+        )
         val bundle = mapOf(
             "name" to "turtle-lsp",
             "displayName" to "RDF and SPARQL",
             "version" to manifest["version"],
             "contributes" to mapOf(
-                "languages" to contributes["languages"],
-                "grammars" to contributes["grammars"],
+                "languages" to languages,
+                "grammars" to grammars,
             ),
         )
         out.mkdirs()
         out.resolve("package.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(bundle)))
         syntaxes.copyRecursively(out.resolve("syntaxes"))
+        out.resolve("syntaxes/owx.tmLanguage.json").writeText(
+            JsonOutput.prettyPrint(
+                JsonOutput.toJson(
+                    mapOf(
+                        "name" to "OWL/XML",
+                        "scopeName" to "text.xml.owx",
+                        "fileTypes" to listOf("owx"),
+                        "patterns" to listOf(mapOf("include" to "text.xml")),
+                    )
+                )
+            )
+        )
         configs.files.forEach { it.copyTo(out.resolve(it.name)) }
     }
 }

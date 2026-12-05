@@ -139,8 +139,9 @@ public class ServerInTheIdeTest extends UsefulTestCase {
                 .sorted()
                 .toList();
         assertEquals(List.of("Extension(extension=nq)", "Extension(extension=nt)", "Extension(extension=ofn)",
-                "Extension(extension=rq)", "Extension(extension=ru)", "Extension(extension=sparql)",
-                "Extension(extension=trig)", "Extension(extension=ttl)", "Extension(extension=turtle)"), matchers);
+                "Extension(extension=owx)", "Extension(extension=rq)", "Extension(extension=ru)",
+                "Extension(extension=sparql)", "Extension(extension=trig)", "Extension(extension=ttl)",
+                "Extension(extension=turtle)"), matchers);
     }
 
     /**
@@ -209,6 +210,35 @@ public class ServerInTheIdeTest extends UsefulTestCase {
             assertNotNull("no TextMate descriptor for " + entry.getKey(), desc);
             assertEquals(entry.getKey(), entry.getValue(), desc.getScopeName());
         }
+    }
+
+    /**
+     * OWL/XML ({@code .owx}) has no LSP semantic tokens and is not in IntelliJ's
+     * bundled XML TextMate grammar (unlike {@code .rdf} and {@code .owl}), so
+     * the plugin's TextMate bundle must give it XML highlighting.
+     */
+    public void testOwlXmlIsHighlightedAsXml() {
+        String owx = "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n"
+                + "  <!-- note -->\n"
+                + "  <ClassAssertion>\n"
+                + "    <Class abbreviatedIRI=\"ex:C\"/>\n"
+                + "  </ClassAssertion>\n"
+                + "</Ontology>\n";
+        PsiFile file = fixture.addFileToProject("sample.owx", owx);
+        assertEquals(TextMateFileType.INSTANCE, file.getFileType());
+        assertNotNull(TextMateService.getInstance().getLanguageDescriptorByFileName("sample.owx"));
+        assertNotNull(TextMateService.getInstance().getLanguageDescriptorByFileName("sample.OWX"));
+        fixture.openFileInEditor(file.getVirtualFile());
+        Set<Color> colors = new HashSet<>();
+        HighlighterIterator it = fixture.getEditor().getHighlighter().createIterator(0);
+        while (!it.atEnd()) {
+            TextAttributes attrs = it.getTextAttributes();
+            if (attrs != null && attrs.getForegroundColor() != null) {
+                colors.add(attrs.getForegroundColor());
+            }
+            it.advance();
+        }
+        assertTrue("OWX editor should have multiple XML token colours, got " + colors.size(), colors.size() >= 3);
     }
 
     public void testTurtleLspServesTheFileTypesAndNoOther() {
