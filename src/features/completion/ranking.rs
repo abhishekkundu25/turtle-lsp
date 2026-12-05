@@ -798,7 +798,7 @@ fn turtle_literal(n: &Node, prefixes: &PrefixMap) -> Option<String> {
     if let Some(l) = lang {
         return Some(match dir {
             Some(d) => format!("{}@{}--{d}", quoted(), &**l),
-            None => format!("{}@{}", quoted(), &**l),
+            None => format!("{}@{}", quoted(), crate::syntax::strings::turtle_lang(l)),
         });
     }
     let local = datatype.strip_prefix(XSD).unwrap_or("");
@@ -936,6 +936,30 @@ mod tests {
         let k = knowledge_of(&all);
         let found = with_domain(&k, Iri::intern("http://example.org/C"));
         assert_eq!(found, [Iri::intern("http://example.org/p")]);
+    }
+
+    #[test]
+    fn an_sh_in_language_tag_spelled_as_a_directive_completes_in_capitals() {
+        let shapes = format!(
+            "{HEAD}@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:C ;\n\
+             \x20 sh:property [ sh:path ex:p ; sh:in ( \"one\"@PREFIX \"two\"@en ) ] .\n"
+        );
+        let k = knowledge_of(&[("file:///w/shapes.ttl", shapes)]);
+        let subjects = [Subject {
+            types: vec![Iri::intern("http://example.org/C")],
+            path: vec![],
+        }];
+        let r = objects_for(
+            &k,
+            Iri::intern("http://example.org/p"),
+            &subjects,
+            None,
+            &Prefixes::default(),
+            &|_| true,
+        );
+        let texts: Vec<&str> = r.literals.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["\"one\"@PREFIX", "\"two\"@en"]);
     }
 
     /// Each `sh:in` literal was compared with every one before it: 10,000

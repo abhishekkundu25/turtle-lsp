@@ -6,8 +6,10 @@
 //! is analysed by its frontend directly, over the file's own text.
 
 use crate::rdf::dataset::node_term;
+use crate::syntax::strings::turtle_lang;
 use crate::syntax::{Iri, Node, Parsed, SyntaxError};
 use oxilangtag::LanguageTag;
+use std::borrow::Cow;
 
 /// RDF/XML as N-Triples text, and its first error, as "line L, column C:
 /// why" (columns count characters). The frontend reads on past an error, so
@@ -67,10 +69,9 @@ fn ntriples(text: &str, parsed: Parsed) -> Result<(String, Option<String>), Stri
     Ok((out, stop))
 }
 
-/// `n` with each language tag that Turtle reads as a directive (`"x"@prefix`,
-/// `@base`, `@version`) in capitals, or `None` when it has none. The cache
-/// file is read as Turtle, and the parser lowercases a language tag, so
-/// `"x"@PREFIX` reads back as the same literal.
+/// `n` with each language tag that Turtle reads as a directive in the form
+/// [`turtle_lang`] gives, or `None` when it has none: the cache file is read
+/// as Turtle.
 fn turtle_safe(n: &Node) -> Option<Node> {
     match n {
         Node::Literal {
@@ -78,12 +79,15 @@ fn turtle_safe(n: &Node) -> Option<Node> {
             datatype,
             lang: Some(l),
             dir: None,
-        } if matches!(l.as_str(), "prefix" | "base" | "version") => Some(Node::Literal {
-            value: value.clone(),
-            datatype: *datatype,
-            lang: Some(Iri::intern(&l.as_str().to_ascii_uppercase())),
-            dir: None,
-        }),
+        } => match turtle_lang(l.as_str()) {
+            Cow::Owned(tag) => Some(Node::Literal {
+                value: value.clone(),
+                datatype: *datatype,
+                lang: Some(Iri::intern(&tag)),
+                dir: None,
+            }),
+            Cow::Borrowed(_) => None,
+        },
         Node::Triple(t) => {
             let (s, o) = (turtle_safe(&t.0), turtle_safe(&t.2));
             (s.is_some() || o.is_some()).then(|| {
