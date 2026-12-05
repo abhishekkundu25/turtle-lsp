@@ -51,7 +51,7 @@ fn literal(l: &Literal, datatype: &mut dyn FnMut(&str) -> String) -> String {
     if let Some(lang) = l.language() {
         return match l.direction() {
             Some(d) => format!("{quoted}@{lang}--{d}"),
-            None => format!("{quoted}@{lang}"),
+            None => format!("{quoted}@{}", strings::turtle_lang(lang)),
         };
     }
     let dt = l.datatype().as_str();

@@ -775,6 +775,36 @@ fn turtle_writes_iris_no_prefixed_name_can_carry_in_full() {
 }
 
 #[test]
+fn turtle_writes_a_language_tag_spelled_as_a_directive_so_it_reads_back() {
+    let ts: Vec<Triple> = ["prefix", "base", "version", "en"]
+        .into_iter()
+        .map(|tag| {
+            Triple::new(
+                NamedNode::new_unchecked(format!("{EX}a")),
+                NamedNode::new_unchecked(format!("{EX}p")),
+                lang(tag, tag),
+            )
+        })
+        .collect();
+    let t = turtle(&ts, &ex_prefixes());
+    let back = crate::syntax::parse(&t, &PrefixMap::default(), crate::syntax::Syntax::Turtle);
+    assert!(back.errors.is_empty(), "{t}");
+    let langs: Vec<_> = back
+        .triples
+        .iter()
+        .map(|t| match &t.o {
+            crate::syntax::Node::Literal { lang, .. } => lang.map(|l| l.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        langs,
+        [Some("prefix"), Some("base"), Some("version"), Some("en")],
+        "{t}"
+    );
+}
+
+#[test]
 fn turtle_writes_rdf_type_as_a() {
     let t = Triple::new(
         NamedNode::new_unchecked(format!("{EX}alice")),

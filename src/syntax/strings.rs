@@ -129,6 +129,17 @@ pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", escape(text, Quote::Double))
 }
 
+/// A language tag as Turtle writes it after a string: `prefix`, `base` and
+/// `version` in capitals, since `"x"@prefix` lexes as a directive. The
+/// parser lowercases a tag, so `"x"@PREFIX` reads back as the same literal.
+pub(crate) fn turtle_lang(tag: &str) -> std::borrow::Cow<'_, str> {
+    if matches!(tag, "prefix" | "base" | "version") {
+        tag.to_ascii_uppercase().into()
+    } else {
+        tag.into()
+    }
+}
+
 /// The map between the offsets of a string's value and those of its raw
 /// text (after the opening delimiter). An offset inside an escape has no
 /// counterpart.

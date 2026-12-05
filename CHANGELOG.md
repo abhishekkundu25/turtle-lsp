@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A literal with the language tag `prefix`, `base` or `version`** was
+  written as `"x"@prefix`, which Turtle reads as a directive, in three
+  places: the import cache of an RDF/XML, OWL Functional or OWL/XML import
+  (the triple was lost), `query --format turtle` output, and `sh:in`
+  completions. They now write such a tag in capitals, which reads back as the
+  same literal.
+
 ## 0.23.0 — 2026-12-03
 
 ### Added

@@ -262,7 +262,9 @@ fn companion(syntax: Syntax, text: &str) -> String {
     });
     for (i, (value, lang)) in labels.take(64).enumerate() {
         let lang = match lang {
-            Some(l) if is_language_tag(&l) => format!("@{}", &*l),
+            Some(l) if is_language_tag(&l) => {
+                format!("@{}", crate::syntax::strings::turtle_lang(&l))
+            }
             Some(_) => continue,
             None => String::new(),
         };
