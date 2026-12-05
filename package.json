@@ -22,7 +22,7 @@
     "n3": "2.13.12",
     "playwright-core": "1.65.1",
     "rdfxml-streaming-parser": "3.3.0",
-    "vscode-jsonrpc": "10.0.0"
+    "vscode-jsonrpc": "10.0.2"
   },
   "overrides": {
     "dompurify": "3.5.0"
