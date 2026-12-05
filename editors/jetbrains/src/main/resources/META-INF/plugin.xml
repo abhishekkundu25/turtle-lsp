@@ -30,10 +30,7 @@
                                  instance="io.github.abhishekkundu25.turtlelsp.TurtleLspConfigurable"
                                  id="io.github.abhishekkundu25.turtlelsp.settings"
                                  displayName="turtle-lsp"/>
-    </extensions>
-
-    <extensions defaultExtensionNs="org.jetbrains.plugins.textmate">
-        <bundleProvider implementation="io.github.abhishekkundu25.turtlelsp.TurtleTextMateBundles"/>
+        <textmate.bundleProvider implementation="io.github.abhishekkundu25.turtlelsp.TurtleTextMateBundles"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.redhat.devtools.lsp4ij">

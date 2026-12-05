@@ -2,6 +2,8 @@ package io.github.abhishekkundu25.turtlelsp;
 
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.command.WriteCommandAction;
+import com.intellij.openapi.editor.highlighter.HighlighterIterator;
+import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.psi.PsiFile;
 import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.testFramework.UsefulTestCase;
@@ -14,16 +16,22 @@ import com.redhat.devtools.lsp4ij.LanguageServerItem;
 import com.redhat.devtools.lsp4ij.LanguageServerWrapper;
 import com.redhat.devtools.lsp4ij.LanguageServiceAccessor;
 import com.redhat.devtools.lsp4ij.commands.editor.ShowReferencesAction;
+import java.awt.Color;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.eclipse.lsp4j.Diagnostic;
 import org.eclipse.lsp4j.DiagnosticSeverity;
+import org.jetbrains.plugins.textmate.TextMateFileType;
 import org.jetbrains.plugins.textmate.TextMateService;
+import org.jetbrains.plugins.textmate.api.TextMateBundleProvider;
 
 /**
  * The plugin in the IDE platform, with LSP4IJ and the server this repository
@@ -133,6 +141,74 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         assertEquals(List.of("Extension(extension=nq)", "Extension(extension=nt)", "Extension(extension=ofn)",
                 "Extension(extension=rq)", "Extension(extension=ru)", "Extension(extension=sparql)",
                 "Extension(extension=trig)", "Extension(extension=ttl)", "Extension(extension=turtle)"), matchers);
+    }
+
+    /**
+     * The TextMate bundle must be registered under IntelliJ's real extension
+     * point ({@code com.intellij.textmate.bundleProvider}) and actually colour
+     * tokens in the editor — especially {@code .ofn}, which has no LSP semantic
+     * tokens, and {@code .ru}, which otherwise falls back to Ruby.
+     */
+    public void testTextMateBundleHighlightsOfnAndOtherLanguages() {
+        assertTrue(
+                "TurtleTextMateBundles must be registered on com.intellij.textmate.bundleProvider",
+                TextMateBundleProvider.Companion.getEP_NAME().getExtensionList().stream()
+                        .anyMatch(TurtleTextMateBundles.class::isInstance));
+
+        String ofn = "Prefix(ex:=<http://example.org/>)\n"
+                + "# Individual: <http://example.org/x>\n"
+                + "Ontology(<http://example.org/o>\n"
+                + "  AnnotationAssertion(ex:label ex:x \"hello\"@en)\n"
+                + "  ClassAssertion(ex:C ex:x)\n"
+                + "  DisjointClasses(ex:C ex:D)\n"
+                + "  AnnotationAssertion(<http://www.w3.org/ns/shacl#maxCount> _:genid1 1)\n"
+                + ")\n";
+        PsiFile ofnFile = fixture.addFileToProject("sample.ofn", ofn);
+        assertEquals(TextMateFileType.INSTANCE, ofnFile.getFileType());
+        var ofnDesc = TextMateService.getInstance().getLanguageDescriptorByFileName("sample.ofn");
+        assertNotNull("no TextMate descriptor for .ofn", ofnDesc);
+        assertEquals("source.ofn", ofnDesc.getScopeName());
+
+        fixture.openFileInEditor(ofnFile.getVirtualFile());
+        Set<Color> ofnColors = new HashSet<>();
+        boolean coloredKeyword = false;
+        boolean coloredComment = false;
+        boolean coloredString = false;
+        boolean coloredNumber = false;
+        HighlighterIterator it = fixture.getEditor().getHighlighter().createIterator(0);
+        while (!it.atEnd()) {
+            TextAttributes attrs = it.getTextAttributes();
+            String token = ofn.substring(it.getStart(), it.getEnd());
+            Color fg = attrs == null ? null : attrs.getForegroundColor();
+            if (fg != null) ofnColors.add(fg);
+            if ("AnnotationAssertion".equals(token) && fg != null) coloredKeyword = true;
+            if (token.startsWith("# Individual") && fg != null) coloredComment = true;
+            if (token.contains("hello") && fg != null) coloredString = true;
+            if ("1".equals(token) && fg != null) coloredNumber = true;
+            it.advance();
+        }
+        assertTrue("OFN keywords should be coloured", coloredKeyword);
+        assertTrue("OFN comments should be coloured", coloredComment);
+        assertTrue("OFN strings should be coloured", coloredString);
+        assertTrue("OFN numbers should be coloured", coloredNumber);
+        assertTrue("OFN editor should have multiple token colours, got " + ofnColors.size(), ofnColors.size() >= 4);
+
+        Map<String, String> expectedScopes = Map.of(
+                "a.ttl", "source.turtle",
+                "a.TTL", "source.turtle",
+                "a.turtle", "source.turtle",
+                "a.trig", "source.trig",
+                "a.nt", "source.ntriples",
+                "a.nq", "source.nquads",
+                "a.rq", "source.sparql",
+                "a.sparql", "source.sparql",
+                "a.ru", "source.sparql",
+                "a.OFN", "source.ofn");
+        for (var entry : expectedScopes.entrySet()) {
+            var desc = TextMateService.getInstance().getLanguageDescriptorByFileName(entry.getKey());
+            assertNotNull("no TextMate descriptor for " + entry.getKey(), desc);
+            assertEquals(entry.getKey(), entry.getValue(), desc.getScopeName());
+        }
     }
 
     public void testTurtleLspServesTheFileTypesAndNoOther() {
