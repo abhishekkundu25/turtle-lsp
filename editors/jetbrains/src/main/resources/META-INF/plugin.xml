@@ -1,0 +1,69 @@
+<idea-plugin>
+    <id>io.github.abhishekkundu25.turtle-lsp</id>
+    <name>Turtle RDF, SPARQL &amp; JSON-LD</name>
+    <vendor url="https://github.com/abhishekkundu25/turtle-lsp">Abhishek Kundu</vendor>
+
+    <description><![CDATA[
+    <p>Fast RDF and SPARQL support from <a href="https://github.com/abhishekkundu25/turtle-lsp">turtle-lsp</a>,
+    a language server written in Rust: error checking, SHACL validation, OWL 2 RL reasoning, completion of 80+
+    vocabularies, hover, navigation, rename and formatting.</p>
+    <table>
+      <tr><th></th><th>Turtle, TriG</th><th>N-Triples, N-Quads</th><th>JSON-LD</th><th>RDF/XML</th><th>OWL Functional</th><th>OWL/XML</th><th>SPARQL</th></tr>
+      <tr><td>Errors, hover, definition, references, outline, folding</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Its data read by reasoning, SHACL validation and queries</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+      <tr><td>Label and house-style checks</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td></td></tr>
+      <tr><td>SHACL shape checks</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td>Prefix checks</td><td>✓</td><td></td><td></td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Completion</td><td>✓</td><td></td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Rename</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Formatting, quick fixes</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Label hints</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Semantic colours</td><td>✓</td><td>✓</td><td>✓</td><td></td><td></td><td></td><td>✓</td></tr>
+      <tr><td>Run the query over the workspace</td><td></td><td></td><td></td><td></td><td></td><td></td><td>✓</td></tr>
+    </table>
+    <p>The server is bundled for macOS, Linux and Windows. Project settings go in <code>turtle-lsp.json</code>.
+    Runs on <a href="https://plugins.jetbrains.com/plugin/23257-lsp4ij">LSP4IJ</a>, in every JetBrains IDE.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.redhat.devtools.lsp4ij</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="io.github.abhishekkundu25.turtlelsp.TurtleLspSettings"/>
+        <applicationConfigurable parentId="tools"
+                                 instance="io.github.abhishekkundu25.turtlelsp.TurtleLspConfigurable"
+                                 id="io.github.abhishekkundu25.turtlelsp.settings"
+                                 displayName="turtle-lsp"/>
+        <textmate.bundleProvider implementation="io.github.abhishekkundu25.turtlelsp.TurtleTextMateBundles"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="com.redhat.devtools.lsp4ij">
+        <server id="turtleLsp"
+                name="turtle-lsp"
+                factoryClass="io.github.abhishekkundu25.turtlelsp.TurtleLanguageServerFactory">
+            <description><![CDATA[
+            turtle-lsp: RDF (Turtle, TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional, OWL/XML) and SPARQL.
+            ]]></description>
+        </server>
+        <semanticTokensColorsProvider serverId="turtleLsp"
+                                      class="io.github.abhishekkundu25.turtlelsp.TurtleSemanticTokensColorsProvider"/>
+        <!-- The language ids the server reads (Syntax::from_language_id); the
+             extension decides the rest (src/workspace/kinds.rs). -->
+        <fileNamePatternMapping patterns="*.ttl;*.turtle;*.TTL" serverId="turtleLsp" languageId="turtle"/>
+        <fileNamePatternMapping patterns="*.trig" serverId="turtleLsp" languageId="trig"/>
+        <fileNamePatternMapping patterns="*.nt" serverId="turtleLsp" languageId="ntriples"/>
+        <fileNamePatternMapping patterns="*.nq" serverId="turtleLsp" languageId="nquads"/>
+        <fileNamePatternMapping patterns="*.jsonld" serverId="turtleLsp" languageId="jsonld"/>
+        <fileNamePatternMapping patterns="*.ofn" serverId="turtleLsp" languageId="ofn"/>
+        <fileNamePatternMapping patterns="*.rdf;*.owl;*.owx" serverId="turtleLsp" languageId="xml"/>
+        <fileNamePatternMapping patterns="*.rq;*.sparql;*.ru" serverId="turtleLsp" languageId="sparql"/>
+    </extensions>
+
+    <actions>
+        <!-- The client command of the server's reference lenses (src/features/lens.rs), with
+             arguments [uri, position, locations]: those of VS Code's editor.action.showReferences,
+             which LSP4IJ implements with this class. -->
+        <action id="turtle.showReferences" class="com.redhat.devtools.lsp4ij.commands.editor.ShowReferencesAction"/>
+    </actions>
+</idea-plugin>

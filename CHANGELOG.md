@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.24.0 — 2026-12-05
+
+### Added
+
+- **A plugin for JetBrains IDEs** (IntelliJ IDEA, PyCharm, WebStorm and the
+  others, 2024.3 and later, free editions included), in `editors/jetbrains`.
+  It runs the server through LSP4IJ, bundles it for macOS, Linux and Windows
+  (x64 and arm64), and colours the files with the VS Code extension's
+  grammars. Settings | Tools | turtle-lsp takes the path of another binary.
+  Each release attaches `turtle-lsp-jetbrains-<version>.zip`; see
+  [JetBrains IDEs](README.md#jetbrains-ides).
+
+## 0.23.1 — 2026-12-05
+
+### Fixed
+
+- **A literal with the language tag `prefix`, `base` or `version`** was
+  written as `"x"@prefix`, which Turtle reads as a directive, in three
+  places: the import cache of an RDF/XML, OWL Functional or OWL/XML import
+  (the triple was lost), `query --format turtle` output, and `sh:in`
+  completions. They now write such a tag in capitals, which reads back as the
+  same literal.
+
 ## 0.23.0 — 2026-12-03
 
 ### Added

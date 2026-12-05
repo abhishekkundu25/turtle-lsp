@@ -116,7 +116,8 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
 
 1. Set one version in `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`
    (its `turtle-lsp` entry), `editors/vscode/package.json`,
-   `editors/vscode/package-lock.json` (two fields) and the top heading of
+   `editors/vscode/package-lock.json` (two fields),
+   `editors/jetbrains/gradle.properties` (`pluginVersion`) and the top heading of
    `CHANGELOG.md`: rename `## Unreleased` to `## X.Y.Z — YYYY-MM-DD`.
    `web/engine/Cargo.toml` stays `0.0.0`.
    `RELEASE_TAG=vX.Y.Z node --test test/versions.test.mjs` checks all of

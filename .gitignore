@@ -18,3 +18,9 @@ web/app/vendor/
 # The server Neovim's build.lua downloads.
 /bin/
 
+
+# The JetBrains plugin's Gradle output, IDE downloads and sandboxes.
+/editors/jetbrains/build/
+/editors/jetbrains/.gradle/
+/editors/jetbrains/.intellijPlatform/
+/editors/jetbrains/.kotlin/
