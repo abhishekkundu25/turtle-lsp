@@ -57,6 +57,13 @@ test("the extension's package-lock.json has the same version", () => {
   assert.equal(lock.packages[""].version, version)
 })
 
+// The JetBrains plugin's version, which the Marketplace shows and orders by.
+test("the JetBrains plugin's gradle.properties has the same version", () => {
+  const m = /^pluginVersion=(.*)$/m.exec(read("editors/jetbrains/gradle.properties"))
+  assert.ok(m, "editors/jetbrains/gradle.properties has no pluginVersion")
+  assert.equal(m[1].trim(), version)
+})
+
 test("the root package.json, when it has a version, has the same one", () => {
   const { version: v } = json("package.json")
   if (v !== undefined) assert.equal(v, version)

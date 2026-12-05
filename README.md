@@ -942,6 +942,8 @@ printer and the reader, so this checks breadth, not conformance.
 - **VS Code:** install "Turtle RDF & SPARQL Language Server" from the
   [Marketplace](https://marketplace.visualstudio.com/items?itemName=abhishekkundu25.turtle-language-server).
 - **Neovim:** see [Neovim](#neovim-011) below (lazy.nvim installs the server for you).
+- **IntelliJ IDEA, PyCharm and the other JetBrains IDEs:** see
+  [JetBrains IDEs](#jetbrains-ides) below (the plugin bundles the server).
 - **Any other editor, the command line, or a coding agent:** one command
   installs the server from the latest release.
 
@@ -1218,6 +1220,48 @@ validation, the workspace graph and the Query Results panel. These do not:
 `turtle.server.path` does not apply in the browser; the other settings do.
 In `editors/vscode`, `VSCE_TARGET=web npm run package` builds the engine
 and writes `turtle-lsp-web-<version>.vsix`.
+
+## JetBrains IDEs
+
+The plugin in [`editors/jetbrains`](editors/jetbrains) runs the server through
+[LSP4IJ](https://plugins.jetbrains.com/plugin/23257-lsp4ij), which runs in
+the JetBrains IDEs from 2024.3 on, the free ones included. It is tested in
+IntelliJ IDEA 2024.3 and checked by the Plugin Verifier against IntelliJ IDEA
+2026.3; it uses only the platform, so PyCharm, WebStorm, GoLand and the others
+should work too. It bundles the server for macOS,
+Linux and Windows (x64 and arm64), and colours Turtle, TriG, N-Triples,
+N-Quads, SPARQL and OWL Functional syntax with the VS Code extension's
+grammars. It attaches the server to the same files as the VS Code extension:
+`.ttl`, `.turtle`, `.trig`, `.nt`, `.nq`, `.jsonld`, `.ofn`, `.rdf`, `.owl`,
+`.owx`, `.rq`, `.sparql` and `.ru`.
+
+To install it, first install LSP4IJ from Settings | Plugins | Marketplace.
+Then download `turtle-lsp-jetbrains-<version>.zip` from the
+[latest release](https://github.com/abhishekkundu25/turtle-lsp/releases/latest)
+and use Settings | Plugins | ⚙ | Install Plugin from Disk.
+
+- **Server:** the bundled one. Settings | Tools | turtle-lsp takes the
+  absolute path of another binary; a path that does not exist is an error,
+  not a fall-back. A platform with no bundled server uses `turtle-lsp` from
+  `PATH`.
+- **Settings:** `turtle-lsp.json` at the project root
+  ([Settings file](#settings-file-turtle-lspjson)).
+- **Logs:** LSP4IJ's LSP console (the Language Servers tool window) shows
+  the server's state and, with its trace set to verbose, each LSP message.
+
+LSP4IJ shows the diagnostics, completion, hover, go to definition,
+references, rename, document outline, formatting, folding, code actions,
+semantic colouring and code lenses. The Query Results panel, the workspace
+graph and the reasoning commands are VS Code views; they are not in the
+plugin.
+
+To build it: `cargo build --release --locked`, then, in `editors/jetbrains`
+with JDK 21, `./gradlew test` (it starts `target/release/turtle-lsp` in the
+IDE platform) and `./gradlew buildPlugin -PserverDir=<folder>`, where the
+folder holds `<platform>/turtle-lsp` (`darwin-arm64`, `linux-x64`,
+`win32-x64` and so on). `./gradlew runIde -PserverDir=<folder>` starts an IDE
+with the plugin, and `./gradlew verifyPlugin` checks it against IntelliJ IDEA
+2024.3 and 2026.3.
 
 ## Browser editor and toolbox
 
@@ -1691,14 +1735,16 @@ vim.api.nvim_create_autocmd("LspAttach", {
 Push a tag `vX.Y.Z` on a commit of `main`. The release workflow
 (`.github/workflows/release.yml`) builds the server for macOS (arm64, x64),
 Linux (x64, arm64, Alpine) and Windows (x64, arm64), attaches a `.vsix` per
-platform, the server on its own (`.tar.gz`,
+platform, the JetBrains plugin (`turtle-lsp-jetbrains-<version>.zip`, with
+every platform's server), the server on its own (`.tar.gz`,
 `.zip` on Windows; each also under a name with its version, such as
 `turtle-lsp-linux-x64-0.19.0.tar.gz`),
 `SHA256SUMS` and build attestations to a GitHub Release, and publishes the
 `.vsix` files to the VS Code Marketplace. Nothing is released unless:
 
 - the tag, `Cargo.toml`, `Cargo.lock`, `editors/vscode/package.json` and its
-  `package-lock.json`, and the top versioned heading of `CHANGELOG.md` name
+  `package-lock.json`, `editors/jetbrains/gradle.properties`, and the top
+  versioned heading of `CHANGELOG.md` name
   the same version (`test/versions.test.mjs`; an `## Unreleased` heading on
   top fails a release);
 - the CI workflow passed on the tagged commit;
@@ -1707,7 +1753,10 @@ platform, the server on its own (`.tar.gz`,
 The Marketplace publish runs in the GitHub environment `release`, which
 must hold the `VSCE_PAT` secret (an Azure DevOps token with Marketplace:
 Manage). Create the environment in the repository settings, with required
-reviewers or a tag rule. A run started by hand only builds. The release
+reviewers or a tag rule. The JetBrains Marketplace publish runs in the same
+environment, with the secret `JETBRAINS_MARKETPLACE_TOKEN`, and only when
+the repository variable `JETBRAINS_PUBLISH` is `true`: the first version of
+a plugin is uploaded by hand. A run started by hand only builds. The release
 checklist for maintainers is in [AGENTS.md](AGENTS.md#release).
 
 ## Development

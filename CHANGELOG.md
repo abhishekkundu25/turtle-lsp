@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A plugin for JetBrains IDEs** (IntelliJ IDEA, PyCharm, WebStorm and the
+  others, 2024.3 and later, free editions included), in `editors/jetbrains`.
+  It runs the server through LSP4IJ, bundles it for macOS, Linux and Windows
+  (x64 and arm64), and colours the files with the VS Code extension's
+  grammars. Settings | Tools | turtle-lsp takes the path of another binary.
+  Each release attaches `turtle-lsp-jetbrains-<version>.zip`; see
+  [JetBrains IDEs](README.md#jetbrains-ides).
+
 ## 0.23.1 — 2026-12-05
 
 ### Fixed

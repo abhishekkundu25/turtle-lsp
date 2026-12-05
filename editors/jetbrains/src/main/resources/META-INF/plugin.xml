@@ -1,0 +1,64 @@
+<idea-plugin>
+    <id>io.github.abhishekkundu25.turtle-lsp</id>
+    <name>RDF and SPARQL (turtle-lsp)</name>
+    <vendor url="https://github.com/abhishekkundu25/turtle-lsp">abhishekkundu25</vendor>
+
+    <description><![CDATA[
+    <p>Language support for RDF and SPARQL from
+    <a href="https://github.com/abhishekkundu25/turtle-lsp">turtle-lsp</a>, a fast language server written in Rust:
+    Turtle, TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional and OWL/XML, SPARQL queries and updates.</p>
+    <ul>
+      <li>Syntax errors, undeclared and unused prefixes, unknown vocabulary terms with a suggested fix, SHACL
+          validation and lint checks</li>
+      <li>Completion of prefixes, terms and SHACL <code>sh:in</code> values</li>
+      <li>Hover, go to definition, references, rename across the workspace, document outline</li>
+      <li>Formatting, semantic colouring, folding, code lenses</li>
+    </ul>
+    <p>The server is bundled for macOS, Linux and Windows (x64 and arm64). Settings | Tools | turtle-lsp takes
+    the path of another binary. Project settings go in <code>turtle-lsp.json</code> at the project root.</p>
+    <p>Runs on <a href="https://plugins.jetbrains.com/plugin/23257-lsp4ij">LSP4IJ</a>, so it works in every
+    JetBrains IDE, free editions included.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.redhat.devtools.lsp4ij</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="io.github.abhishekkundu25.turtlelsp.TurtleLspSettings"/>
+        <applicationConfigurable parentId="tools"
+                                 instance="io.github.abhishekkundu25.turtlelsp.TurtleLspConfigurable"
+                                 id="io.github.abhishekkundu25.turtlelsp.settings"
+                                 displayName="turtle-lsp"/>
+        <textmate.bundleProvider implementation="io.github.abhishekkundu25.turtlelsp.TurtleTextMateBundles"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="com.redhat.devtools.lsp4ij">
+        <server id="turtleLsp"
+                name="turtle-lsp"
+                factoryClass="io.github.abhishekkundu25.turtlelsp.TurtleLanguageServerFactory">
+            <description><![CDATA[
+            turtle-lsp: RDF (Turtle, TriG, N-Triples, N-Quads, JSON-LD, RDF/XML, OWL Functional, OWL/XML) and SPARQL.
+            ]]></description>
+        </server>
+        <semanticTokensColorsProvider serverId="turtleLsp"
+                                      class="io.github.abhishekkundu25.turtlelsp.TurtleSemanticTokensColorsProvider"/>
+        <!-- The language ids the server reads (Syntax::from_language_id); the
+             extension decides the rest (src/workspace/kinds.rs). -->
+        <fileNamePatternMapping patterns="*.ttl;*.turtle;*.TTL" serverId="turtleLsp" languageId="turtle"/>
+        <fileNamePatternMapping patterns="*.trig" serverId="turtleLsp" languageId="trig"/>
+        <fileNamePatternMapping patterns="*.nt" serverId="turtleLsp" languageId="ntriples"/>
+        <fileNamePatternMapping patterns="*.nq" serverId="turtleLsp" languageId="nquads"/>
+        <fileNamePatternMapping patterns="*.jsonld" serverId="turtleLsp" languageId="jsonld"/>
+        <fileNamePatternMapping patterns="*.ofn" serverId="turtleLsp" languageId="ofn"/>
+        <fileNamePatternMapping patterns="*.rdf;*.owl;*.owx" serverId="turtleLsp" languageId="xml"/>
+        <fileNamePatternMapping patterns="*.rq;*.sparql;*.ru" serverId="turtleLsp" languageId="sparql"/>
+    </extensions>
+
+    <actions>
+        <!-- The client command of the server's reference lenses (src/features/lens.rs), with
+             arguments [uri, position, locations]: those of VS Code's editor.action.showReferences,
+             which LSP4IJ implements with this class. -->
+        <action id="turtle.showReferences" class="com.redhat.devtools.lsp4ij.commands.editor.ShowReferencesAction"/>
+    </actions>
+</idea-plugin>

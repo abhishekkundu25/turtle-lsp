@@ -2,9 +2,11 @@ name: Release
 
 # Push a tag like v0.1.0 to build every platform, create a GitHub Release with
 # the .vsix files (one per platform, and the web one for vscode.dev and
-# github.dev), the server on its own for other editors (.tar.gz, .zip on
-# Windows; Neovim's build.lua downloads it), checksums and build attestations,
-# and publish to the VS Code Marketplace.
+# github.dev), the JetBrains plugin (turtle-lsp-jetbrains-<version>.zip, every
+# platform's server inside), the server on its own for other editors (.tar.gz,
+# .zip on Windows; Neovim's build.lua downloads it), checksums and build
+# attestations, and publish to the VS Code Marketplace (and, once the
+# repository variable JETBRAINS_PUBLISH is true, to JetBrains Marketplace).
 #
 # Nothing is released unless
 #   - the tag, Cargo.toml, the extension's package.json and the top CHANGELOG
@@ -16,8 +18,13 @@ name: Release
 # it in the repository settings, with the secret VSCE_PAT: an Azure DevOps
 # token, Marketplace: Manage, and required reviewers or a tag rule). That job
 # installs without scripts and holds no write permission; the secret is only in
-# the environment of the publish step. A run started by hand (workflow_dispatch)
-# only builds; it never releases or publishes.
+# the environment of the publish step. The JetBrains Marketplace publish is a
+# job of its own in the same environment, with the secret
+# JETBRAINS_MARKETPLACE_TOKEN (a permanent token from
+# plugins.jetbrains.com/author/me/tokens); it runs only when the repository
+# variable JETBRAINS_PUBLISH is "true", as the first version of a plugin has to
+# be uploaded by hand. A run started by hand (workflow_dispatch) only builds;
+# it never releases or publishes.
 #
 # A pull request that changes how the release is built runs only the build
 # job (every platform, the smoke test), so a broken musl, arm64 or cross-built
@@ -37,6 +44,7 @@ on:
       - rust-toolchain.toml
       - web/engine/Cargo.lock
       - web/build.mjs
+      - editors/jetbrains/**
   workflow_dispatch:
 
 permissions:
@@ -326,8 +334,53 @@ jobs:
           path: editors/vscode/*.vsix
           if-no-files-found: error
 
+  # The JetBrains plugin: the zip with every platform's server from the build
+  # job, in server/<platform>/ as ServerLocator.platform names it. Its tests
+  # start the Linux server in the IDE platform. Like the build job, it
+  # restores no cache.
+  jetbrains:
+    name: JetBrains plugin
+    needs: [versions, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name == 'pull_request' || needs.versions.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: bin
+      - name: Servers by platform
+        run: |
+          for f in bin/turtle-lsp-*; do
+            t="${f#bin/turtle-lsp-}"
+            case "$t" in
+              *.tar.gz) t="${t%.tar.gz}"; mkdir -p "server/$t"; tar -xzf "$f" -C "server/$t" turtle-lsp ;;
+              *.zip) t="${t%.zip}"; mkdir -p "server/$t"; unzip -j "$f" turtle-lsp.exe -d "server/$t" ;;
+            esac
+          done
+          find server -type f | sort
+          test "$(find server -type f | wc -l)" -eq 6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Test and build
+        working-directory: editors/jetbrains
+        env:
+          SERVER: ${{ github.workspace }}/server
+        run: ./gradlew --no-daemon test buildPlugin -PserverDir="$SERVER" -PtestServer="$SERVER/linux-x64/turtle-lsp"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jetbrains
+          path: editors/jetbrains/build/distributions/*.zip
+          if-no-files-found: error
+
   release:
-    needs: [versions, ci, build, web]
+    needs: [versions, ci, build, web, jetbrains]
     # Never on a pull request or a run started by hand.
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
@@ -365,6 +418,11 @@ jobs:
             esac
           done
           ls
+      # After the step above, whose turtle-lsp-*.zip would take it for a server.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jetbrains
+          path: dist
       - name: Checksums
         working-directory: dist
         run: sha256sum *.vsix *.tar.gz *.zip > SHA256SUMS && cat SHA256SUMS
@@ -429,3 +487,30 @@ jobs:
           for f in ../../dist/*.vsix; do
             npx vsce publish --skip-duplicate --packagePath "$f"
           done
+
+  # The only job that sees JETBRAINS_MARKETPLACE_TOKEN. It uploads the zip the
+  # release attested, as the VS Code job uploads the .vsix files.
+  publish-jetbrains:
+    name: Publish to JetBrains Marketplace
+    needs: release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && vars.JETBRAINS_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jetbrains
+          path: dist
+      - name: Upload
+        env:
+          TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+        run: |
+          f=$(ls dist/turtle-lsp-jetbrains-*.zip)
+          curl --fail-with-body -sS \
+            -H "Authorization: Bearer $TOKEN" \
+            --form-string xmlId=io.github.abhishekkundu25.turtle-lsp \
+            -F "file=@$f" \
+            https://plugins.jetbrains.com/api/updates/upload
