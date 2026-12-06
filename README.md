@@ -941,6 +941,8 @@ printer and the reader, so this checks breadth, not conformance.
 
 - **VS Code:** install "Turtle RDF & SPARQL Language Server" from the
   [Marketplace](https://marketplace.visualstudio.com/items?itemName=abhishekkundu25.turtle-language-server).
+- **VSCodium, Cursor, Windsurf, Eclipse Theia, Gitpod:** install the same
+  extension from [Open VSX](https://open-vsx.org/extension/abhishekkundu25/turtle-language-server).
 - **Neovim:** see [Neovim](#neovim-011) below (lazy.nvim installs the server for you).
 - **IntelliJ IDEA, PyCharm and the other JetBrains IDEs:** see
   [JetBrains IDEs](#jetbrains-ides) below (the plugin bundles the server).
@@ -1740,7 +1742,7 @@ every platform's server), the server on its own (`.tar.gz`,
 `.zip` on Windows; each also under a name with its version, such as
 `turtle-lsp-linux-x64-0.19.0.tar.gz`),
 `SHA256SUMS` and build attestations to a GitHub Release, and publishes the
-`.vsix` files to the VS Code Marketplace. Nothing is released unless:
+`.vsix` files to the VS Code Marketplace and Open VSX. Nothing is released unless:
 
 - the tag, `Cargo.toml`, `Cargo.lock`, `editors/vscode/package.json` and its
   `package-lock.json`, `editors/jetbrains/gradle.properties`, and the top
@@ -1753,7 +1755,9 @@ every platform's server), the server on its own (`.tar.gz`,
 The Marketplace publish runs in the GitHub environment `release`, which
 must hold the `VSCE_PAT` secret (an Azure DevOps token with Marketplace:
 Manage). Create the environment in the repository settings, with required
-reviewers or a tag rule. The JetBrains Marketplace publish runs in the same
+reviewers or a tag rule. The Open VSX publish runs in the same environment,
+with the secret `OVSX_PAT` (an access token from open-vsx.org), and only when
+the repository variable `OVSX_PUBLISH` is `true`. The JetBrains Marketplace publish runs in the same
 environment, with the secret `JETBRAINS_MARKETPLACE_TOKEN`, and only when
 the repository variable `JETBRAINS_PUBLISH` is `true`: the first version of
 a plugin is uploaded by hand. A run started by hand only builds. The release

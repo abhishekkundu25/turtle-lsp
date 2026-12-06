@@ -6,7 +6,8 @@ name: Release
 # platform's server inside), the server on its own for other editors (.tar.gz,
 # .zip on Windows; Neovim's build.lua downloads it), checksums and build
 # attestations, and publish to the VS Code Marketplace (and, once the
-# repository variable JETBRAINS_PUBLISH is true, to JetBrains Marketplace).
+# repository variables OVSX_PUBLISH and JETBRAINS_PUBLISH are true, to Open VSX
+# and to JetBrains Marketplace).
 #
 # Nothing is released unless
 #   - the tag, Cargo.toml, the extension's package.json and the top CHANGELOG
@@ -18,7 +19,10 @@ name: Release
 # it in the repository settings, with the secret VSCE_PAT: an Azure DevOps
 # token, Marketplace: Manage, and required reviewers or a tag rule). That job
 # installs without scripts and holds no write permission; the secret is only in
-# the environment of the publish step. The JetBrains Marketplace publish is a
+# the environment of the publish step. The Open VSX publish is the same, with
+# the secret OVSX_PAT (an access token from open-vsx.org/user-settings/tokens);
+# it runs only when the repository variable OVSX_PUBLISH is "true", set once
+# the namespace exists. The JetBrains Marketplace publish is a
 # job of its own in the same environment, with the secret
 # JETBRAINS_MARKETPLACE_TOKEN (a permanent token from
 # plugins.jetbrains.com/author/me/tokens); it runs only when the repository
@@ -486,6 +490,42 @@ jobs:
         run: |
           for f in ../../dist/*.vsix; do
             npx vsce publish --skip-duplicate --packagePath "$f"
+          done
+
+  # The only job that sees OVSX_PAT: the same .vsix files to Open VSX, the
+  # registry of VSCodium, Cursor, Windsurf, Theia and Gitpod. A job of its
+  # own, so a failure on one registry shows and does not stop the other.
+  publish-openvsx:
+    name: Publish to Open VSX
+    needs: release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && vars.OVSX_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vsix-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - working-directory: editors/vscode
+        run: npm ci --ignore-scripts
+      # Each .vsix names its target platform; ovsx reads it from the package.
+      - name: ovsx publish
+        working-directory: editors/vscode
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          for f in ../../dist/*.vsix; do
+            npx ovsx publish --skip-duplicate --packagePath "$f"
           done
 
   # The only job that sees JETBRAINS_MARKETPLACE_TOKEN. It uploads the zip the

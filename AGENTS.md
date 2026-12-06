@@ -139,7 +139,10 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
    `data/vocab-patches.tsv` with its reason, never in an extract.
 5. Push the tag `vX.Y.Z` on a commit of `main` whose CI passed. The release
    workflow publishes to the Marketplace from the GitHub environment
-   `release`, which must hold the `VSCE_PAT` secret.
+   `release`, which must hold the `VSCE_PAT` secret, and to Open VSX and
+   JetBrains Marketplace when the repository variables `OVSX_PUBLISH` and
+   `JETBRAINS_PUBLISH` are `true` (secrets `OVSX_PAT` and
+   `JETBRAINS_MARKETPLACE_TOKEN` in the same environment).
 
 ## Talking to the maintainer
 
