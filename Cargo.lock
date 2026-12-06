@@ -970,8 +970,8 @@ dependencies = [
 
 [[package]]
 name = "turbowl"
-version = "0.2.3"
-source = "git+https://github.com/abhishekkundu25/turbowl?tag=v0.2.3#ffc428af1d037849ef80a9f4e49c1e7f9d41e1fc"
+version = "0.2.4"
+source = "git+https://github.com/abhishekkundu25/turbowl?tag=v0.2.4#50ece4e8ec2f102ec294afb034d4303a0ccf8f87"
 dependencies = [
  "oxrdf",
  "oxrdfxml",

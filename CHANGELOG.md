@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **TurbOWL 0.2.4.** The reasoner is TurbOWL 0.2.4 (was 0.2.3). 0.2.4
+  repairs a closure after a removal instead of reasoning again, for an
+  embedder that keeps a reasoner between runs; the editor makes a new one
+  for each run, so its results and speed are unchanged.
+
 ## 0.24.0 — 2026-12-05
 
 ### Added
