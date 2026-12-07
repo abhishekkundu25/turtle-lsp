@@ -1,57 +1,24 @@
-//! IRI hygiene lints: how the IRIs of a vocabulary's own entities are
-//! written and typed, which the syntax does not catch.
+//! IRI hygiene lint: `incompatible-entity-types`, an IRI typed as two kinds
+//! of entity that may not share one. It is off until `lint.enable` lists it
+//! ([`OPT_IN`]).
 //!
-//! `incompatible-entity-types` is on by default: one IRI cannot be a
-//! concept and a property at once. `non-http-iri`, `inconsistent-separator`
-//! and `iri-outside-ontology-base` are off until `lint.enable` lists them
-//! ([`OPT_IN`]): they ask a vocabulary to follow one naming habit.
-//!
-//! An entity is a subject typed `skos:Concept`, `owl:Class`, `rdfs:Class`,
-//! `owl:NamedIndividual`, `owl:ObjectProperty` or `owl:DatatypeProperty`.
-//! The terms of the well-known vocabularies (RDF, RDFS, OWL, SKOS, XSD,
-//! Dublin Core, FOAF, schema.org, PROV, VoID, VANN) are not the author's
-//! own, so the three naming checks leave them alone. The naming checks read
-//! the document; `incompatible-entity-types` reads the types every
-//! workspace document gives the IRI.
+//! It reads the types the document gives each IRI and the types every
+//! workspace document gives it, so one file can clash with another.
 
 use crate::analysis::{Analysis, Encoding};
 use crate::features::curation::prefixes_of;
 use crate::features::diagnostics::Found;
 use crate::knowledge::Knowledge;
 use crate::syntax::names::shorten;
-use crate::syntax::{Iri, Node, PrefixMap, Role, Span};
+use crate::syntax::{Iri, PrefixMap, Role, Span};
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
-pub(crate) const NON_HTTP_IRI: &str = "non-http-iri";
-pub(crate) const INCONSISTENT_SEPARATOR: &str = "inconsistent-separator";
-pub(crate) const IRI_OUTSIDE_ONTOLOGY_BASE: &str = "iri-outside-ontology-base";
 pub(crate) const INCOMPATIBLE_ENTITY_TYPES: &str = "incompatible-entity-types";
 
 /// The checks that are off until `lint.enable` lists them.
-pub(crate) const OPT_IN: &[&str] = &[
-    NON_HTTP_IRI,
-    INCONSISTENT_SEPARATOR,
-    IRI_OUTSIDE_ONTOLOGY_BASE,
-];
-
-/// The namespaces of vocabularies that are not the author's own.
-const EXTERNAL: &[&str] = &[
-    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
-    "http://www.w3.org/2000/01/rdf-schema#",
-    "http://www.w3.org/2002/07/owl#",
-    "http://www.w3.org/2004/02/skos/core#",
-    "http://www.w3.org/2001/XMLSchema#",
-    "http://purl.org/dc/elements/1.1/",
-    "http://purl.org/dc/terms/",
-    "http://xmlns.com/foaf/0.1/",
-    "http://schema.org/",
-    "https://schema.org/",
-    "http://www.w3.org/ns/prov#",
-    "http://rdfs.org/ns/void#",
-    "http://purl.org/vocab/vann/",
-];
+pub(crate) const OPT_IN: &[&str] = &[INCOMPATIBLE_ENTITY_TYPES];
 
 /// What an entity's type makes it. Property kinds share one bucket: an
 /// object and datatype property pun is not a clash of entity kinds.
@@ -92,13 +59,8 @@ impl Bucket {
 }
 
 struct Vocab {
-    rdf_type: Iri,
     /// Type to bucket, for the incompatible-types check.
     buckets: Vec<(Iri, Bucket)>,
-    /// The types of an entity inside the vocabulary.
-    leaves: Vec<Iri>,
-    /// The types of what declares the vocabulary: its base IRIs.
-    anchors: [Iri; 2],
 }
 
 fn vocab() -> &'static Vocab {
@@ -110,7 +72,6 @@ fn vocab() -> &'static Vocab {
         let rdfs = |l: &str| i(&format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
         let rdf = |l: &str| i(&format!("http://www.w3.org/1999/02/22-rdf-syntax-ns#{l}"));
         Vocab {
-            rdf_type: rdf("type"),
             buckets: vec![
                 (skos("Concept"), Bucket::Concept),
                 (skos("ConceptScheme"), Bucket::Scheme),
@@ -122,72 +83,20 @@ fn vocab() -> &'static Vocab {
                 (owl("AnnotationProperty"), Bucket::Property),
                 (rdf("Property"), Bucket::Property),
             ],
-            leaves: vec![
-                skos("Concept"),
-                owl("Class"),
-                owl("NamedIndividual"),
-                owl("ObjectProperty"),
-                owl("DatatypeProperty"),
-                rdfs("Class"),
-            ],
-            anchors: [owl("Ontology"), skos("ConceptScheme")],
         }
     })
 }
 
-/// The IRI hygiene diagnostics of `a`: `incompatible-entity-types`, and the
-/// three naming checks when `naming` (they are off by default, so they are
-/// not computed unless asked for: this runs on every keystroke).
-pub(crate) fn diagnostics(
-    a: &Analysis,
-    k: &Knowledge,
-    enc: Encoding,
-    naming: bool,
-) -> Vec<Diagnostic> {
+/// The IRI hygiene diagnostics of `a`: `incompatible-entity-types`.
+pub(crate) fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic> {
     let mut c = Hygiene {
         a,
         spans: None,
         names: None,
     };
     let mut out = Vec::new();
-    if naming {
-        let v = vocab();
-        let typed = typed_subjects(a, v);
-        let entities: Vec<Iri> = typed
-            .iter()
-            .filter(|(_, types)| types.iter().any(|t| v.leaves.contains(t)))
-            .map(|(s, _)| *s)
-            .filter(|s| !is_external(s))
-            .collect();
-        c.non_http(&entities, &mut out);
-        c.separators(&entities, &mut out);
-        c.base(&entities, &typed, &mut out);
-    }
     c.incompatible_types(k, &mut out);
     out.into_iter().map(|f| f.into_diagnostic(a, enc)).collect()
-}
-
-/// Each subject of the document with the types the document gives it, in
-/// the order they are first written.
-fn typed_subjects(a: &Analysis, v: &Vocab) -> Vec<(Iri, Vec<Iri>)> {
-    let mut at: FxHashMap<Iri, usize> = FxHashMap::default();
-    let mut out: Vec<(Iri, Vec<Iri>)> = Vec::new();
-    for t in &a.parsed.triples {
-        let (Node::Iri(s), Node::Iri(ty)) = (&t.s, &t.o) else {
-            continue;
-        };
-        if t.p != v.rdf_type {
-            continue;
-        }
-        let slot = *at.entry(*s).or_insert_with(|| {
-            out.push((*s, Vec::new()));
-            out.len() - 1
-        });
-        if !out[slot].1.contains(ty) {
-            out[slot].1.push(*ty);
-        }
-    }
-    out
 }
 
 /// Where each subject is first written, to put a finding on it.
@@ -197,20 +106,6 @@ pub(crate) fn subject_spans(a: &Analysis) -> FxHashMap<Iri, Span> {
         spans.entry(r.iri).or_insert(r.span);
     }
     spans
-}
-
-fn is_external(iri: &str) -> bool {
-    EXTERNAL.iter().any(|ns| iri.starts_with(ns))
-}
-
-/// `iri` is `base` or lies under it: `base#x` or `base/x`, ignoring a
-/// trailing `#` or `/` on `base`.
-fn under(iri: &str, base: &str) -> bool {
-    let base = base.trim_end_matches(['#', '/']);
-    iri == base
-        || iri
-            .strip_prefix(base)
-            .is_some_and(|rest| rest.starts_with(['#', '/']))
 }
 
 struct Hygiene<'a> {
@@ -236,68 +131,6 @@ impl Hygiene<'_> {
 
     fn warning(span: Span, code: &str, message: String) -> Found {
         Found::new(span, DiagnosticSeverity::WARNING, code, message)
-    }
-
-    /// `non-http-iri`: an entity whose IRI is not `http://` or `https://`.
-    fn non_http(&mut self, entities: &[Iri], out: &mut Vec<Found>) {
-        for s in entities {
-            if !(s.starts_with("http://") || s.starts_with("https://")) {
-                let message = format!("{} does not use an http or https IRI", self.name(s));
-                out.push(Self::warning(self.span(*s), NON_HTTP_IRI, message));
-            }
-        }
-    }
-
-    /// `inconsistent-separator`: some entities are written `base#name` and
-    /// some `base/name`. The less common habit is reported; a tie reports
-    /// the `#` ones.
-    fn separators(&mut self, entities: &[Iri], out: &mut Vec<Found>) {
-        let (hash, slash): (Vec<Iri>, Vec<Iri>) = entities
-            .iter()
-            .filter(|s| s.contains('#') || s.contains('/'))
-            .partition(|s| s.contains('#'));
-        if hash.is_empty() || slash.is_empty() {
-            return;
-        }
-        let (minority, own, other) = if hash.len() <= slash.len() {
-            (hash, '#', '/')
-        } else {
-            (slash, '/', '#')
-        };
-        for s in minority {
-            let message = format!(
-                "{} uses '{own}' to separate its name, but most entities use '{other}'",
-                self.name(&s)
-            );
-            out.push(Self::warning(self.span(s), INCONSISTENT_SEPARATOR, message));
-        }
-    }
-
-    /// `iri-outside-ontology-base`: the document declares an `owl:Ontology`
-    /// or `skos:ConceptScheme`, and an entity's IRI is under none of them.
-    fn base(&mut self, entities: &[Iri], typed: &[(Iri, Vec<Iri>)], out: &mut Vec<Found>) {
-        let v = vocab();
-        let bases: Vec<Iri> = typed
-            .iter()
-            .filter(|(_, types)| types.iter().any(|t| v.anchors.contains(t)))
-            .map(|(s, _)| *s)
-            .collect();
-        if bases.is_empty() {
-            return;
-        }
-        for s in entities.iter().filter(|s| !bases.contains(s)) {
-            if !bases.iter().any(|b| under(s, b)) {
-                let message = format!(
-                    "{} is not under the IRI of any ontology or concept scheme declared in this file",
-                    self.name(s)
-                );
-                out.push(Self::warning(
-                    self.span(*s),
-                    IRI_OUTSIDE_ONTOLOGY_BASE,
-                    message,
-                ));
-            }
-        }
     }
 
     /// `incompatible-entity-types`: an IRI typed as two kinds of entity
@@ -362,7 +195,7 @@ mod tests {
         let text = format!("{PREFIXES}{body}");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
         let mut all: Vec<(String, String)> =
-            diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true)
+            diagnostics(&a, &Knowledge::default(), Encoding::Utf16)
                 .into_iter()
                 .map(|d| {
                     let Some(NumberOrString::String(code)) = d.code else {
@@ -382,92 +215,6 @@ mod tests {
 
     fn only(code: &str, at: &str) -> Vec<(String, String)> {
         vec![(code.to_string(), at.to_string())]
-    }
-
-    #[test]
-    fn an_entity_with_a_non_http_iri_is_reported_on_the_entity() {
-        let f = found(
-            "<urn:x:a> a owl:Class .\n<https://example.org/b> a owl:Class .\n<http://example.org/c> a owl:Class .\n",
-        );
-        assert_eq!(f, only(NON_HTTP_IRI, "<urn:x:a>"));
-    }
-
-    #[test]
-    fn a_well_known_vocabulary_term_is_not_the_authors_entity() {
-        assert!(
-            codes("<urn:x:a> a owl:Class .\nowl:Thing a owl:Class .\nskos:Concept a owl:Class .\n")
-                .iter()
-                .all(|c| c == NON_HTTP_IRI)
-        );
-        assert_eq!(codes("skos:Concept a owl:Class .\n"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn the_less_common_separator_is_reported() {
-        let f = found(
-            "<http://e.org/v#a> a owl:Class .\n<http://e.org/b> a owl:Class .\n<http://e.org/c> a owl:Class .\n",
-        );
-        assert_eq!(f, only(INCONSISTENT_SEPARATOR, "<http://e.org/v#a>"));
-        let g = found(
-            "<http://e.org/v#a> a owl:Class .\n<http://e.org/v#b> a owl:Class .\n<http://e.org/c> a owl:Class .\n",
-        );
-        assert_eq!(g, only(INCONSISTENT_SEPARATOR, "<http://e.org/c>"));
-    }
-
-    #[test]
-    fn a_tie_reports_the_hash_ones() {
-        let f = found("<http://e.org/v#a> a owl:Class .\n<http://e.org/b> a owl:Class .\n");
-        assert_eq!(f, only(INCONSISTENT_SEPARATOR, "<http://e.org/v#a>"));
-    }
-
-    #[test]
-    fn one_separator_is_not_inconsistent() {
-        assert!(
-            codes("<http://e.org/v#a> a owl:Class .\n<http://e.org/v#b> a owl:Class .\n")
-                .is_empty()
-        );
-        assert!(codes("<http://e.org/a> a owl:Class .\n").is_empty());
-    }
-
-    #[test]
-    fn an_entity_outside_every_declared_base_is_reported() {
-        let body = "<http://e.org/onto> a owl:Ontology .\n<http://e.org/onto#in> a owl:Class .\n<http://e.org/onto/in> a owl:Class .\n<http://other.org/out> a owl:Class .\n";
-        assert_eq!(
-            found(body),
-            [
-                (
-                    INCONSISTENT_SEPARATOR.to_string(),
-                    "<http://e.org/onto#in>".to_string()
-                ),
-                (
-                    IRI_OUTSIDE_ONTOLOGY_BASE.to_string(),
-                    "<http://other.org/out>".to_string()
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_trailing_separator_on_the_base_is_ignored() {
-        let body = "<http://e.org/onto#> a owl:Ontology .\n<http://e.org/onto#in> a owl:Class .\n<http://e.org/onto> a owl:Class .\n";
-        assert!(!codes(body).contains(&IRI_OUTSIDE_ONTOLOGY_BASE.to_string()));
-        let lookalike =
-            "<http://e.org/onto> a owl:Ontology .\n<http://e.org/onto2#in> a owl:Class .\n";
-        assert_eq!(
-            found(lookalike),
-            only(IRI_OUTSIDE_ONTOLOGY_BASE, "<http://e.org/onto2#in>")
-        );
-    }
-
-    #[test]
-    fn without_a_declared_base_nothing_is_outside_it() {
-        assert!(codes("<http://other.org/out> a owl:Class .\n").is_empty());
-    }
-
-    #[test]
-    fn a_scheme_is_a_base_too() {
-        let body = "<http://e.org/s> a skos:ConceptScheme .\n<http://e.org/s/c> a skos:Concept .\n";
-        assert!(codes(body).is_empty());
     }
 
     #[test]
@@ -494,7 +241,7 @@ mod tests {
     fn the_message_names_the_kinds() {
         let text = format!("{PREFIXES}ex:a a skos:ConceptScheme, owl:ObjectProperty .\n");
         let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
-        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, false);
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(
@@ -517,41 +264,12 @@ mod tests {
             1,
         );
         let a = ws.analysis("file:///w/a.ttl").unwrap();
-        let d = diagnostics(&a, ws.knowledge(), Encoding::Utf16, false);
+        let d = diagnostics(&a, ws.knowledge(), Encoding::Utf16);
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(
             d[0].message
                 .starts_with("ex:a is declared as concept, property")
         );
-    }
-
-    /// A concept whose IRI is not http and that is also a property: one
-    /// finding of each kind, so which ones ran shows in the codes.
-    const MIXED: &str = "<urn:x:a> a skos:Concept, owl:ObjectProperty .\n";
-
-    fn codes_with(naming: bool) -> Vec<String> {
-        let text = format!("{PREFIXES}{MIXED}");
-        let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
-        let mut codes: Vec<String> =
-            diagnostics(&a, &Knowledge::default(), Encoding::Utf16, naming)
-                .into_iter()
-                .filter_map(|d| match d.code {
-                    Some(NumberOrString::String(code)) => Some(code),
-                    _ => None,
-                })
-                .collect();
-        codes.sort();
-        codes
-    }
-
-    #[test]
-    fn the_naming_checks_are_not_computed_unless_asked_for() {
-        assert_eq!(codes_with(false), [INCOMPATIBLE_ENTITY_TYPES]);
-    }
-
-    #[test]
-    fn the_naming_checks_run_when_asked_for_beside_the_types_check() {
-        assert_eq!(codes_with(true), [INCOMPATIBLE_ENTITY_TYPES, NON_HTTP_IRI]);
     }
 
     #[test]
@@ -560,21 +278,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_types_check_is_on_until_lint_enable_lists_the_others() {
+    fn the_types_check_is_off_until_lint_enable_lists_it() {
         use crate::settings::Settings;
-        let off = Settings::default();
-        assert!(off.lint_on(INCOMPATIBLE_ENTITY_TYPES));
-        for c in OPT_IN {
-            assert!(!off.lint_on(c), "{c}");
-        }
+        assert!(!Settings::default().lint_on(INCOMPATIBLE_ENTITY_TYPES));
         let on = Settings {
-            lint_enable: OPT_IN.iter().map(|c| c.to_string()).collect(),
-            lint_ignore: vec![INCOMPATIBLE_ENTITY_TYPES.to_string()],
+            lint_enable: vec![INCOMPATIBLE_ENTITY_TYPES.to_string()],
             ..Settings::default()
         };
-        for c in OPT_IN {
-            assert!(on.lint_on(c), "{c}");
-        }
-        assert!(!on.lint_on(INCOMPATIBLE_ENTITY_TYPES), "lint.ignore wins");
+        assert!(on.lint_on(INCOMPATIBLE_ENTITY_TYPES));
+        let ignored = Settings {
+            lint_ignore: vec![INCOMPATIBLE_ENTITY_TYPES.to_string()],
+            ..on
+        };
+        assert!(
+            !ignored.lint_on(INCOMPATIBLE_ENTITY_TYPES),
+            "lint.ignore wins"
+        );
     }
 }
