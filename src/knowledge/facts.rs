@@ -142,6 +142,8 @@ pub(super) struct Curated {
     pub(super) commented: bool,
     /// Bit `i`: gives it a property of group `i` of [`header_properties`].
     pub(super) header: u8,
+    /// The [`EntityKind`](super::entity::EntityKind)s it types the IRI.
+    pub(super) entity: u8,
 }
 
 impl Curated {
@@ -154,6 +156,7 @@ impl Curated {
         self.labelled |= other.labelled;
         self.commented |= other.commented;
         self.header |= other.header;
+        self.entity |= other.entity;
     }
 }
 
@@ -187,6 +190,11 @@ pub(super) struct TermState {
     /// by URI of those that describe the IRI and type it `owl:Ontology`.
     pub(super) ontology: Option<String>,
     pub(super) header: u8,
+    /// The kinds of entity the workspace types the IRI that the
+    /// specifications make disjoint from another it types it: none unless
+    /// it is typed as two kinds that clash ([`super::entity::clashing`]), which
+    /// is what `incompatible-entity-types` in other documents reads.
+    pub(super) clash: u8,
 }
 
 /// The predicates that state a property's domain or range: RDFS's, and
@@ -772,6 +780,9 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
     let k = curation();
     if t.p == v.rdf_type {
         if let Node::Iri(o) = &t.o {
+            if let Some(kind) = super::entity::kind_of(*o) {
+                c.entity |= kind.bit();
+            }
             if k.class_types.contains(o) {
                 c.kind |= TERM_CLASS;
             } else if k.property_types.contains(o) {

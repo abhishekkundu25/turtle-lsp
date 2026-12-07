@@ -6,6 +6,7 @@ pub mod format;
 pub mod hierarchy;
 pub mod hover;
 pub mod inlay;
+pub(crate) mod iri_hygiene;
 pub(crate) mod kept;
 pub(crate) mod lens;
 pub(crate) mod lint;
@@ -297,6 +298,7 @@ mod syntax_table {
             MultipleLabels      yes       yes       yes       yes       yes       yes       yes       yes\n\
             HouseStyle          yes       yes       yes       yes       yes       yes       yes       yes\n\
             SkosStructure       yes       yes       yes       yes       yes       yes       yes       yes\n\
+            IriHygiene          yes       yes       yes       yes       yes       yes       yes       yes\n\
             ";
         assert_eq!(got, want, "\n{got}");
     }

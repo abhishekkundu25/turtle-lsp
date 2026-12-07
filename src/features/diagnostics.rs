@@ -203,6 +203,8 @@ pub struct Options {
     pub skos_cycles: bool,
     /// `skos-orphan-concept` is enabled: without it the check is not run.
     pub skos_orphans: bool,
+    /// `incompatible-entity-types` is enabled: without it the check is not run.
+    pub iri_types: bool,
     /// At most this many syntax errors and warnings of a Turtle-family
     /// document: past it, the ones that start first in the text (the first
     /// found, on a tie), in the order found, and one error that says there
@@ -219,6 +221,7 @@ impl Default for Options {
             house_style: false,
             skos_cycles: false,
             skos_orphans: false,
+            iri_types: false,
             max_syntax_errors: Some(MAX_SYNTAX_ERRORS),
         }
     }
@@ -233,6 +236,7 @@ impl Options {
                 .any(|c| s.lint_on(c)),
             skos_cycles: s.lint_on(crate::features::skos_structure::SKOS_BROADER_CYCLE),
             skos_orphans: s.lint_on(crate::features::skos_structure::SKOS_ORPHAN_CONCEPT),
+            iri_types: s.lint_on(crate::features::iri_hygiene::INCOMPATIBLE_ENTITY_TYPES),
             ..Options::default()
         }
     }
@@ -256,6 +260,15 @@ fn first_in_text(errors: &[SyntaxError], max: usize) -> Vec<bool> {
 /// [`diagnostics_with`] with default options.
 pub fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic> {
     diagnostics_with(a, k, enc, &Options::default())
+}
+
+/// Where each IRI subject of `a` is first written, to put a finding on it.
+pub(crate) fn subject_spans(a: &Analysis) -> FxHashMap<Iri, Span> {
+    let mut spans = FxHashMap::default();
+    for r in a.parsed.refs.iter().filter(|r| r.role == Role::Subject) {
+        spans.entry(r.iri).or_insert(r.span);
+    }
+    spans
 }
 
 /// What a check reads besides the statement it reports in: what can change
@@ -316,10 +329,13 @@ pub(crate) enum Check {
     /// `skos-label-overlap`, and the opt-in `skos-broader-cycle` and
     /// `skos-orphan-concept` ([`crate::features::skos_structure`]).
     SkosStructure,
+    /// The opt-in `incompatible-entity-types`
+    /// ([`crate::features::iri_hygiene`]).
+    IriHygiene,
 }
 
 impl Check {
-    pub(crate) const ALL: [Check; 14] = [
+    pub(crate) const ALL: [Check; 15] = [
         Check::Syntax,
         Check::UndeclaredPrefix,
         Check::PrefixDeclarations,
@@ -334,6 +350,7 @@ impl Check {
         Check::MultipleLabels,
         Check::HouseStyle,
         Check::SkosStructure,
+        Check::IriHygiene,
     ];
 
     pub(crate) fn reads(self) -> Reads {
@@ -345,7 +362,10 @@ impl Check {
             | Check::UnusedPrefix
             | Check::JsonLd
             | Check::SkosStructure => Reads::Document,
-            Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle => Reads::Workspace,
+            // `incompatible-entity-types` reads the types other documents give an IRI.
+            Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle | Check::IriHygiene => {
+                Reads::Workspace
+            }
         }
     }
 
@@ -395,7 +415,8 @@ impl Check {
             | Check::DuplicateLabel
             | Check::MultipleLabels
             | Check::HouseStyle
-            | Check::SkosStructure => true,
+            | Check::SkosStructure
+            | Check::IriHygiene => true,
             // Lints of Turtle prefixes or a JSON-LD context, which these
             // syntaxes have not, and the shape lint.
             Check::UndeclaredPrefix
@@ -422,7 +443,8 @@ impl Check {
             | Check::ShaclLint
             | Check::UndescribedTerms
             | Check::HouseStyle
-            | Check::SkosStructure => false,
+            | Check::SkosStructure
+            | Check::IriHygiene => false,
         }
     }
 }
@@ -551,6 +573,11 @@ pub(crate) fn diagnostics_kept(
                     opts.skos_cycles,
                     opts.skos_orphans,
                 ));
+            }
+            Check::IriHygiene => {
+                if opts.iri_types {
+                    out.extend(crate::features::iri_hygiene::diagnostics(a, k, enc));
+                }
             }
             Check::UndescribedTerms | Check::HouseStyle => {}
             Check::TermUses
@@ -839,6 +866,23 @@ pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// The IRI types check is computed only when `lint.enable` lists it
+    /// (it runs on every keystroke).
+    #[test]
+    fn the_iri_types_option_follows_lint_enable() {
+        let with = |codes: &[&str]| crate::settings::Settings {
+            lint_enable: codes.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        assert!(!Options::from_settings(&with(&[])).iri_types);
+        assert!(
+            Options::from_settings(&with(&[
+                crate::features::iri_hygiene::INCOMPATIBLE_ENTITY_TYPES
+            ]))
+            .iri_types
+        );
+    }
 
     /// Each diagnostic as (code, severity, the text it covers, data.replace).
     fn jsonld(text: &str) -> Vec<(String, DiagnosticSeverity, String, Option<String>)> {
@@ -1535,6 +1579,7 @@ mod tests {
             house_style: true,
             skos_cycles: true,
             skos_orphans: true,
+            iri_types: true,
             max_syntax_errors: Some(1),
         };
         let codes = |a: &Analysis| codes_of(&diagnostics_with(a, &k, Encoding::Utf8, &opts));
@@ -1621,6 +1666,7 @@ mod tests {
         let settings = crate::settings::Settings {
             lint_enable: (crate::features::curation::OPT_IN.iter())
                 .chain(crate::features::skos_structure::OPT_IN)
+                .chain(crate::features::iri_hygiene::OPT_IN)
                 .map(|c| c.to_string())
                 .collect(),
             ..Default::default()

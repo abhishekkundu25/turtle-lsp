@@ -28,7 +28,9 @@ impl Knowledge {
     /// share a label or definition change where two or more share it before
     /// or after, or what the curation checks read of a term or an ontology
     /// changes ([`TermState`]: its kind, whether the workspace gives it a
-    /// label, a comment or each header property, which document reports it).
+    /// label, a comment or each header property, which document reports it,
+    /// which kinds of entity the workspace types it that the specifications
+    /// make disjoint).
     /// Ordinary keystrokes, inside a label or comment too, leave it alone.
     /// [`Changes`] lists the reasons, item by item.
     pub(crate) fn described_generation(&self) -> u64 {
@@ -65,8 +67,8 @@ impl Knowledge {
                     (Some(c), _) | (None, Some(c)) => (c.0, x.map(|c| &c.1), y.map(|c| &c.1)),
                     (None, None) => return,
                 };
-                let read = x.is_some_and(|c| c.ontology)
-                    || y.is_some_and(|c| c.ontology)
+                let read = x.is_some_and(|c| c.ontology || c.entity != 0)
+                    || y.is_some_and(|c| c.ontology || c.entity != 0)
                     || self
                         .marks
                         .get(&iri)
@@ -170,8 +172,9 @@ impl Knowledge {
                 *x = Some(uri);
             }
         }
-        let mut header = 0;
+        let (mut header, mut entity) = (0, 0);
         for (uri, c) in self.curated(iri) {
+            entity |= c.entity;
             st.kind |= c.kind;
             st.labelled |= c.labelled;
             st.commented |= c.commented;
@@ -195,6 +198,7 @@ impl Knowledge {
             st.ontology = ontology.map(str::to_string);
             st.header = header;
         }
+        st.clash = super::entity::clashing(entity);
         st
     }
 

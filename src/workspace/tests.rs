@@ -2128,6 +2128,66 @@ fn an_edit_in_one_statement_checks_only_its_window_again() {
     assert_eq!(count(&got, "invalid-literal"), 40);
 }
 
+/// `incompatible-entity-types` is off until `lint.enable` lists it.
+fn with_the_types_check_on() -> crate::settings::Settings {
+    crate::settings::Settings {
+        lint_enable: vec![crate::features::iri_hygiene::INCOMPATIBLE_ENTITY_TYPES.to_string()],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_type_edit_that_makes_an_iri_clash_in_another_document_refreshes_it() {
+    let (a, b) = ("file:///w/a.ttl", "file:///w/b.ttl");
+    let settings = with_the_types_check_on();
+    let clashes = |ws: &mut Workspace, uri: &str| {
+        let doc = ws.analysis(uri).unwrap();
+        let ds = ws.diagnostics(
+            uri,
+            &doc,
+            Encoding::Utf16,
+            &DiagnosticInputs::new(&settings),
+        );
+        count(&ds, "incompatible-entity-types")
+    };
+    let head = "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n";
+    let mut ws = Workspace::default();
+    let first = format!("{KEPT_HEAD}{head}ex:s a skos:ConceptScheme .\n");
+    let second = format!("{KEPT_HEAD}{head}ex:s a ex:Thing .\n");
+    ws.open_doc(a.into(), first, 1);
+    ws.open_doc(b.into(), second.clone(), 1);
+    assert_eq!(clashes(&mut ws, a), 0);
+    let before = ws.knowledge().described_generation();
+
+    // b.ttl types ex:s as a collection: a.ttl, which does not change, now has a finding.
+    let (line, end) = after(&second, "ex:s a ex:Thing");
+    let thing = ranged(
+        (line, end - "ex:Thing".len() as u32),
+        (line, end),
+        "skos:Collection",
+    );
+    ws.change_doc(b, 2, vec![thing], Encoding::Utf16);
+    assert!(ws.knowledge().described_generation() > before);
+    assert_eq!(clashes(&mut ws, a), 1);
+    assert_eq!(clashes(&mut ws, b), 1);
+
+    // And not when b.ttl takes the type back.
+    let moved = ws.knowledge().described_generation();
+    let (line, end) = after(
+        &second.replace("ex:Thing", "skos:Collection"),
+        "ex:s a skos:Collection",
+    );
+    let back = ranged(
+        (line, end - "skos:Collection".len() as u32),
+        (line, end),
+        "ex:Thing",
+    );
+    ws.change_doc(b, 3, vec![back], Encoding::Utf16);
+    assert!(ws.knowledge().described_generation() > moved);
+    assert_eq!(clashes(&mut ws, a), 0);
+    assert_eq!(clashes(&mut ws, b), 0);
+}
+
 #[test]
 fn a_label_edit_that_makes_a_duplicate_in_another_document_refreshes_it() {
     let (a, b) = ("file:///w/a.ttl", "file:///w/b.ttl");

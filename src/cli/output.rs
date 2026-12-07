@@ -435,6 +435,10 @@ pub(crate) const CODES: &[(&str, &str)] = &[
         "A skos:Concept has no broader or narrower concept and is no top concept (off by default)",
     ),
     (
+        "incompatible-entity-types",
+        "An IRI is typed as two kinds of entity that the specifications make disjoint (off by default)",
+    ),
+    (
         "unresolved-import",
         "An owl:imports target could not be loaded",
     ),

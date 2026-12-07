@@ -165,6 +165,32 @@ impl Knowledge {
         self.collect(iri, |s, k| s.analysis.types.get(&k).map(Vec::as_slice))
     }
 
+    /// Calls `f` with each type a workspace document gives `iri`, with the
+    /// document's URI and analysis: no order, repeats kept, and nothing from
+    /// an imported ontology. [`Knowledge::types`] without the allocations,
+    /// for a caller that asks about every subject of a large document.
+    pub(crate) fn workspace_types<'a, K: IriKey + ?Sized>(
+        &'a self,
+        iri: &K,
+        mut f: impl FnMut(&'a str, &'a Analysis, Iri),
+    ) {
+        let Some(key) = iri.iri_key() else {
+            return;
+        };
+        let Some(entry) = self.entries.get(&key) else {
+            return;
+        };
+        for id in &entry.subject {
+            let slot = self.slot(*id);
+            if slot.source == Source::External {
+                continue;
+            }
+            for ty in slot.analysis.types.get(&key).into_iter().flatten() {
+                f(&slot.uri, &slot.analysis, *ty);
+            }
+        }
+    }
+
     /// Direct super classes / properties stated in the workspace, then from
     /// well-known vocabularies.
     pub(crate) fn supers<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
