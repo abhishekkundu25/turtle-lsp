@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **IRI hygiene check.** `incompatible-entity-types` (off until `lint.enable`
+  lists it) warns on an IRI typed as two kinds of entity that the
+  specifications make disjoint: a concept, a scheme and a collection (SKOS
+  S9, S37); an object, a datatype and an annotation property, and a class and
+  a datatype (OWL 2 DL §5.8.2). Punning and `owl:NamedIndividual` are
+  allowed. It reads the types of every workspace document, tells only the
+  documents that state one of the clashing types, and names the others in
+  `relatedInformation`.
+
 ## 0.24.0 — 2026-12-05
 
 ### Added
@@ -27,8 +40,6 @@
 
 ### Added
 
-- **IRI hygiene check.** `incompatible-entity-types` (off until `lint.enable`
-  lists it) warns on an IRI typed as two kinds of entity that may not share one.
 - **SKOS structure checks.** `skos-label-overlap` (on by default) warns on a
   concept that has one text, in one language, as two of `skos:prefLabel`,
   `skos:altLabel` and `skos:hiddenLabel`, which SKOS rule S13 makes disjoint.

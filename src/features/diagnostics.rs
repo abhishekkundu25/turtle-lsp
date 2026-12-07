@@ -262,6 +262,15 @@ pub fn diagnostics(a: &Analysis, k: &Knowledge, enc: Encoding) -> Vec<Diagnostic
     diagnostics_with(a, k, enc, &Options::default())
 }
 
+/// Where each IRI subject of `a` is first written, to put a finding on it.
+pub(crate) fn subject_spans(a: &Analysis) -> FxHashMap<Iri, Span> {
+    let mut spans = FxHashMap::default();
+    for r in a.parsed.refs.iter().filter(|r| r.role == Role::Subject) {
+        spans.entry(r.iri).or_insert(r.span);
+    }
+    spans
+}
+
 /// What a check reads besides the statement it reports in: what can change
 /// its findings, so when a finding kept from before an edit still holds
 /// ([`Kept`]).
@@ -352,9 +361,11 @@ impl Check {
             Check::PrefixDeclarations
             | Check::UnusedPrefix
             | Check::JsonLd
-            | Check::SkosStructure
-            | Check::IriHygiene => Reads::Document,
-            Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle => Reads::Workspace,
+            | Check::SkosStructure => Reads::Document,
+            // `incompatible-entity-types` reads the types other documents give an IRI.
+            Check::ShaclLint | Check::UndescribedTerms | Check::HouseStyle | Check::IriHygiene => {
+                Reads::Workspace
+            }
         }
     }
 

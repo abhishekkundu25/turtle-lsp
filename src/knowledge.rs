@@ -30,6 +30,8 @@ use std::sync::Arc;
 
 mod counts;
 use counts::Posting;
+mod entity;
+pub(crate) use entity::{GROUPS, clashing, kind_of, kinds_in, kinds_of};
 mod facts;
 pub(crate) use facts::{
     DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY,

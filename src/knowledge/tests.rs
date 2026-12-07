@@ -1017,6 +1017,72 @@ fn described_generation_moves_on_label_collisions_and_curation_facts() {
     assert!(g5 > g4);
 }
 
+/// Other documents' `incompatible-entity-types` read the kinds of entity the
+/// workspace types an IRI, so a type that makes two of them clash, or ends one,
+/// moves the described generation; one that clashes with nothing does not.
+/// The kinds used here (a scheme and a collection, an object and a datatype
+/// property) change no other state the generation follows, so only this
+/// reading can have moved it.
+#[test]
+fn described_generation_moves_when_a_type_makes_an_iri_clash_with_another_documents() {
+    let mut k = Knowledge::default();
+    put_ttl(&mut k, "a", "ex:x a skos:ConceptScheme .\n");
+    let set = |k: &mut Knowledge, body: &str| {
+        put_ttl(k, "b", body);
+        k.described_generation()
+    };
+    // Every body describes ex:x, as a.ttl does: which IRIs are described stays as it is.
+    let g = set(&mut k, "ex:x ex:p ex:z .\n");
+    // A type that is no kind of entity, a pun, the same kind again, and
+    // another group: none clashes with a scheme.
+    for body in [
+        "ex:x a ex:Thing .\n",
+        "ex:x a owl:NamedIndividual .\n",
+        "ex:x a skos:ConceptScheme .\n",
+        "ex:x a rdfs:Datatype .\n",
+    ] {
+        assert_eq!(set(&mut k, body), g, "{body}");
+    }
+    // A clash begins...
+    let g1 = set(&mut k, "ex:x a skos:Collection .\n");
+    assert!(g1 > g);
+    // ...and does not move again for what a document does not read of it.
+    assert_eq!(
+        set(&mut k, "ex:x a skos:OrderedCollection ; ex:p ex:z .\n"),
+        g1
+    );
+    // It ends with the type, and with the document that states it.
+    let g2 = set(&mut k, "ex:x a ex:Thing .\n");
+    assert!(g2 > g1);
+    let g3 = set(&mut k, "ex:x a skos:Collection .\n");
+    assert!(g3 > g2);
+    k.remove("file:///b.ttl");
+    assert!(k.described_generation() > g3);
+}
+
+#[test]
+fn described_generation_moves_when_a_property_gets_another_kind_of_property_elsewhere() {
+    let mut k = Knowledge::default();
+    put_ttl(&mut k, "a", "ex:p a owl:ObjectProperty .\n");
+    let set = |k: &mut Knowledge, body: &str| {
+        put_ttl(k, "b", body);
+        k.described_generation()
+    };
+    let g = set(&mut k, "ex:p a owl:ObjectProperty .\n");
+    // A subtype of object property is an object property, not a clash.
+    assert_eq!(
+        set(
+            &mut k,
+            "ex:p a owl:ObjectProperty, owl:TransitiveProperty .\n"
+        ),
+        g
+    );
+    let g1 = set(&mut k, "ex:p a owl:DatatypeProperty .\n");
+    assert!(g1 > g);
+    let g2 = set(&mut k, "ex:p a owl:AnnotationProperty .\n");
+    assert!(g2 > g1, "a different clash of other kinds");
+}
+
 #[test]
 fn described_generation_moves_on_a_definition_colliding_with_a_comment() {
     let mut k = Knowledge::default();
@@ -1499,7 +1565,7 @@ fn the_shapes_build_no_graph_per_edit() {
 }
 
 #[test]
-fn for_each_type_gives_every_type_any_document_gives_the_iri() {
+fn workspace_types_gives_each_type_with_its_document_and_leaves_imports_out() {
     let ext = Arc::new(PrefixMap::default());
     let mut k = Knowledge::default();
     let prefixes = "@prefix ex: <http://e.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n";
@@ -1513,33 +1579,41 @@ fn for_each_type_gives_every_type_any_document_gives_the_iri() {
             analysis(uri, &format!("{prefixes}{body}"), &ext),
         );
     }
+    // An imported ontology says ex:x is a datatype property: not a workspace document.
+    k.add_external(
+        "http://imported.org/o",
+        analysis(
+            "http://imported.org/o",
+            &format!("{prefixes}ex:x a owl:DatatypeProperty .\n"),
+            &ext,
+        ),
+    );
     let types_of = |iri: &str| {
         let mut got = Vec::new();
-        k.for_each_type(iri, |t| got.push(t.to_string()));
+        k.workspace_types(iri, |uri, a, t| {
+            assert_eq!(uri, a.uri, "the analysis is the document's own");
+            got.push((uri.to_string(), t.to_string()));
+        });
         got.sort();
         got
     };
-    // The class once per document that says it, the concept once.
+    let (class, concept) = (
+        "http://www.w3.org/2002/07/owl#Class",
+        "http://www.w3.org/2004/02/skos/core#Concept",
+    );
+    // The class once per document that says it, the concept once, no import.
     assert_eq!(
         types_of("http://e.org/x"),
         [
-            "http://www.w3.org/2002/07/owl#Class",
-            "http://www.w3.org/2002/07/owl#Class",
-            "http://www.w3.org/2004/02/skos/core#Concept",
+            ("file:///a.ttl".to_string(), class.to_string()),
+            ("file:///b.ttl".to_string(), class.to_string()),
+            ("file:///b.ttl".to_string(), concept.to_string()),
         ]
     );
     assert_eq!(
         types_of("http://e.org/y"),
-        ["http://www.w3.org/2002/07/owl#Class"]
+        [("file:///a.ttl".to_string(), class.to_string())]
     );
     // An IRI no document describes gives nothing.
     assert!(types_of("http://e.org/unknown").is_empty());
-    // The same set as `types`, which removes the repeats.
-    let mut all: Vec<String> = k
-        .types("http://e.org/x")
-        .iter()
-        .map(|t| t.to_string())
-        .collect();
-    all.sort();
-    assert_eq!(all.len(), 2);
 }

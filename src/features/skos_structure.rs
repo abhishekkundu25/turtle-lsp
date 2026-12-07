@@ -251,7 +251,7 @@ impl Structure<'_> {
         if candidates.is_empty() {
             return;
         }
-        let spans = crate::features::iri_hygiene::subject_spans(a);
+        let spans = crate::features::diagnostics::subject_spans(a);
         let mut elsewhere: FxHashMap<*const Analysis, FxHashSet<Iri>> = FxHashMap::default();
         for (s, typed_at) in candidates {
             let placed_elsewhere = k.docs_referencing(&s).any(|(_, _, d)| {
