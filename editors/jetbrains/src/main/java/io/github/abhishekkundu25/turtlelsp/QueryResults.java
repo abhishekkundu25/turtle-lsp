@@ -206,7 +206,9 @@ public final class QueryResults implements Disposable {
                 show(phase("cancelled"));
                 return;
             }
-            if (answer != null && answer.has("answer") && sameDocument(answer.get("uri"))) {
+            // The run number already rejects older runs' answers; the server writes
+            // the URI in its own spelling, so it is not compared.
+            if (answer != null && answer.has("answer")) {
                 result = answer;
                 JsonElement name = answer.get("name");
                 if (name != null && name.isJsonPrimitive()) content.setDisplayName(name.getAsString());
@@ -216,10 +218,11 @@ public final class QueryResults implements Disposable {
                 show(done);
                 return;
             }
-            // Not a result (a server without the result object answers its summary).
-            JsonObject failed = phase("failed");
-            failed.addProperty("message", "The server did not answer with results.");
-            show(result != null ? doneWithLast() : failed);
+            // Not a result: a server without the result object answers its summary
+            // and opens the Markdown document, so a new tab closes; an older one
+            // goes back to its last result.
+            if (result != null) show(doneWithLast());
+            else toolWindow().getContentManager().removeContent(content, true);
         }
 
         void fail(int run, Throwable err) {
@@ -237,10 +240,6 @@ public final class QueryResults implements Disposable {
             JsonObject failed = phase("failed");
             failed.addProperty("message", Objects.requireNonNullElse(cause.getMessage(), cause.toString()));
             show(failed);
-        }
-
-        private boolean sameDocument(@Nullable JsonElement answered) {
-            return answered != null && answered.isJsonPrimitive() && key(answered.getAsString()).equals(key(uri));
         }
 
         private JsonObject doneWithLast() {

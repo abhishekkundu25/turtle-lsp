@@ -155,6 +155,8 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         // The host half before the view, in one module, so the view's functions are in scope.
         assertTrue(page.indexOf("window.__turtleShow") < page.indexOf("export function parseAnswer"));
         assertEquals(1, page.split("<script type=\"module\">", -1).length - 1);
+        // The view is inlined as it is, not bundled: an import would not load.
+        assertFalse(java.util.regex.Pattern.compile("(?m)^import\\b").matcher(page).find());
     }
 
     /**
