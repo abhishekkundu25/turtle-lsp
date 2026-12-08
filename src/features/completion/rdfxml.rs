@@ -2346,14 +2346,16 @@ mod tests {
         }
     }
 
-    /// A long value after its last `/` is cut once, not once for each of
-    /// the vocabularies' terms (a chaos input: 60,000 `é` took seconds).
+    /// A long value after its last `/` is cut once, not once for each
+    /// candidate term (a chaos input with a long run of `é`).
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_a_long_typed_value_is_cut_once() {
-        let typed = format!("http://exa{}", "\u{e9}".repeat(60_000));
         let open = "  <rdf:Description rdf:about=\"http://example.org/s\">\n    ";
-        let at = at(&onto(&format!("{open}<ex:feeds rdf:resource=\"{typed}|")));
+        let value = |typed: &str| at(&onto(&format!("{open}<ex:feeds rdf:resource=\"{typed}|")));
+        // The slot offers terms: an empty list below is the long value's.
+        assert!(!value("http://exa").labels().is_empty());
+        let at = value(&format!("http://exa{}", "\u{e9}".repeat(60_000)));
         let t = std::time::Instant::now();
         let labels = at.labels();
         let took = t.elapsed();
