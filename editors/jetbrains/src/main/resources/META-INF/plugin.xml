@@ -30,6 +30,10 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.redhat.devtools.lsp4ij</depends>
     <depends>org.jetbrains.plugins.textmate</depends>
+    <!-- JCEF, for the Query Results panel: part of the platform up to 2025.x, a
+         bundled plugin of its own from 2026.x. Optional: without it the results
+         open as Markdown (QueryResults.available). -->
+    <depends optional="true" config-file="turtle-lsp-jcef.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <applicationService serviceImplementation="io.github.abhishekkundu25.turtlelsp.TurtleLspSettings"/>

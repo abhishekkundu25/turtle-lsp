@@ -28,7 +28,12 @@ public final class TurtleClientFeatures extends LSPClientFeatures {
     @Override
     public void initializeParams(@NotNull InitializeParams params) {
         super.initializeParams(params);
-        if (!QueryResults.available()) return;
+        // Whatever goes wrong here, the server must still start.
+        try {
+            if (!QueryResults.available()) return;
+        } catch (LinkageError e) {
+            return;
+        }
         Object experimental = params.getCapabilities().getExperimental();
         JsonObject caps = experimental instanceof JsonObject o ? o : new JsonObject();
         caps.addProperty(QueryResults.CAPABILITY, true);

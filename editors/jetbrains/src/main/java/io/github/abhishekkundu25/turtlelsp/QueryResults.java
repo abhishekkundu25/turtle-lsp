@@ -9,6 +9,7 @@ import com.google.gson.JsonObject;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.Service;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileChooser.FileChooserFactory;
 import com.intellij.openapi.fileChooser.FileSaverDescriptor;
 import com.intellij.openapi.ide.CopyPasteManager;
@@ -67,7 +68,17 @@ public final class QueryResults implements Disposable {
      * JCEF): then the capability is not declared and the server writes the
      * Markdown document as for any client. The tests set a recording one.
      */
-    static volatile @Nullable Supplier<ResultsView> views = JBCefApp.isSupported() ? JcefResultsView::new : null;
+    static volatile @Nullable Supplier<ResultsView> views = jcef();
+
+    /** JCEF's pages, when the IDE has JCEF and this plugin sees it (from 2026.x it is a plugin of its own). */
+    private static @Nullable Supplier<ResultsView> jcef() {
+        try {
+            return JBCefApp.isSupported() ? JcefResultsView::new : null;
+        } catch (LinkageError e) {
+            Logger.getInstance(QueryResults.class).info("No JCEF: Run query results open as Markdown", e);
+            return null;
+        }
+    }
 
     /** The panel can be shown: the client declares {@link #CAPABILITY}. */
     static boolean available() {
