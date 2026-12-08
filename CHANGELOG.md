@@ -9,6 +9,13 @@
   (parsing a `Value` from untrusted input could overflow the stack) in
   1.0.154.
 
+### Fixed
+
+- **RDF/XML completion of a long value** no longer takes seconds: what was
+  typed of an IRI value (`rdf:resource`, `rdf:about`, `rdf:type`,
+  `rdf:datatype`) is cut at its last `#`, `/` or `:` once, not once for each
+  candidate term.
+
 ## 0.24.0 — 2026-12-05
 
 ### Added
