@@ -39,6 +39,9 @@ on:
       - editors/vscode/scripts/package.mjs
       - editors/vscode/package.json
       - editors/vscode/package-lock.json
+      # The JetBrains plugin bundles the Query Results page.
+      - editors/vscode/src/query-results-view.js
+      - editors/vscode/src/query-results.css
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml

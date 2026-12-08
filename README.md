@@ -1251,9 +1251,15 @@ and use Settings | Plugins | ⚙ | Install Plugin from Disk.
 
 LSP4IJ shows the diagnostics, completion, hover, go to definition,
 references, rename, document outline, formatting, folding, code actions,
-semantic colouring and code lenses. The Query Results panel, the workspace
-graph and the reasoning commands are VS Code views; they are not in the
-plugin.
+semantic colouring and code lenses. "▶ Run query" shows its results in the
+Query Results tool window, a tab per query: the VS Code extension's panel,
+with sorting, Rerun with or without inferred triples, Copy and Export CSV
+or JSON. An IDE without JCEF (the embedded browser) gets the results as a
+Markdown document instead. The workspace graph and the reasoning commands
+are VS Code views; they are not in the plugin.
+
+An install or update of the plugin asks for a restart: the IDE reads the
+file types of the grammars when it starts.
 
 To build it: `cargo build --release --locked`, then, in `editors/jetbrains`
 with JDK 21, `./gradlew test` (it starts `target/release/turtle-lsp` in the

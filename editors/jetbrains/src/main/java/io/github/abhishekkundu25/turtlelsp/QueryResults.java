@@ -1,0 +1,356 @@
+package io.github.abhishekkundu25.turtlelsp;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonPrimitive;
+import com.intellij.icons.AllIcons;
+import com.google.gson.JsonObject;
+import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.components.Service;
+import com.intellij.openapi.fileChooser.FileChooserFactory;
+import com.intellij.openapi.fileChooser.FileSaverDescriptor;
+import com.intellij.openapi.ide.CopyPasteManager;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileWrapper;
+import com.intellij.openapi.wm.StatusBar;
+import com.intellij.openapi.wm.ToolWindow;
+import com.intellij.openapi.wm.ToolWindowAnchor;
+import com.intellij.openapi.wm.ToolWindowManager;
+import com.intellij.ui.content.Content;
+import com.intellij.ui.content.ContentFactory;
+import com.intellij.ui.jcef.JBCefApp;
+import com.redhat.devtools.lsp4ij.LSPIJUtils;
+import com.redhat.devtools.lsp4ij.LanguageServerManager;
+import java.awt.datatransfer.StringSelection;
+import kotlin.Unit;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Supplier;
+import org.eclipse.lsp4j.ExecuteCommandParams;
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * The Query Results tool window: a tab per query document, each showing the
+ * answer of its last "▶ Run query" in the VS Code extension's page
+ * ({@link ResultsView}). The server answers {@code turtle.runQuery} with a
+ * result object because the client declared {@link #CAPABILITY}
+ * (docs/specs/query-results-panel.md, "Server seam"). Each run gets a number;
+ * only the latest one's answer is shown. The page asks for reruns (with the
+ * chosen reasoning) and hands over the text to copy or export.
+ *
+ * <p>Everything here runs on the EDT, but the request to the server.
+ */
+@Service(Service.Level.PROJECT)
+public final class QueryResults implements Disposable {
+    static final String RUN_QUERY = "turtle.runQuery";
+    static final String CAPABILITY = "turtle/queryResults";
+    static final String TOOL_WINDOW = "Query Results";
+
+    /**
+     * Makes a tab's page, or {@code null} when the IDE cannot show one (no
+     * JCEF): then the capability is not declared and the server writes the
+     * Markdown document as for any client. The tests set a recording one.
+     */
+    static volatile @Nullable Supplier<ResultsView> views = JBCefApp.isSupported() ? JcefResultsView::new : null;
+
+    /** The panel can be shown: the client declares {@link #CAPABILITY}. */
+    static boolean available() {
+        return views != null;
+    }
+
+    public static QueryResults getInstance(@NotNull Project project) {
+        return project.getService(QueryResults.class);
+    }
+
+    private final Project project;
+    /** The open tabs, by query document ({@link #key}). */
+    private final Map<String, Panel> panels = new LinkedHashMap<>();
+
+    public QueryResults(@NotNull Project project) {
+        this.project = project;
+    }
+
+    /**
+     * Runs the query of the document {@code uri} and shows the answer in its
+     * tab, with {@code reasoning} ({@code off}, {@code default},
+     * {@code complete}) or, when {@code null}, the {@code query.reasoning}
+     * setting.
+     */
+    public void run(@NotNull String uri, @Nullable String reasoning) {
+        ApplicationManager.getApplication().assertIsDispatchThread();
+        Panel existing = panels.get(key(uri));
+        Panel panel = existing != null ? existing : open(uri);
+        if (panel == null) return;
+        int run = panel.start(reasoning);
+        List<Object> args = new ArrayList<>();
+        args.add(uri);
+        if (reasoning != null) {
+            JsonObject options = new JsonObject();
+            options.addProperty("reasoning", reasoning);
+            args.add(options);
+        }
+        ExecuteCommandParams params = new ExecuteCommandParams(RUN_QUERY, args);
+        LanguageServerManager.getInstance(project)
+                .getLanguageServer(TurtleLanguageServerFactory.SERVER_ID)
+                .thenCompose(ls -> {
+                    if (ls == null) {
+                        return CompletableFuture.failedFuture(new IllegalStateException("turtle-lsp is not running."));
+                    }
+                    CompletableFuture<Object> request = ls.getServer().getWorkspaceService().executeCommand(params);
+                    panel.pending = request;
+                    return request;
+                })
+                .whenComplete((answer, err) -> ApplicationManager.getApplication().invokeLater(() -> {
+                    if (panel.disposed) return;
+                    if (err != null) panel.fail(run, err);
+                    else panel.finish(run, answer);
+                }, project.getDisposed()));
+    }
+
+    /** One spelling of a document's URI: its file's, when the IDE has it. */
+    private static String key(String uri) {
+        VirtualFile file = LSPIJUtils.findResourceFor(uri);
+        return file != null ? file.getUrl() : uri;
+    }
+
+    private static String nameOf(String uri) {
+        VirtualFile file = LSPIJUtils.findResourceFor(uri);
+        return file != null ? file.getName() : uri.substring(uri.lastIndexOf('/') + 1);
+    }
+
+    private @Nullable Panel open(String uri) {
+        Supplier<ResultsView> make = views;
+        if (make == null) return null;
+        ToolWindow window = toolWindow();
+        ResultsView view = make.get();
+        Content content = ContentFactory.getInstance().createContent(view.component(), nameOf(uri), false);
+        content.setCloseable(true);
+        Panel panel = new Panel(uri, view, content);
+        content.setDisposer(panel);
+        panels.put(key(uri), panel);
+        window.getContentManager().addContent(content);
+        window.getContentManager().setSelectedContent(content, false);
+        window.show();
+        return panel;
+    }
+
+    /** The tool window, registered when the first query runs. */
+    private ToolWindow toolWindow() {
+        ToolWindowManager manager = ToolWindowManager.getInstance(project);
+        ToolWindow window = manager.getToolWindow(TOOL_WINDOW);
+        if (window != null) return window;
+        return manager.registerToolWindow(TOOL_WINDOW, b -> {
+            b.icon = AllIcons.Toolwindows.ToolWindowFind;
+            b.anchor = ToolWindowAnchor.BOTTOM;
+            b.canCloseContent = true;
+            return Unit.INSTANCE;
+        });
+    }
+
+    @Override
+    public void dispose() {
+        for (Panel p : List.copyOf(panels.values())) Disposer.dispose(p);
+    }
+
+    /** One query document's tab. */
+    private final class Panel implements Disposable {
+        final String uri;
+        final ResultsView view;
+        final Content content;
+        /** The last result shown, as the server answered it. */
+        @Nullable JsonObject result;
+        /** What the page shows: {@code {phase, result?, reasoning?, message?}}. */
+        JsonObject shown = phase("running");
+        /** The reasoning of the last run started: the Inferred choice until its result comes back. */
+        @Nullable String reasoning;
+        int runs;
+        volatile @Nullable CompletableFuture<Object> pending;
+        boolean disposed;
+
+        Panel(String uri, ResultsView view, Content content) {
+            this.uri = uri;
+            this.view = view;
+            this.content = content;
+            Disposer.register(this, view);
+            view.onMessage(this::receive);
+        }
+
+        /** A run starts: "Running…" over the last result. Returns the run's number. */
+        int start(@Nullable String reasoning) {
+            this.reasoning = reasoning;
+            show(phase("running"));
+            if (runs > 0) reveal();
+            return ++runs;
+        }
+
+        void finish(int run, @Nullable Object raw) {
+            if (run != runs) return;
+            JsonObject answer = json(raw) instanceof JsonObject o ? o : null;
+            if (answer != null && isTrue(answer.get("cancelled"))) {
+                show(phase("cancelled"));
+                return;
+            }
+            if (answer != null && answer.has("answer") && sameDocument(answer.get("uri"))) {
+                result = answer;
+                JsonElement name = answer.get("name");
+                if (name != null && name.isJsonPrimitive()) content.setDisplayName(name.getAsString());
+                JsonObject done = new JsonObject();
+                done.addProperty("phase", "done");
+                done.add("result", answer);
+                show(done);
+                return;
+            }
+            // Not a result (a server without the result object answers its summary).
+            JsonObject failed = phase("failed");
+            failed.addProperty("message", "The server did not answer with results.");
+            show(result != null ? doneWithLast() : failed);
+        }
+
+        void fail(int run, Throwable err) {
+            if (run != runs) return;
+            Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
+            if (cause instanceof ResponseErrorException e
+                    && e.getResponseError().getCode() == ResponseErrorCode.RequestCancelled.getValue()) {
+                show(phase("cancelled"));
+                return;
+            }
+            if (cause instanceof java.util.concurrent.CancellationException) {
+                show(phase("cancelled"));
+                return;
+            }
+            JsonObject failed = phase("failed");
+            failed.addProperty("message", Objects.requireNonNullElse(cause.getMessage(), cause.toString()));
+            show(failed);
+        }
+
+        private boolean sameDocument(@Nullable JsonElement answered) {
+            return answered != null && answered.isJsonPrimitive() && key(answered.getAsString()).equals(key(uri));
+        }
+
+        private JsonObject doneWithLast() {
+            JsonObject done = new JsonObject();
+            done.addProperty("phase", "done");
+            done.add("result", result);
+            return done;
+        }
+
+        /** A view of {@code phase} over the last result, with the run's reasoning. */
+        private JsonObject phase(String phase) {
+            JsonObject v = new JsonObject();
+            v.addProperty("phase", phase);
+            if (result != null) v.add("result", result);
+            if (reasoning != null) v.addProperty("reasoning", reasoning);
+            return v;
+        }
+
+        private void show(JsonObject v) {
+            shown = v;
+            if (!disposed) view.show(v);
+        }
+
+        private void reveal() {
+            ToolWindow window = toolWindow();
+            window.getContentManager().setSelectedContent(content, false);
+            window.show();
+        }
+
+        private void receive(JsonObject m) {
+            if (disposed) return;
+            String type = string(m, "type");
+            if (type == null) return;
+            switch (type) {
+                case "ready" -> view.show(shown);
+                case "rerun" -> {
+                    String r = string(m, "reasoning");
+                    if (r != null && List.of("off", "default", "complete").contains(r)) run(uri, r);
+                }
+                case "copy" -> {
+                    String text = string(m, "text");
+                    if (text == null || !"done".equals(string(shown, "phase"))) return;
+                    CopyPasteManager.getInstance().setContents(new StringSelection(text));
+                    StatusBar.Info.set("Query results copied", project);
+                }
+                case "export" -> exportAs(string(m, "format"), string(m, "text"));
+                default -> {}
+            }
+        }
+
+        private void exportAs(@Nullable String format, @Nullable String text) {
+            if (text == null || !("csv".equals(format) || "json".equals(format))) return;
+            if (!"done".equals(string(shown, "phase")) || result == null) return;
+            String name = Objects.requireNonNullElse(string(result, "name"), "results");
+            String stem = name.replaceFirst("\\.[^.]*$", "");
+            VirtualFile query = LSPIJUtils.findResourceFor(uri);
+            VirtualFile dir = query == null ? null : query.getParent();
+            var dialog = FileChooserFactory.getInstance().createSaveFileDialog(
+                    new FileSaverDescriptor("Export Query Results", "", format), project);
+            VirtualFileWrapper target = dialog.save(dir, stem + "." + format);
+            if (target == null) return;
+            try {
+                Files.writeString(target.getFile().toPath(), text, StandardCharsets.UTF_8);
+                target.getVirtualFile(true);
+                StatusBar.Info.set("Query results exported to " + target.getFile().getName(), project);
+            } catch (IOException e) {
+                Messages.showErrorDialog(project, "The query results were not exported: " + e.getMessage(), TOOL_WINDOW);
+            }
+        }
+
+        @Override
+        public void dispose() {
+            disposed = true;
+            panels.remove(key(uri), this);
+            CompletableFuture<Object> p = pending;
+            if (p != null) p.cancel(true);
+        }
+    }
+
+    /**
+     * The server's answer as JSON. LSP4IJ reads a result it has no type for
+     * with Gson's default: maps, lists and every number a {@code Double}.
+     */
+    static JsonElement json(@Nullable Object v) {
+        if (v == null) return JsonNull.INSTANCE;
+        if (v instanceof JsonElement e) return e;
+        if (v instanceof Map<?, ?> m) {
+            JsonObject o = new JsonObject();
+            m.forEach((k, x) -> o.add(String.valueOf(k), json(x)));
+            return o;
+        }
+        if (v instanceof Iterable<?> list) {
+            JsonArray a = new JsonArray();
+            list.forEach(x -> a.add(json(x)));
+            return a;
+        }
+        if (v instanceof Double d && d == Math.rint(d) && !d.isInfinite() && Math.abs(d) < 0x1p53) {
+            return new JsonPrimitive(d.longValue());
+        }
+        if (v instanceof Number n) return new JsonPrimitive(n);
+        if (v instanceof Boolean b) return new JsonPrimitive(b);
+        return new JsonPrimitive(v.toString());
+    }
+
+    private static boolean isTrue(@Nullable JsonElement e) {
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isBoolean() && e.getAsBoolean();
+    }
+
+    private static @Nullable String string(@NotNull JsonObject o, @NotNull String member) {
+        JsonElement e = o.get(member);
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isString() ? e.getAsString() : null;
+    }
+}

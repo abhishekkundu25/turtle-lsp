@@ -146,6 +146,17 @@ public class ServerInTheIdeTest extends UsefulTestCase {
                 "Extension(extension=turtle)"), matchers);
     }
 
+    /** The Query Results page is the VS Code extension's view and styles, built into the plugin. */
+    public void testTheQueryResultsPageHasTheVsCodeView() {
+        String page = JcefResultsView.page("", "", true);
+        assertTrue(page.contains("export function parseAnswer"));
+        assertTrue(page.contains("export function tsvOf"));
+        assertTrue(page.contains(".summary"));
+        // The host half before the view, in one module, so the view's functions are in scope.
+        assertTrue(page.indexOf("window.__turtleShow") < page.indexOf("export function parseAnswer"));
+        assertEquals(1, page.split("<script type=\"module\">", -1).length - 1);
+    }
+
     /**
      * The TextMate bundle must be registered under IntelliJ's real extension
      * point ({@code com.intellij.textmate.bundleProvider}) and actually colour

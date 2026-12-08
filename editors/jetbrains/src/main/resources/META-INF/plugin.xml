@@ -1,4 +1,6 @@
-<idea-plugin>
+<!-- A restart after an install or update: the TextMate bundle, and with it the
+     file types, is read when the IDE starts. -->
+<idea-plugin require-restart="true">
     <id>io.github.abhishekkundu25.turtle-lsp</id>
     <name>Turtle RDF, SPARQL &amp; JSON-LD</name>
     <vendor url="https://github.com/abhishekkundu25/turtle-lsp">Abhishek Kundu</vendor>
