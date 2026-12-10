@@ -1,0 +1,2 @@
+<!-- Nothing to register: the dependency makes JCEF's classes visible to QueryResults. -->
+<idea-plugin/>

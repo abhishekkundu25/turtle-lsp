@@ -1,4 +1,6 @@
-<idea-plugin>
+<!-- A restart after an install or update: the TextMate bundle, and with it the
+     file types, is read when the IDE starts. -->
+<idea-plugin require-restart="true">
     <id>io.github.abhishekkundu25.turtle-lsp</id>
     <name>Turtle RDF, SPARQL &amp; JSON-LD</name>
     <vendor url="https://github.com/abhishekkundu25/turtle-lsp">Abhishek Kundu</vendor>
@@ -28,6 +30,10 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.redhat.devtools.lsp4ij</depends>
     <depends>org.jetbrains.plugins.textmate</depends>
+    <!-- JCEF, for the Query Results panel: part of the platform up to 2025.x, a
+         bundled plugin of its own from 2026.x. Optional: without it the results
+         open as Markdown (QueryResults.available). -->
+    <depends optional="true" config-file="turtle-lsp-jcef.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <applicationService serviceImplementation="io.github.abhishekkundu25.turtlelsp.TurtleLspSettings"/>

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **JetBrains plugin: the Query Results panel.** "▶ Run query" shows its
+  results in the Query Results tool window, a tab per query, with the VS
+  Code extension's page: sortable columns, IRIs shortened with the query's
+  prefixes, Rerun with the inferred triples off, default or complete, Copy,
+  and Export CSV or JSON. Without JCEF the results open as Markdown, as
+  before.
+
+### Changed
+
+- **JetBrains plugin: an install or update asks for a restart.** The IDE
+  reads the grammars' file types when it starts; without a restart `.ofn`
+  and the other new file types had no colours until the next one.
+
 ### Security
 
 - **serde_json 1.0.157**, past RUSTSEC-2026-0649 (deserializing a
