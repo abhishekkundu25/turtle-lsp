@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 — 2026-12-10
 
 ### Added
 
@@ -16,6 +16,7 @@
 - **JetBrains plugin: an install or update asks for a restart.** The IDE
   reads the grammars' file types when it starts; without a restart `.ofn`
   and the other new file types had no colours until the next one.
+- **serde 1.0.230.** 1.0.229 was yanked from crates.io.
 
 ### Security
 
