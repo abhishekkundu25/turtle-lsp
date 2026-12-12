@@ -132,6 +132,15 @@ val textmateBundle = tasks.register("textmateBundle") {
     }
 }
 
+// The Query Results page: the VS Code extension's view and styles, as class
+// path resources the JCEF panel reads. One copy, in editors/vscode/src.
+val queryResults = layout.buildDirectory.dir("generated/query-results")
+val queryResultsPage = tasks.register<Copy>("queryResultsPage") {
+    from(vscode.dir("src")) { include("query-results-view.js", "query-results.css") }
+    into(queryResults.map { it.dir("query-results") })
+}
+sourceSets.main { resources.srcDir(queryResultsPage.map { queryResults.get() }) }
+
 val serverDir = providers.gradleProperty("serverDir").orElse("")
 // The server the tests start: the one this repository builds, or -PtestServer.
 val testServer = providers.gradleProperty("testServer")

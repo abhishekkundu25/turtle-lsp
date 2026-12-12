@@ -471,6 +471,7 @@ fn values(
         Some((name, ns)) => format!("{ns}{}", &typed[name.len() + 2..]),
         None => typed.to_string(),
     };
+    let matches = matcher(&iri_typed);
     let (slot, ranked) = match of {
         Value::About => (Slot::Subject, Ranking::default()),
         Value::Type => (Slot::Class, Ranking::default()),
@@ -482,7 +483,7 @@ fn values(
             Some(p) => {
                 let ranked = Iri::get(p).map(|pred| {
                     let subject = node.about.as_deref().and_then(Iri::get);
-                    let keep = |i: Iri| matches(&iri_typed, &i);
+                    let keep = |i: Iri| matches(&i);
                     ranking::objects_for(
                         k,
                         pred,
@@ -540,7 +541,7 @@ fn values(
     }
     let wanted = |_: &str| true;
     let write = |iri: &str| {
-        (matches(&iri_typed, iri) && is_absolute(iri))
+        (matches(iri) && is_absolute(iri))
             .then(|| written(iri, entity, quote))
             .flatten()
             .map(|l| (l, None))
@@ -570,7 +571,7 @@ fn written(iri: &str, entity: Option<(&str, &str)>, quote: u8) -> Option<String>
     }
 }
 
-/// The terms whose IRI matches `typed` ([`matches`]) and `fits` keeps,
+/// The terms whose IRI matches `typed` ([`matcher`]) and `fits` keeps,
 /// written whole between `quote`s: those the workspace describes, and with
 /// `vocabularies` the bundled vocabularies' too, after them (as Turtle
 /// ranks terms found by local name). Only the best ones are built (as
@@ -587,6 +588,7 @@ fn iris(
     // (IRI, kind, the bundled vocabulary's term)
     let mut rows: Vec<(String, TermKind, Option<&crate::vocab::Term>)> = Vec::new();
     let mut seen = FxHashSet::default();
+    let matches = matcher(typed);
     if vocabularies {
         // The IRI typed up to its last `#`, `/` or `:`: the namespaces it may
         // be in, and the local names that may match the rest.
@@ -601,14 +603,14 @@ fn iris(
                     continue;
                 }
                 let iri = format!("{}{}", v.namespace, t.local);
-                if matches(typed, &iri) && fits(&iri, Some(t.kind)) && seen.insert(iri.clone()) {
+                if matches(&iri) && fits(&iri, Some(t.kind)) && seen.insert(iri.clone()) {
                     rows.push((iri, t.kind, Some(t)));
                 }
             }
         }
     }
     for iri in k.described_terms() {
-        if matches(typed, &iri) && !seen.contains(&*iri) && is_absolute(&iri) && fits(&iri, None) {
+        if matches(&iri) && !seen.contains(&*iri) && is_absolute(&iri) && fits(&iri, None) {
             rows.push((iri.to_string(), guess_kind(k, &iri), None));
         }
     }
@@ -674,11 +676,14 @@ fn ranked(slot: Slot, kind: TermKind, term: Option<&crate::vocab::Term>) -> u8 {
     rank(slot, kind) + term.map_or(0, |t| 2 + u8::from(t.deprecated) * 5)
 }
 
-/// Whether `iri` matches what was typed of a value: a part of the IRI up
+/// Whether an IRI matches what was typed of a value: a part of the IRI up
 /// to a `#`, `/` or `:` and a part of what follows it
 /// (`http://example.org/onto#Per`), or a part of the local name (`Per`).
-fn matches(typed: &str, iri: &str) -> bool {
-    match typed.rfind(['#', '/', ':']) {
+/// `typed` is cut once: every candidate is matched against it, and a value
+/// may be long.
+fn matcher(typed: &str) -> impl Fn(&str) -> bool + '_ {
+    let cut = typed.rfind(['#', '/', ':']);
+    move |iri| match cut {
         Some(i) => iri.get(..=i) == Some(&typed[..=i]) && fuzzy(&typed[i + 1..], &iri[i + 1..]),
         None => fuzzy(typed, split_namespace(iri).1),
     }
@@ -2339,5 +2344,22 @@ mod tests {
             assert_eq!(adding_errors(&at), [], "{body}");
             assert_eq!(at.labels(), ["Resource", "Literal"], "{body}");
         }
+    }
+
+    /// A long value after its last `/` is cut once, not once for each
+    /// candidate term (a chaos input with a long run of `é`).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_long_typed_value_is_cut_once() {
+        let open = "  <rdf:Description rdf:about=\"http://example.org/s\">\n    ";
+        let value = |typed: &str| at(&onto(&format!("{open}<ex:feeds rdf:resource=\"{typed}|")));
+        // The slot offers terms: an empty list below is the long value's.
+        assert!(!value("http://exa").labels().is_empty());
+        let at = value(&format!("http://exa{}", "\u{e9}".repeat(60_000)));
+        let t = std::time::Instant::now();
+        let labels = at.labels();
+        let took = t.elapsed();
+        assert!(labels.is_empty(), "{labels:?}");
+        assert!(took.as_millis() < 300, "{took:?}");
     }
 }

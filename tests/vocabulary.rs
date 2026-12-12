@@ -603,27 +603,10 @@ include!("support/corpus.rs");
 const CORPUS_FILES: &[&str] = &["brick.ttl", "dcat-ap-shacl.ttl", "w3c-shacl.ttl"];
 
 /// What they are expected to get: (file, the term, how many uses, why).
-/// Brick's QUDT terms are all known since QUDT 3.5.3 is bundled, but these.
-const CORPUS_EXPECTED: &[(&str, &str, usize, &str)] = &[
-    (
-        "brick.ttl",
-        "rdf:Class",
-        4,
-        "Brick 1.5.0 types rec:TeamRoom, rec:Wing and rec:Lobby rdf:Class; the class of classes is rdfs:Class",
-    ),
-    (
-        "brick.ttl",
-        "unit:CentiM_H20_4DEG_C",
-        12,
-        "Brick spells H2O with a zero in one of its pressure units; QUDT's unit is unit:CentiM_H2O_4DEG_C, which the same lists name too",
-    ),
-    (
-        "brick.ttl",
-        "unit:Kilo-FT3",
-        2,
-        "not a unit of QUDT 3.5.3, nor of the 2.1.18 data bundled before; Brick 1.5.0 lists it among its volume units",
-    ),
-];
+/// None: Brick's QUDT terms are all known since QUDT 3.5.3 is bundled, and
+/// Brick 1.5.0 as republished no longer has `rdf:Class`,
+/// `unit:CentiM_H20_4DEG_C` or `unit:Kilo-FT3`.
+const CORPUS_EXPECTED: &[(&str, &str, usize, &str)] = &[];
 
 #[test]
 fn three_corpus_files_get_only_the_listed_unknown_terms() {

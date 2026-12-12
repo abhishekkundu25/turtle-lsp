@@ -8,6 +8,38 @@
   Eclipse Theia and Gitpod: each release publishes the same `.vsix` files
   there as to the VS Code Marketplace.
 
+## 0.25.0 — 2026-12-10
+
+### Added
+
+- **JetBrains plugin: the Query Results panel.** "▶ Run query" shows its
+  results in the Query Results tool window, a tab per query, with the VS
+  Code extension's page: sortable columns, IRIs shortened with the query's
+  prefixes, Rerun with the inferred triples off, default or complete, Copy,
+  and Export CSV or JSON. Without JCEF the results open as Markdown, as
+  before.
+
+### Changed
+
+- **JetBrains plugin: an install or update asks for a restart.** The IDE
+  reads the grammars' file types when it starts; without a restart `.ofn`
+  and the other new file types had no colours until the next one.
+- **serde 1.0.230.** 1.0.229 was yanked from crates.io.
+
+### Security
+
+- **serde_json 1.0.157**, past RUSTSEC-2026-0649 (deserializing a
+  `RawValue` from a map skipped JSON validation) and RUSTSEC-2026-0650
+  (parsing a `Value` from untrusted input could overflow the stack) in
+  1.0.154.
+
+### Fixed
+
+- **RDF/XML completion of a long value** no longer takes seconds: what was
+  typed of an IRI value (`rdf:resource`, `rdf:about`, `rdf:type`,
+  `rdf:datatype`) is cut at its last `#`, `/` or `:` once, not once for each
+  candidate term.
+
 ## 0.24.0 — 2026-12-05
 
 ### Added
