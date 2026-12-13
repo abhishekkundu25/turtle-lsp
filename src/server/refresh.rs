@@ -67,6 +67,8 @@ impl Refresh {
     }
 
     /// A pulled report of the document at `version` goes out: its result id.
+    /// `version` names the text: an open document's open and client
+    /// version, or `disk`.
     /// The described set is part of it: other documents' edits that change
     /// it may not have bumped the generation yet (debounced).
     pub(super) fn report_id(&mut self, version: &str, described: u64) -> String {

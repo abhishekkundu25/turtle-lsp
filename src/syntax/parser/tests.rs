@@ -380,6 +380,24 @@ fn nquads_puts_each_line_in_its_graph() {
     assert!(r.graphs.is_empty());
 }
 
+/// A line without its final `.` does not take the next line's subject as
+/// its graph label: the missing `.` is reported and the next quad is kept.
+#[test]
+fn an_nquads_line_without_its_dot_keeps_the_next_line() {
+    let r = nq("<urn:a> <urn:p> <urn:b>\n<urn:c> <urn:q> <urn:d> .\n");
+    assert_eq!(
+        messages(&r),
+        ["Expected '.' to end the statement"],
+        "{:?}",
+        r.errors
+    );
+    assert_eq!(r.errors[0].span.start, 16);
+    assert_eq!(r.triples.len(), 2);
+    assert_eq!(r.triples[0].graph, None);
+    assert_eq!(r.triples[1].s, Node::Iri(Iri::intern("urn:c")));
+    assert_eq!(r.triples[1].graph, None);
+}
+
 #[test]
 fn nquads_reports_bad_graph_labels_per_line() {
     let r = nq(concat!(
@@ -753,6 +771,21 @@ fn a_name_with_an_undeclared_prefix_marks_its_triples() {
     let r = p("ex:a ex:p ex:o .\n@prefix ex: <http://e/> .\nex:a ex:p ex:o .");
     let flags: Vec<_> = r.triples.iter().map(|t| t.unresolved).collect();
     assert_eq!(flags, [true, false]);
+}
+
+/// A literal whose datatype has an undeclared prefix marks its triple, in
+/// a triple term too.
+#[test]
+fn a_datatype_with_an_undeclared_prefix_marks_its_triple() {
+    let r = p(concat!(
+        "<urn:s> <urn:p> \"42\"^^missing:Integer .\n",
+        "<urn:s> <urn:p> <<( <urn:a> <urn:b> \"1\"^^missing:t )>> .\n",
+        "<urn:s> <urn:p> ( \"2\"^^missing:t ) .\n",
+        "<urn:s> <urn:p> \"3\"^^<urn:t> .\n",
+    ));
+    let flags: Vec<_> = r.triples.iter().map(|t| t.unresolved).collect();
+    // s p "42" | s p <<( )>> | _:l first "2" | _:l rest nil | s p _:l | s p "3"
+    assert_eq!(flags, [true, true, true, false, false, false]);
 }
 
 #[test]

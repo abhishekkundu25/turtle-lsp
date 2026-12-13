@@ -208,6 +208,8 @@ impl Effects {
 pub(crate) struct Workspace {
     roots: Vec<PathBuf>,
     open: FxHashMap<String, Doc>,
+    /// How many times a document was opened ([`Workspace::opened`]).
+    opens: u64,
     disk: FxHashMap<String, Arc<Analysis>>,
     settings_prefixes: PrefixMap,
     /// Facts from every analysis: the open document's when it is open, else
@@ -354,6 +356,13 @@ impl Workspace {
         self.open.get(uri).map(|d| d.version)
     }
 
+    /// Which open of the workspace the open document `uri` is: a document
+    /// closed and opened again has another, while the client may give it
+    /// the same version for other text.
+    pub(crate) fn opened(&self, uri: &str) -> Option<u64> {
+        self.open.get(uri).map(|d| d.opened)
+    }
+
     /// What the open document `uri` is.
     pub(crate) fn doc_kind(&self, uri: &str) -> Option<DocKind> {
         self.open.get(uri).map(|d| d.kind)
@@ -448,11 +457,13 @@ impl Workspace {
             // index keeps its contribution until the open document is analyzed.
             self.disk.remove(&uri);
         }
+        self.opens += 1;
         self.open.insert(
             uri.clone(),
             Doc {
                 text,
                 version,
+                opened: self.opens,
                 kind,
                 from,
                 analyzed: Analyzed::No,

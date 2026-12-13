@@ -72,7 +72,19 @@ pub(crate) fn code_actions(
                 else {
                     continue;
                 };
-                if missing.contains(&p) || span(d.range).is_none() {
+                // Only where the query's own checks flag the prefix now: a
+                // diagnostic made before it was declared would declare it twice.
+                let flagged = span(d.range).is_some_and(|s| {
+                    q.text()
+                        .get(s.start as usize..s.end as usize)
+                        .and_then(|t| t.split(':').next())
+                        == Some(&p)
+                        && q.doc
+                            .diagnostics()
+                            .iter()
+                            .any(|f| f.code == "undeclared-prefix" && f.span == s)
+                });
+                if missing.contains(&p) || !flagged {
                     continue;
                 }
                 let tails = Tails::default();
@@ -608,6 +620,14 @@ mod tests {
             replayed(unused, "PREFIX p: <urn:p:>\nSELECT * { p:s ?p 1 }\n"),
             none
         );
+        // The same span, but the prefix is declared now.
+        assert_eq!(
+            replayed(
+                "# namespace\nSELECT * { foaf:x ?p 1 }\n",
+                "PREFIX foaf: <https://example.org/custom/>\nSELECT * { foaf:x ?p 1 }\n"
+            ),
+            none
+        );
         // Other text of the same length where the term was.
         let rdfs = "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n";
         let misspelt = format!("{rdfs}SELECT * {{ ?s rdfs:labl ?o }}\n");
@@ -621,5 +641,10 @@ mod tests {
         // The text it was made for still gets its fixes.
         assert_eq!(replayed(unused, unused), ["Remove unused prefix"]);
         assert_eq!(replayed(&misspelt, &misspelt), ["Change to 'rdfs:label'"]);
+        let undeclared = "SELECT * { foaf:x ?p 1 }\n";
+        assert_eq!(
+            replayed(undeclared, undeclared),
+            ["Add PREFIX foaf: <http://xmlns.com/foaf/0.1/>"]
+        );
     }
 }

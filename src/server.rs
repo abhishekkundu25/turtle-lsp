@@ -1530,12 +1530,14 @@ impl Server {
 
     /// `textDocument/diagnostic`: a full report, or `unchanged` when neither
     /// the document nor the knowledge generation moved since `previousResultId`.
+    /// An open document is named by its open and its version: the client
+    /// may give a document opened again the version of the last open.
     fn pull_diagnostics(&mut self, p: DocumentDiagnosticParams) -> DocumentDiagnosticReportResult {
         let uri = normalize_uri(p.text_document.uri.as_str());
-        let version = self
-            .ws
-            .version(&uri)
-            .map_or_else(|| "disk".to_string(), |v| v.to_string());
+        let version = match (self.ws.opened(&uri), self.ws.version(&uri)) {
+            (Some(open), Some(v)) => format!("{open}.{v}"),
+            _ => "disk".to_string(),
+        };
         let described = self.ws.knowledge().described_generation();
         let mut result_id = Some(self.refresh.report_id(&version, described));
         if p.previous_result_id.is_some() && p.previous_result_id == result_id {

@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub(crate) struct Doc {
     pub(crate) text: String,
     pub(crate) version: i32,
+    /// Which open of the workspace this is ([`Workspace::opened`](super::Workspace::opened)).
+    pub(super) opened: u64,
     pub(crate) kind: DocKind,
     /// Where `kind` comes from.
     pub(super) from: KindFrom,

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The "Add prefix" quick fix of an older diagnostic** is no longer offered
+  once the prefix is declared, in Turtle and SPARQL. It added a second
+  declaration that bound the prefix to another namespace.
+- **A literal whose datatype has an undeclared prefix** (`"42"^^missing:t`)
+  no longer goes into the SHACL and query graph, as a term with an
+  undeclared prefix already did not. `check` showed a false
+  `shacl-violation` for it.
+- **An N-Quads line without its final `.`** no longer takes the next line's
+  subject as its graph label. The missing `.` is reported and the next quad
+  is kept.
+- **A file created in a folder deleted in the same watcher batch** (as
+  `git checkout` can report) stays indexed.
+- **Pulled diagnostics of a document closed and opened again** are sent in
+  full. The server answered `unchanged` when the client gave the new text
+  the version of the last open, and the old errors stayed.
+
 ## 0.26.0 — 2026-12-13
 
 ### Added

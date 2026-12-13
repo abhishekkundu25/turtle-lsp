@@ -227,6 +227,8 @@ pub(crate) struct Fixer<'a> {
     imports: RefCell<FxHashMap<String, Option<(String, TextEdit)>>>,
     /// Where each undeclared prefix is first used.
     first_uses: OnceCell<FxHashMap<&'a str, u32>>,
+    /// [`Fixer::undefined_at`]: the uses of undefined prefixes now.
+    undefined: OnceCell<FxHashMap<Span, &'a str>>,
     /// [`Fixer::declaration`] by prefix, namespace and the offset it serves.
     declarations: RefCell<FxHashMap<(String, String, u32), TextEdit>>,
     /// The document's tokens, lexed once for all the fixes when it keeps none.
@@ -254,6 +256,7 @@ impl<'a> Fixer<'a> {
             ontology: OnceCell::new(),
             imports: RefCell::default(),
             first_uses: OnceCell::new(),
+            undefined: OnceCell::new(),
             declarations: RefCell::default(),
             tokens: OnceCell::new(),
             flagged: OnceCell::new(),
@@ -326,6 +329,30 @@ impl<'a> Fixer<'a> {
                 .collect();
             flagged
         })
+    }
+
+    /// Whether `span` is a use of `prefix` that the document does not define
+    /// now, as [`super::diagnostics`] finds them: a client's
+    /// `undeclared-prefix` or `jsonld-undefined-prefix` diagnostic is fixed
+    /// only there. One made before the prefix was defined would define it a
+    /// second time, bound to another namespace.
+    fn undefined_at(&self, span: Span, prefix: &str) -> bool {
+        let uses = self.undefined.get_or_init(|| {
+            let a = self.a;
+            if a.parsed.syntax.family() == Family::JsonLd {
+                jsonld::lint::undefined_prefixes(&a.text, &a.source_index)
+                    .into_iter()
+                    .collect()
+            } else {
+                a.parsed
+                    .prefix_uses
+                    .iter()
+                    .filter(|u| !u.resolved)
+                    .map(|u| (u.span, u.name.as_str()))
+                    .collect()
+            }
+        });
+        uses.get(&span) == Some(&prefix)
     }
 
     /// Edits replacing whole tokens, through [`text_edits_in`].
@@ -402,7 +429,10 @@ impl<'a> Fixer<'a> {
                 else {
                     return Vec::new();
                 };
-                let Some(Span { start: at, .. }) = self.span(d.range) else {
+                let Some(Span { start: at, .. }) = self
+                    .span(d.range)
+                    .filter(|&s| self.undefined_at(s, &prefix))
+                else {
                     return Vec::new();
                 };
                 // The title names what the edit inserts.
@@ -435,7 +465,10 @@ impl<'a> Fixer<'a> {
                 let Some(FixData::UndefinedPrefix { prefix, namespace }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(Span { start: offset, .. }) = self.span(d.range) else {
+                let Some(Span { start: offset, .. }) = self
+                    .span(d.range)
+                    .filter(|&s| self.undefined_at(s, &prefix))
+                else {
                     return Vec::new();
                 };
                 let member = format!("{}: {}", Value::from(prefix), Value::from(namespace));
@@ -1338,6 +1371,70 @@ mod tests {
         assert_eq!(flagged, [unused("@prefix u:").range]);
         assert_eq!(fixer.for_diagnostic(&unused("@prefix u:")).len(), 1);
         assert_eq!(fixer.for_diagnostic(&unused("@prefix dct:")).len(), 0);
+    }
+
+    /// An `undeclared-prefix` diagnostic from before the user declared the
+    /// prefix gets no fix: it would add a second declaration that rebinds
+    /// the prefix.
+    #[test]
+    fn a_stale_undeclared_prefix_diagnostic_gets_no_fix() {
+        let uri: Uri = "file:///t/doc.ttl".parse().unwrap();
+        let k = Knowledge::default();
+        let before = Analysis::new(
+            uri.to_string(),
+            "# namespace\nfoaf:x <urn:p> 1 .\n",
+            Arc::default(),
+            true,
+        );
+        let stale: Vec<Diagnostic> = diagnostics(&before, &k, Encoding::Utf8)
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("undeclared-prefix".into())))
+            .collect();
+        assert_eq!(stale.len(), 1);
+        let fixer = Fixer::new(&before, &k, Encoding::Utf8, &uri);
+        assert!(!fixer.for_diagnostic(&stale[0]).is_empty());
+        let after = Analysis::new(
+            uri.to_string(),
+            "@prefix foaf: <https://example.org/custom/> .\nfoaf:x <urn:p> 1 .\n",
+            Arc::default(),
+            true,
+        );
+        let fixer = Fixer::new(&after, &k, Encoding::Utf8, &uri);
+        assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
+    }
+
+    /// The same in JSON-LD: a prefix the `@context` defines now gets no
+    /// second member.
+    #[test]
+    fn a_stale_undefined_prefix_diagnostic_gets_no_fix() {
+        let uri: Uri = "file:///t/doc.jsonld".parse().unwrap();
+        let k = Knowledge::default();
+        let before = Analysis::new(
+            uri.to_string(),
+            "{\"@context\": {\"a\": \"urn:a\"},\n \"@id\": \"foaf:me\"}\n",
+            Arc::default(),
+            true,
+        );
+        let stale: Vec<Diagnostic> = diagnostics(&before, &k, Encoding::Utf8)
+            .into_iter()
+            .filter(|d| {
+                d.code
+                    == Some(NumberOrString::String(
+                        jsonld::lint::UNDEFINED_PREFIX.into(),
+                    ))
+            })
+            .collect();
+        assert_eq!(stale.len(), 1);
+        let fixer = Fixer::new(&before, &k, Encoding::Utf8, &uri);
+        assert!(!fixer.for_diagnostic(&stale[0]).is_empty());
+        let after = Analysis::new(
+            uri.to_string(),
+            "{\"@context\": {\"foaf\": \"https://example.org/custom/\"},\n \"@id\": \"foaf:me\"}\n",
+            Arc::default(),
+            true,
+        );
+        let fixer = Fixer::new(&after, &k, Encoding::Utf8, &uri);
+        assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
     }
 }
 
