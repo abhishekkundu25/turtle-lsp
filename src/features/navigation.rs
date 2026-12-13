@@ -1529,6 +1529,12 @@ mod tests {
             renamed(text, " .", "urn:changed", ("", "")),
             "<urn:s><urn:p><urn:changed> ."
         );
+        // A prefixed name before an IRI it touches (`mf:include<a.ttl>`).
+        let text = "@prefix mf: <urn:mf#> .\n<urn:s> mf:include<urn:a> .";
+        assert_eq!(
+            renamed(text, "<urn:a>", "urn:changed", ("", "")),
+            "@prefix mf: <urn:mf#> .\n<urn:s> mf:include<urn:changed> ."
+        );
     }
 
     /// Each rename keeps every triple but the renamed term: the names it

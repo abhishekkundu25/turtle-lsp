@@ -1409,8 +1409,12 @@ fn renamed(a: &Analysis, off: u32, name: &str) -> Option<(Iri, Iri)> {
     }
     let refs = &a.parsed.refs;
     let from = refs.partition_point(|r| r.span.end < off);
-    let mut near = refs[from..].iter().take_while(|r| r.span.start <= off);
-    let r = near.find(|r| inside(r.span))?;
+    let near = || refs[from..].iter().take_while(|r| r.span.start <= off);
+    // Of two touching names, the one that starts at the offset is renamed;
+    // one that ends there only when none starts there.
+    let r = near()
+        .find(|r| off < r.span.end)
+        .or_else(|| near().find(|r| inside(r.span)))?;
     // In RDF/XML and the OWL syntaxes the prefix of a name is part of
     // the IRI a rename there changes.
     if let Form::PName { prefix_len } = r.form
