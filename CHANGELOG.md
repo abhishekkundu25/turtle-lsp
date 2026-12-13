@@ -13,7 +13,7 @@
   `shacl-violation` for it.
 - **An N-Quads line without its final `.`** no longer takes the next line's
   subject as its graph label. The missing `.` is reported and the next quad
-  is kept.
+  is kept, in N-Triples too, also when the next line is indented.
 - **A file created in a folder deleted in the same watcher batch** (as
   `git checkout` can report) stays indexed.
 - **Pulled diagnostics of a document closed and opened again** are sent in

@@ -772,10 +772,12 @@ impl<'a> P<'a> {
     }
     /// Where a new statement can start, for recovery: the current token is at
     /// column 0, or inside a graph block, first on its line and no deeper
-    /// than the block's statements.
+    /// than the block's statements. In N-Triples and N-Quads a statement is
+    /// one line: first on its line is enough.
     fn at_line_start(&self) -> bool {
         match self.line_indent() {
             Some(0) => true,
+            Some(_) if self.out.syntax.is_line_based() => true,
             Some(c) => self.in_graph && self.graph_indent.is_some_and(|indent| c <= indent),
             None => false,
         }
@@ -1099,7 +1101,7 @@ impl<'a> P<'a> {
     fn quad_label(&mut self, from: usize) -> R<()> {
         // A term on the next line is no label: it starts the next quad, and
         // the missing `.` is reported at the end of this one.
-        let Some(t) = self.peek().filter(|_| self.line_indent().is_none()) else {
+        let Some(t) = self.peek().filter(|_| !self.at_line_start()) else {
             return Ok(());
         };
         let span = Span::new(t.start, t.end);

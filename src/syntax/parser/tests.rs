@@ -381,21 +381,27 @@ fn nquads_puts_each_line_in_its_graph() {
 }
 
 /// A line without its final `.` does not take the next line's subject as
-/// its graph label: the missing `.` is reported and the next quad is kept.
+/// its graph label: the missing `.` is reported and the next statement is
+/// kept, however far it is indented. N-Triples ends a line the same way.
 #[test]
-fn an_nquads_line_without_its_dot_keeps_the_next_line() {
-    let r = nq("<urn:a> <urn:p> <urn:b>\n<urn:c> <urn:q> <urn:d> .\n");
-    assert_eq!(
-        messages(&r),
-        ["Expected '.' to end the statement"],
-        "{:?}",
-        r.errors
-    );
-    assert_eq!(r.errors[0].span.start, 16);
-    assert_eq!(r.triples.len(), 2);
-    assert_eq!(r.triples[0].graph, None);
-    assert_eq!(r.triples[1].s, Node::Iri(Iri::intern("urn:c")));
-    assert_eq!(r.triples[1].graph, None);
+fn a_line_without_its_dot_keeps_the_next_line() {
+    for indent in ["", "  "] {
+        for syntax in [Syntax::NQuads, Syntax::NTriples] {
+            let src = format!("<urn:a> <urn:p> <urn:b>\n{indent}<urn:c> <urn:q> <urn:d> .\n");
+            let r = parse(&src, &PrefixMap::default(), syntax);
+            assert_eq!(
+                messages(&r),
+                ["Expected '.' to end the statement"],
+                "{syntax:?} {src:?}: {:?}",
+                r.errors
+            );
+            assert_eq!(r.errors[0].span.start, 16);
+            assert_eq!(r.triples.len(), 2, "{syntax:?} {src:?}");
+            assert_eq!(r.triples[0].graph, None);
+            assert_eq!(r.triples[1].s, Node::Iri(Iri::intern("urn:c")));
+            assert_eq!(r.triples[1].graph, None);
+        }
+    }
 }
 
 #[test]

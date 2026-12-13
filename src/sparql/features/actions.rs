@@ -54,6 +54,20 @@ pub(crate) fn code_actions(
         let (start, end) = (q.exact_offset(enc, r.start)?, q.exact_offset(enc, r.end)?);
         (start <= end).then(|| Span::new(start, end))
     };
+    // What the query's own checks flag now, by code and span, found once:
+    // a client's prefix diagnostic is fixed only where one of these is.
+    let flagged = std::cell::OnceCell::new();
+    let flagged_now = |code: &str, s: Span| {
+        flagged
+            .get_or_init(|| {
+                q.doc
+                    .diagnostics()
+                    .iter()
+                    .map(|f| (f.code, f.span))
+                    .collect::<FxHashSet<_>>()
+            })
+            .contains(&(code, s))
+    };
     let mut missing: Vec<String> = Vec::new();
     for d in &params.context.diagnostics {
         if d.source.as_deref() != Some(SOURCE) {
@@ -72,19 +86,19 @@ pub(crate) fn code_actions(
                 else {
                     continue;
                 };
-                // Only where the query's own checks flag the prefix now: a
-                // diagnostic made before it was declared would declare it twice.
-                let flagged = span(d.range).is_some_and(|s| {
+                if missing.contains(&p) {
+                    continue;
+                }
+                // A diagnostic made before the prefix was declared would
+                // declare it twice.
+                let undeclared = span(d.range).is_some_and(|s| {
                     q.text()
                         .get(s.start as usize..s.end as usize)
                         .and_then(|t| t.split(':').next())
                         == Some(&p)
-                        && q.doc
-                            .diagnostics()
-                            .iter()
-                            .any(|f| f.code == "undeclared-prefix" && f.span == s)
+                        && flagged_now("undeclared-prefix", s)
                 });
-                if missing.contains(&p) || !flagged {
+                if !undeclared {
                     continue;
                 }
                 let tails = Tails::default();
@@ -100,12 +114,7 @@ pub(crate) fn code_actions(
             }
             "unused-prefix" | "duplicate-prefix" => {
                 // Only where the query's own checks flag a declaration now.
-                let Some(span) = span(d.range).filter(|&s| {
-                    q.doc
-                        .diagnostics()
-                        .iter()
-                        .any(|f| f.code == code.as_str() && f.span == s)
-                }) else {
+                let Some(span) = span(d.range).filter(|&s| flagged_now(code, s)) else {
                     continue;
                 };
                 let span = removal(q.text(), span);
@@ -596,6 +605,51 @@ mod tests {
                 CodeActionOrCommand::Command(c) => c.title,
             })
             .collect()
+    }
+
+    /// The quick fixes of a query with `n` undeclared uses of one prefix,
+    /// asked with all their diagnostics: the fastest of three runs.
+    #[cfg(not(debug_assertions))]
+    fn fixes_took(n: usize) -> std::time::Duration {
+        let uri = "file:///q.rq";
+        let text = format!("SELECT * {{ {}}}\n", "?s foaf:x ?o . ".repeat(n));
+        let q = SparqlAnalysis::new(uri.into(), &text, Arc::new(PrefixMap::default()));
+        let (k, enc) = (Knowledge::default(), Encoding::Utf8);
+        let diagnostics = super::super::diagnostics::diagnostics(&q, &k, enc, &Default::default());
+        assert_eq!(diagnostics.len(), n);
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier {
+                uri: uri.parse().unwrap(),
+            },
+            range: Range::default(),
+            context: CodeActionContext {
+                diagnostics,
+                only: Some(vec![CodeActionKind::QUICKFIX]),
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                code_actions(&q, &k, enc, &params, false);
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    /// Many diagnostics of one prefix: the fixes cost what the diagnostics
+    /// are, not their square.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_the_fixes_of_many_undeclared_uses_take_linear_time() {
+        let (small, big) = (fixes_took(5_000), fixes_took(20_000));
+        assert!(
+            big < small * 6 + std::time::Duration::from_millis(5),
+            "{big:?} for 20,000 uses, {small:?} for 5,000"
+        );
     }
 
     /// A diagnostic made for an older query gets no fix.
