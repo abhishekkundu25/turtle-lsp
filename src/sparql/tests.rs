@@ -500,6 +500,52 @@ fn a_subquery_is_its_own_scope_except_what_it_projects() {
     assert!(st.vars.iter().all(|v| v.scope == st.operations[0].scope));
 }
 
+/// After `!` comes one IRI (or a parenthesised set), never another `!`: a
+/// run of them is an error, however long, and the walk does not nest on it.
+#[test]
+fn a_run_of_negations_in_a_path_is_one_error_not_a_crash() {
+    for n in [2, 200, 50_000] {
+        let text = format!("ASK {{ ?s {}<urn:p> ?o }}", "!".repeat(n));
+        let found = on_small_stack(move || codes(&text));
+        assert_eq!(found, ["syntax"], "{n}");
+    }
+    for path in [
+        "!<urn:p>",
+        "!^<urn:p>",
+        "!a",
+        "!(<urn:p>|^<urn:q>)",
+        "!<urn:p>/<urn:q>",
+    ] {
+        let text = format!("ASK {{ ?s {path} ?o }}");
+        assert!(diags(&text).is_empty(), "{path}: {:?}", diags(&text));
+    }
+}
+
+/// `PREFIX` and `BASE` belong in the prologue: inside an operation they are
+/// an error, after the `;` that ends an update operation they are not.
+#[test]
+fn a_prefix_inside_an_operation_is_a_syntax_error() {
+    for text in [
+        "INSERT DATA {\n  PREFIX ex: <http://example.org/>\n  ex:s ex:p ex:o .\n}",
+        "INSERT DATA PREFIX ex: <http://example.org/> { ex:s ex:p ex:o }",
+        "INSERT DATA { <urn:s> <urn:p> 1 }\nPREFIX ex: <http://example.org/>\nINSERT DATA { ex:s ex:p ex:o }",
+        "DELETE WHERE { BASE <http://example.org/> ?s ?p ?o }",
+        "SELECT * WHERE {\n  PREFIX ex: <http://example.org/>\n  ex:s ex:p ?o .\n}",
+    ] {
+        let d = diags(text);
+        assert_eq!(d.len(), 1, "{text}: {d:?}");
+        assert_eq!((d[0].0, d[0].1), ("syntax", Level::Error), "{text}: {d:?}");
+        let kw = if text.contains("BASE") {
+            "BASE"
+        } else {
+            "PREFIX"
+        };
+        assert_eq!(d[0].2, kw, "{text}: {d:?}");
+    }
+    let text = "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX ex: <http://example.org/>\nINSERT DATA { ex:s ex:p ex:o }";
+    assert!(diags(text).is_empty(), "{:?}", diags(text));
+}
+
 #[test]
 fn iris_have_roles_and_resolve() {
     let text = format!(

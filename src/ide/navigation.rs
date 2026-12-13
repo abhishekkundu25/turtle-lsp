@@ -737,4 +737,49 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("https://schema.org/"), "{err}");
     }
+
+    /// A subquery right inside `OPTIONAL`, `MINUS`, `GRAPH`, `SERVICE`,
+    /// `EXISTS` or `WHERE` is a scope of its own: renaming a variable it does
+    /// not project leaves the one outside alone.
+    #[test]
+    fn renaming_a_variable_of_a_subquery_in_a_keyword_group_keeps_the_outer_one() {
+        let dir = Dir::new("rename-subquery");
+        let settings = Settings::default();
+        for keyword in [
+            "OPTIONAL",
+            "MINUS",
+            "GRAPH <urn:g>",
+            "SERVICE <urn:s>",
+            "FILTER EXISTS",
+        ] {
+            let text = format!(
+                "SELECT ?x WHERE {{\n  VALUES ?x {{ 1 }}\n  {keyword} {{ SELECT ?y WHERE {{ ?x <urn:p> ?y }} }}\n}}\n"
+            );
+            let want = text.replace("{ ?x <urn:p>", "{ ?local <urn:p>");
+            let rq = dir.write("q.rq", &text);
+            let mut ws = workspace(&dir);
+            ws.open_doc(rq.clone(), text.clone(), 1);
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            let edit = s
+                .rename(&rq, at(&text, "?x <urn:p>", 1, false), "local")
+                .unwrap()
+                .unwrap();
+            assert_eq!(apply(&text, edits_of(&edit, &rq)), want, "{keyword}");
+        }
+        for text in [
+            "SELECT ?x WHERE { SELECT ?y WHERE { ?x <urn:p> ?y } }\n",
+            "INSERT { <urn:s> <urn:p> ?x } WHERE { SELECT ?y WHERE { ?x <urn:p> ?y } }\n",
+        ] {
+            let want = text.replace("{ ?x <urn:p>", "{ ?local <urn:p>");
+            let rq = dir.write("q.rq", text);
+            let mut ws = workspace(&dir);
+            ws.open_doc(rq.clone(), text.into(), 1);
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            let edit = s
+                .rename(&rq, at(text, "?x <urn:p>", 1, false), "local")
+                .unwrap()
+                .unwrap();
+            assert_eq!(apply(text, edits_of(&edit, &rq)), want, "{text}");
+        }
+    }
 }

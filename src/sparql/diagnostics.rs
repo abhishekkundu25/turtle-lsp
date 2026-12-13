@@ -78,16 +78,30 @@ pub(super) fn diagnostics(
             .expect("placeholder namespace is an IRI");
     }
     // `spargebra` takes a prologue only at the start of an update, where the
-    // grammar allows one before any operation: those declarations are left
-    // out of the text it parses and their prefixes given to it instead.
+    // grammar also allows one after the `;` that ends an operation: those
+    // declarations are left out of the text it parses and their prefixes
+    // given to it instead. One inside an operation, or after one with no `;`
+    // between, stays for `spargebra` to report.
     let mut blanked: Option<(String, Vec<Token>)> = None;
-    if st.is_update
-        && let Some(first) = st.operations.first()
-    {
-        let later = |s: &Span| s.start > first.keyword.start;
-        let spans: Vec<Span> = (st.prefixes.iter().map(|p| p.span).filter(later))
-            .chain(st.bases.iter().map(|b| b.span).filter(later))
-            .chain(st.versions.iter().map(|v| v.span).filter(later))
+    if st.is_update {
+        let between = |s: &Span| {
+            let Some(op) = st
+                .operations
+                .iter()
+                .rev()
+                .find(|o| o.keyword.start < s.start)
+            else {
+                return false;
+            };
+            let from = tokens.partition_point(|t| t.span.start < op.span.end);
+            tokens[from..]
+                .iter()
+                .take_while(|t| t.span.end <= s.start)
+                .any(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+        };
+        let spans: Vec<Span> = (st.prefixes.iter().map(|p| p.span).filter(between))
+            .chain(st.bases.iter().map(|b| b.span).filter(between))
+            .chain(st.versions.iter().map(|v| v.span).filter(between))
             .collect();
         if !spans.is_empty() {
             let mut t = text.as_bytes().to_vec();
@@ -100,7 +114,7 @@ pub(super) fn diagnostics(
             }
             // Every byte of whole characters became a space: still UTF-8.
             let t = String::from_utf8(t).unwrap_or_else(|_| text.to_owned());
-            for p in st.prefixes.iter().filter(|p| later(&p.span)) {
+            for p in st.prefixes.iter().filter(|p| between(&p.span)) {
                 let ns = p.resolved.clone().unwrap_or_else(|| placeholder(0));
                 parser = match parser.clone().with_prefix(&p.name, ns) {
                     Ok(next) => next,
