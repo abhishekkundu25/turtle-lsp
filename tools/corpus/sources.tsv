@@ -31,7 +31,7 @@ w3c-time	ttl	https://www.w3.org/2006/time	251bd6970b0d7a5efa97ff681afe81a297df85
 w3c-skos	rdf	https://www.w3.org/2004/02/skos/core.rdf	e79633b8d0564816cee8a99f5c9acf9a0e6fc7257c7209acd684ecad53a89dd6
 dcterms	ttl	https://www.dublincore.org/specifications/dublin-core/dcmi-terms/dublin_core_terms.ttl	13df401072dd7015bf9d75162f3e41c8138075304b7b9cc1aa1e9c16db976797
 foaf	rdf	https://xmlns.com/foaf/spec/index.rdf	3d859b5d92a2c3d041545d014fa826f682ca06d056af8c7b31e32d930abf2bc5
-brick	ttl	https://brickschema.org/schema/Brick.ttl	6631d217d480b1942f7c273bf59a8b0b992ac169dec53735a6f5d8f67a037bbe
+brick	ttl	https://brickschema.org/schema/Brick.ttl	f665c93e5426a66257a8f34173ceb87a4674b9b15286e0390a5a61cfb905f8a9
 saref	ttl	https://saref.etsi.org/core/v3.2.1/saref.ttl	d3d859e57c7a07558a8c674868eb37a5f529636876ac7f4b26c140b2bedb218a
 qudt-schema	ttl	https://qudt.org/2.1/schema/qudt	25e9d4c127f5579b3fee083870fcbc38e0e01502f581b587c771a327b172107e
 qudt-units	ttl	https://qudt.org/2.1/vocab/unit	e370350d293d2c84d1d67b8963920ac2c5f153a9c283ac958b6a033e3c845511

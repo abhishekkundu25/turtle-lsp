@@ -45,10 +45,25 @@ runs:
       with:
         neovim: true
         version: v0.11.7
+    # action-setup-vim needs unzip, which Git for Windows stopped shipping.
+    - name: Install Neovim on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $zip = Join-Path $env:RUNNER_TEMP nvim-win64.zip
+        $url = 'https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip'
+        Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 1 -RetryIntervalSec 2
+        $sha256 = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha256) {
+          throw "Neovim checksum mismatch for $url"
+        }
+        Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP
+        Join-Path $env:RUNNER_TEMP 'nvim-win64\bin' >> $env:GITHUB_PATH
     # A download fails now and then: one retry, and the second failure fails
     # the job (the Neovim tests fail without nvim when CI=true).
     - name: Install Neovim (for the editor checks)
       id: nvim
+      if: runner.os != 'Windows'
       continue-on-error: true
       uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
       env:

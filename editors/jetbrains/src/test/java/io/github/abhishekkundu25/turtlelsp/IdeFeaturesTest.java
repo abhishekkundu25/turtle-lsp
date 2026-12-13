@@ -567,7 +567,18 @@ public class IdeFeaturesTest extends UsefulTestCase {
     }
 
     /** Clicking the Run query lens on a SPARQL file opens the Markdown results document. */
+    /** Without the panel (no JCEF), the server writes the results as Markdown and opens them. */
     public void testRunQueryLensOpensMarkdownResults() throws Exception {
+        var saved = QueryResults.views;
+        QueryResults.views = null;
+        try {
+            runQueryLensOpensMarkdownResults();
+        } finally {
+            QueryResults.views = saved;
+        }
+    }
+
+    private void runQueryLensOpensMarkdownResults() throws Exception {
         PsiFile data = fixture.addFileToProject("rq_data.ttl",
                 "@prefix ex: <http://example.org/> .\nex:alice ex:name \"Alice\" .\n");
         PsiFile rq = fixture.addFileToProject("rq_query.rq",
@@ -600,6 +611,105 @@ public class IdeFeaturesTest extends UsefulTestCase {
         String results = new String(md.contentsToByteArray(), StandardCharsets.UTF_8);
         assertTrue("expected ex:alice in results: " + results, results.contains("ex:alice"));
         assertTrue("expected Alice in results: " + results, results.contains("\"Alice\""));
+    }
+
+    /**
+     * With the panel, the client declares turtle/queryResults: the Run query
+     * lens shows the server's result object in the document's Query Results
+     * tab (no Markdown file), and the page's Rerun and Copy work.
+     */
+    public void testRunQueryLensShowsTheResultsPanel() {
+        var saved = QueryResults.views;
+        List<RecordingView> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        QueryResults.views = () -> {
+            RecordingView v = new RecordingView();
+            made.add(v);
+            return v;
+        };
+        try {
+            PsiFile data = fixture.addFileToProject("panel_data.ttl",
+                    "@prefix ex: <http://example.org/> .\nex:alice ex:name \"Alice\" .\n");
+            PsiFile rq = fixture.addFileToProject("panel_query.rq",
+                    "PREFIX ex: <http://example.org/>\nSELECT ?s ?n WHERE { ?s ex:name ?n }\n");
+            LanguageServerItem ls = openAndConnect(data);
+            openAndConnect(rq);
+            CodeLens runLens = awaitRetryCancel(() -> LSPFileSupport.getSupport(rq).getCodeLensSupport()
+                            .getCodeLenses(new CodeLensParams(
+                                    new TextDocumentIdentifier(ls.getClientFeatures().toString(rq.getVirtualFile())))))
+                    .getCodeLensData().stream()
+                    .map(CodeLensData::getCodeLens)
+                    .filter(l -> l.getCommand() != null && "turtle.runQuery".equals(l.getCommand().getCommand()))
+                    .findFirst()
+                    .orElseThrow();
+            var entry = ls.getClientFeatures().getCodeLensFeature().createCodeVisionEntry(
+                    runLens, new LSPCodeLensProvider().getId(), new LSPCodeLensFeature.LSPCodeLensContext(rq, ls));
+            assertInstanceOf(entry, ClickableTextCodeVisionEntry.class);
+            fixture.openFileInEditor(rq.getVirtualFile());
+            ((ClickableTextCodeVisionEntry) entry).getOnClick().invoke(null, fixture.getEditor());
+
+            boolean shown = waitUntil(() -> made.size() == 1 && made.get(0).done().size() == 1, 15_000);
+            assertTrue("expected a result in the panel; pages " + made.size()
+                    + (made.isEmpty() ? "" : ", shown " + made.get(0).shown), shown);
+            RecordingView view = made.get(0);
+            assertEquals("running", view.shown.get(0).get("phase").getAsString());
+            String result = view.done().get(0).toString();
+            assertTrue(result, result.contains("\"kind\":\"select\""));
+            assertTrue(result, result.contains("http://example.org/alice"));
+            assertTrue(result, result.contains("Alice"));
+            assertFalse("no Markdown results with the panel", Arrays.stream(
+                    FileEditorManager.getInstance(fixture.getProject()).getOpenFiles())
+                    .anyMatch(v -> v.getName().endsWith(".md")));
+            var window = com.intellij.openapi.wm.ToolWindowManager.getInstance(fixture.getProject())
+                    .getToolWindow(QueryResults.TOOL_WINDOW);
+            assertNotNull(window);
+            assertNotNull(window.getContentManager().findContent("panel_query.rq"));
+
+            // The page's Rerun: the same tab, with the reasoning chosen.
+            view.post("{\"type\":\"rerun\",\"reasoning\":\"off\"}");
+            assertTrue("expected a second result", waitUntil(() -> view.done().size() == 2, 15_000));
+            assertEquals(1, made.size());
+            assertEquals("off", view.done().get(1).getAsJsonObject("result").get("reasoning").getAsString());
+
+            // The page's Copy: its text goes to the clipboard.
+            view.post("{\"type\":\"copy\",\"text\":\"?s\\t?n\\n\"}");
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            assertEquals("?s\t?n\n", com.intellij.openapi.ide.CopyPasteManager.getInstance()
+                    .getContents(java.awt.datatransfer.DataFlavor.stringFlavor));
+        } finally {
+            QueryResults.views = saved;
+        }
+    }
+
+    /** A Query Results page that records what it is shown and posts what a test gives it. */
+    private static final class RecordingView implements ResultsView {
+        final List<com.google.gson.JsonObject> shown = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private java.util.function.Consumer<com.google.gson.JsonObject> handler = m -> {};
+
+        List<com.google.gson.JsonObject> done() {
+            return shown.stream().filter(v -> "done".equals(v.get("phase").getAsString())).toList();
+        }
+
+        void post(String message) {
+            handler.accept(com.google.gson.JsonParser.parseString(message).getAsJsonObject());
+        }
+
+        @Override
+        public @org.jetbrains.annotations.NotNull javax.swing.JComponent component() {
+            return new javax.swing.JPanel();
+        }
+
+        @Override
+        public void show(@org.jetbrains.annotations.NotNull com.google.gson.JsonObject view) {
+            shown.add(view.deepCopy());
+        }
+
+        @Override
+        public void onMessage(@org.jetbrains.annotations.NotNull java.util.function.Consumer<com.google.gson.JsonObject> h) {
+            handler = h;
+        }
+
+        @Override
+        public void dispose() {}
     }
 
     /** Project settings in {@code turtle-lsp.json} load at startup and reload on change. */
