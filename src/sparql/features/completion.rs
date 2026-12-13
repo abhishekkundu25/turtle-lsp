@@ -88,7 +88,14 @@ pub(crate) fn completion_at(
     if in_literal(toks, text, offset) {
         return empty();
     }
-    let mut start = word_start(text, offset);
+    let i = toks.partition_point(|t| (t.span.start as usize) < offset);
+    // A prefixed name the cursor is in or at the end of is typed from its
+    // start; else the scan finds what is typed.
+    let pname = i
+        .checked_sub(1)
+        .map(|i| toks[i].span)
+        .filter(|s| toks[i - 1].kind == TokenKind::PName && offset <= s.end as usize);
+    let mut start = pname.map_or_else(|| word_start(text, offset), |s| s.start as usize);
     let sigil = start > 0
         && matches!(text.as_bytes()[start - 1], b'?' | b'$')
         && !text[..start - 1]
@@ -99,13 +106,35 @@ pub(crate) fn completion_at(
         start -= 1;
     }
     // The token the cursor is in, when it is the name typed from `start`,
-    // is replaced to its end.
-    let i = toks.partition_point(|t| (t.span.start as usize) < offset);
+    // or with nothing typed a name that starts at the cursor, is replaced
+    // to its end.
+    let next = toks.get(i).filter(|t| {
+        start == offset
+            && t.span.start as usize == offset
+            && matches!(
+                t.kind,
+                TokenKind::PName
+                    | TokenKind::Keyword
+                    | TokenKind::Function
+                    | TokenKind::A
+                    | TokenKind::Boolean
+            )
+    });
     let end = i
         .checked_sub(1)
         .map(|i| toks[i].span)
         .filter(|s| s.start as usize == start && offset < s.end as usize)
+        .or(next.map(|t| t.span))
         .map_or(offset, |s| s.end as usize);
+    // A `<` just before is an IRI not closed yet, unless an expression
+    // reads it as less-than: no name is written in an IRI.
+    let before = &text[..start];
+    if before.ends_with('<')
+        && !before.ends_with("<<")
+        && !matches!(context(q, start as u32), Context::Expression { .. })
+    {
+        return empty();
+    }
     let typed = &text[start..offset];
     let replace = q.range(enc, Span::new(start as u32, end as u32));
     let prefixes = crate::features::prefixes::Scope::in_query(q, start as u32);
@@ -743,6 +772,42 @@ mod tests {
             accepted("SELECT * WHERE { ?s ?p ?o FILTER(STRL|-1 > 0) }", "STRLEN"),
             "SELECT * WHERE { ?s ?p ?o FILTER(STRLEN-1 > 0) }"
         );
+    }
+
+    /// With nothing typed, the name that starts at the cursor is replaced.
+    #[test]
+    fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
+        assert_eq!(
+            accepted(
+                "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a |ex:Per }",
+                "ex:"
+            ),
+            "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex: }"
+        );
+    }
+
+    /// The typed part starts where the prefixed name does, past an escape:
+    /// no item replaces only a part of the name.
+    #[test]
+    fn the_typed_part_starts_where_the_name_does() {
+        let text = "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:foo\\/Per|son }";
+        let name = Range::new(Position::new(1, 22), Position::new(1, 36));
+        for item in items(text) {
+            let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+                panic!("{} has no edit", item.label)
+            };
+            assert_eq!(e.range, name, "{}", item.label);
+        }
+    }
+
+    /// An IRI not closed yet takes no prefixed name; `<` in an expression
+    /// is the operator.
+    #[test]
+    fn nothing_is_offered_in_an_unclosed_iri() {
+        assert_eq!(offered("SELECT * WHERE { ?s a <Per|"), Vec::<String>::new());
+        assert_eq!(offered("SELECT * WHERE { ?s a <|"), Vec::<String>::new());
+        let less = offered("SELECT * WHERE { ?s ?p ?o FILTER(?o <STRL| ) }");
+        assert!(less.iter().any(|l| l == "STRLEN"), "{less:?}");
     }
 
     /// The whole local name is replaced, past a dot inside it.

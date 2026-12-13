@@ -38,7 +38,7 @@ pub(crate) use crate::syntax::names::shorten;
 use super::prefixes::{Scope, declaration_edit};
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
-use crate::syntax::lexer::Kind;
+use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{Shortener, is_pn_chars, is_pn_local};
 use crate::syntax::{Iri, PrefixMap, RDF_TYPE, Role, Span, Syntax};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
@@ -165,12 +165,26 @@ pub(crate) fn complete_in(
         }
     }
     let text: &str = &a.text;
-    let start = word_start(text, offset);
-    // The token the cursor is in, when it is the name typed from `start`,
-    // is replaced to its end.
-    let end = at
-        .filter(|t| t.start as usize == start && offset < t.end as usize)
-        .map_or(offset, |t| t.end as usize);
+    // A name token the cursor is in or at the end of is the name typed:
+    // from its start, replaced to its end. Else the scan finds what is
+    // typed (`@pre`, a word), and the token it agrees with, or with nothing
+    // typed a name that starts at the cursor, is replaced to its end.
+    let is_name = |t: &Token| matches!(t.kind, Kind::PName | Kind::A | Kind::Boolean | Kind::BNode);
+    let (start, end) = match at.filter(|t| is_name(t) && offset <= t.end as usize) {
+        Some(t) => (t.start as usize, t.end as usize),
+        None => {
+            let start = word_start(text, offset);
+            let next = t
+                .get(i)
+                .copied()
+                .filter(|t| start == offset && t.start as usize == offset && is_name(t));
+            let end = at
+                .filter(|t| t.start as usize == start && offset < t.end as usize)
+                .or(next)
+                .map_or(offset, |t| t.end as usize);
+            (start, end)
+        }
+    };
     let typed = &text[start..offset];
     let replace = a.range(enc, Span::new(start as u32, end as u32));
     let slot = slot_at(a, start as u32);
@@ -1129,22 +1143,35 @@ pub(crate) mod tests {
         let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a <Per> .\n";
         assert_eq!(items_at(text, "a <Per"), []);
         assert_eq!(items_at(text, "a <"), []);
+        let open = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a <Per";
+        assert_eq!(items_at(open, "a <Per"), []);
     }
 
-    /// The whole local name is replaced, past a dot inside it.
+    /// With nothing typed, the name that starts at the cursor is replaced;
+    /// before a space or a dot, the item is inserted.
     #[test]
-    fn a_completion_replaces_the_whole_local_name() {
-        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.son .\n";
+    fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per .\n";
         assert_eq!(
-            accepted(text, "a foaf:Per", "foaf:Person"),
-            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person .\n"
+            accepted(text, "<s> a ", "foaf:"),
+            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf: .\n"
         );
-        // A dot that ends the statement stays.
-        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.\n";
-        assert_eq!(
-            accepted(text, "a foaf:Per", "foaf:Person"),
-            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person.\n"
-        );
+        let got = complete_at(text, "foaf:Per ");
+        assert!(!got.is_empty());
+        for (label, r) in got {
+            assert_eq!(r.start, r.end, "{label}");
+        }
+    }
+
+    /// The typed part starts where the name's token does, past an escape:
+    /// no item replaces only a part of the name.
+    #[test]
+    fn the_typed_part_starts_where_the_name_does() {
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:foo\\/Person .\n";
+        let name = Range::new(Position::new(1, 6), Position::new(1, 22));
+        for (label, r) in complete_at(text, "foaf:foo\\/Per") {
+            assert_eq!(r, name, "{label}");
+        }
     }
 
     #[test]

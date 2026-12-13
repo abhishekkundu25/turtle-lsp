@@ -9,10 +9,13 @@
   `-1`. Completion now replaces the token being completed, up to its end.
 - **Completion inside an IRI** offered prefixed names and wrote them between
   the angle brackets (`<foaf:Person>`, an IRI with the scheme `foaf`).
-  Nothing is offered inside an IRI now, closed or not.
+  Nothing is offered inside an IRI now, closed or not, in Turtle and in a
+  SPARQL term (`?s a <Per`); `<` in a SPARQL expression is still less-than.
 - **Completion before a dot inside a local name** kept the rest of the name:
   accepting `foaf:Person` at `foaf:Per` in `foaf:Per.son` wrote
-  `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL.
+  `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL,
+  and what is typed starts where the name does, past an escape such as
+  `\/`.
 - **Rename, definition, references, highlights and hover between two
   touching tokens** took the token that ends at the cursor: a rename at the
   `<` of `<urn:p>` in `<urn:s><urn:p>` renamed `<urn:s>`, and at `?y` in
