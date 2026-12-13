@@ -7,6 +7,7 @@
 //!   resources described in the workspace.
 //! - In the query literal of a SHACL shape: SPARQL completion
 //!   ([`super::embedded`]).
+//! - In any other string, and in an IRI: nothing.
 //! - In OWL Functional syntax: the keywords and the terms of the kinds the
 //!   grammar takes at the cursor (`ofn`).
 //! - In OWL/XML: the element names the schema takes at the cursor and the
@@ -151,15 +152,25 @@ pub(crate) fn complete_in(
         return r;
     }
     // In any other string (a label, a description) nothing: editors suggest
-    // while typing in Turtle strings, for the queries.
+    // while typing in Turtle strings, for the queries. Nor in an IRI, closed
+    // or not: a name written there would be read as an IRI of its own.
     let t = a.tokens();
     let i = t.partition_point(|t| t.start < offset as u32);
-    if i > 0 && t[i - 1].kind == Kind::String && offset < t[i - 1].end as usize {
-        return CompletionResponse::Array(vec![]);
+    let at = i.checked_sub(1).map(|i| t[i]);
+    if let Some(t) = at {
+        let open_iri = t.kind == Kind::Error && a.text.as_bytes()[t.start as usize] == b'<';
+        let inside = offset < t.end as usize || (open_iri && offset == t.end as usize);
+        if inside && (matches!(t.kind, Kind::String | Kind::Iri) || open_iri) {
+            return CompletionResponse::Array(vec![]);
+        }
     }
     let text: &str = &a.text;
     let start = word_start(text, offset);
-    let end = word_end(text, offset);
+    // The token the cursor is in, when it is the name typed from `start`,
+    // is replaced to its end.
+    let end = at
+        .filter(|t| t.start as usize == start && offset < t.end as usize)
+        .map_or(offset, |t| t.end as usize);
     let typed = &text[start..offset];
     let replace = a.range(enc, Span::new(start as u32, end as u32));
     let slot = slot_at(a, start as u32);
@@ -917,18 +928,6 @@ fn word_start(text: &str, offset: usize) -> usize {
     s
 }
 
-fn word_end(text: &str, offset: usize) -> usize {
-    let mut e = offset;
-    for (i, c) in text[offset..].char_indices() {
-        if is_pn_chars(c) || c == ':' {
-            e = offset + i + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    e
-}
-
 /// Case-insensitive subsequence match; empty query matches everything.
 pub(crate) fn fuzzy(query: &str, cand: &str) -> bool {
     let mut it = cand.chars().flat_map(char::to_lowercase);
@@ -1104,6 +1103,48 @@ pub(crate) mod tests {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert!(labels.contains(&"ex:Thing"), "{labels:?}");
         assert!(!labels.contains(&"ex:-x"), "{labels:?}");
+    }
+
+    /// The edit of the item `label` offered at the end of `needle`, applied.
+    fn accepted(text: &str, needle: &str, label: &str) -> String {
+        let a = Analysis::new(
+            "file:///w/doc.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        );
+        let item = items_at(text, needle)
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("no {label}"));
+        let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+            panic!("{label} has no edit")
+        };
+        crate::features::refactor::apply(&a, Encoding::Utf16, &[e])
+    }
+
+    /// In an IRI, a prefixed name would be read as an IRI of its own scheme.
+    #[test]
+    fn nothing_is_offered_inside_an_iri() {
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a <Per> .\n";
+        assert_eq!(items_at(text, "a <Per"), []);
+        assert_eq!(items_at(text, "a <"), []);
+    }
+
+    /// The whole local name is replaced, past a dot inside it.
+    #[test]
+    fn a_completion_replaces_the_whole_local_name() {
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.son .\n";
+        assert_eq!(
+            accepted(text, "a foaf:Per", "foaf:Person"),
+            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person .\n"
+        );
+        // A dot that ends the statement stays.
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.\n";
+        assert_eq!(
+            accepted(text, "a foaf:Per", "foaf:Person"),
+            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person.\n"
+        );
     }
 
     #[test]

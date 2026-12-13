@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **SPARQL variable completion before an operator** replaced the operator
+  too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
+  `-1`. Completion now replaces the token being completed, up to its end.
+- **Completion inside an IRI** offered prefixed names and wrote them between
+  the angle brackets (`<foaf:Person>`, an IRI with the scheme `foaf`).
+  Nothing is offered inside an IRI now, closed or not.
+- **Completion before a dot inside a local name** kept the rest of the name:
+  accepting `foaf:Person` at `foaf:Per` in `foaf:Per.son` wrote
+  `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL.
+- **Rename, definition, references, highlights and hover between two
+  touching tokens** took the token that ends at the cursor: a rename at the
+  `<` of `<urn:p>` in `<urn:s><urn:p>` renamed `<urn:s>`, and at `?y` in
+  `?x?y` renamed `?x`. The token that starts at the cursor wins now; one
+  that ends there is taken only when none starts there.
+
 ## 0.26.0 — 2026-12-13
 
 ### Added

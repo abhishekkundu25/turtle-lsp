@@ -89,7 +89,6 @@ pub(crate) fn completion_at(
         return empty();
     }
     let mut start = word_start(text, offset);
-    let end = word_end(text, offset);
     let sigil = start > 0
         && matches!(text.as_bytes()[start - 1], b'?' | b'$')
         && !text[..start - 1]
@@ -99,6 +98,14 @@ pub(crate) fn completion_at(
     if sigil {
         start -= 1;
     }
+    // The token the cursor is in, when it is the name typed from `start`,
+    // is replaced to its end.
+    let i = toks.partition_point(|t| (t.span.start as usize) < offset);
+    let end = i
+        .checked_sub(1)
+        .map(|i| toks[i].span)
+        .filter(|s| s.start as usize == start && offset < s.end as usize)
+        .map_or(offset, |s| s.end as usize);
     let typed = &text[start..offset];
     let replace = q.range(enc, Span::new(start as u32, end as u32));
     let prefixes = crate::features::prefixes::Scope::in_query(q, start as u32);
@@ -281,18 +288,6 @@ fn word_start(text: &str, offset: usize) -> usize {
         s += 1;
     }
     s
-}
-
-fn word_end(text: &str, offset: usize) -> usize {
-    let mut e = offset;
-    for (i, c) in text[offset..].char_indices() {
-        if is_pn_chars(c) || c == ':' {
-            e = offset + i + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    e
 }
 
 fn is_punct(q: &SparqlAnalysis, t: &Token, p: &str) -> bool {
@@ -711,6 +706,55 @@ mod tests {
         assert!(!import(
             "VERSION '1.2'BIND(\nVERSION '1.2'\nSELECT * WHERE { ?s foaf:na| }\n"
         ));
+    }
+
+    /// The text at `|` in `text` after accepting the item `label`.
+    fn accepted(text: &str, label: &str) -> String {
+        let item = items(text)
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("no {label}"));
+        let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+            panic!("{label} has no edit")
+        };
+        let text = text.replace('|', "");
+        let q = SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
+        let at = |p| q.offset(Encoding::Utf16, p).unwrap() as usize;
+        format!(
+            "{}{}{}",
+            &text[..at(e.range.start)],
+            e.new_text,
+            &text[at(e.range.end)..]
+        )
+    }
+
+    /// The name completed ends where its token does: `-` after it is the
+    /// operator.
+    #[test]
+    fn a_completion_replaces_only_the_name_before_an_operator() {
+        assert_eq!(
+            accepted(
+                "SELECT ?price WHERE { ?s <urn:price> ?price FILTER(?pr|-1 > 10) }",
+                "?price"
+            ),
+            "SELECT ?price WHERE { ?s <urn:price> ?price FILTER(?price-1 > 10) }"
+        );
+        assert_eq!(
+            accepted("SELECT * WHERE { ?s ?p ?o FILTER(STRL|-1 > 0) }", "STRLEN"),
+            "SELECT * WHERE { ?s ?p ?o FILTER(STRLEN-1 > 0) }"
+        );
+    }
+
+    /// The whole local name is replaced, past a dot inside it.
+    #[test]
+    fn a_completion_replaces_the_whole_local_name() {
+        assert_eq!(
+            accepted(
+                "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:Per|.son }",
+                "ex:Person"
+            ),
+            "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:Person }"
+        );
     }
 
     #[test]

@@ -1516,6 +1516,21 @@ mod tests {
         crate::features::refactor::apply(&a, Encoding::Utf8, &edits)
     }
 
+    /// Of two touching tokens, the one that starts at the cursor is
+    /// renamed; the one that ends there only when no other starts there.
+    #[test]
+    fn a_rename_between_touching_tokens_takes_the_one_that_starts_there() {
+        let text = "<urn:s><urn:p><urn:o> .";
+        assert_eq!(
+            renamed(text, "<urn:p>", "urn:changed", ("", "")),
+            "<urn:s><urn:changed><urn:o> ."
+        );
+        assert_eq!(
+            renamed(text, " .", "urn:changed", ("", "")),
+            "<urn:s><urn:p><urn:changed> ."
+        );
+    }
+
     /// Each rename keeps every triple but the renamed term: the names it
     /// writes stay apart from their neighbours.
     #[test]
