@@ -82,6 +82,9 @@ pub struct Analysis {
     pub(crate) types: IriMap<Vec<Iri>>,
     /// IRI -> direct superclasses / superproperties (rdfs:subClassOf, rdfs:subPropertyOf).
     pub(crate) supers: IriMap<Vec<Iri>>,
+    /// IRI -> direct superproperties (rdfs:subPropertyOf), the part of
+    /// `supers` that tells a sub-property link from a sub-class link.
+    pub(crate) super_properties: IriMap<Vec<Iri>>,
     /// The SHACL query literals parsed for the editor features, by the index
     /// of the triple whose object is the literal; filled by
     /// `features::embedded` as features ask, so a keystroke in a file with
@@ -363,6 +366,8 @@ impl Analysis {
         let mut descriptions = IriMap::default();
         let mut types: IriMap<Vec<Iri>> = IriMap::default();
         let mut supers: IriMap<Vec<Iri>> = IriMap::default();
+        let mut super_properties: IriMap<Vec<Iri>> = IriMap::default();
+        let sub_property_of = Iri::intern(RDFS_SUBPROPERTY_OF);
         let predicates = indexed_predicates();
         for (i, t) in parsed.triples.iter().enumerate() {
             let Node::Iri(s) = t.s else { continue };
@@ -371,7 +376,12 @@ impl Analysis {
             };
             match (index, &t.o) {
                 (Index::Type, Node::Iri(o)) => types.entry(s).or_default().push(*o),
-                (Index::Super, Node::Iri(o)) => supers.entry(s).or_default().push(*o),
+                (Index::Super, Node::Iri(o)) => {
+                    supers.entry(s).or_default().push(*o);
+                    if t.p == sub_property_of {
+                        super_properties.entry(s).or_default().push(*o);
+                    }
+                }
                 (Index::Label, Node::Literal { .. }) => {
                     prefer(&mut labels, &parsed.triples, s, i as u32)
                 }
@@ -383,6 +393,7 @@ impl Analysis {
         }
         once_each(&mut types);
         once_each(&mut supers);
+        once_each(&mut super_properties);
         Analysis {
             uri,
             origin: None,
@@ -400,6 +411,7 @@ impl Analysis {
             descriptions,
             types,
             supers,
+            super_properties,
             embedded_queries: Mutex::default(),
             query_literals: OnceLock::new(),
             semantic_facts: OnceLock::new(),
@@ -1065,6 +1077,11 @@ pub(crate) fn same_analysis(got: &Analysis, want: &Analysis) -> Result<(), Strin
     same_map("refs_by_iri", &got.refs_by_iri, &want.refs_by_iri)?;
     same_map("types", &got.types, &want.types)?;
     same_map("supers", &got.supers, &want.supers)?;
+    same_map(
+        "super_properties",
+        &got.super_properties,
+        &want.super_properties,
+    )?;
     // The label and comment indexes are private to the analysis: read them
     // for every IRI that can be a key (a subject is a ref, but read the
     // triples too).

@@ -50,6 +50,7 @@ fn is_property(k: &Knowledge, iri: Iri) -> bool {
     vocab_kind(&iri) == Some(TermKind::Property)
         || k.used_as_predicate(&iri)
         || k.types(&iri).iter().any(|t| t.ends_with("Property"))
+        || k.in_property_hierarchy(&iri)
 }
 
 /// Whether `iri` is a class or a property, from what the index and the
@@ -314,6 +315,31 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// The kind `prepare` gives the term at line 1, column 3 of `text`, and
+    /// the term at `parent`.
+    fn kinds(text: &str, parent: &str) -> [SymbolKind; 2] {
+        let mut ws = Workspace::default();
+        ws.open_doc("file:///w/a.ttl".into(), text.into(), 1);
+        let a = ws.analysis("file:///w/a.ttl").unwrap();
+        let col = text.lines().nth(1).unwrap().find(parent).unwrap() as u32 + 1;
+        [3, col].map(|c| {
+            let items = prepare(&a, ws.knowledge(), Encoding::Utf8, Position::new(1, c));
+            items.expect("an item")[0].kind
+        })
+    }
+
+    /// Issue #206: a sub-property link makes both ends properties; a
+    /// sub-class link both ends classes.
+    #[test]
+    fn a_sub_property_link_makes_both_ends_properties() {
+        let rdfs = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let sub_property = format!("{rdfs}<urn:child> rdfs:subPropertyOf <urn:parent> .\n");
+        let property = SymbolKind::PROPERTY;
+        assert_eq!(kinds(&sub_property, "<urn:parent>"), [property; 2]);
+        let sub_class = format!("{rdfs}<urn:child> rdfs:subClassOf <urn:parent> .\n");
+        assert_eq!(kinds(&sub_class, "<urn:parent>"), [SymbolKind::CLASS; 2]);
     }
 
     #[test]

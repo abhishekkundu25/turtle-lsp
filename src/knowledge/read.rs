@@ -173,6 +173,24 @@ impl Knowledge {
         v
     }
 
+    /// Whether a source states `iri` `rdfs:subPropertyOf` a term, or a term
+    /// `rdfs:subPropertyOf` `iri`: either makes `iri` a property.
+    pub(crate) fn in_property_hierarchy<K: IriKey + ?Sized>(&self, iri: &K) -> bool {
+        let Some(key) = iri.iri_key() else {
+            return false;
+        };
+        let supers = |i: Iri| {
+            self.collect(&i, |s, k| {
+                s.analysis.super_properties.get(&k).map(Vec::as_slice)
+            })
+        };
+        !supers(key).is_empty()
+            || self
+                .subs(&key)
+                .into_iter()
+                .any(|s| supers(s).contains(&key))
+    }
+
     /// Direct sub classes / properties (workspace only).
     pub(crate) fn subs<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
         self.collect_objects(iri, |f, k| f.subs.get(k))
