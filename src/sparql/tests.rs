@@ -318,6 +318,42 @@ fn names_tags_blank_nodes_and_variables() {
             (Punct, "}")
         ]
     );
+    // Only an IRI after it, comments and spaces between, makes it the keyword.
+    assert_eq!(
+        lex("PREFIX: # c\n<http://e/>"),
+        vec![
+            (Keyword, "PREFIX"),
+            (PName, ":"),
+            (Comment, "# c"),
+            (Iri, "<http://e/>")
+        ]
+    );
+    assert_eq!(lex("prefix:"), vec![(PName, "prefix:")]);
+    assert_eq!(lex("prefix: ;"), vec![(PName, "prefix:"), (Punct, ";")]);
+}
+
+/// `PREFIX:` is read as declaring `:` only before an IRI; elsewhere outside
+/// a group it is a prefixed name too.
+#[test]
+fn a_prefix_named_prefix_outside_a_group() {
+    let text = "PREFIX prefix: <http://example.org/>\nCLEAR GRAPH prefix: ;\nPREFIX ex: <http://example.org/ex/>\nINSERT DATA { ex:s ex:p ex:o }";
+    assert!(diags(text).is_empty(), "{:?}", diags(text));
+    for text in [
+        "PREFIX: <http://example.org/>\nSELECT * { :s :p :o }",
+        "PREFIX: # c\n<http://example.org/>\nSELECT * { :s :p :o }",
+        "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX: <http://example.org/>\nINSERT DATA { :s :p :o }",
+    ] {
+        // The walker reads the declaration of `:` (`spargebra` reads
+        // `PREFIX:` as one prefixed name and reports it, as before).
+        let d = doc(text);
+        let names: Vec<_> = d
+            .structure()
+            .prefixes
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, [""], "{text}");
+    }
 }
 
 /// A prefix spelled like a prologue keyword names terms in a group.
