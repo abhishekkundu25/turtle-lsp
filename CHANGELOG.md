@@ -1,12 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 — 2026-12-13
 
 ### Added
 
 - **The VS Code extension on Open VSX**, for VSCodium, Cursor, Windsurf,
   Eclipse Theia and Gitpod: each release publishes the same `.vsix` files
   there as to the VS Code Marketplace.
+
+### Changed
+
+- **A shorter extension listing.** The description and README on the VS Code
+  Marketplace and Open VSX say the same in fewer words, and the README lists
+  the most used settings; the Settings editor describes every one.
+- **The VS Code extension uses `vscode-languageclient` 12** (was 11) and
+  `vscode-textmate` 9.4.0. It still needs VS Code 1.91 or later.
+- regex 1.13.2, vscode-jsonrpc 10.0.2 in the tests, and newer
+  `cargo-deny-action` and `action-gh-release` in CI.
 
 ## 0.25.0 — 2026-12-10
 
