@@ -14,6 +14,9 @@
 - **`PREFIX` inside an update operation** (`INSERT DATA { PREFIX … }`) got no
   error: a declaration is now left out of the syntax check only after the `;`
   that ends an operation, where the grammar allows one.
+- **A subquery in `MINUS` or `EXISTS` whose trailing `VALUES` or
+  `GROUP BY … AS` binds its projection** no longer gets an "is projected but
+  never bound" warning.
 
 ## 0.26.0 — 2026-12-13
 

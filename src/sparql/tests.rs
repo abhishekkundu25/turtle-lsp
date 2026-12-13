@@ -802,6 +802,53 @@ fn projected_variables_the_where_never_binds() {
     );
 }
 
+/// A subquery's trailing `VALUES` binds its projection, also when the
+/// subquery is in a `MINUS` or `EXISTS`; for the select outside, the
+/// `MINUS` or `EXISTS` still binds nothing.
+#[test]
+fn a_trailing_values_binds_the_projection_of_a_subquery_in_minus_or_exists() {
+    for group in [
+        "MINUS { SELECT ?x WHERE {} VALUES ?x { 1 } }",
+        "FILTER EXISTS { SELECT ?x WHERE {} VALUES ?x { 1 } }",
+        "MINUS { { SELECT ?x WHERE {} VALUES ?x { 1 } } }",
+        "MINUS { SELECT ?x WHERE {} GROUP BY (1 AS ?x) }",
+    ] {
+        let text = format!("SELECT * WHERE {{\n  {group}\n}}");
+        assert!(diags(&text).is_empty(), "{group}: {:?}", diags(&text));
+        let text = format!("SELECT ?x WHERE {{\n  {group}\n}}");
+        assert_eq!(
+            diags(&text),
+            [("unbound-projection", Level::Warning, "?x".to_owned())],
+            "{group}"
+        );
+    }
+}
+
+/// Which declarations are between update operations is decided for each
+/// one, however many there are.
+#[test]
+fn declarations_between_many_update_operations() {
+    let n = 2000;
+    let text = "BASE <http://example.org/>\nCLEAR DEFAULT ;\n".repeat(n);
+    assert!(diags(&text).is_empty(), "{:?}", diags(&text));
+    let op = |i: usize| {
+        format!(
+            "PREFIX p{i}: <http://example.org/{i}/>\nINSERT DATA {{ p{i}:s p{i}:p p{i}:o }} ;\n"
+        )
+    };
+    let text: String = (0..n).map(op).collect();
+    assert!(diags(&text).is_empty(), "{:?}", diags(&text));
+    // One declaration inside an operation among them is the one error.
+    let text = format!(
+        "{}INSERT DATA {{ BASE <http://example.org/> <s> <p> <o> }} ;\n{}",
+        (0..n / 2).map(op).collect::<String>(),
+        (n / 2..n).map(op).collect::<String>()
+    );
+    let d = diags(&text);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!((d[0].0, d[0].2.as_str()), ("syntax", "BASE"));
+}
+
 #[test]
 fn errors_the_structure_catches_that_spargebra_does_not() {
     let pfx = "PREFIX : <http://example.com/ns#>\n";
