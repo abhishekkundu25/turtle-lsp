@@ -57,6 +57,9 @@ function printTurtleOutput() {
 try {
   await runTests({
     version: process.env.VSCODE_VERSION ?? "stable",
+    // VSCODE_EXECUTABLE runs the suite in another build of VS Code, such as
+    // VSCodium or Cursor (the binary under the app's Contents/MacOS).
+    vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
     extensionDevelopmentPath,
     extensionTestsPath: path.join(here, "suite.cjs"),
     launchArgs: [fixtures, "--disable-extensions", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", `--user-data-dir=${userData}`, "--log=abhishekkundu25.turtle-language-server:trace"],
