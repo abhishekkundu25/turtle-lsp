@@ -308,6 +308,31 @@ fn names_tags_blank_nodes_and_variables() {
         ]
     );
     assert_eq!(lex("select:x"), vec![(PName, "select:x")]);
+    // In a group no declaration can be: it is a prefixed name there.
+    assert_eq!(
+        lex("{ prefix: <p:p> }"),
+        vec![
+            (Punct, "{"),
+            (PName, "prefix:"),
+            (Iri, "<p:p>"),
+            (Punct, "}")
+        ]
+    );
+}
+
+/// A prefix spelled like a prologue keyword names terms in a group.
+#[test]
+fn a_prefix_named_like_a_keyword_is_a_prefixed_name_in_a_group() {
+    for kw in ["prefix", "PREFIX", "base", "version"] {
+        for body in [
+            format!("{kw}: <urn:p> <urn:o>"),
+            format!("<urn:s> <urn:p> {kw}: "),
+            format!("{kw}:<urn:p> <urn:o>"),
+        ] {
+            let text = format!("PREFIX {kw}: <http://example.org/>\nSELECT * WHERE {{ {body} }}");
+            assert!(diags(&text).is_empty(), "{text}: {:?}", diags(&text));
+        }
+    }
 }
 
 #[test]
