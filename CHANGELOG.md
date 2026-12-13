@@ -9,8 +9,9 @@
   `-1`. Completion now replaces the token being completed, up to its end.
 - **Completion inside an IRI** offered prefixed names and wrote them between
   the angle brackets (`<foaf:Person>`, an IRI with the scheme `foaf`).
-  Nothing is offered inside an IRI now, closed or not, in Turtle and in a
-  SPARQL term (`?s a <Per`); `<` in a SPARQL expression is still less-than.
+  Nothing is offered inside an IRI now, closed or not, in Turtle and in
+  SPARQL (`?s a <Per`); a `<` after an operand in a SPARQL expression is
+  still less-than.
 - **Completion before a dot inside a local name** kept the rest of the name:
   accepting `foaf:Person` at `foaf:Per` in `foaf:Per.son` wrote
   `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL,

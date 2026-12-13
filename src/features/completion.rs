@@ -165,11 +165,24 @@ pub(crate) fn complete_in(
         }
     }
     let text: &str = &a.text;
-    // A name token the cursor is in or at the end of is the name typed:
-    // from its start, replaced to its end. Else the scan finds what is
-    // typed (`@pre`, a word), and the token it agrees with, or with nothing
-    // typed a name that starts at the cursor, is replaced to its end.
-    let is_name = |t: &Token| matches!(t.kind, Kind::PName | Kind::A | Kind::Boolean | Kind::BNode);
+    // A name or word token the cursor is in or at the end of is what is
+    // typed: from its start, replaced to its end. Else the scan finds what
+    // is typed (`@pre`, read as a language tag), and the token it agrees
+    // with, or with nothing typed a name that starts at the cursor, is
+    // replaced to its end.
+    let is_name = |t: &Token| match t.kind {
+        Kind::PName
+        | Kind::A
+        | Kind::Boolean
+        | Kind::BNode
+        | Kind::Graph
+        | Kind::SparqlPrefix
+        | Kind::SparqlBase
+        | Kind::SparqlVersion => true,
+        // A word that is no keyword.
+        Kind::Error => text[t.start as usize..].starts_with(char::is_alphabetic),
+        _ => false,
+    };
     let (start, end) = match at.filter(|t| is_name(t) && offset <= t.end as usize) {
         Some(t) => (t.start as usize, t.end as usize),
         None => {
@@ -1147,31 +1160,50 @@ pub(crate) mod tests {
         assert_eq!(items_at(open, "a <Per"), []);
     }
 
-    /// With nothing typed, the name that starts at the cursor is replaced;
-    /// before a space or a dot, the item is inserted.
+    /// The whole local name is replaced, past a dot inside it.
+    #[test]
+    fn a_completion_replaces_the_whole_local_name() {
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.son .\n";
+        assert_eq!(
+            accepted(text, "a foaf:Per", "foaf:Person"),
+            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person .\n"
+        );
+        // A dot that ends the statement stays.
+        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per.\n";
+        assert_eq!(
+            accepted(text, "a foaf:Per", "foaf:Person"),
+            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Person.\n"
+        );
+    }
+
+    /// With nothing typed, the name or word that starts at the cursor is
+    /// replaced; before a space or a dot, the item is inserted.
     #[test]
     fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
-        let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:Per .\n";
-        assert_eq!(
-            accepted(text, "<s> a ", "foaf:"),
-            "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf: .\n"
-        );
-        let got = complete_at(text, "foaf:Per ");
+        let prefix = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n";
+        for name in ["foaf:Per", "Per", "_:b"] {
+            let text = format!("{prefix}<s> a {name} .\n");
+            assert_eq!(
+                accepted(&text, "<s> a ", "foaf:"),
+                format!("{prefix}<s> a foaf: .\n"),
+                "{name}"
+            );
+        }
+        let text = format!("{prefix}<s> a foaf:Per .\n");
+        let got = complete_at(&text, "foaf:Per ");
         assert!(!got.is_empty());
         for (label, r) in got {
             assert_eq!(r.start, r.end, "{label}");
         }
     }
 
-    /// The typed part starts where the name's token does, past an escape:
-    /// no item replaces only a part of the name.
+    /// What is typed is the whole name so far, past an escape: here
+    /// `foaf:foo\/Per`, which no FOAF term matches. A scan that stops at
+    /// the `/` would read `Per` and offer `foaf:Person` for it.
     #[test]
     fn the_typed_part_starts_where_the_name_does() {
         let text = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<s> a foaf:foo\\/Person .\n";
-        let name = Range::new(Position::new(1, 6), Position::new(1, 22));
-        for (label, r) in complete_at(text, "foaf:foo\\/Per") {
-            assert_eq!(r, name, "{label}");
-        }
+        assert_eq!(complete_at(text, "foaf:foo\\/Per"), []);
     }
 
     #[test]
