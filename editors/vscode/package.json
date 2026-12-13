@@ -527,7 +527,7 @@
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
-    "vscode-languageclient": "11.0.0"
+    "vscode-languageclient": "12.0.0"
   },
   "devDependencies": {
     "@types/node": "20.19.43",
@@ -539,7 +539,7 @@
     "ovsx": "1.4.0",
     "typescript": "7.0.2",
     "vscode-oniguruma": "2.0.1",
-    "vscode-textmate": "9.3.2"
+    "vscode-textmate": "9.4.0"
   },
   "overrides": {
     "@azure/msal-node": "7.1.0",
