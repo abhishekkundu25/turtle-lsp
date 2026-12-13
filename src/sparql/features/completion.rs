@@ -98,7 +98,11 @@ pub(crate) fn completion_at(
         | TokenKind::A
         | TokenKind::Boolean
         | TokenKind::BlankNode => true,
-        TokenKind::Error => text[t.span.start as usize..].starts_with(char::is_alphabetic),
+        // A word that is no keyword, or a blank node's `_:` with no label.
+        TokenKind::Error => {
+            let t = t.text(text);
+            t.starts_with(char::is_alphabetic) || t == "_:"
+        }
         _ => false,
     };
     // One the cursor is in or at the end of is what is typed: from its
@@ -287,7 +291,7 @@ fn in_literal(q: &SparqlAnalysis, toks: &[Token], offset: usize) -> bool {
         }
     }
     // An IRI not closed yet: no whitespace or `>` since a `<` token (not
-    // one inside `<<`) that is no comparison.
+    // one inside `<<`) that the lexer read as no comparison.
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let Some(lt) = text[line_start..offset].rfind('<').map(|p| line_start + p) else {
         return false;
@@ -297,29 +301,7 @@ fn in_literal(q: &SparqlAnalysis, toks: &[Token], offset: usize) -> bool {
     }
     let j = toks.partition_point(|t| (t.span.start as usize) < lt);
     toks.get(j)
-        .is_some_and(|t| t.span.start as usize == lt && t.kind == TokenKind::Punct)
-        && !comparison(q, toks, j)
-}
-
-/// Whether the `<` token `toks[j]` is less-than, as the lexer reads it:
-/// after an operand, in an expression.
-fn comparison(q: &SparqlAnalysis, toks: &[Token], j: usize) -> bool {
-    let operand = toks[..j]
-        .iter()
-        .rev()
-        .find(|t| t.kind != TokenKind::Comment)
-        .is_some_and(|t| match t.kind {
-            TokenKind::Var
-            | TokenKind::String
-            | TokenKind::Number
-            | TokenKind::Boolean
-            | TokenKind::LangTag
-            | TokenKind::Iri
-            | TokenKind::PName => true,
-            TokenKind::Punct => t.text(q.text()) == ")",
-            _ => false,
-        });
-    operand && matches!(context(q, toks[j].span.start), Context::Expression { .. })
+        .is_some_and(|t| t.span.start as usize == lt && t.kind == TokenKind::Punct && !t.less_than)
 }
 
 fn is_punct(q: &SparqlAnalysis, t: &Token, p: &str) -> bool {
@@ -781,7 +763,7 @@ mod tests {
     /// cursor is replaced.
     #[test]
     fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
-        for name in ["ex:Per", "Per", "_:b"] {
+        for name in ["ex:Per", "Per", "_:b", "_:", "café"] {
             assert_eq!(
                 accepted(
                     &format!("PREFIX ex: <http://e/>\nSELECT * WHERE {{ ?s a |{name} }}"),
@@ -823,11 +805,41 @@ mod tests {
             "SELECT * WHERE { ?s a <doc?x|",
             "SELECT * WHERE { ?s ?p ?o FILTER(?o = <STR|) }",
             "SELECT * WHERE { BIND(<foa| AS ?x) }",
+            // In a triple term, `<` opens an IRI.
+            "SELECT * WHERE { ?t ?p ?o FILTER(?t = <<( ?s ?p <ex:Per| )>>) }",
         ] {
             assert_eq!(offered(text), Vec::<String>::new(), "{text}");
         }
-        let less = offered("SELECT * WHERE { ?s ?p ?o FILTER(?o <STRL| ) }");
-        assert!(less.iter().any(|l| l == "STRLEN"), "{less:?}");
+        for (text, want) in [
+            ("SELECT * WHERE { ?s ?p ?o FILTER(?o <STRL| ) }", "STRLEN"),
+            // In a subquery's projection and modifiers.
+            (
+                "SELECT * WHERE { { SELECT ?price (?o <?pr| AS ?x) WHERE { ?s ?p ?o } } }",
+                "?price",
+            ),
+            (
+                "SELECT * WHERE { { SELECT ?o WHERE { ?s ?p ?o } ORDER BY ASC(?o <?|) } }",
+                "?o",
+            ),
+            // After a triple term.
+            (
+                "SELECT * WHERE { ?s ?p ?o FILTER(<<( ?s ?p ?o )>> <STRL| ) }",
+                "STRLEN",
+            ),
+        ] {
+            let less = offered(text);
+            assert!(less.iter().any(|l| l == want), "{text}: {less:?}");
+        }
+        // A comparison `<` blocks nothing: the same items as without it.
+        let modifier =
+            "SELECT * WHERE { { SELECT ?o WHERE { ?s ?p ?o } ORDER BY ASC(?o <STRL|) } }";
+        assert_eq!(offered(modifier), offered(&modifier.replace(" <", " ")));
+    }
+
+    /// A bare `_:` is a blank node being typed: no name is offered for it.
+    #[test]
+    fn nothing_is_offered_for_a_bare_blank_node_prefix() {
+        assert_eq!(offered("SELECT * WHERE { ?s a _:| }"), Vec::<String>::new());
     }
 
     /// The whole local name is replaced, past a dot inside it.

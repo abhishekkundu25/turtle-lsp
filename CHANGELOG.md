@@ -17,6 +17,9 @@
   `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL,
   and what is typed starts where the name does, past an escape such as
   `\/`.
+- **A SPARQL word with a non-ASCII letter** (`café`) was read as two
+  tokens, so it got two errors and completion replaced only a part of it.
+  It is one token now.
 - **Rename, definition, references, highlights and hover between two
   touching tokens** took the token that ends at the cursor: a rename at the
   `<` of `<urn:p>` in `<urn:s><urn:p>` renamed `<urn:s>`, and at `?y` in

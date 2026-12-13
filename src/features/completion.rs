@@ -179,8 +179,11 @@ pub(crate) fn complete_in(
         | Kind::SparqlPrefix
         | Kind::SparqlBase
         | Kind::SparqlVersion => true,
-        // A word that is no keyword.
-        Kind::Error => text[t.start as usize..].starts_with(char::is_alphabetic),
+        // A word that is no keyword, or a blank node's `_:` with no label.
+        Kind::Error => {
+            let t = t.text(text);
+            t.starts_with(char::is_alphabetic) || t == "_:"
+        }
         _ => false,
     };
     let (start, end) = match at.filter(|t| is_name(t) && offset <= t.end as usize) {
@@ -1181,7 +1184,7 @@ pub(crate) mod tests {
     #[test]
     fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
         let prefix = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n";
-        for name in ["foaf:Per", "Per", "_:b"] {
+        for name in ["foaf:Per", "Per", "_:b", "_:", "café"] {
             let text = format!("{prefix}<s> a {name} .\n");
             assert_eq!(
                 accepted(&text, "<s> a ", "foaf:"),
