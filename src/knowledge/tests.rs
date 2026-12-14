@@ -1497,3 +1497,29 @@ fn the_shapes_build_no_graph_per_edit() {
     assert_eq!(shapes_from_the_model(&a).0.len(), 50);
     assert_eq!(indexed() - before, a.parsed.triples.len() as u64);
 }
+
+/// Issue #206: a sub-property link makes both of its ends properties, from
+/// a workspace source and from an external one; a sub-class link neither.
+#[test]
+fn a_sub_property_link_puts_both_ends_in_the_property_hierarchy() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:c rdfs:subPropertyOf ex:p .\nex:C rdfs:subClassOf ex:P .\n",
+    );
+    let none = Arc::new(PrefixMap::default());
+    let ext = format!("{CURATION_HEADER}ex:d rdfs:subPropertyOf ex:q .\n");
+    k.add_external("import:e", analysis("import:e", &ext, &none));
+    for (local, property) in [
+        ("c", true),
+        ("p", true),
+        ("d", true),
+        ("q", true),
+        ("C", false),
+        ("P", false),
+    ] {
+        let iri = format!("http://ex.org/{local}");
+        assert_eq!(k.in_property_hierarchy(&iri), property, "ex:{local}");
+    }
+}

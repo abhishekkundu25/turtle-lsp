@@ -10,7 +10,7 @@ use super::{
 };
 use crate::analysis::Analysis;
 use crate::syntax::{Iri, IriKey, Span};
-use crate::vocab::VOCABS;
+use crate::vocab::{TermKind, VOCABS};
 use rustc_hash::FxHashMap;
 
 /// One source's description of an IRI.
@@ -171,6 +171,77 @@ impl Knowledge {
         let mut v = self.collect(iri, |s, k| s.analysis.supers.get(&k).map(Vec::as_slice));
         with_vocab(&mut v, iri, |t| &t.supers);
         v
+    }
+
+    /// Direct superproperties (`rdfs:subPropertyOf`) stated in the sources,
+    /// then from well-known vocabularies when `iri` is one of their
+    /// properties.
+    pub(crate) fn super_properties<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
+        let mut v = self.collect(iri, |s, k| {
+            s.analysis.super_properties.get(&k).map(Vec::as_slice)
+        });
+        if vocab_term(iri).is_some_and(|t| t.kind == TermKind::Property) {
+            with_vocab(&mut v, iri, |t| &t.supers);
+        }
+        v
+    }
+
+    /// Direct superclasses (`rdfs:subClassOf`): [`Knowledge::supers`] but
+    /// the superproperties.
+    pub(crate) fn super_classes<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
+        let properties = self.super_properties(iri);
+        let mut v = self.supers(iri);
+        v.retain(|s| !properties.contains(s));
+        v
+    }
+
+    /// Direct subproperties (workspace only).
+    pub(crate) fn sub_properties<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
+        let Some(key) = iri.iri_key() else {
+            return vec![];
+        };
+        let mut v = self.subs(&key);
+        v.retain(|s| self.states_super_property(*s, key));
+        v
+    }
+
+    /// Direct subclasses (workspace only).
+    pub(crate) fn sub_classes<K: IriKey + ?Sized>(&self, iri: &K) -> Vec<Iri> {
+        let Some(key) = iri.iri_key() else {
+            return vec![];
+        };
+        let mut v = self.subs(&key);
+        v.retain(|s| self.super_classes(s).contains(&key));
+        v
+    }
+
+    /// Whether a source states `iri` `rdfs:subPropertyOf` a term, or a term
+    /// `rdfs:subPropertyOf` `iri`: either makes `iri` a property.
+    pub(crate) fn in_property_hierarchy<K: IriKey + ?Sized>(&self, iri: &K) -> bool {
+        let Some(key) = iri.iri_key() else {
+            return false;
+        };
+        let Some(e) = self.entries.get(&key) else {
+            return false;
+        };
+        let analysis = |id: &DocId| &self.slot(*id).analysis;
+        e.subject
+            .iter()
+            .any(|id| analysis(id).super_properties.contains_key(&key))
+            || e.object.iter().any(|id| {
+                let subs = self.slot(*id).facts.subs.get(key).unwrap_or_default();
+                subs.iter().any(|s| self.states_super_property(*s, key))
+            })
+    }
+
+    /// Whether a source states `s rdfs:subPropertyOf o`.
+    fn states_super_property(&self, s: Iri, o: Iri) -> bool {
+        self.entries.get(&s).is_some_and(|e| {
+            e.subject.iter().any(|id| {
+                let a = &self.slot(*id).analysis;
+                a.super_properties.get(&s).is_some_and(|v| v.contains(&o))
+            })
+        })
     }
 
     /// Direct sub classes / properties (workspace only).
@@ -539,6 +610,12 @@ impl Knowledge {
 }
 
 /// Append the well-known vocabulary's facts for `iri`, without duplicates.
+fn vocab_term<K: IriKey + ?Sized>(iri: &K) -> Option<&'static crate::vocab::Term> {
+    let key = iri.iri_key()?;
+    let (v, local) = VOCABS.lookup(&key)?;
+    v.term(local)
+}
+
 fn with_vocab<K: IriKey + ?Sized>(
     out: &mut Vec<Iri>,
     iri: &K,

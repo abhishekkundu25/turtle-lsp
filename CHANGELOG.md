@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- **The type hierarchy showed a sub-property as a class.** A term linked to
+  another only by `rdfs:subPropertyOf` is now a property, at both ends of the
+  link. A class lists only its `rdfs:subClassOf` links, a property only its
+  `rdfs:subPropertyOf` links.
+- **The JSON-LD "Add prefix" fix and prefix completion dropped a
+  `"@context": null` reset.** They now write `[null, { … }]`, so the node
+  still does not take the outer context (its `@language`, for one).
 - **SPARQL variable completion before an operator** replaced the operator
   too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
   `-1`. Completion now replaces the token being completed, up to its end.
