@@ -200,12 +200,20 @@ describe("turtle/graph on a big workspace", () => {
   })
 
   test("shutdown stops a running layout: the server exits at once", async () => {
-    s.request("turtle/graph", LONGEST).catch(() => {})
-    await new Promise((r) => setTimeout(r, 50))
-    // stop() fails when the server has not exited 3 s after shutdown/exit.
-    const server = s
-    s = null
-    await server.stop()
+    const own = await startServer({ cwd: dir })
+    try {
+      await indexed(own, N)
+      own.request("turtle/graph", LONGEST).catch(() => {})
+      // Messages are taken in order: once this is answered, the layout runs.
+      await own.request("workspace/symbol", { query: "n1" })
+    } catch (e) {
+      await own.stop()
+      throw e
+    }
+    const t0 = performance.now()
+    await own.stop()
+    const took = performance.now() - t0
+    assert.ok(took < 1000, `the server took ${Math.round(took)} ms to exit`)
   })
 })
 

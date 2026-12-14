@@ -4,16 +4,21 @@
 //! - open to diagnostics within 3x a Turtle document of the same length;
 //! - keystroke to diagnostics under 10 ms, with the contexts cached.
 //!
+//! The test checks relative budgets only, and does not enforce the 10 ms
+//! target: a fixed time means nothing across machines (the x86 CI runners
+//! take 17-24 ms for the keystroke). `npm run bench` reports the time.
+//!
 //! Each step is what the server does for an open document: parse into an
 //! [`Analysis`], put it in the [`Knowledge`], compute its diagnostics. The
 //! times leave out the LSP transport; `npm run bench` measures end to end.
 //!
 //! A JSON-LD keystroke parses the whole document again, so it is the work
-//! of an open, and the test holds it to a JSON-LD open: more means the
-//! keystroke redoes something an open does not. A fixed 10 ms means nothing
-//! across machines: on the x86 CI runners a JSON-LD open is 1.5-2.1x a
-//! Turtle open, where an arm64 Mac has 1.0-1.5x. The parse alone is held to
-//! 4x Turtle's (`jsonld::tests::timing_parses_30000_lines_within_4x_of_turtle`).
+//! of an open. The test holds it to 1.5x a JSON-LD open (more means the
+//! keystroke redoes something an open does not) and, directly, to 3.5x a
+//! Turtle open, so the two margins do not multiply. On the x86 CI runners a
+//! JSON-LD open, and so a keystroke, is 1.5-2.1x a Turtle open; an arm64
+//! Mac has 1.0-1.5x. The parse alone is held to 4x Turtle's
+//! (`jsonld::tests::timing_parses_30000_lines_within_4x_of_turtle`).
 //!
 //! The three times are taken back to back, round after round, and each
 //! check is on the median of the rounds' ratios: load on a shared runner,
@@ -168,12 +173,13 @@ fn json_ld_meets_its_budgets_on_a_30000_line_document() {
         )
     };
     let best = |i: usize| ms(rounds.iter().map(|r| r[i]).min().unwrap_or_default());
-    let (open_ratio, keystroke_ratio) = (ratio(1, 0), ratio(2, 1));
+    let (open_ratio, keystroke_ratio, keystroke_turtle) = (ratio(1, 0), ratio(2, 1), ratio(2, 0));
 
     eprintln!(
         "{ROUNDS} rounds, best: open Turtle {:.1} ms, JSON-LD {:.1} ms, keystroke {:.1} ms (10 ms); \
          medians: JSON-LD open {open_ratio:.2}x Turtle's (budget 3x), \
-         keystroke {keystroke_ratio:.2}x a JSON-LD open (budget 1.5x)",
+         keystroke {keystroke_ratio:.2}x a JSON-LD open (budget 1.5x), \
+         {keystroke_turtle:.2}x a Turtle open (budget 3.5x)",
         best(0),
         best(1),
         best(2),
@@ -187,5 +193,9 @@ fn json_ld_meets_its_budgets_on_a_30000_line_document() {
     assert!(
         keystroke_ratio <= 1.5,
         "a JSON-LD keystroke took {keystroke_ratio:.2}x a JSON-LD open's time, over 1.5x"
+    );
+    assert!(
+        keystroke_turtle <= 3.5,
+        "a JSON-LD keystroke took {keystroke_turtle:.2}x a Turtle open's time, over 3.5x"
     );
 }
