@@ -287,7 +287,7 @@ fn iri(
                     .is_some()
             };
             if cands.iter().any(added) {
-                let declarable = expected::declarable(text, root);
+                let declarable = expected::declarable(text, &a.parsed, root);
                 cands.retain(|c| match &c.import {
                     Some((p, _)) if added(c) => {
                         declarable.as_ref().is_some_and(|named| !named.contains(p))
@@ -1073,6 +1073,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A `<Prefix>` in a comment declares nothing: its prefix's terms are
+    /// offered, and accepting one declares it with no error.
+    #[test]
+    fn a_prefix_in_a_comment_is_declared_on_accept() {
+        let skos = "http://www.w3.org/2004/02/skos/core#";
+        let text = onto(&format!(
+            "<!-- <Prefix name=\"skos\" IRI=\"{skos}\"/> -->\n    <SubClassOf><Class abbreviatedIRI=\":Pump\"/><Class abbreviatedIRI=\"skos:Conc|\"/></SubClassOf>"
+        ));
+        let at = at_doc(&text);
+        let after = at.accepted(&at.item("skos:Concept"));
+        assert!(
+            after.contains(&format!("<Prefix name=\"skos\" IRI=\"{skos}\"/>\n")),
+            "{after}"
+        );
+        assert_eq!(errors(&after), Vec::<String>::new(), "{after}");
     }
 
     /// Chaos 46260681264, iteration 71930: the reader stops an axiom at its

@@ -570,3 +570,35 @@ fn owx_real_files() {
         }
     }
 }
+
+/// Completion asks [`super::expected::declarable`] at almost every
+/// keystroke in an `abbreviatedIRI` whose well-known prefix the document
+/// does not declare. When the reader declared every `<Prefix>` element of
+/// the document, the names are those of the parse, and the document is not
+/// read again: the 4 MiB document takes no more work than the 1 MiB one.
+#[test]
+fn declarable_reads_the_parse_when_every_prefix_element_is_declared() {
+    let [small, big] = [1, 4].map(|s| {
+        let text = large(s << 20);
+        let start = text.find("<Ontology").unwrap();
+        let end = start + text[start..].find('>').unwrap() + 1;
+        let text = format!(
+            "{}\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n<Prefix name=\"obo\" IRI=\"http://purl.obolibrary.org/obo/\"/>{}",
+            &text[..end],
+            &text[end..]
+        );
+        let parsed = super::parse(&text, None);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors.first());
+        let declared: Vec<String> = parsed.prefixes.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(declared, ["", "obo"]);
+        let root = crate::syntax::Span::new(start as u32, end as u32);
+        let (named, work) = work::counted(|| super::expected::declarable(&text, &parsed, root));
+        assert_eq!(named, Some(declared));
+        work
+    });
+    assert_eq!(
+        (big.allocations, big.bytes),
+        (small.allocations, small.bytes),
+        "{small:?} at 1 MiB, {big:?} at 4 MiB"
+    );
+}

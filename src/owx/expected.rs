@@ -712,13 +712,18 @@ pub(crate) fn declare(
 /// else the names it may not be added for, those a `<Prefix>` element of
 /// `text` names, misplaced or with an error included: a second one would be
 /// declared twice. The names are read by the scanner the reader reads with,
-/// so a tag with an error gives the name the reader sees in it.
-pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<String>> {
+/// so a tag with an error gives the name the reader sees in it; when every
+/// `<Prefix>` element is one the reader declared ([`all_declared`]), they
+/// are the names of `parsed`, and the text is not scanned again.
+pub(crate) fn declarable(text: &str, parsed: &Parsed, root: Span) -> Option<Vec<String>> {
     if !text
         .get(..root.end as usize)
         .is_some_and(|t| t.ends_with('>'))
     {
         return None;
+    }
+    if all_declared(text, parsed, root) {
+        return Some(parsed.prefixes.iter().map(|p| p.name.clone()).collect());
     }
     let prolog = xml::Prolog::read(text);
     let mut scanner = xml::Scanner::new(text, &prolog);
@@ -736,6 +741,31 @@ pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<String>> {
             _ => {}
         }
     }
+}
+
+/// Whether every start tag of `text` that the scanner may read as a
+/// `<Prefix>` is the start of a declaration of `parsed`: no DOCTYPE entity
+/// (its text could hold one), and each `Prefix` written as an element's
+/// name (after `<`, or after `<p:`, and before no name character) starts
+/// one. It errs towards no: `Prefix` in a comment, or as a local name in
+/// a value after `<`, counts as a tag.
+fn all_declared(text: &str, parsed: &Parsed, root: Span) -> bool {
+    if text[..root.start as usize].contains("<!ENTITY") {
+        return false;
+    }
+    let starts: Vec<u32> = parsed.prefixes.iter().map(|p| p.span.start).collect();
+    text.match_indices("Prefix").all(|(i, m)| {
+        let after = text[i + m.len()..].chars().next();
+        let head = &text[..i];
+        if after.is_some_and(xml::is_name_char) || !head.ends_with(['<', ':']) {
+            return true;
+        }
+        let head = head.trim_end_matches(xml::is_name_char);
+        let Some(lt) = head.strip_suffix('<') else {
+            return true;
+        };
+        starts.contains(&(lt.len() as u32))
+    })
 }
 
 /// The value of attribute `name` in `attrs`, the text of a start tag after
