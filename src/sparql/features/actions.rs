@@ -260,7 +260,7 @@ fn in_document_style(q: &SparqlAnalysis, mut edit: TextEdit) -> TextEdit {
 /// The ref under the cursor, or the first one inside a selection.
 fn ref_in(q: &SparqlAnalysis, start: u32, end: u32) -> Option<&TermRef> {
     let refs = &q.doc.structure().refs;
-    refs.iter().find(|r| r.span.contains(start)).or_else(|| {
+    q.doc.structure().ref_at(start).or_else(|| {
         let i = refs.partition_point(|r| r.span.start < start);
         refs.get(i).filter(|r| r.span.start < end)
     })

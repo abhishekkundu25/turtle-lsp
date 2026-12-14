@@ -23,17 +23,27 @@ pub(super) enum Target<'a> {
 }
 
 pub(super) fn target_at(q: &SparqlAnalysis, offset: u32) -> Option<Target<'_>> {
+    // A token that starts at the cursor wins over one that ends there.
+    target_where(q, offset, Span::holds).or_else(|| target_where(q, offset, Span::contains))
+}
+
+/// The target whose span `hit` takes `offset` in.
+fn target_where(
+    q: &SparqlAnalysis,
+    offset: u32,
+    hit: fn(&Span, u32) -> bool,
+) -> Option<Target<'_>> {
     let st = q.doc.structure();
-    if let Some(v) = st.vars.iter().find(|v| v.span.contains(offset)) {
+    if let Some(v) = st.vars.iter().find(|v| hit(&v.span, offset)) {
         return Some(Target::Var(v));
     }
-    if let Some(p) = st.prefixes.iter().find(|p| p.name_span.contains(offset)) {
+    if let Some(p) = st.prefixes.iter().find(|p| hit(&p.name_span, offset)) {
         return Some(Target::Prefix {
             name: p.name.clone(),
             span: name_only(p.name_span.start, &p.name),
         });
     }
-    let r = st.refs.iter().find(|r| r.span.contains(offset))?;
+    let r = st.refs.iter().find(|r| hit(&r.span, offset))?;
     if let Form::PName { prefix_len } = r.form
         && offset <= r.span.start + prefix_len
     {

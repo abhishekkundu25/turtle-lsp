@@ -503,10 +503,10 @@ impl Analysis {
         let refs = &self.parsed.refs;
         // Refs are recorded in text order.
         let i = refs.partition_point(|r| r.span.end < offset);
-        refs[i..]
-            .iter()
-            .take_while(|r| r.span.start <= offset)
-            .find(|r| r.span.contains(offset))
+        let near = || refs[i..].iter().take_while(|r| r.span.start <= offset);
+        near()
+            .find(|r| r.span.holds(offset))
+            .or_else(|| near().find(|r| r.span.contains(offset)))
     }
 
     /// Whether `r` is the name in an RDF/XML end tag, which repeats its

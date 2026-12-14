@@ -4,6 +4,27 @@
 
 ### Fixed
 
+- **SPARQL variable completion before an operator** replaced the operator
+  too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
+  `-1`. Completion now replaces the token being completed, up to its end.
+- **Completion inside an IRI** offered prefixed names and wrote them between
+  the angle brackets (`<foaf:Person>`, an IRI with the scheme `foaf`).
+  Nothing is offered inside an IRI now, closed or not, in Turtle and in
+  SPARQL (`?s a <Per`); a `<` after an operand in a SPARQL expression is
+  still less-than.
+- **Completion before a dot inside a local name** kept the rest of the name:
+  accepting `foaf:Person` at `foaf:Per` in `foaf:Per.son` wrote
+  `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL,
+  and what is typed starts where the name does, past an escape such as
+  `\/`.
+- **A SPARQL word with a non-ASCII letter** (`café`) was read as two
+  tokens, so it got two errors and completion replaced only a part of it.
+  It is one token now.
+- **Rename, definition, references, highlights and hover between two
+  touching tokens** took the token that ends at the cursor: a rename at the
+  `<` of `<urn:p>` in `<urn:s><urn:p>` renamed `<urn:s>`, and at `?y` in
+  `?x?y` renamed `?x`. The token that starts at the cursor wins now; one
+  that ends there is taken only when none starts there.
 - **Renaming a variable of a subquery right inside `OPTIONAL`, `MINUS`,
   `GRAPH`, `SERVICE`, `EXISTS` or `WHERE`** renamed the variable of the same
   name outside it too, the projection included. Such a subquery is now a

@@ -60,6 +60,9 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// A `<` or `<=` read as a comparison (after an operand, in an
+    /// expression): any other `<` starts an IRI or a triple term.
+    pub(crate) less_than: bool,
 }
 
 impl Token {
@@ -375,6 +378,7 @@ impl Lexer<'_> {
         self.out.push(Token {
             kind,
             span: Span::new(start as u32, end as u32),
+            less_than: false,
         });
     }
 
@@ -580,6 +584,9 @@ impl Lexer<'_> {
                     if self.comparison() {
                         let len = if b[i..].starts_with(b"<=") { 2 } else { 1 };
                         self.push(TokenKind::Punct, i, i + len);
+                        if let Some(t) = self.out.last_mut() {
+                            t.less_than = true;
+                        }
                         i += len;
                     } else if let Some(end) = self.iri_end(i) {
                         self.push(TokenKind::Iri, i, end);
@@ -723,16 +730,16 @@ impl Lexer<'_> {
                         i = end;
                         continue;
                     }
-                    let wend = b[i..]
-                        .iter()
-                        .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
-                        .map_or(b.len(), |p| i + p);
-                    if wend == i {
-                        // A non-ASCII name that is no prefixed name.
-                        self.push(TokenKind::Error, i, pend);
-                        i = pend;
-                        continue;
-                    }
+                    // A word: keywords are ASCII, so a non-ASCII name
+                    // character makes it a word that is none, still one token.
+                    let wend = self.src[i..]
+                        .char_indices()
+                        .find(|&(_, c)| {
+                            !(c.is_ascii_alphanumeric()
+                                || c == '_'
+                                || !c.is_ascii() && is_pn_chars(c))
+                        })
+                        .map_or(b.len(), |(p, _)| i + p);
                     let w = &self.src[i..wend];
                     let kind = if w == "a" {
                         TokenKind::A

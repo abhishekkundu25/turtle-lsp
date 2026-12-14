@@ -1744,3 +1744,20 @@ fn a_query_out_of_fuel_is_too_complex() {
     assert_eq!(message, TOO_COMPLEX);
     assert!(span.start < span.end, "{span:?}");
 }
+
+/// A bare word with non-ASCII letters is one token; ASCII words keep
+/// their kinds.
+#[test]
+fn a_bare_word_with_non_ascii_letters_is_one_token() {
+    assert_eq!(
+        lex("café STRLEN a true SELECT éa"),
+        [
+            (TokenKind::Error, "café"),
+            (TokenKind::Function, "STRLEN"),
+            (TokenKind::A, "a"),
+            (TokenKind::Boolean, "true"),
+            (TokenKind::Keyword, "SELECT"),
+            (TokenKind::Error, "éa"),
+        ]
+    );
+}

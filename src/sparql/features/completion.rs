@@ -85,20 +85,57 @@ pub(crate) fn completion_at(
     let offset = q.offset(enc, pos)? as usize;
     let empty = || Some(CompletionResponse::Array(vec![]));
     let toks = q.doc.tokens();
-    if in_literal(toks, text, offset) {
+    if in_literal(q, toks, offset) {
         return empty();
     }
-    let mut start = word_start(text, offset);
-    let end = word_end(text, offset);
-    let sigil = start > 0
-        && matches!(text.as_bytes()[start - 1], b'?' | b'$')
-        && !text[..start - 1]
-            .chars()
-            .next_back()
-            .is_some_and(|c| is_pn_chars(c) || matches!(c, ':' | ')' | '>'));
-    if sigil {
-        start -= 1;
-    }
+    let i = toks.partition_point(|t| (t.span.start as usize) < offset);
+    // The tokens a completion replaces: names, variables and words.
+    let replaceable = |t: &Token| match t.kind {
+        TokenKind::PName
+        | TokenKind::Var
+        | TokenKind::Keyword
+        | TokenKind::Function
+        | TokenKind::A
+        | TokenKind::Boolean
+        | TokenKind::BlankNode => true,
+        // A word that is no keyword, or a blank node's `_:` with no label.
+        TokenKind::Error => {
+            let t = t.text(text);
+            t.starts_with(char::is_alphabetic) || t == "_:"
+        }
+        _ => false,
+    };
+    // One the cursor is in or at the end of is what is typed: from its
+    // start, replaced to its end. Else a `?` or `$` alone starts a
+    // variable; with nothing typed, a name that starts at the cursor is
+    // replaced (not a variable: its sigil is no part of what is typed).
+    let at = i
+        .checked_sub(1)
+        .map(|i| &toks[i])
+        .filter(|t| offset <= t.span.end as usize && replaceable(t));
+    let (start, end, sigil) = match at {
+        Some(t) => (
+            t.span.start as usize,
+            t.span.end as usize,
+            t.kind == TokenKind::Var,
+        ),
+        None => {
+            let sigil = offset > 0
+                && matches!(text.as_bytes()[offset - 1], b'?' | b'$')
+                && !text[..offset - 1]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| is_pn_chars(c) || matches!(c, ':' | ')' | '>'));
+            let next = toks.get(i).filter(|t| {
+                !sigil
+                    && t.span.start as usize == offset
+                    && t.kind != TokenKind::Var
+                    && replaceable(t)
+            });
+            let start = if sigil { offset - 1 } else { offset };
+            (start, next.map_or(offset, |t| t.span.end as usize), sigil)
+        }
+    };
     let typed = &text[start..offset];
     let replace = q.range(enc, Span::new(start as u32, end as u32));
     let prefixes = crate::features::prefixes::Scope::in_query(q, start as u32);
@@ -237,7 +274,8 @@ fn starts_with_ignore_case(word: &str, typed: &str) -> bool {
 // ---- where the cursor is ----
 
 /// Inside a string, an IRI (closed or still being typed) or a comment.
-fn in_literal(toks: &[Token], text: &str, offset: usize) -> bool {
+fn in_literal(q: &SparqlAnalysis, toks: &[Token], offset: usize) -> bool {
+    let text = q.text();
     let o = offset as u32;
     let i = toks.partition_point(|t| t.span.end < o);
     if let Some(t) = toks.get(i).filter(|t| t.span.start < o) {
@@ -252,47 +290,18 @@ fn in_literal(toks: &[Token], text: &str, offset: usize) -> bool {
             return true;
         }
     }
-    // `<http://...` not closed yet: no whitespace since the `<`.
+    // An IRI not closed yet: no whitespace or `>` since a `<` token (not
+    // one inside `<<`) that the lexer read as no comparison.
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let line = &text[line_start..offset];
-    line.rfind('<').is_some_and(|lt| {
-        let after = &line[lt + 1..];
-        !after.is_empty()
-            && !after.contains(|c: char| c.is_whitespace() || c == '>')
-            && after.contains([':', '/', '#'])
-    })
-}
-
-fn is_word_char(c: char) -> bool {
-    is_pn_chars(c) || matches!(c, ':' | '.' | '%' | '\\')
-}
-
-fn word_start(text: &str, offset: usize) -> usize {
-    let mut s = offset;
-    for (i, c) in text[..offset].char_indices().rev() {
-        if is_word_char(c) {
-            s = i;
-        } else {
-            break;
-        }
+    let Some(lt) = text[line_start..offset].rfind('<').map(|p| line_start + p) else {
+        return false;
+    };
+    if text[lt + 1..offset].contains(|c: char| c.is_whitespace() || c == '>') {
+        return false;
     }
-    // A name never starts with '.' (that ends a triple).
-    while text[s..offset].starts_with('.') {
-        s += 1;
-    }
-    s
-}
-
-fn word_end(text: &str, offset: usize) -> usize {
-    let mut e = offset;
-    for (i, c) in text[offset..].char_indices() {
-        if is_pn_chars(c) || c == ':' {
-            e = offset + i + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    e
+    let j = toks.partition_point(|t| (t.span.start as usize) < lt);
+    toks.get(j)
+        .is_some_and(|t| t.span.start as usize == lt && t.kind == TokenKind::Punct && !t.less_than)
 }
 
 fn is_punct(q: &SparqlAnalysis, t: &Token, p: &str) -> bool {
@@ -711,6 +720,138 @@ mod tests {
         assert!(!import(
             "VERSION '1.2'BIND(\nVERSION '1.2'\nSELECT * WHERE { ?s foaf:na| }\n"
         ));
+    }
+
+    /// The text at `|` in `text` after accepting the item `label`.
+    fn accepted(text: &str, label: &str) -> String {
+        let item = items(text)
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("no {label}"));
+        let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+            panic!("{label} has no edit")
+        };
+        let text = text.replace('|', "");
+        let q = SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
+        let at = |p| q.offset(Encoding::Utf16, p).unwrap() as usize;
+        format!(
+            "{}{}{}",
+            &text[..at(e.range.start)],
+            e.new_text,
+            &text[at(e.range.end)..]
+        )
+    }
+
+    /// The name completed ends where its token does: `-` after it is the
+    /// operator.
+    #[test]
+    fn a_completion_replaces_only_the_name_before_an_operator() {
+        assert_eq!(
+            accepted(
+                "SELECT ?price WHERE { ?s <urn:price> ?price FILTER(?pr|-1 > 10) }",
+                "?price"
+            ),
+            "SELECT ?price WHERE { ?s <urn:price> ?price FILTER(?price-1 > 10) }"
+        );
+        assert_eq!(
+            accepted("SELECT * WHERE { ?s ?p ?o FILTER(STRL|-1 > 0) }", "STRLEN"),
+            "SELECT * WHERE { ?s ?p ?o FILTER(STRLEN-1 > 0) }"
+        );
+    }
+
+    /// With nothing typed, the name, word or blank node that starts at the
+    /// cursor is replaced.
+    #[test]
+    fn with_nothing_typed_the_name_at_the_cursor_is_replaced() {
+        for name in ["ex:Per", "Per", "_:b", "_:", "café"] {
+            assert_eq!(
+                accepted(
+                    &format!("PREFIX ex: <http://e/>\nSELECT * WHERE {{ ?s a |{name} }}"),
+                    "ex:"
+                ),
+                "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex: }",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            accepted("SELECT * WHERE { ?s ?p ?o FILTER(|STRL) }", "STRLEN"),
+            "SELECT * WHERE { ?s ?p ?o FILTER(STRLEN) }"
+        );
+    }
+
+    /// What is typed starts where its token does: not before a `.` that
+    /// touches a keyword, not after an escape inside a prefixed name.
+    #[test]
+    fn the_typed_part_starts_where_the_name_does() {
+        assert_eq!(
+            accepted("SELECT * WHERE { ?s ?p ?o.OPT|IONAL {} }", "OPTIONAL"),
+            "SELECT * WHERE { ?s ?p ?o.OPTIONAL {} }"
+        );
+        // `ex:foo\/Per` is typed, which no term matches; a scan that stops
+        // at the `/` would read `Per`.
+        let text = "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:foo\\/Per|son }";
+        assert_eq!(offered(text), Vec::<String>::new());
+    }
+
+    /// An IRI not closed yet takes no name: after a `<` that is no
+    /// comparison. A `<` after an operand in an expression is less-than.
+    #[test]
+    fn nothing_is_offered_in_an_unclosed_iri() {
+        for text in [
+            "SELECT * WHERE { ?s a <Per|",
+            "SELECT * WHERE { ?s a <|",
+            "SELECT * WHERE { ?s a <<<Per|",
+            "SELECT * WHERE { ?s a <foo~bar|",
+            "SELECT * WHERE { ?s a <doc?x|",
+            "SELECT * WHERE { ?s ?p ?o FILTER(?o = <STR|) }",
+            "SELECT * WHERE { BIND(<foa| AS ?x) }",
+            // In a triple term, `<` opens an IRI.
+            "SELECT * WHERE { ?t ?p ?o FILTER(?t = <<( ?s ?p <ex:Per| )>>) }",
+        ] {
+            assert_eq!(offered(text), Vec::<String>::new(), "{text}");
+        }
+        for (text, want) in [
+            ("SELECT * WHERE { ?s ?p ?o FILTER(?o <STRL| ) }", "STRLEN"),
+            // In a subquery's projection and modifiers.
+            (
+                "SELECT * WHERE { { SELECT ?price (?o <?pr| AS ?x) WHERE { ?s ?p ?o } } }",
+                "?price",
+            ),
+            (
+                "SELECT * WHERE { { SELECT ?o WHERE { ?s ?p ?o } ORDER BY ASC(?o <?|) } }",
+                "?o",
+            ),
+            // After a triple term.
+            (
+                "SELECT * WHERE { ?s ?p ?o FILTER(<<( ?s ?p ?o )>> <STRL| ) }",
+                "STRLEN",
+            ),
+        ] {
+            let less = offered(text);
+            assert!(less.iter().any(|l| l == want), "{text}: {less:?}");
+        }
+        // A comparison `<` blocks nothing: the same items as without it.
+        let modifier =
+            "SELECT * WHERE { { SELECT ?o WHERE { ?s ?p ?o } ORDER BY ASC(?o <STRL|) } }";
+        assert_eq!(offered(modifier), offered(&modifier.replace(" <", " ")));
+    }
+
+    /// A bare `_:` is a blank node being typed: no name is offered for it.
+    #[test]
+    fn nothing_is_offered_for_a_bare_blank_node_prefix() {
+        assert_eq!(offered("SELECT * WHERE { ?s a _:| }"), Vec::<String>::new());
+    }
+
+    /// The whole local name is replaced, past a dot inside it.
+    #[test]
+    fn a_completion_replaces_the_whole_local_name() {
+        assert_eq!(
+            accepted(
+                "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:Per|.son }",
+                "ex:Person"
+            ),
+            "PREFIX ex: <http://e/>\nSELECT * WHERE { ?s a ex:Person }"
+        );
     }
 
     #[test]

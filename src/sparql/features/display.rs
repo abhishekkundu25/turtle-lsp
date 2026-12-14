@@ -16,15 +16,6 @@ use crate::syntax::{RDF_TYPE, Span};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// The term whose span holds `offset`.
-fn ref_at(q: &SparqlAnalysis, offset: u32) -> Option<&TermRef> {
-    q.doc
-        .structure()
-        .refs
-        .iter()
-        .find(|r| r.span.contains(offset))
-}
-
 /// `textDocument/hover`: a `PREFIX` name or a prefixed name's prefix shows
 /// its namespace; a term what the workspace and the vocabularies say of it,
 /// exactly as in Turtle.
@@ -43,7 +34,7 @@ pub(crate) fn hover(
             q.range(enc, p.name_span),
         ));
     }
-    let r = ref_at(q, offset)?;
+    let r = st.ref_at(offset)?;
     let prefixes = Scope::in_query(q, r.span.start);
     let label = match r.form {
         Form::PName { prefix_len } if offset <= r.span.start + prefix_len => {

@@ -380,10 +380,18 @@ impl Structure {
             .map(|i| i as GroupId)
     }
 
-    /// The occurrences of the variable at `offset` (the one whose span
-    /// contains it) in its scope, in text order.
+    /// The term at `offset`: one that starts there before one that ends
+    /// there.
+    pub(crate) fn ref_at(&self, offset: u32) -> Option<&TermRef> {
+        let at = |hit: fn(&Span, u32) -> bool| self.refs.iter().find(|r| hit(&r.span, offset));
+        at(Span::holds).or_else(|| at(Span::contains))
+    }
+
+    /// The occurrences of the variable at `offset` (one that starts there
+    /// before one that ends there) in its scope, in text order.
     pub(crate) fn var_occurrences(&self, offset: u32) -> Vec<&VarOcc> {
-        let Some(v) = self.vars.iter().find(|v| v.span.contains(offset)) else {
+        let at = |hit: fn(&Span, u32) -> bool| self.vars.iter().find(|v| hit(&v.span, offset));
+        let Some(v) = at(Span::holds).or_else(|| at(Span::contains)) else {
             return Vec::new();
         };
         self.vars
