@@ -457,6 +457,52 @@ mod tests {
         out
     }
 
+    /// Of two touching tokens, the one that starts at the cursor is
+    /// renamed; the one that ends there only when no other starts there.
+    #[test]
+    fn a_rename_between_touching_tokens_takes_the_one_that_starts_there() {
+        let text = "SELECT ?x?y WHERE { ?x <urn:p> ?y }";
+        let q = SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(PrefixMap::default()));
+        let k = Knowledge::default();
+        let renamed = |at: usize, new: &str| {
+            let pos = q.position(Encoding::Utf8, at as u32);
+            let rdfxml = rdf::RdfXml::Edit;
+            rename(&q, &k, Encoding::Utf8, pos, new, None, &[], rdfxml)
+                .map(|e| applied(&q, &e.changes.unwrap().into_values().next().unwrap()))
+        };
+        let y = text.find("?y").unwrap();
+        for at in [y, y + 1] {
+            assert_eq!(
+                renamed(at, "z").unwrap(),
+                "SELECT ?x?z WHERE { ?x <urn:p> ?z }",
+                "{at}"
+            );
+        }
+        // At the end of the query's last `?y`: nothing starts there.
+        assert_eq!(
+            renamed(text.rfind("?y").unwrap() + 2, "z").unwrap(),
+            "SELECT ?x?z WHERE { ?x <urn:p> ?z }"
+        );
+        let text = "SELECT * WHERE { ?x<urn:p>?y }";
+        let q = SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(PrefixMap::default()));
+        let pos = q.position(Encoding::Utf8, text.find('<').unwrap() as u32);
+        let e = rename(
+            &q,
+            &k,
+            Encoding::Utf8,
+            pos,
+            "urn:changed",
+            None,
+            &[],
+            rdf::RdfXml::Edit,
+        )
+        .unwrap();
+        assert_eq!(
+            applied(&q, &e.changes.unwrap().into_values().next().unwrap()),
+            "SELECT * WHERE { ?x<urn:changed>?y }"
+        );
+    }
+
     /// The renamed names stay apart from their neighbours.
     #[test]
     fn a_rename_keeps_every_other_token() {

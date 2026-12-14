@@ -19,6 +19,47 @@
 - **Pulled diagnostics of a document closed and opened again** are sent in
   full. The server answered `unchanged` when the client gave the new text
   the version of the last open, and the old errors stayed.
+- **The type hierarchy showed a sub-property as a class.** A term linked to
+  another only by `rdfs:subPropertyOf` is now a property, at both ends of the
+  link. A class lists only its `rdfs:subClassOf` links, a property only its
+  `rdfs:subPropertyOf` links.
+- **The JSON-LD "Add prefix" fix and prefix completion dropped a
+  `"@context": null` reset.** They now write `[null, { … }]`, so the node
+  still does not take the outer context (its `@language`, for one).
+- **SPARQL variable completion before an operator** replaced the operator
+  too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
+  `-1`. Completion now replaces the token being completed, up to its end.
+- **Completion inside an IRI** offered prefixed names and wrote them between
+  the angle brackets (`<foaf:Person>`, an IRI with the scheme `foaf`).
+  Nothing is offered inside an IRI now, closed or not, in Turtle and in
+  SPARQL (`?s a <Per`); a `<` after an operand in a SPARQL expression is
+  still less-than.
+- **Completion before a dot inside a local name** kept the rest of the name:
+  accepting `foaf:Person` at `foaf:Per` in `foaf:Per.son` wrote
+  `foaf:Person.son`. The whole name is replaced now, in Turtle and SPARQL,
+  and what is typed starts where the name does, past an escape such as
+  `\/`.
+- **A SPARQL word with a non-ASCII letter** (`café`) was read as two
+  tokens, so it got two errors and completion replaced only a part of it.
+  It is one token now.
+- **Rename, definition, references, highlights and hover between two
+  touching tokens** took the token that ends at the cursor: a rename at the
+  `<` of `<urn:p>` in `<urn:s><urn:p>` renamed `<urn:s>`, and at `?y` in
+  `?x?y` renamed `?x`. The token that starts at the cursor wins now; one
+  that ends there is taken only when none starts there.
+- **Renaming a variable of a subquery right inside `OPTIONAL`, `MINUS`,
+  `GRAPH`, `SERVICE`, `EXISTS` or `WHERE`** renamed the variable of the same
+  name outside it too, the projection included. Such a subquery is now a
+  scope of its own, as one inside a nested `{ }` already was.
+- **A long run of `!` in a property path** (`?s !!!…<p> ?o`) overflowed the
+  stack and ended the server. After `!` the query is read for one IRI, as the
+  grammar allows, so a run of them is one syntax error.
+- **`PREFIX` inside an update operation** (`INSERT DATA { PREFIX … }`) got no
+  error: a declaration is now left out of the syntax check only after the `;`
+  that ends an operation, where the grammar allows one.
+- **A subquery in `MINUS` or `EXISTS` whose trailing `VALUES` or
+  `GROUP BY … AS` binds its projection** no longer gets an "is projected but
+  never bound" warning.
 
 ## 0.26.0 — 2026-12-13
 

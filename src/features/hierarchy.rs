@@ -50,6 +50,7 @@ fn is_property(k: &Knowledge, iri: Iri) -> bool {
     vocab_kind(&iri) == Some(TermKind::Property)
         || k.used_as_predicate(&iri)
         || k.types(&iri).iter().any(|t| t.ends_with("Property"))
+        || k.in_property_hierarchy(&iri)
 }
 
 /// Whether `iri` is a class or a property, from what the index and the
@@ -58,14 +59,9 @@ fn kind_of(k: &Knowledge, iri: Iri) -> Option<Kind> {
     if is_property(k, iri) {
         return Some(Kind::Property);
     }
-    let supers = k.supers(&iri);
-    // A term whose super term is a property is a property too.
-    if supers.iter().any(|s| is_property(k, *s)) {
-        return Some(Kind::Property);
-    }
     let class = vocab_kind(&iri) == Some(TermKind::Class)
-        || !supers.is_empty()
-        || !k.subs(&iri).is_empty()
+        || !k.super_classes(&iri).is_empty()
+        || !k.sub_classes(&iri).is_empty()
         || !k.instances(&iri).is_empty()
         || k.types(&iri).iter().any(|t| t.ends_with("Class"));
     class.then_some(Kind::Class)
@@ -193,7 +189,7 @@ fn related(
     k: &Knowledge,
     enc: Encoding,
     asking: Option<&Analysis>,
-    get: impl Fn(&Knowledge, Iri) -> Vec<Iri>,
+    get: impl Fn(&Knowledge, Iri, Kind) -> Vec<Iri>,
 ) -> Vec<TypeHierarchyItem> {
     let Some(data) = item.data.as_ref() else {
         return vec![];
@@ -210,7 +206,7 @@ fn related(
         },
     };
     let names = Names::of(asking);
-    get(k, iri)
+    get(k, iri, kind)
         .into_iter()
         .filter(|t| *t != iri)
         .filter_map(|t| self::item(k, enc, t, kind, asking, &names))
@@ -224,7 +220,10 @@ pub fn supertypes(
     enc: Encoding,
     asking: Option<&Analysis>,
 ) -> Vec<TypeHierarchyItem> {
-    related(item, k, enc, asking, |k, i| k.supers(&i))
+    related(item, k, enc, asking, |k, i, kind| match kind {
+        Kind::Class => k.super_classes(&i),
+        Kind::Property => k.super_properties(&i),
+    })
 }
 
 /// `typeHierarchy/subtypes`: direct sub classes / properties.
@@ -234,7 +233,10 @@ pub fn subtypes(
     enc: Encoding,
     asking: Option<&Analysis>,
 ) -> Vec<TypeHierarchyItem> {
-    related(item, k, enc, asking, |k, i| k.subs(&i))
+    related(item, k, enc, asking, |k, i, kind| match kind {
+        Kind::Class => k.sub_classes(&i),
+        Kind::Property => k.sub_properties(&i),
+    })
 }
 
 #[cfg(test)]
@@ -314,6 +316,63 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// The kind `prepare` gives the term at line 1, column 3 of `text`, and
+    /// the term at `parent`.
+    fn kinds(text: &str, parent: &str) -> [SymbolKind; 2] {
+        let mut ws = Workspace::default();
+        ws.open_doc("file:///w/a.ttl".into(), text.into(), 1);
+        let a = ws.analysis("file:///w/a.ttl").unwrap();
+        let col = text.lines().nth(1).unwrap().find(parent).unwrap() as u32 + 1;
+        [3, col].map(|c| {
+            let items = prepare(&a, ws.knowledge(), Encoding::Utf8, Position::new(1, c));
+            items.expect("an item")[0].kind
+        })
+    }
+
+    /// Issue #206: a sub-property link makes both ends properties; a
+    /// sub-class link both ends classes.
+    #[test]
+    fn a_sub_property_link_makes_both_ends_properties() {
+        let rdfs = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let sub_property = format!("{rdfs}<urn:child> rdfs:subPropertyOf <urn:parent> .\n");
+        let property = SymbolKind::PROPERTY;
+        assert_eq!(kinds(&sub_property, "<urn:parent>"), [property; 2]);
+        let sub_class = format!("{rdfs}<urn:child> rdfs:subClassOf <urn:parent> .\n");
+        assert_eq!(kinds(&sub_class, "<urn:parent>"), [SymbolKind::CLASS; 2]);
+    }
+
+    /// A class and a property under one parent: each keeps its kind, and
+    /// the hierarchy walks only the links of that kind.
+    #[test]
+    fn a_class_and_a_property_under_one_parent_keep_their_kinds() {
+        let text = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    <urn:C> a rdfs:Class ; rdfs:subClassOf <urn:X> .\n\
+                    <urn:p> rdfs:subPropertyOf <urn:X> .\n";
+        let mut ws = Workspace::default();
+        ws.open_doc("file:///w/a.ttl".into(), text.into(), 1);
+        let a = ws.analysis("file:///w/a.ttl").unwrap();
+        let k = ws.knowledge();
+        let enc = Encoding::Utf8;
+        let at = |line| prepare(&a, k, enc, Position::new(line, 3)).expect("an item")[0].clone();
+        let seen = |items: Vec<TypeHierarchyItem>| -> Vec<(String, SymbolKind)> {
+            items
+                .iter()
+                .map(|i| (i.data.as_ref().unwrap()["iri"].to_string(), i.kind))
+                .collect()
+        };
+        let (class, property) = (SymbolKind::CLASS, SymbolKind::PROPERTY);
+        let (c, p) = (at(1), at(2));
+        assert_eq!((c.kind, p.kind), (class, property));
+        let x = "\"urn:X\"".to_string();
+        let up_c = supertypes(&c, k, enc, Some(&a));
+        let up_p = supertypes(&p, k, enc, Some(&a));
+        assert_eq!(seen(up_c.clone()), [(x.clone(), class)]);
+        assert_eq!(seen(up_p.clone()), [(x, property)]);
+        let down = |item: &TypeHierarchyItem| seen(subtypes(item, k, enc, Some(&a)));
+        assert_eq!(down(&up_c[0]), [("\"urn:C\"".to_string(), class)]);
+        assert_eq!(down(&up_p[0]), [("\"urn:p\"".to_string(), property)]);
     }
 
     #[test]

@@ -281,7 +281,7 @@ fn in_document_style(q: &SparqlAnalysis, mut edit: TextEdit) -> TextEdit {
 /// The ref under the cursor, or the first one inside a selection.
 fn ref_in(q: &SparqlAnalysis, start: u32, end: u32) -> Option<&TermRef> {
     let refs = &q.doc.structure().refs;
-    refs.iter().find(|r| r.span.contains(start)).or_else(|| {
+    q.doc.structure().ref_at(start).or_else(|| {
         let i = refs.partition_point(|r| r.span.start < start);
         refs.get(i).filter(|r| r.span.start < end)
     })
@@ -565,6 +565,21 @@ mod tests {
             .into_iter()
             .find(|(title, _)| title == "Remove unused prefix");
         assert_eq!(removed.map(|r| r.1).as_deref(), Some("# c"));
+    }
+
+    #[test]
+    fn an_iri_is_shortened_to_a_prefix_named_prefix() {
+        let text = "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p <http://example.org/> }";
+        let shortened = offered(text, "<http://example.org/> }")
+            .into_iter()
+            .find(|(title, _)| title.starts_with("Shorten IRI"));
+        assert_eq!(
+            shortened,
+            Some((
+                "Shorten IRI to prefix:".to_owned(),
+                "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p prefix: }".to_owned()
+            ))
+        );
     }
 
     #[test]

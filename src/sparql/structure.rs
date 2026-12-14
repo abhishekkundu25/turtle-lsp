@@ -380,10 +380,18 @@ impl Structure {
             .map(|i| i as GroupId)
     }
 
-    /// The occurrences of the variable at `offset` (the one whose span
-    /// contains it) in its scope, in text order.
+    /// The term at `offset`: one that starts there before one that ends
+    /// there.
+    pub(crate) fn ref_at(&self, offset: u32) -> Option<&TermRef> {
+        let at = |hit: fn(&Span, u32) -> bool| self.refs.iter().find(|r| hit(&r.span, offset));
+        at(Span::holds).or_else(|| at(Span::contains))
+    }
+
+    /// The occurrences of the variable at `offset` (one that starts there
+    /// before one that ends there) in its scope, in text order.
     pub(crate) fn var_occurrences(&self, offset: u32) -> Vec<&VarOcc> {
-        let Some(v) = self.vars.iter().find(|v| v.span.contains(offset)) else {
+        let at = |hit: fn(&Span, u32) -> bool| self.vars.iter().find(|v| hit(&v.span, offset));
+        let Some(v) = at(Span::holds).or_else(|| at(Span::contains)) else {
             return Vec::new();
         };
         self.vars
@@ -564,6 +572,13 @@ impl<'a> B<'a> {
         let Some(t) = self.peek() else { return };
         match t.kind {
             TokenKind::Keyword if matches!(self.keyword(), Some("PREFIX" | "BASE" | "VERSION")) => {
+                if self.group.is_some() {
+                    let kw = self.text(t).to_ascii_uppercase();
+                    self.error(
+                        t.span,
+                        &format!("{kw} belongs in the prologue, not in a group"),
+                    );
+                }
                 self.prologue();
             }
             TokenKind::Iri | TokenKind::PName | TokenKind::A => {
@@ -1192,6 +1207,10 @@ impl<'a> B<'a> {
             self.skip_to_close()
         } else if kind == GroupKind::Values {
             self.values_rows()
+        } else if !matches!(kind, GroupKind::Template | GroupKind::Data) && self.is_kw("SELECT") {
+            // A group graph pattern may be a subquery, whatever keyword
+            // comes before its `{`.
+            self.subquery_body(id)
         } else {
             self.group_body()
         };
@@ -1233,7 +1252,7 @@ impl<'a> B<'a> {
             }
             if self.is_punct("{") {
                 if self.is_kw_at(1, "SELECT") {
-                    self.subquery();
+                    self.group(GroupKind::Subquery, None);
                 } else {
                     let kind = if union.is_some() {
                         GroupKind::Union
@@ -1307,31 +1326,16 @@ impl<'a> B<'a> {
         }
     }
 
-    fn subquery(&mut self) {
-        let open = self.peek().unwrap().span;
-        let id = self.s.groups.len() as GroupId;
-        let depth = self
-            .group
-            .map_or(0, |g| self.s.groups[g as usize].depth + 1);
+    /// The `SELECT ...` of group `id` up to its `}`: a subquery, in a scope
+    /// of its own under the current one.
+    fn subquery_body(&mut self, id: GroupId) -> Option<Span> {
         let outer_scope = self.scope;
         let scope = self.new_scope(Some(outer_scope), None);
-        self.s.groups.push(Group {
-            kind: GroupKind::Subquery,
-            keyword: None,
-            open,
-            close: None,
-            span: open,
-            parent: self.group,
-            depth,
-            scope,
-        });
-        self.bump();
-        let outer = self.group;
-        self.group = Some(id);
+        self.s.groups[id as usize].scope = scope;
         self.scope = scope;
-        self.depth += 1;
         let sel = self.select(scope, Some(id));
         // Clauses of a subquery are not recorded on the operation.
+        let open = self.s.groups[id as usize].open;
         let mut scratch = Operation {
             kind: OperationKind::Select,
             keyword: open,
@@ -1339,19 +1343,11 @@ impl<'a> B<'a> {
             clauses: Vec::new(),
             scope,
         };
-        let where_group = if self.depth > MAX_DEPTH {
-            None
-        } else {
-            self.query_rest(&mut scratch, true)
-        };
+        let where_group = self.query_rest(&mut scratch, true);
         self.s.selects[sel as usize].where_group = where_group;
         let close = self.skip_to_close();
-        self.depth -= 1;
         self.scope = outer_scope;
-        self.group = outer;
-        let g = &mut self.s.groups[id as usize];
-        g.close = close;
-        g.span = Span::new(open.start, close.map_or(self.last_end, |c| c.end));
+        close
     }
 
     /// `VALUES ?x { ... }` or `VALUES (?x ?y) { (...) ... }`.
@@ -1639,7 +1635,15 @@ impl<'a> B<'a> {
                     }
                     self.eat(")");
                 } else {
-                    self.path_elt(subject);
+                    // One IRI or `a`, `^` before it or not: never another `!`.
+                    self.eat("^");
+                    if matches!(
+                        self.kind(),
+                        Some(TokenKind::A | TokenKind::Iri | TokenKind::PName)
+                    ) {
+                        let t = self.bump().unwrap();
+                        self.add_ref(t, TermRole::Predicate, Some(subject));
+                    }
                 }
             }
             TokenKind::Punct if self.is_punct("(") => {

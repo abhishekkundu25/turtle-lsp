@@ -11,8 +11,9 @@
 //! `<<`, `<<(`). Signs are their own tokens
 //! (`-1` is `-` and `1`), as in the grammar's `INTEGER_NEGATIVE`. A word
 //! followed by `:` is a prefixed name (`select:x` is a prefixed name, not a
-//! keyword), except `PREFIX:` before an IRI and not after `PREFIX`, which
-//! is the keyword and the empty prefix.
+//! keyword), except `PREFIX:` before an IRI (spaces and comments between),
+//! not after `PREFIX` and outside every bracket, which is the keyword and
+//! the empty prefix.
 //!
 //! [`too_complex`] reads the tokens for a text `spargebra` must not be given.
 
@@ -59,6 +60,9 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// A `<` or `<=` read as a comparison (after an operand, in an
+    /// expression): any other `<` starts an IRI or a triple term.
+    pub(crate) less_than: bool,
 }
 
 impl Token {
@@ -296,6 +300,23 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
+    /// Whether an IRI's `<` comes at `i`, after spaces and comments.
+    fn iri_after(&self, mut i: usize) -> bool {
+        let b = self.b;
+        loop {
+            match b.get(i) {
+                Some(b' ' | b'\t' | b'\r' | b'\n') => i += 1,
+                Some(b'#') => {
+                    i = b[i..]
+                        .iter()
+                        .position(|&c| c == b'\n' || c == b'\r')
+                        .map_or(b.len(), |p| i + p);
+                }
+                c => return c == Some(&b'<'),
+            }
+        }
+    }
+
     fn char_at(&self, i: usize) -> Option<char> {
         self.src.get(i..)?.chars().next()
     }
@@ -357,6 +378,7 @@ impl Lexer<'_> {
         self.out.push(Token {
             kind,
             span: Span::new(start as u32, end as u32),
+            less_than: false,
         });
     }
 
@@ -562,6 +584,9 @@ impl Lexer<'_> {
                     if self.comparison() {
                         let len = if b[i..].starts_with(b"<=") { 2 } else { 1 };
                         self.push(TokenKind::Punct, i, i + len);
+                        if let Some(t) = self.out.last_mut() {
+                            t.less_than = true;
+                        }
                         i += len;
                     } else if let Some(end) = self.iri_end(i) {
                         self.push(TokenKind::Iri, i, end);
@@ -691,28 +716,30 @@ impl Lexer<'_> {
                         continue;
                     }
                     let pend = self.prefix_end(i);
-                    let after_colon = self.char_at(pend + 1);
-                    // After the keyword, `PREFIX:` is the name it declares.
+                    // After the keyword, `PREFIX:` is the name it declares;
+                    // inside brackets, where nothing is declared, it is a name
+                    // (`{ prefix: <p> <o> }`).
                     let declared = self.st.last[0].is_some_and(|t| t.word == Some("PREFIX"));
                     let prefix_kw = src_eq(&self.src[i..pend], "PREFIX")
                         && !declared
-                        && after_colon.is_none_or(|c| c.is_whitespace() || c == '<');
+                        && self.st.open.is_empty()
+                        && self.iri_after(pend + 1);
                     if b.get(pend) == Some(&b':') && !prefix_kw {
                         let end = self.local_end(pend + 1);
                         self.push(TokenKind::PName, i, end);
                         i = end;
                         continue;
                     }
-                    let wend = b[i..]
-                        .iter()
-                        .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
-                        .map_or(b.len(), |p| i + p);
-                    if wend == i {
-                        // A non-ASCII name that is no prefixed name.
-                        self.push(TokenKind::Error, i, pend);
-                        i = pend;
-                        continue;
-                    }
+                    // A word: keywords are ASCII, so a non-ASCII name
+                    // character makes it a word that is none, still one token.
+                    let wend = self.src[i..]
+                        .char_indices()
+                        .find(|&(_, c)| {
+                            !(c.is_ascii_alphanumeric()
+                                || c == '_'
+                                || !c.is_ascii() && is_pn_chars(c))
+                        })
+                        .map_or(b.len(), |(p, _)| i + p);
                     let w = &self.src[i..wend];
                     let kind = if w == "a" {
                         TokenKind::A

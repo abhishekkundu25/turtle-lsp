@@ -158,8 +158,9 @@ impl<'t> Tokens<'t> {
                     let s = &text[v..end];
                     return (v, end - v, format!("[{s}{cut}, {{ {MEMBER} }}]"));
                 }
+                // `null` resets the context: keep the reset before the member.
                 TokenKind::Literal if text[v..].starts_with("null") => {
-                    return (v, 4, format!("{{ {MEMBER} }}"));
+                    return (v, 4, format!("[null, {{ {MEMBER} }}]"));
                 }
                 _ => {}
             }
@@ -297,7 +298,7 @@ mod tests {
             );
             assert_eq!(
                 add(r#"{ "@context": null, "|x:y": 1 }"#),
-                r#"{ "@context": { "p": "n" }, "x:y": 1 }"#
+                r#"{ "@context": [null, { "p": "n" }], "x:y": 1 }"#
             );
             assert_eq!(
                 add(r#"{ "@context": ["a.jsonld", "b.jsonld"], "|x:y": 1 }"#),
@@ -308,6 +309,44 @@ mod tests {
                 add("{ \"@context\": /* c */ { \"a\": 1 }, \"|x:y\": 1 }"),
                 "{ \"@context\": /* c */ { \"p\": \"n\", \"a\": 1 }, \"x:y\": 1 }"
             );
+        }
+    }
+
+    /// Issue #206: a node whose `@context` is `null` resets the context
+    /// around it; the added prefix keeps the reset, so the node's strings do
+    /// not take the outer `@language`.
+    #[test]
+    fn a_null_context_keeps_its_reset() {
+        let text = r#"{
+  "@context": {"@language": "en"},
+  "@id": "urn:parent",
+  "urn:child": {
+    "@context": null,
+    "@id": "urn:child",
+    "urn:name": "Alice",
+    "|rdfs:label": "Example"
+  }
+}"#;
+        let member = r#""p": "n""#;
+        for add in [add, add_in] {
+            let got = add(text);
+            assert!(
+                got.contains(&format!(r#""@context": [null, {{ {member} }}]"#)),
+                "{got}"
+            );
+            // The helpers add `"p": "n"`, which maps to no IRI: give the
+            // context the member the quick fix adds.
+            let rdfs = r#""rdfs": "http://www.w3.org/2000/01/rdf-schema#""#;
+            let got = got.replace(member, rdfs);
+            let parsed = crate::jsonld::parse(&got, None, &NoNetwork::default());
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            let alice = parsed.triples.iter().find_map(|t| match &t.o {
+                crate::syntax::Node::Literal { value, lang, .. } if &**value == "Alice" => {
+                    Some(*lang)
+                }
+                _ => None,
+            });
+            assert_eq!(alice, Some(None), "{got}");
         }
     }
 

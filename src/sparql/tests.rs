@@ -308,6 +308,67 @@ fn names_tags_blank_nodes_and_variables() {
         ]
     );
     assert_eq!(lex("select:x"), vec![(PName, "select:x")]);
+    // In a group no declaration can be: it is a prefixed name there.
+    assert_eq!(
+        lex("{ prefix: <p:p> }"),
+        vec![
+            (Punct, "{"),
+            (PName, "prefix:"),
+            (Iri, "<p:p>"),
+            (Punct, "}")
+        ]
+    );
+    // Only an IRI after it, comments and spaces between, makes it the keyword.
+    assert_eq!(
+        lex("PREFIX: # c\n<http://e/>"),
+        vec![
+            (Keyword, "PREFIX"),
+            (PName, ":"),
+            (Comment, "# c"),
+            (Iri, "<http://e/>")
+        ]
+    );
+    assert_eq!(lex("prefix:"), vec![(PName, "prefix:")]);
+    assert_eq!(lex("prefix: ;"), vec![(PName, "prefix:"), (Punct, ";")]);
+}
+
+/// `PREFIX:` is read as declaring `:` only before an IRI; elsewhere outside
+/// a group it is a prefixed name too.
+#[test]
+fn a_prefix_named_prefix_outside_a_group() {
+    let text = "PREFIX prefix: <http://example.org/>\nCLEAR GRAPH prefix: ;\nPREFIX ex: <http://example.org/ex/>\nINSERT DATA { ex:s ex:p ex:o }";
+    assert!(diags(text).is_empty(), "{:?}", diags(text));
+    for text in [
+        "PREFIX: <http://example.org/>\nSELECT * { :s :p :o }",
+        "PREFIX: # c\n<http://example.org/>\nSELECT * { :s :p :o }",
+        "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX: <http://example.org/>\nINSERT DATA { :s :p :o }",
+    ] {
+        // The walker reads the declaration of `:` (`spargebra` reads
+        // `PREFIX:` as one prefixed name and reports it, as before).
+        let d = doc(text);
+        let names: Vec<_> = d
+            .structure()
+            .prefixes
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, [""], "{text}");
+    }
+}
+
+/// A prefix spelled like a prologue keyword names terms in a group.
+#[test]
+fn a_prefix_named_like_a_keyword_is_a_prefixed_name_in_a_group() {
+    for kw in ["prefix", "PREFIX", "base", "version"] {
+        for body in [
+            format!("{kw}: <urn:p> <urn:o>"),
+            format!("<urn:s> <urn:p> {kw}: "),
+            format!("{kw}:<urn:p> <urn:o>"),
+        ] {
+            let text = format!("PREFIX {kw}: <http://example.org/>\nSELECT * WHERE {{ {body} }}");
+            assert!(diags(&text).is_empty(), "{text}: {:?}", diags(&text));
+        }
+    }
 }
 
 #[test]
@@ -498,6 +559,52 @@ fn a_subquery_is_its_own_scope_except_what_it_projects() {
     let star = doc("SELECT ?x { { SELECT * { ?x <p> ?y } } ?y <q> 1 }");
     let st = star.structure();
     assert!(st.vars.iter().all(|v| v.scope == st.operations[0].scope));
+}
+
+/// After `!` comes one IRI (or a parenthesised set), never another `!`: a
+/// run of them is an error, however long, and the walk does not nest on it.
+#[test]
+fn a_run_of_negations_in_a_path_is_one_error_not_a_crash() {
+    for n in [2, 200, 50_000] {
+        let text = format!("ASK {{ ?s {}<urn:p> ?o }}", "!".repeat(n));
+        let found = on_small_stack(move || codes(&text));
+        assert_eq!(found, ["syntax"], "{n}");
+    }
+    for path in [
+        "!<urn:p>",
+        "!^<urn:p>",
+        "!a",
+        "!(<urn:p>|^<urn:q>)",
+        "!<urn:p>/<urn:q>",
+    ] {
+        let text = format!("ASK {{ ?s {path} ?o }}");
+        assert!(diags(&text).is_empty(), "{path}: {:?}", diags(&text));
+    }
+}
+
+/// `PREFIX` and `BASE` belong in the prologue: inside an operation they are
+/// an error, after the `;` that ends an update operation they are not.
+#[test]
+fn a_prefix_inside_an_operation_is_a_syntax_error() {
+    for text in [
+        "INSERT DATA {\n  PREFIX ex: <http://example.org/>\n  ex:s ex:p ex:o .\n}",
+        "INSERT DATA PREFIX ex: <http://example.org/> { ex:s ex:p ex:o }",
+        "INSERT DATA { <urn:s> <urn:p> 1 }\nPREFIX ex: <http://example.org/>\nINSERT DATA { ex:s ex:p ex:o }",
+        "DELETE WHERE { BASE <http://example.org/> ?s ?p ?o }",
+        "SELECT * WHERE {\n  PREFIX ex: <http://example.org/>\n  ex:s ex:p ?o .\n}",
+    ] {
+        let d = diags(text);
+        assert_eq!(d.len(), 1, "{text}: {d:?}");
+        assert_eq!((d[0].0, d[0].1), ("syntax", Level::Error), "{text}: {d:?}");
+        let kw = if text.contains("BASE") {
+            "BASE"
+        } else {
+            "PREFIX"
+        };
+        assert_eq!(d[0].2, kw, "{text}: {d:?}");
+    }
+    let text = "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX ex: <http://example.org/>\nINSERT DATA { ex:s ex:p ex:o }";
+    assert!(diags(text).is_empty(), "{:?}", diags(text));
 }
 
 #[test]
@@ -754,6 +861,53 @@ fn projected_variables_the_where_never_binds() {
         diags(&text),
         vec![("unbound-projection", Level::Warning, "?z".to_owned())]
     );
+}
+
+/// A subquery's trailing `VALUES` binds its projection, also when the
+/// subquery is in a `MINUS` or `EXISTS`; for the select outside, the
+/// `MINUS` or `EXISTS` still binds nothing.
+#[test]
+fn a_trailing_values_binds_the_projection_of_a_subquery_in_minus_or_exists() {
+    for group in [
+        "MINUS { SELECT ?x WHERE {} VALUES ?x { 1 } }",
+        "FILTER EXISTS { SELECT ?x WHERE {} VALUES ?x { 1 } }",
+        "MINUS { { SELECT ?x WHERE {} VALUES ?x { 1 } } }",
+        "MINUS { SELECT ?x WHERE {} GROUP BY (1 AS ?x) }",
+    ] {
+        let text = format!("SELECT * WHERE {{\n  {group}\n}}");
+        assert!(diags(&text).is_empty(), "{group}: {:?}", diags(&text));
+        let text = format!("SELECT ?x WHERE {{\n  {group}\n}}");
+        assert_eq!(
+            diags(&text),
+            [("unbound-projection", Level::Warning, "?x".to_owned())],
+            "{group}"
+        );
+    }
+}
+
+/// Which declarations are between update operations is decided for each
+/// one, however many there are.
+#[test]
+fn declarations_between_many_update_operations() {
+    let n = 2000;
+    let text = "BASE <http://example.org/>\nCLEAR DEFAULT ;\n".repeat(n);
+    assert!(diags(&text).is_empty(), "{:?}", diags(&text));
+    let op = |i: usize| {
+        format!(
+            "PREFIX p{i}: <http://example.org/{i}/>\nINSERT DATA {{ p{i}:s p{i}:p p{i}:o }} ;\n"
+        )
+    };
+    let text: String = (0..n).map(op).collect();
+    assert!(diags(&text).is_empty(), "{:?}", diags(&text));
+    // One declaration inside an operation among them is the one error.
+    let text = format!(
+        "{}INSERT DATA {{ BASE <http://example.org/> <s> <p> <o> }} ;\n{}",
+        (0..n / 2).map(op).collect::<String>(),
+        (n / 2..n).map(op).collect::<String>()
+    );
+    let d = diags(&text);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!((d[0].0, d[0].2.as_str()), ("syntax", "BASE"));
 }
 
 #[test]
@@ -1589,4 +1743,21 @@ fn a_query_out_of_fuel_is_too_complex() {
     let (span, message) = &found[0];
     assert_eq!(message, TOO_COMPLEX);
     assert!(span.start < span.end, "{span:?}");
+}
+
+/// A bare word with non-ASCII letters is one token; ASCII words keep
+/// their kinds.
+#[test]
+fn a_bare_word_with_non_ascii_letters_is_one_token() {
+    assert_eq!(
+        lex("café STRLEN a true SELECT éa"),
+        [
+            (TokenKind::Error, "café"),
+            (TokenKind::Function, "STRLEN"),
+            (TokenKind::A, "a"),
+            (TokenKind::Boolean, "true"),
+            (TokenKind::Keyword, "SELECT"),
+            (TokenKind::Error, "éa"),
+        ]
+    );
 }
