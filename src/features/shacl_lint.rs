@@ -329,14 +329,15 @@ fn path_elsewhere(k: &Knowledge, node: Option<Iri>) -> bool {
 }
 
 /// Known as a class: typed as one (or a node shape, an implicit class
-/// target), in a class hierarchy, or with instances.
+/// target), an end of an `rdfs:subClassOf` link, or with instances. A
+/// sub-property link makes no class.
 fn is_known_class(k: &Knowledge, iri: Iri) -> bool {
     let v = vocab::get();
     k.types(&iri)
         .iter()
         .any(|t| *t == v.rdfs_class || *t == v.owl_class || *t == v.node_shape)
-        || !k.supers(&iri).is_empty()
-        || !k.subs(&iri).is_empty()
+        || !k.super_classes(&iri).is_empty()
+        || !k.sub_classes(&iri).is_empty()
         || !k.instances(&iri).is_empty()
 }
 
@@ -483,5 +484,36 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// `sh:class` and `sh:targetClass` name a class: a term in a
+    /// sub-property link, at either end, is no class, and a term in a
+    /// sub-class link, at either end, is one.
+    #[test]
+    fn a_sub_property_is_no_known_class() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    @prefix ex: <http://example.com/> .\n\
+                    ex:p rdfs:subPropertyOf ex:q .\n\
+                    ex:Sub rdfs:subClassOf ex:Super .\n\
+                    ex:S a sh:NodeShape ; sh:targetClass ex:p ;\n\
+                      sh:property [ sh:path ex:p ; sh:class ex:q ] ,\n\
+                        [ sh:path ex:p ; sh:class ex:Nothing ] ,\n\
+                        [ sh:path ex:p ; sh:class ex:Sub ] ,\n\
+                        [ sh:path ex:p ; sh:class ex:Super ] .\n";
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let unknown: Vec<&str> = lint(&a, &k)
+            .into_iter()
+            .filter(|f| f.code == "shacl-unknown-class")
+            .map(|f| &text[f.span.start as usize..f.span.end as usize])
+            .collect();
+        assert_eq!(unknown, ["ex:p", "ex:q", "ex:Nothing"]);
     }
 }
