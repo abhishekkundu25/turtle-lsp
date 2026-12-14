@@ -1055,6 +1055,14 @@ mod tests {
 
     /// A long `rdfs:subClassOf` chain with members at its start: TurbOWL
     /// takes hundreds of milliseconds over it, in many rounds.
+    ///
+    /// TurbOWL checks its cancel handle (time limit or cancel) once per
+    /// round, and each round here costs about 3x the one before: the rounds
+    /// end at about 4%, 14%, 44%, 90% and 96% of the run. So a stop asked
+    /// for at a tenth of the run comes at 14%, or, when the request comes
+    /// a little after that round ends, at 44-51% (the macOS runners). The
+    /// tests allow [`STOPPED_BY`] of the run: more than a stop in the
+    /// longest round, less than a run that does not stop.
     fn slow() -> (Source, Arc<Analysis>) {
         let mut text = String::from(
             "@prefix ex: <http://example.org/> .\n\
@@ -1068,6 +1076,10 @@ mod tests {
         }
         doc(Source::Open, "file:///w/slow.ttl", &text)
     }
+
+    /// The share of a whole run by which a stop asked for at a tenth of it
+    /// has ended ([`slow`]).
+    const STOPPED_BY: f64 = 0.75;
 
     /// How long a run over [`animals`] and [`slow`] takes here, with no
     /// time limit.
@@ -1119,7 +1131,7 @@ mod tests {
         );
         assert!(out.diagnostics.is_empty());
         assert!(
-            took < whole / 2,
+            took < whole.mul_f64(STOPPED_BY),
             "the limit stopped it after {took:?} of a {whole:?} run"
         );
         // The result shown stays, and hover reads it.
@@ -1159,7 +1171,7 @@ mod tests {
         let took = start.elapsed();
         assert_eq!(out.stopped, Some(Stopped::Superseded));
         assert!(
-            took < whole / 2,
+            took < whole.mul_f64(STOPPED_BY),
             "the cancel stopped it after {took:?} of a {whole:?} run"
         );
         assert_eq!(shared.shown_generation(), Some(1));
