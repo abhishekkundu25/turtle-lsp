@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **OWL/XML completion declared a prefix a second time** when a
+  `<Prefix>` element with an error in its tag already named it (a stray
+  quote before `name`, a `>` in a value, a character reference in the
+  name). The new `<Prefix>` came first, and the existing one became a
+  "declared twice" error. Such a prefix's terms are no longer offered.
 - **The "Add prefix" quick fix of an older diagnostic** is no longer offered
   once the prefix is declared, in Turtle and SPARQL. It added a second
   declaration that bound the prefix to another namespace.

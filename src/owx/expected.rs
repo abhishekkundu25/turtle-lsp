@@ -711,28 +711,31 @@ pub(crate) fn declare(
 /// (a `<` in a value cut it, and the element would go into the value);
 /// else the names it may not be added for, those a `<Prefix>` element of
 /// `text` names, misplaced or with an error included: a second one would be
-/// declared twice.
-pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<&str>> {
+/// declared twice. The names are read by the scanner the reader reads with,
+/// so a tag with an error gives the name the reader sees in it.
+pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<String>> {
     if !text
         .get(..root.end as usize)
         .is_some_and(|t| t.ends_with('>'))
     {
         return None;
     }
-    let named = text.match_indices("Prefix").filter_map(|(i, _)| {
-        // `<Prefix` or `<p:Prefix`, then its attributes up to `>`.
-        let head = &text[..i];
-        let head = head.strip_suffix(':').map_or(head, |h| {
-            h.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        });
-        if !head.ends_with('<') {
-            return None;
+    let prolog = xml::Prolog::read(text);
+    let mut scanner = xml::Scanner::new(text, &prolog);
+    let mut named = Vec::new();
+    loop {
+        match scanner.next() {
+            // `<Prefix>` or `<p:Prefix>`, in any namespace.
+            xml::Event::Start(tag) if tag.name.local() == "Prefix" => named.extend(
+                tag.attrs
+                    .into_iter()
+                    .filter(|a| a.name.raw == "name")
+                    .map(|a| a.value.text.into_owned()),
+            ),
+            xml::Event::Eof => return Some(named),
+            _ => {}
         }
-        let tag = &text[i + "Prefix".len()..];
-        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        attribute(tag, "name")
-    });
-    Some(named.collect())
+    }
 }
 
 /// The value of attribute `name` in `attrs`, the text of a start tag after
