@@ -1054,6 +1054,10 @@ mod tests {
             format!("<Prefix IRI=\"{skos}a>b\" name=\"skos\"/>"),
             // The name as the scanner decodes it.
             format!("<Prefix name=\"sk&#111;s\" IRI=\"{skos}\"/>"),
+            // A name the scanner reads to the first byte that ends a name.
+            format!(
+                "<a!b:Prefix xmlns:a!b=\"http://www.w3.org/2002/07/owl#\" name=\"skos\" IRI=\"{skos}\"/>"
+            ),
         ] {
             let text = onto(&format!(
                 "<Declaration><Class abbreviatedIRI=\":A\"/></Declaration>\n    {prefix}\n    <SubClassOf><Class abbreviatedIRI=\":Pump\"/><Class abbreviatedIRI=\"skos:Conc|\"/></SubClassOf>"

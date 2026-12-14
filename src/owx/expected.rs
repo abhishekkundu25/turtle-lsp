@@ -744,27 +744,35 @@ pub(crate) fn declarable(text: &str, parsed: &Parsed, root: Span) -> Option<Vec<
 }
 
 /// Whether every start tag of `text` that the scanner may read as a
-/// `<Prefix>` is the start of a declaration of `parsed`: no DOCTYPE entity
-/// (its text could hold one), and each `Prefix` written as an element's
-/// name (after `<`, or after `<p:`, and before no name character) starts
-/// one. It errs towards no: `Prefix` in a comment, or as a local name in
-/// a value after `<`, counts as a tag.
+/// `<Prefix>` is the start of a declaration of `parsed`: no entity of the
+/// DOCTYPE holds markup (its text could hold one), and each `Prefix` that
+/// ends an element's name, as the scanner reads names (from `<` to a byte
+/// that ends one), after `<` or a `:`, starts one. It errs towards no:
+/// `Prefix` in a comment, or as a local name in a value after `<`, counts
+/// as a tag.
 fn all_declared(text: &str, parsed: &Parsed, root: Span) -> bool {
-    if text[..root.start as usize].contains("<!ENTITY") {
+    let prolog = &text[..root.start as usize];
+    if prolog.contains("<!ENTITY") && xml::Prolog::read(text).has_markup() {
         return false;
     }
-    let starts: Vec<u32> = parsed.prefixes.iter().map(|p| p.span.start).collect();
     text.match_indices("Prefix").all(|(i, m)| {
-        let after = text[i + m.len()..].chars().next();
+        let after = text.as_bytes().get(i + m.len());
         let head = &text[..i];
-        if after.is_some_and(xml::is_name_char) || !head.ends_with(['<', ':']) {
+        if after.is_some_and(|&b| !xml::ends_name(b)) || !head.ends_with(['<', ':']) {
             return true;
         }
-        let head = head.trim_end_matches(xml::is_name_char);
-        let Some(lt) = head.strip_suffix('<') else {
+        let Some(lt) = head
+            .bytes()
+            .rposition(xml::ends_name)
+            .filter(|&lt| head.as_bytes()[lt] == b'<')
+        else {
             return true;
         };
-        starts.contains(&(lt.len() as u32))
+        // Without markup entities, the declarations are in text order.
+        parsed
+            .prefixes
+            .binary_search_by_key(&(lt as u32), |p| p.span.start)
+            .is_ok()
     })
 }
 

@@ -275,6 +275,12 @@ impl Prolog {
             comments: s.comments,
         }
     }
+
+    /// Some entity of the DOCTYPE holds markup: content may hold elements
+    /// that are not written in the text.
+    pub(crate) fn has_markup(&self) -> bool {
+        self.markup
+    }
 }
 
 /// The input a scanner reads on after an entity's replacement text.
@@ -450,7 +456,7 @@ pub(super) fn is_space(c: u8) -> bool {
 }
 
 /// Bytes that end a name.
-pub(super) fn ends_name(c: u8) -> bool {
+pub(crate) fn ends_name(c: u8) -> bool {
     is_space(c) || matches!(c, b'>' | b'/' | b'<' | b'=' | b'"' | b'\'' | b'?')
 }
 

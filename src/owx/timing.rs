@@ -576,29 +576,42 @@ fn owx_real_files() {
 /// does not declare. When the reader declared every `<Prefix>` element of
 /// the document, the names are those of the parse, and the document is not
 /// read again: the 4 MiB document takes no more work than the 1 MiB one.
+/// So too after a DOCTYPE whose entities are IRIs, as Protégé and OWL API
+/// write it: no entity holds markup, so none holds a `<Prefix>`.
 #[test]
 fn declarable_reads_the_parse_when_every_prefix_element_is_declared() {
-    let [small, big] = [1, 4].map(|s| {
-        let text = large(s << 20);
-        let start = text.find("<Ontology").unwrap();
-        let end = start + text[start..].find('>').unwrap() + 1;
-        let text = format!(
-            "{}\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n<Prefix name=\"obo\" IRI=\"http://purl.obolibrary.org/obo/\"/>{}",
-            &text[..end],
-            &text[end..]
+    let doctype = "<!DOCTYPE Ontology [\n    <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#\" >\n    <!ENTITY obo \"http://purl.obolibrary.org/obo/\" >\n]>\n";
+    for prolog in ["", doctype] {
+        let [small, big] = [1, 4].map(|s| {
+            let text = large(s << 20);
+            let start = text.find("<Ontology").unwrap();
+            let end = start + text[start..].find('>').unwrap() + 1;
+            // The IRI through its entity, where the DOCTYPE declares it.
+            let obo = if prolog.is_empty() {
+                "http://purl.obolibrary.org/obo/"
+            } else {
+                "&obo;"
+            };
+            let text = format!(
+                "{}{prolog}{}\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n<Prefix name=\"obo\" IRI=\"{obo}\"/>{}",
+                &text[..start],
+                &text[start..end],
+                &text[end..]
+            );
+            let (start, end) = (start + prolog.len(), end + prolog.len());
+            let parsed = super::parse(&text, None);
+            let declared: Vec<String> = parsed.prefixes.iter().map(|p| p.name.clone()).collect();
+            assert_eq!(declared, ["", "obo"], "{prolog:?}: {:?}", parsed.errors.first());
+            let root = crate::syntax::Span::new(start as u32, end as u32);
+            let (named, work) =
+                work::counted(|| super::expected::declarable(&text, &parsed, root));
+            assert_eq!(named, Some(declared));
+            work
+        });
+        assert_eq!(
+            (big.allocations, big.bytes),
+            (small.allocations, small.bytes),
+            "{prolog:?}: {small:?} at 1 MiB, {big:?} at 4 MiB"
         );
-        let parsed = super::parse(&text, None);
-        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors.first());
-        let declared: Vec<String> = parsed.prefixes.iter().map(|p| p.name.clone()).collect();
-        assert_eq!(declared, ["", "obo"]);
-        let root = crate::syntax::Span::new(start as u32, end as u32);
-        let (named, work) = work::counted(|| super::expected::declarable(&text, &parsed, root));
-        assert_eq!(named, Some(declared));
-        work
-    });
-    assert_eq!(
-        (big.allocations, big.bytes),
-        (small.allocations, small.bytes),
-        "{small:?} at 1 MiB, {big:?} at 4 MiB"
-    );
+    }
 }
