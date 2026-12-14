@@ -13,6 +13,10 @@
 //!     cargo test --release --test jsonld_budget -- --nocapture
 #![cfg(not(debug_assertions))]
 
+// The server's allocator (src/main.rs), so the times are the server's.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use turtle_lsp::analysis::{Analysis, Encoding};

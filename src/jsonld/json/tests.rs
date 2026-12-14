@@ -35,6 +35,7 @@ fn the_last_duplicate_key_wins() {
             member("b", 12, true),
             member("a", 23, true),
         ],
+        duplicates: true,
         open: Span::new(0, 1),
         close: Some(Span::new(33, 34)),
     };
@@ -293,7 +294,7 @@ fn the_members_entries_drops_are_the_duplicate_key_warnings() {
             let text = format!("{{{}}}", members.join(", "));
             let doc = parse(&text);
             let o = doc.root.as_ref().unwrap().as_object().unwrap();
-            let kept: Vec<Span> = o.entries().iter().map(|m| m.key_span).collect();
+            let kept: Vec<Span> = o.entries().map(|m| m.key_span).collect();
             let mut dropped: Vec<Span> = o
                 .members
                 .iter()
