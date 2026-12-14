@@ -5,7 +5,7 @@
 //! `@prefix` or touches `owl:imports`.
 
 use super::edits::add_prefix;
-use super::navigation::prefix_of;
+use super::navigation::{PrefixOf, Target, prefix_of, target_at};
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::SOURCE;
 use crate::features::prefixes::Scope;
@@ -280,11 +280,20 @@ fn in_document_style(q: &SparqlAnalysis, mut edit: TextEdit) -> TextEdit {
 
 /// The ref under the cursor, or the first one inside a selection.
 fn ref_in(q: &SparqlAnalysis, start: u32, end: u32) -> Option<&TermRef> {
-    let refs = &q.doc.structure().refs;
-    q.doc.structure().ref_at(start).or_else(|| {
-        let i = refs.partition_point(|r| r.span.start < start);
-        refs.get(i).filter(|r| r.span.start < end)
-    })
+    match target_at(q, start) {
+        Some(
+            Target::Term(r)
+            | Target::Prefix {
+                of: PrefixOf::Name(r),
+                ..
+            },
+        ) => Some(r),
+        _ => {
+            let refs = &q.doc.structure().refs;
+            let i = refs.partition_point(|r| r.span.start < start);
+            refs.get(i).filter(|r| r.span.start < end)
+        }
+    }
 }
 
 /// Every `<...>` a prefix in effect there shortens, with its prefixed name.
@@ -546,6 +555,30 @@ mod tests {
         out
     }
 
+    /// Between two touching tokens, the actions are for the one that starts
+    /// at the cursor: none for a variable.
+    #[test]
+    fn an_action_between_touching_tokens_is_for_the_one_that_starts_there() {
+        let rewrites = |text: &str, token: &str| -> Vec<String> {
+            let rewrite = |t: &String| t.starts_with("Shorten IRI to") || t.starts_with("Expand");
+            offered(text, token)
+                .into_iter()
+                .map(|a| a.0)
+                .filter(rewrite)
+                .collect()
+        };
+        let prologue = "PREFIX foaf: <http://xmlns.com/foaf/0.1/>\n";
+        let iri = format!("{prologue}SELECT * WHERE {{ ?s<http://xmlns.com/foaf/0.1/name>?o }}");
+        assert_eq!(rewrites(&iri, "?o"), Vec::<String>::new());
+        assert_eq!(
+            rewrites(&iri, "<http://xmlns.com/foaf/0.1/name>"),
+            ["Shorten IRI to foaf:name"]
+        );
+        let pname = format!("{prologue}SELECT * WHERE {{ ?s foaf:name?o }}");
+        assert_eq!(rewrites(&pname, "?o"), Vec::<String>::new());
+        assert_eq!(rewrites(&pname, "foaf:name"), ["Expand to full IRI"]);
+    }
+
     #[test]
     fn an_iri_that_would_read_as_less_than_is_not_offered() {
         let text = "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a ex:b) }\n";
@@ -569,17 +602,29 @@ mod tests {
 
     #[test]
     fn an_iri_is_shortened_to_a_prefix_named_prefix() {
-        let text = "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p <http://example.org/> }";
-        let shortened = offered(text, "<http://example.org/> }")
-            .into_iter()
-            .find(|(title, _)| title.starts_with("Shorten IRI"));
-        assert_eq!(
-            shortened,
-            Some((
-                "Shorten IRI to prefix:".to_owned(),
-                "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p prefix: }".to_owned()
-            ))
-        );
+        for (body, want) in [
+            (
+                "SELECT * { ?s ?p <http://example.org/> }",
+                "SELECT * { ?s ?p prefix: }",
+            ),
+            (
+                "DESCRIBE <http://example.org/> <urn:o>",
+                "DESCRIBE prefix: <urn:o>",
+            ),
+        ] {
+            let text = format!("PREFIX prefix: <http://example.org/>\n{body}");
+            let shortened = offered(&text, "<http://example.org/>")
+                .into_iter()
+                .find(|(title, _)| title.starts_with("Shorten IRI"));
+            assert_eq!(
+                shortened,
+                Some((
+                    "Shorten IRI to prefix:".to_owned(),
+                    format!("PREFIX prefix: <http://example.org/>\n{want}")
+                )),
+                "{body}"
+            );
+        }
     }
 
     #[test]

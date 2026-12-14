@@ -174,6 +174,14 @@ impl Document {
         }
     }
 
+    /// The lexer's state at `offset`, a token start or a place between
+    /// tokens: what is open there.
+    pub(crate) fn lexer_state(&self, offset: u32) -> lexer::State {
+        let (from, state) = self.lexer_state_at(offset);
+        let rest = &self.text[from as usize..];
+        lexer::resume_until(rest, state, (offset - from) as usize).1
+    }
+
     /// The prologue, operations, groups, scopes, variables and IRIs.
     pub(crate) fn structure(&self) -> &Structure {
         &self.structure

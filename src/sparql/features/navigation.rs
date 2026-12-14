@@ -7,7 +7,7 @@ use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, uri};
 use crate::features::prefixes::effective;
 use crate::knowledge::Knowledge;
-use crate::sparql::{Form, PrefixSource, TermRef, VarOcc};
+use crate::sparql::{Form, PrefixDecl, PrefixSource, TermRef, VarOcc};
 use crate::syntax::Span;
 use lsp_types::*;
 use std::sync::Arc;
@@ -18,12 +18,23 @@ pub(super) enum Target<'a> {
     Prefix {
         name: String,
         span: Span,
+        of: PrefixOf<'a>,
     },
     Term(&'a TermRef),
 }
 
+/// Where the prefix name under the cursor is written.
+pub(super) enum PrefixOf<'a> {
+    /// The name a `PREFIX` line declares.
+    Line(&'a PrefixDecl),
+    /// The prefix part of a prefixed name.
+    Name(&'a TermRef),
+}
+
+/// What the cursor is on, for every feature that reads one token: a token
+/// that starts at the cursor wins over one that ends there, whatever their
+/// kinds (`?s<iri>|?o` is on `?o`).
 pub(super) fn target_at(q: &SparqlAnalysis, offset: u32) -> Option<Target<'_>> {
-    // A token that starts at the cursor wins over one that ends there.
     target_where(q, offset, Span::holds).or_else(|| target_where(q, offset, Span::contains))
 }
 
@@ -41,6 +52,7 @@ fn target_where(
         return Some(Target::Prefix {
             name: p.name.clone(),
             span: name_only(p.name_span.start, &p.name),
+            of: PrefixOf::Line(p),
         });
     }
     let r = st.refs.iter().find(|r| hit(&r.span, offset))?;
@@ -51,6 +63,7 @@ fn target_where(
         return Some(Target::Prefix {
             name: span_text(q, span).to_string(),
             span,
+            of: PrefixOf::Name(r),
         });
     }
     Some(Target::Term(r))
@@ -127,18 +140,16 @@ pub(crate) fn definition(
             .and_then(|first| loc(q, enc, first.span))
             .into_iter()
             .collect(),
-        Some(Target::Prefix { name, span }) => {
+        Some(Target::Prefix { name, of, .. }) => {
             // The `PREFIX` line under the cursor, else the one in effect for
             // the prefixed name, else the prefixes.ttl's.
-            let r = st.refs.iter().find(|r| r.span.start == span.start);
-            let decl = st
-                .prefixes
-                .iter()
-                .find(|p| p.name_span.contains(offset))
-                .or_else(|| match r?.prefix? {
-                    PrefixSource::Declared(i) => st.prefixes.get(i as usize),
-                    PrefixSource::External | PrefixSource::Undeclared => None,
-                });
+            let decl = match of {
+                PrefixOf::Line(p) => Some(p),
+                PrefixOf::Name(r) => match r.prefix {
+                    Some(PrefixSource::Declared(i)) => st.prefixes.get(i as usize),
+                    _ => None,
+                },
+            };
             if let Some(p) = decl {
                 return loc(q, enc, p.name_span).into_iter().collect();
             }

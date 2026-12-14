@@ -1,6 +1,7 @@
 //! Hover, label inlay hints and semantic tokens for SPARQL documents, with
 //! the Turtle presentation (`features::{hover, inlay, semantic}`).
 
+use super::navigation::{PrefixOf, Target, target_at};
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::hover::{describe_iri, md, short};
 use crate::features::inlay::{label_hint, local_of};
@@ -26,30 +27,39 @@ pub(crate) fn hover(
     pos: Position,
 ) -> Option<Hover> {
     let offset = q.offset(enc, pos)?;
-    let st = q.doc.structure();
-    if let Some(p) = st.prefixes.iter().find(|p| p.name_span.contains(offset)) {
-        let ns = p.resolved.as_deref().unwrap_or(&p.iri);
-        return Some(md(
-            format!("**{}:** → `<{ns}>`", p.name),
-            q.range(enc, p.name_span),
-        ));
-    }
-    let r = st.ref_at(offset)?;
-    let prefixes = Scope::in_query(q, r.span.start);
-    let label = match r.form {
-        Form::PName { prefix_len } if offset <= r.span.start + prefix_len => {
-            let name = &q.text()[r.span.start as usize..(r.span.start + prefix_len) as usize];
+    let r = match target_at(q, offset)? {
+        Target::Var(_) => return None,
+        Target::Prefix {
+            of: PrefixOf::Line(p),
+            ..
+        } => {
+            let ns = p.resolved.as_deref().unwrap_or(&p.iri);
+            return Some(md(
+                format!("**{}:** → `<{ns}>`", p.name),
+                q.range(enc, p.name_span),
+            ));
+        }
+        Target::Prefix {
+            name,
+            of: PrefixOf::Name(r),
+            ..
+        } => {
             let origin = match r.prefix? {
                 PrefixSource::Declared(_) => "declared in this file",
                 PrefixSource::External => "from the project prefixes",
                 PrefixSource::Undeclared => return None,
             };
-            let ns = prefixes.get(name)?;
+            let prefixes = Scope::in_query(q, r.span.start);
+            let ns = prefixes.get(&name)?;
             return Some(md(
                 format!("**{name}:** → `<{ns}>`  \n_{origin}_"),
                 q.range(enc, r.span),
             ));
         }
+        Target::Term(r) => r,
+    };
+    let prefixes = Scope::in_query(q, r.span.start);
+    let label = match r.form {
         Form::A => "a (rdf:type)".to_string(),
         _ => short(r.iri.as_deref()?, &prefixes),
     };
@@ -306,5 +316,23 @@ mod tests {
         );
         // A term's name is written with the prefix in scope.
         assert!(shown("ex:b", 3).contains("ex:b"), "{}", shown("ex:b", 3));
+    }
+
+    /// Between two touching tokens, hover takes the one that starts at the
+    /// cursor, as navigation does: a variable, which has no hover, and not
+    /// the IRI that ends there.
+    #[test]
+    fn hover_between_touching_tokens_takes_the_one_that_starts_there() {
+        let iri = "<http://xmlns.com/foaf/0.1/name>";
+        let text = format!("SELECT * WHERE {{ ?s{iri}?o . ?s ?p {iri} }}");
+        let q = SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
+        let (k, enc) = (Knowledge::default(), Encoding::Utf8);
+        let hovered =
+            |at: usize| hover(&q, &k, enc, q.position(enc, at as u32)).map(|h| h.range.unwrap());
+        let iri_at = |at: usize| Some(q.range(enc, Span::new(at as u32, (at + iri.len()) as u32)));
+        let (first, last) = (text.find(iri).unwrap(), text.rfind(iri).unwrap());
+        assert_eq!(hovered(first + iri.len()), None);
+        assert_eq!(hovered(first), iri_at(first));
+        assert_eq!(hovered(last + iri.len()), iri_at(last));
     }
 }

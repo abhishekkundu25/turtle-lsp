@@ -10,10 +10,8 @@
 //! reference follows (`<http://e/>`), else it is an operator (`<`, `<=`,
 //! `<<`, `<<(`). Signs are their own tokens
 //! (`-1` is `-` and `1`), as in the grammar's `INTEGER_NEGATIVE`. A word
-//! followed by `:` is a prefixed name (`select:x` is a prefixed name, not a
-//! keyword), except `PREFIX:` before an IRI (spaces and comments between),
-//! not after `PREFIX` and outside every bracket, which is the keyword and
-//! the empty prefix.
+//! followed by `:` is a prefixed name, by the grammar's longest match
+//! (`select:x` and `PREFIX:` are prefixed names, not keywords).
 //!
 //! [`too_complex`] reads the tokens for a text `spargebra` must not be given.
 
@@ -275,6 +273,19 @@ pub(crate) struct State {
     last: [Option<Last>; 2],
 }
 
+impl State {
+    /// Inside an expression's parentheses.
+    pub(crate) fn in_expression(&self) -> bool {
+        self.open.last() == Some(&Open::Expr)
+    }
+
+    /// In a SELECT clause or a solution modifier, a subquery's too: where
+    /// an aggregate may be.
+    pub(crate) fn in_clause(&self) -> bool {
+        self.clause
+    }
+}
+
 /// A token as the lexer remembers it: its kind, and the keyword (upper case)
 /// or `)` it is.
 #[derive(Clone, Copy, PartialEq)]
@@ -300,23 +311,6 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
-    /// Whether an IRI's `<` comes at `i`, after spaces and comments.
-    fn iri_after(&self, mut i: usize) -> bool {
-        let b = self.b;
-        loop {
-            match b.get(i) {
-                Some(b' ' | b'\t' | b'\r' | b'\n') => i += 1,
-                Some(b'#') => {
-                    i = b[i..]
-                        .iter()
-                        .position(|&c| c == b'\n' || c == b'\r')
-                        .map_or(b.len(), |p| i + p);
-                }
-                c => return c == Some(&b'<'),
-            }
-        }
-    }
-
     fn char_at(&self, i: usize) -> Option<char> {
         self.src.get(i..)?.chars().next()
     }
@@ -716,15 +710,7 @@ impl Lexer<'_> {
                         continue;
                     }
                     let pend = self.prefix_end(i);
-                    // After the keyword, `PREFIX:` is the name it declares;
-                    // inside brackets, where nothing is declared, it is a name
-                    // (`{ prefix: <p> <o> }`).
-                    let declared = self.st.last[0].is_some_and(|t| t.word == Some("PREFIX"));
-                    let prefix_kw = src_eq(&self.src[i..pend], "PREFIX")
-                        && !declared
-                        && self.st.open.is_empty()
-                        && self.iri_after(pend + 1);
-                    if b.get(pend) == Some(&b':') && !prefix_kw {
+                    if b.get(pend) == Some(&b':') {
                         let end = self.local_end(pend + 1);
                         self.push(TokenKind::PName, i, end);
                         i = end;
@@ -787,10 +773,6 @@ impl Lexer<'_> {
         }
         b.len()
     }
-}
-
-fn src_eq(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
 }
 
 /// End of an exponent (`e`, sign, digits) at `k`.
