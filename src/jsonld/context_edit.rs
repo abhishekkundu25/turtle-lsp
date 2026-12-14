@@ -150,18 +150,19 @@ impl<'t> Tokens<'t> {
                     if let Some(&last) = objs.last() {
                         return insert_member(b, last, MEMBER);
                     }
-                    // Before the last `null`, the member would be reset.
-                    if let Some(end) = reset {
-                        return (end, 0, format!(", {{ {MEMBER} }}"));
-                    }
                     let sep = match self.toks.get(vi + 1) {
                         Some(t) if t.kind != TokenKind::RBracket => ", ",
                         _ => "",
                     };
                     // Unclosed, the array runs to the end of the text, where a
-                    // comment or an unclosed string would take the text in.
+                    // comment or an unclosed string would take the text in:
+                    // the member goes first, or right after the last `null`,
+                    // which would reset it.
                     if close == text.len() {
-                        return (v + 1, 0, format!("{{ {MEMBER} }}{sep}"));
+                        return match reset {
+                            Some(end) => (end, 0, format!(", {{ {MEMBER} }}")),
+                            None => (v + 1, 0, format!("{{ {MEMBER} }}{sep}")),
+                        };
                     }
                     return (close, 0, format!("{sep}{{ {MEMBER} }}"));
                 }
@@ -394,6 +395,12 @@ mod tests {
             assert_eq!(
                 add(r#"{ "@context": [{ "a": "b" }, null, { "c": "d" }], "|x:y": 1 }"#),
                 r#"{ "@context": [{ "a": "b" }, null, { "p": "n", "c": "d" }], "x:y": 1 }"#
+            );
+            // With no object after the reset, a new one goes at the end, as
+            // for an array of URLs.
+            assert_eq!(
+                add(r#"{ "@context": [null, "b.jsonld"], "|x:y": 1 }"#),
+                r#"{ "@context": [null, "b.jsonld", { "p": "n" }], "x:y": 1 }"#
             );
         }
         // Half typed: the array is not closed, and the member still goes
