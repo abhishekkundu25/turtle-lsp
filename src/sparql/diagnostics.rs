@@ -9,7 +9,7 @@
 //! and finds the syntax errors after them.
 
 use super::lexer::{Token, TokenKind, too_complex};
-use super::structure::{GroupKind, PrefixSource, Structure, reaches};
+use super::structure::{GroupKind, PrefixSource, Select, Structure, reaches};
 use super::validate::{self, ErrorAt, ErrorKind};
 use super::{Diagnostic, Level};
 use crate::syntax::{PrefixMap, Span};
@@ -78,16 +78,31 @@ pub(super) fn diagnostics(
             .expect("placeholder namespace is an IRI");
     }
     // `spargebra` takes a prologue only at the start of an update, where the
-    // grammar allows one before any operation: those declarations are left
-    // out of the text it parses and their prefixes given to it instead.
+    // grammar also allows one after the `;` that ends an operation: those
+    // declarations are left out of the text it parses and their prefixes
+    // given to it instead. One inside an operation, or after one with no `;`
+    // between, stays for `spargebra` to report.
     let mut blanked: Option<(String, Vec<Token>)> = None;
-    if st.is_update
-        && let Some(first) = st.operations.first()
-    {
-        let later = |s: &Span| s.start > first.keyword.start;
-        let spans: Vec<Span> = (st.prefixes.iter().map(|p| p.span).filter(later))
-            .chain(st.bases.iter().map(|b| b.span).filter(later))
-            .chain(st.versions.iter().map(|v| v.span).filter(later))
+    if st.is_update {
+        // The operation last started before `s` (they are in text order)
+        // must have ended before it, by the `;` right after its span.
+        let ops = &st.operations;
+        let between = |s: &Span| {
+            let i = ops.partition_point(|o| o.keyword.start < s.start);
+            let Some(op) = i.checked_sub(1).map(|i| &ops[i]) else {
+                return false;
+            };
+            let after = tokens.partition_point(|t| t.span.start < op.span.end);
+            op.span.end <= s.start
+                && tokens[after..]
+                    .iter()
+                    .find(|t| t.kind != TokenKind::Comment)
+                    .is_some_and(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+        };
+        let declared: Vec<_> = st.prefixes.iter().filter(|p| between(&p.span)).collect();
+        let spans: Vec<Span> = (declared.iter().map(|p| p.span))
+            .chain(st.bases.iter().map(|b| b.span).filter(between))
+            .chain(st.versions.iter().map(|v| v.span).filter(between))
             .collect();
         if !spans.is_empty() {
             let mut t = text.as_bytes().to_vec();
@@ -100,7 +115,7 @@ pub(super) fn diagnostics(
             }
             // Every byte of whole characters became a space: still UTF-8.
             let t = String::from_utf8(t).unwrap_or_else(|_| text.to_owned());
-            for p in st.prefixes.iter().filter(|p| later(&p.span)) {
+            for p in declared {
                 let ns = p.resolved.clone().unwrap_or_else(|| placeholder(0));
                 parser = match parser.clone().with_prefix(&p.name, ns) {
                     Ok(next) => next,
@@ -333,11 +348,13 @@ fn prefix_lints(st: &Structure, out: &mut Vec<Diagnostic>) {
 /// a `VALUES` header (in the `WHERE` or after it), `GROUP BY ... AS`, or a
 /// subquery's projection; not in `FILTER`, `MINUS` or `EXISTS`.
 fn unbound_projections(text: &str, st: &Structure, out: &mut Vec<Diagnostic>) {
-    // Whether group `g` is in a `MINUS` or `EXISTS` inside group `top`:
-    // its patterns bind nothing outside it.
-    let silenced = |mut g: Option<u32>, top: u32| {
+    // Whether group `g` is in a `MINUS` or `EXISTS` inside `sel`'s `WHERE`
+    // group `top`: its patterns bind nothing outside it. The walk ends at
+    // `top` or at the subquery's own `{ }`, whose kind (a subquery right in
+    // `MINUS { }`) tells only what binds outside the subquery.
+    let silenced = |mut g: Option<u32>, top: u32, sel: &Select| {
         while let Some(i) = g {
-            if i == top {
+            if i == top || Some(i) == sel.group {
                 return false;
             }
             let grp = &st.groups[i as usize];
@@ -391,7 +408,7 @@ fn unbound_projections(text: &str, st: &Structure, out: &mut Vec<Diagnostic>) {
                     && o.span.start > w.end;
                 binds
                     && (inside || after)
-                    && !silenced(o.group, wg)
+                    && !silenced(o.group, wg, sel)
                     && reaches(st, o.raw_scope, sel.scope, &v.name)
             });
             if !bound {

@@ -237,6 +237,13 @@ impl Span {
     pub(crate) fn contains(&self, offset: u32) -> bool {
         self.start <= offset && offset <= self.end
     }
+    /// [`Span::contains`] with the end left out: of two touching tokens,
+    /// the one that starts at a cursor holds it. A lookup takes such a
+    /// token first and one that ends at the cursor only when none starts
+    /// there.
+    pub(crate) fn holds(&self, offset: u32) -> bool {
+        self.start <= offset && offset < self.end
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
