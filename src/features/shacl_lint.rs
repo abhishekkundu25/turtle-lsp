@@ -336,8 +336,7 @@ fn is_known_class(k: &Knowledge, iri: Iri) -> bool {
     k.types(&iri)
         .iter()
         .any(|t| *t == v.rdfs_class || *t == v.owl_class || *t == v.node_shape)
-        || !k.super_classes(&iri).is_empty()
-        || !k.sub_classes(&iri).is_empty()
+        || k.in_class_hierarchy(&iri)
         || !k.instances(&iri).is_empty()
 }
 

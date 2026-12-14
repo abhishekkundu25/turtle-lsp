@@ -916,10 +916,7 @@ fn iri_kind(k: &Knowledge, iri: Iri) -> NodeKind {
     if k.used_as_predicate(&iri) || k.in_property_hierarchy(&iri) {
         return NodeKind::Property;
     }
-    if !k.instances(&iri).is_empty()
-        || !k.sub_classes(&iri).is_empty()
-        || !k.super_classes(&iri).is_empty()
-    {
+    if k.in_class_hierarchy(&iri) || !k.instances(&iri).is_empty() {
         return NodeKind::Class;
     }
     NodeKind::Other
@@ -1403,6 +1400,8 @@ mod tests {
         assert_eq!(kind("ex:Super"), NodeKind::Class);
         assert_eq!(kind("ex:C"), NodeKind::Class);
         assert_eq!(kind("ex:p"), NodeKind::Property);
+        // The parent of both links is a property, as in the type hierarchy.
+        assert_eq!(kind("ex:X"), NodeKind::Property);
     }
 
     /// Catches a label taken from the name, or a name that ignores the
