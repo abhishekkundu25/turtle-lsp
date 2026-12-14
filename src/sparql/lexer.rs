@@ -11,8 +11,9 @@
 //! `<<`, `<<(`). Signs are their own tokens
 //! (`-1` is `-` and `1`), as in the grammar's `INTEGER_NEGATIVE`. A word
 //! followed by `:` is a prefixed name (`select:x` is a prefixed name, not a
-//! keyword), except `PREFIX:` before an IRI and not after `PREFIX`, which
-//! is the keyword and the empty prefix.
+//! keyword), except `PREFIX:` before an IRI (spaces and comments between),
+//! not after `PREFIX` and outside every bracket, which is the keyword and
+//! the empty prefix.
 //!
 //! [`too_complex`] reads the tokens for a text `spargebra` must not be given.
 
@@ -296,6 +297,23 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
+    /// Whether an IRI's `<` comes at `i`, after spaces and comments.
+    fn iri_after(&self, mut i: usize) -> bool {
+        let b = self.b;
+        loop {
+            match b.get(i) {
+                Some(b' ' | b'\t' | b'\r' | b'\n') => i += 1,
+                Some(b'#') => {
+                    i = b[i..]
+                        .iter()
+                        .position(|&c| c == b'\n' || c == b'\r')
+                        .map_or(b.len(), |p| i + p);
+                }
+                c => return c == Some(&b'<'),
+            }
+        }
+    }
+
     fn char_at(&self, i: usize) -> Option<char> {
         self.src.get(i..)?.chars().next()
     }
@@ -691,12 +709,14 @@ impl Lexer<'_> {
                         continue;
                     }
                     let pend = self.prefix_end(i);
-                    let after_colon = self.char_at(pend + 1);
-                    // After the keyword, `PREFIX:` is the name it declares.
+                    // After the keyword, `PREFIX:` is the name it declares;
+                    // inside brackets, where nothing is declared, it is a name
+                    // (`{ prefix: <p> <o> }`).
                     let declared = self.st.last[0].is_some_and(|t| t.word == Some("PREFIX"));
                     let prefix_kw = src_eq(&self.src[i..pend], "PREFIX")
                         && !declared
-                        && after_colon.is_none_or(|c| c.is_whitespace() || c == '<');
+                        && self.st.open.is_empty()
+                        && self.iri_after(pend + 1);
                     if b.get(pend) == Some(&b':') && !prefix_kw {
                         let end = self.local_end(pend + 1);
                         self.push(TokenKind::PName, i, end);

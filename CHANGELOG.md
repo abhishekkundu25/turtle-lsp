@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Renaming a variable of a subquery right inside `OPTIONAL`, `MINUS`,
+  `GRAPH`, `SERVICE`, `EXISTS` or `WHERE`** renamed the variable of the same
+  name outside it too, the projection included. Such a subquery is now a
+  scope of its own, as one inside a nested `{ }` already was.
+- **A long run of `!` in a property path** (`?s !!!…<p> ?o`) overflowed the
+  stack and ended the server. After `!` the query is read for one IRI, as the
+  grammar allows, so a run of them is one syntax error.
+- **`PREFIX` inside an update operation** (`INSERT DATA { PREFIX … }`) got no
+  error: a declaration is now left out of the syntax check only after the `;`
+  that ends an operation, where the grammar allows one.
+- **A subquery in `MINUS` or `EXISTS` whose trailing `VALUES` or
+  `GROUP BY … AS` binds its projection** no longer gets an "is projected but
+  never bound" warning.
+
 ## 0.26.0 — 2026-12-13
 
 ### Added
