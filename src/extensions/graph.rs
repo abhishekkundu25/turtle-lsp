@@ -5,6 +5,8 @@
 //!
 //! Everything here reads the knowledge index and the documents' parses and
 //! changes neither: the request is computed when asked and keeps nothing.
+//! With threads, a `$/cancelRequest` or `shutdown` stops the layout before
+//! its next step, and the request is answered `RequestCanceled`.
 //! [`graph`] validates the parameters once ([`GraphParams`] to [`Query`]);
 //! the rest trusts them.
 //!
@@ -30,7 +32,7 @@
 //!    else highest degree first; ties by id. The edges between kept nodes.
 //! 5. The layout, starting from the positions the client passes back.
 
-use super::{Answer, ErrorCode, Json, Out, Request, Sender, Session, Spawn, on_thread};
+use super::{Answer, ErrorCode, Json, Out, Request, Runs, Sender, Session, Spawn, on_thread};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::hover::short;
 use crate::knowledge::{Knowledge, Source, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, namespace_of};
@@ -43,12 +45,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const METHOD: &str = "turtle/graph";
 
 /// Answer `turtle/graph`. A big layout takes seconds: with threads, on one
-/// of its own over a copy of the knowledge index, which answers the request.
-pub(super) fn request(req: Request, spawn: Spawn, out: Sender<Out>, s: &mut Session) -> Answer {
+/// of its own over a copy of the knowledge index, which answers the request,
+/// and stops between layout steps when `runs` stops it (`RequestCanceled`).
+pub(super) fn request(
+    req: Request,
+    runs: &Runs,
+    spawn: Spawn,
+    out: Sender<Out>,
+    s: &mut Session,
+) -> Answer {
     let params = match req.params {
         serde_json::Value::Null => GraphParams::default(),
         p => serde_json::from_value(p).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))?,
@@ -61,8 +71,12 @@ pub(super) fn request(req: Request, spawn: Spawn, out: Sender<Out>, s: &mut Sess
         .sources()
         .map(|(key, s, a)| (key.to_string(), s, a.clone()))
         .collect();
-    on_thread(out, req.id, "graph", move || {
-        json(graph(&rebuild(sources), enc, params))
+    on_thread(runs, out, req.id, "graph", move |stop| {
+        let answer = graph_until(&rebuild(sources), enc, params, &stop);
+        if stop.load(Ordering::Relaxed) {
+            return Err((ErrorCode::RequestCanceled, "cancelled".into()));
+        }
+        json(answer)
     })
 }
 
@@ -343,11 +357,22 @@ pub(crate) fn graph(
     enc: Encoding,
     params: GraphParams,
 ) -> Result<GraphResult, InvalidParams> {
-    let q = Query::new(params)?;
-    Ok(answer(k, enc, &q))
+    graph_until(k, enc, params, &AtomicBool::new(false))
 }
 
-fn answer(k: &Knowledge, enc: Encoding, q: &Query) -> GraphResult {
+/// [`graph`], whose layout stops at the next step once `stop` is set: the
+/// positions are then those it reached.
+fn graph_until(
+    k: &Knowledge,
+    enc: Encoding,
+    params: GraphParams,
+    stop: &AtomicBool,
+) -> Result<GraphResult, InvalidParams> {
+    let q = Query::new(params)?;
+    Ok(answer(k, enc, &q, stop))
+}
+
+fn answer(k: &Knowledge, enc: Encoding, q: &Query, stop: &AtomicBool) -> GraphResult {
     let mut docs: Vec<&Analysis> = k
         .sources()
         .filter(|(_, s, _)| *s != Source::External)
@@ -391,7 +416,7 @@ fn answer(k: &Knowledge, enc: Encoding, q: &Query) -> GraphResult {
         .collect();
     let links: Vec<(u32, u32)> = edges.iter().map(|e| (e.source, e.target)).collect();
     let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
-    let positions = layout(&ids, &links, &q.positions, q.iterations);
+    let positions = layout(&ids, &links, &q.positions, q.iterations, stop);
     GraphResult {
         nodes,
         edges,
@@ -978,12 +1003,13 @@ const MAX_TREE_DEPTH: u32 = 48;
 /// node moving in proportion to its force.
 /// Each step moves a node at most the temperature, which starts lower the
 /// more nodes kept their position (a fiftieth when all did), so a graph
-/// drawn before stays put.
+/// drawn before stays put. Once `stop` is set, no more steps are taken.
 fn layout(
     ids: &[&str],
     edges: &[(u32, u32)],
     given: &FxHashMap<String, [f64; 2]>,
     iterations: u32,
+    stop: &AtomicBool,
 ) -> Vec<f64> {
     let n = ids.len();
     let mut pos: Vec<[f64; 2]> = vec![[0.0; 2]; n];
@@ -1053,6 +1079,9 @@ fn layout(
         *r = STEP / *r;
     }
     for step in 0..iterations {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         tree.build(&pos);
         // Each body's push is its own sum: the same in any thread.
         if n >= PARALLEL {
@@ -1794,7 +1823,13 @@ mod tests {
             }
         }
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let pos = layout(&refs, &edges, &FxHashMap::default(), 300);
+        let pos = layout(
+            &refs,
+            &edges,
+            &FxHashMap::default(),
+            300,
+            &AtomicBool::new(false),
+        );
         let d =
             |a: usize, b: usize| (pos[2 * a] - pos[2 * b]).hypot(pos[2 * a + 1] - pos[2 * b + 1]);
         let linked = edges
@@ -1839,7 +1874,7 @@ mod tests {
             [("a".into(), [1.0, 1.0]), ("b".into(), [1.0, 1.0])]
                 .into_iter()
                 .collect();
-        let pos = layout(&["a", "b"], &[], &same, 50);
+        let pos = layout(&["a", "b"], &[], &same, 50, &AtomicBool::new(false));
         assert!(pos.iter().all(|x| x.is_finite()), "{pos:?}");
         assert!(
             (pos[0] - pos[2]).hypot(pos[1] - pos[3]) > EDGE / 2.0,
@@ -1854,9 +1889,12 @@ mod tests {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         let edges: Vec<(u32, u32)> = (1..refs.len() as u32).map(|i| (i / 2, i)).collect();
         let none = FxHashMap::default();
-        let first = layout(&refs, &edges, &none, 5);
+        let first = layout(&refs, &edges, &none, 5, &AtomicBool::new(false));
         for _ in 0..3 {
-            assert_eq!(first, layout(&refs, &edges, &none, 5));
+            assert_eq!(
+                first,
+                layout(&refs, &edges, &none, 5, &AtomicBool::new(false))
+            );
         }
     }
 
