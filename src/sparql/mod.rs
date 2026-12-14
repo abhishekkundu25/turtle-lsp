@@ -178,8 +178,15 @@ impl Document {
     /// tokens: what is open there.
     pub(crate) fn lexer_state(&self, offset: u32) -> lexer::State {
         let (from, state) = self.lexer_state_at(offset);
-        let rest = &self.text[from as usize..];
-        lexer::resume_until(rest, state, (offset - from) as usize).1
+        // To the end of the token at or after `offset`: the tokens before
+        // it lex as in the whole text.
+        let i = self.tokens.partition_point(|t| t.span.end <= offset);
+        let to = self
+            .tokens
+            .get(i)
+            .map_or(self.text.len(), |t| t.span.end as usize);
+        let window = &self.text[from as usize..to];
+        lexer::resume_until(window, state, (offset - from) as usize).1
     }
 
     /// The prologue, operations, groups, scopes, variables and IRIs.

@@ -8,7 +8,9 @@
   `PREFIX:`, as the grammar reads it, never as the keyword and the empty
   prefix. `DESCRIBE prefix: <urn:o>` no longer gives false `unused-prefix`
   hints, "Shorten IRI" offers `prefix:` there, and `PREFIX:<…>` after the
-  `;` of an update is a syntax error, as it is at the start.
+  `;` of an update is a syntax error, as it is at the start. `PREFIX:<…>`
+  declares nothing now: besides its syntax error, `PREFIX:` and the uses of
+  `:` are reported as undeclared prefixes.
 - **SPARQL completion in a subquery's projection and modifiers** now
   offers what a query's does: functions in `ORDER BY ASC(…)`, aggregates
   in `(COUNT(…) AS ?n)` and `HAVING` under `OPTIONAL`, `MINUS` or `GRAPH`,
