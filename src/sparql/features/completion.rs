@@ -912,6 +912,8 @@ mod tests {
                 (sub(&format!("{where_} ORDER BY DESC(COU|)")), "COUNT"),
                 (sub(&format!("{where_} |")), "ORDER BY"),
                 (sub("?o |"), "WHERE"),
+                (sub("|"), "DISTINCT"),
+                (sub("|"), "REDUCED"),
             ] {
                 let got = offered(&text);
                 has(&got, &[want]);

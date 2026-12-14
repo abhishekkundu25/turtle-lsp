@@ -158,6 +158,24 @@ fn lexing_from_a_kept_state_gives_the_tokens_of_the_whole_text() {
     }
 }
 
+/// The lexer's state at any offset of a document, from a kept state and a
+/// window, is the state a lex of the whole text reaches there.
+#[test]
+fn the_lexer_state_at_an_offset_is_the_whole_texts() {
+    let part = r#"{ SELECT ?x (COUNT(?o) AS ?n) WHERE { ?s ?p ?o # a { comment (
+        FILTER(?o < 3 && STRLEN("a ) } \" b") > 1) } GROUP BY ?x ORDER BY DESC(?n) }
+        ?t ?q <<( ?s ?p <http://e/o> )>> . FILTER(?t = <<( ?a ?b ?c )>>)
+        BIND('''(x''' AS ?y) OPTIONAL { SELECT (MAX(?o) AS ?m) { ?s ?p ?o } }
+"#;
+    let text = format!("SELECT * WHERE {{ {} }}", part.repeat(20));
+    let d = doc(&text);
+    assert!(text.len() > 8 * 512, "{} bytes", text.len());
+    for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
+        let whole = lexer::resume_until(&text, Default::default(), offset).1;
+        assert!(d.lexer_state(offset as u32) == whole, "at {offset}");
+    }
+}
+
 #[test]
 fn the_lexer_may_start_in_the_whitespace_after_a_long_token() {
     let text = format!(

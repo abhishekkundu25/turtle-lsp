@@ -515,6 +515,13 @@ mod tests {
             applied(&q, &edits),
             "PREFIX ex:<http://e/>\nSELECT * { ex:s ex:p ?o }\n"
         );
+        // A name glued to the variable before it.
+        let q = query("PREFIX : <http://e/>\nSELECT * { ?s:p ?o }\n");
+        let edits = rename_prefix(&q, Encoding::Utf8, "", 7, "ex", None).unwrap();
+        assert_eq!(
+            applied(&q, &edits),
+            "PREFIX ex: <http://e/>\nSELECT * { ?s ex:p ?o }\n"
+        );
         let q = query("PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:b) }\n");
         let mut changes = HashMap::new();
         sparql_term_edits(
