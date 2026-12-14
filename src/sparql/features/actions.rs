@@ -547,6 +547,21 @@ mod tests {
     }
 
     #[test]
+    fn an_iri_is_shortened_to_a_prefix_named_prefix() {
+        let text = "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p <http://example.org/> }";
+        let shortened = offered(text, "<http://example.org/> }")
+            .into_iter()
+            .find(|(title, _)| title.starts_with("Shorten IRI"));
+        assert_eq!(
+            shortened,
+            Some((
+                "Shorten IRI to prefix:".to_owned(),
+                "PREFIX prefix: <http://example.org/>\nSELECT * { ?s ?p prefix: }".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn the_empty_local_name_stays_apart_from_a_keyword() {
         let iri = "<http://e/>";
         let text = format!("PREFIX : {iri}\nSELECT * {{ BIND((1+{iri}SELECT *?o) AS ?x) }}");
