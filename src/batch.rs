@@ -1229,6 +1229,26 @@ mod tests {
         assert!(shacl(true) > 0);
     }
 
+    /// A literal whose datatype has an undeclared prefix is not data the
+    /// shapes see: the prefix is reported, and no shape is broken by it.
+    #[test]
+    fn a_literal_with_an_undeclared_datatype_prefix_is_not_validated() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+            <urn:shape> a sh:NodeShape ; sh:targetNode <urn:s> ;\n\
+            \x20 sh:property [ sh:path <urn:p> ; sh:maxCount 0 ] .\n\
+            <urn:s> <urn:p> \"42\"^^missing:Integer .\n";
+        let files = [file("s.ttl", text)];
+        let r = report(&files, &Options::default());
+        let codes: Vec<&str> = r.files[0].problems.iter().filter_map(code).collect();
+        assert_eq!(codes, ["undeclared-prefix"]);
+        // The same triple with its prefix declared breaks the shape.
+        let declared = format!("@prefix missing: <urn:m:> .\n{text}");
+        let files = [file("s.ttl", &declared)];
+        let r = report(&files, &Options::default());
+        let codes: Vec<&str> = r.files[0].problems.iter().filter_map(code).collect();
+        assert!(codes.contains(&"shacl-violation"), "{codes:?}");
+    }
+
     #[test]
     fn batch_analyses_keep_no_tokens() {
         let text = format!("{RDFS}<http://x/a> rdfs:label \"a\" . # c\n");

@@ -1969,6 +1969,24 @@ fn a_deleted_folder_forgets_the_files_below_it() {
     );
 }
 
+/// One watcher batch that deletes a folder and then creates a file in it
+/// (as `git checkout` can) keeps the new file indexed.
+#[test]
+fn a_file_created_in_a_folder_deleted_in_the_same_batch_stays_indexed() {
+    let root = TempDir::new("fx-recreated");
+    let old = write(&root.0, "folder/old.ttl", TTL);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![old.clone()]);
+    std::fs::remove_dir_all(root.0.join("folder")).unwrap();
+    let new = write(&root.0, "folder/new.ttl", TTL);
+    ws.files_changed(&[
+        (root.0.join("folder"), Change::Deleted),
+        (new.clone(), Change::Created),
+    ]);
+    assert!(!ws.is_indexed(&uri(&old)));
+    assert!(ws.is_indexed(&uri(&new)));
+}
+
 /// A file that can no longer be read (here, no longer UTF-8) stops
 /// contributing its triples, as the SPARQL file list forgets a query it
 /// cannot read.

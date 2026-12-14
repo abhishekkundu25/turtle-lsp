@@ -606,6 +606,46 @@ fn a_pulled_report_for_a_document_whose_analysis_panics_has_the_error_too() {
     });
 }
 
+/// A document closed and opened again at the same version with new text
+/// gets a full report: the result id of the first open does not match.
+#[test]
+fn a_pulled_report_after_close_and_reopen_is_full() {
+    let mut e = Embedded::start(json!({
+            "capabilities": {"textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": true}}},
+        }))
+        .unwrap()
+        .0;
+    let uri = "file:///w/q.rq";
+    let open_query = |e: &mut Embedded, text: &str| {
+        e.handle(vec![notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sparql", "version": 1, "text": text}}),
+        )]);
+    };
+    open_query(&mut e, "SELECT * WHERE {");
+    let first = ask(
+        &mut e,
+        2,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    assert_eq!(first["kind"], "full", "{first}");
+    assert!(!first["items"].as_array().unwrap().is_empty(), "{first}");
+    e.handle(vec![notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri}}),
+    )]);
+    open_query(&mut e, "SELECT * WHERE { ?s ?p ?o }");
+    let again = ask(
+        &mut e,
+        3,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": uri}, "previousResultId": first["resultId"]}),
+    );
+    assert_eq!(again["kind"], "full", "{again}");
+    assert_eq!(again["items"], json!([]), "{again}");
+}
+
 #[test]
 fn a_failed_initial_index_is_reported_and_the_server_works_without_it() {
     let (here, host) = wire::memory();

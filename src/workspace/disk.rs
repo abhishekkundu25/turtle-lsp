@@ -413,6 +413,11 @@ impl Workspace {
             fx.on_disk.push(path.clone());
             reindex.push(path.clone());
         }
+        // The files below a deleted folder are no longer shown: knowledge
+        // changed, and with it every closed file. Removed before the files
+        // of this change are indexed: a file the same change created in the
+        // folder again stays.
+        disk_changed |= self.remove_under_any(&gone_dirs);
         // The new prefixes first: the files changed with them are parsed
         // below with those, and only the others are left to parse again.
         let mut stale = Vec::new();
@@ -421,9 +426,6 @@ impl Workspace {
         }
         // The files of one change are parsed together.
         disk_changed |= self.reindex_disk_files(&reindex);
-        // The files below a deleted folder are no longer shown: knowledge
-        // changed, and with it every closed file.
-        disk_changed |= self.remove_under_any(&gone_dirs);
         if !sparql_paths.is_empty() {
             self.sparql_files_changed(&sparql_paths);
             fx.closed_files = true;

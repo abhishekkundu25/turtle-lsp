@@ -772,10 +772,12 @@ impl<'a> P<'a> {
     }
     /// Where a new statement can start, for recovery: the current token is at
     /// column 0, or inside a graph block, first on its line and no deeper
-    /// than the block's statements.
+    /// than the block's statements. In N-Triples and N-Quads a statement is
+    /// one line: first on its line is enough.
     fn at_line_start(&self) -> bool {
         match self.line_indent() {
             Some(0) => true,
+            Some(_) if self.out.syntax.is_line_based() => true,
             Some(c) => self.in_graph && self.graph_indent.is_some_and(|indent| c <= indent),
             None => false,
         }
@@ -1097,7 +1099,9 @@ impl<'a> P<'a> {
     /// N-Quads: the optional graph label before the `.`, which puts the
     /// triples of the statement (from index `from` on) in that graph.
     fn quad_label(&mut self, from: usize) -> R<()> {
-        let Some(t) = self.peek() else {
+        // A term on the next line is no label: it starts the next quad, and
+        // the missing `.` is reported at the end of this one.
+        let Some(t) = self.peek().filter(|_| !self.at_line_start()) else {
             return Ok(());
         };
         let span = Span::new(t.start, t.end);
@@ -1390,13 +1394,15 @@ impl<'a> P<'a> {
             }
             Some(Kind::LTripleTerm) => return self.triple_term(),
             Some(Kind::LTriple) => return self.reified_triple(),
+            Some(Kind::String) => return self.rdf_literal(),
             _ => self.plain_object()?,
         };
         Ok((node, false))
     }
 
     /// An object that is no IRI and holds none that counts for
-    /// [`Triple::unresolved`]: a blank node, a collection or a literal.
+    /// [`Triple::unresolved`]: a blank node, a collection, a number or a
+    /// boolean.
     fn plain_object(&mut self) -> R<Node> {
         match self.peek_kind() {
             Some(Kind::BNode) => Ok(self.labelled_bnode()),
@@ -1410,7 +1416,6 @@ impl<'a> P<'a> {
                 }
             }
             Some(Kind::LParen) => self.collection(),
-            Some(Kind::String) => self.rdf_literal(),
             Some(Kind::Number) => {
                 let t = self.bump();
                 let text = self.text(t);
@@ -1441,7 +1446,8 @@ impl<'a> P<'a> {
         }
     }
 
-    fn rdf_literal(&mut self) -> R<Node> {
+    /// A string literal: unresolved when its datatype is.
+    fn rdf_literal(&mut self) -> R<Flagged> {
         let t = self.bump();
         let value: Box<str> = super::strings::value(self.text(t)).into();
         match self.peek_kind() {
@@ -1483,19 +1489,22 @@ impl<'a> P<'a> {
                         l
                     }
                 };
-                Ok(Node::Literal {
-                    value,
-                    datatype,
-                    lang: Some(lang),
-                    dir,
-                })
+                Ok((
+                    Node::Literal {
+                        value,
+                        datatype,
+                        lang: Some(lang),
+                        dir,
+                    },
+                    false,
+                ))
             }
             Some(Kind::Caret2) => {
                 self.bump();
                 if !matches!(self.peek_kind(), Some(Kind::Iri | Kind::PName)) {
                     return self.expected("a datatype IRI after '^^'");
                 }
-                let datatype = self.iri(if self.quoted > 0 {
+                let (datatype, bad) = self.flagged_iri(if self.quoted > 0 {
                     Role::Quoted
                 } else {
                     Role::Datatype
@@ -1506,19 +1515,25 @@ impl<'a> P<'a> {
                         "A language-tagged string is written \"text\"@lang, not with ^^",
                     );
                 }
-                Ok(Node::Literal {
+                Ok((
+                    Node::Literal {
+                        value,
+                        datatype,
+                        lang: None,
+                        dir: None,
+                    },
+                    bad,
+                ))
+            }
+            _ => Ok((
+                Node::Literal {
                     value,
-                    datatype,
+                    datatype: self.v.string,
                     lang: None,
                     dir: None,
-                })
-            }
-            _ => Ok(Node::Literal {
-                value,
-                datatype: self.v.string,
-                lang: None,
-                dir: None,
-            }),
+                },
+                false,
+            )),
         }
     }
 
