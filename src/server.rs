@@ -463,8 +463,9 @@ pub fn run() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
 
     let (mut server, result, roots) = Server::configure(out.clone(), raw, Spawn::Thread)?;
     wire::initialize_finish(&out, &inbox, id, result)?;
-    // The server holds the only sender from here (and an extension's
-    // thread while it runs): the writer ends with them.
+    // The server holds a sender from here (and an extension's thread while
+    // it runs), and the connection's reader holds one: the writer ends with
+    // them.
     drop(out);
 
     // Index the workspace in the background. What changes on disk meanwhile
