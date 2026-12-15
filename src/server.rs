@@ -216,8 +216,9 @@ pub(crate) struct Server {
     wsdiag: workspace_diagnostics::State,
     /// The "Run query" runs going on.
     queries: run_query::State,
-    /// The `turtle/query` runs going on (`extensions::query`).
-    query_requests: extensions::query::State,
+    /// The extension requests that threads answer (`turtle/query`,
+    /// `turtle/graph`).
+    extension_runs: extensions::Runs,
     /// The hovers held until their proofs are found (`hovers`).
     hovers: hovers::Hovers,
     /// The workspace folders as `initialize` named them. The browser build
@@ -415,7 +416,7 @@ impl Server {
             progress: Progress::new(work_done_progress),
             wsdiag,
             root_uris,
-            query_requests: extensions::query::State::default(),
+            extension_runs: extensions::Runs::default(),
             hovers: hovers::Hovers::default(),
             spawn,
             #[cfg(test)]
@@ -939,7 +940,7 @@ impl Server {
         exit_wait: Duration,
     ) -> Result<Ended, Box<dyn std::error::Error + Send + Sync>> {
         self.queries.cancel_all();
-        self.query_requests.cancel_all();
+        self.extension_runs.cancel_all();
         if let Some(id) = self.hovers.held_id() {
             self.client.send(cancelled(id.clone()))?;
         }
@@ -1109,7 +1110,7 @@ impl Server {
                     };
                     self.queries
                         .on_cancel_request(&id, &mut self.client, &mut self.progress);
-                    self.query_requests.cancel(&id);
+                    self.extension_runs.cancel(&id);
                     if self.hovers.take(&id).is_some() {
                         let _ = self.client.send(cancelled(id));
                     }
@@ -1856,14 +1857,14 @@ impl Server {
             }
             m if extensions::handles(m) => {
                 let out = self.client.sender();
-                let (queries, roots) = (&self.query_requests, &self.root_uris);
+                let (runs, roots) = (&self.extension_runs, &self.root_uris);
                 let mut session = ide::Session::new(
                     &mut self.ws,
                     self.enc,
                     self.layers.settings(),
                     self.resolve_edits,
                 );
-                return extensions::request(req, queries, roots, self.spawn, out, &mut session);
+                return extensions::request(req, runs, roots, self.spawn, out, &mut session);
             }
             _ => Err((
                 ErrorCode::MethodNotFound,

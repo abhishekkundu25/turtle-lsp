@@ -38,7 +38,7 @@
 //! Canonicalization Scheme (RFC 8785) as `rdf:JSON`.
 
 use super::expand::{Item, ListObject, Literal, NodeObject, ValueObject};
-use super::json::{Json, Value};
+use super::json::{Json, Member, Value};
 use super::{DropReason, Dropped};
 use crate::syntax::{
     BlankId, Form, GraphBlock, GraphName, Iri, Node, Parsed, RDF, RDF_TYPE, Ref, Role, Span,
@@ -100,7 +100,11 @@ pub(crate) fn to_rdf<'e>(items: &'e [Item<'e>], out: &mut Parsed, dropped: &mut 
         }
     }
     sort_statements(r.out);
-    r.out.refs.sort_by_key(|x| (x.span.start, x.span.end));
+    // Already in text order in the usual layout: `@id`, `@type`, properties.
+    let at = |x: &Ref| (x.span.start, x.span.end);
+    if !r.out.refs.is_sorted_by_key(at) {
+        r.out.refs.sort_by_key(at);
+    }
 }
 
 /// Put statements in text order, renumbering the triples' references.
@@ -263,13 +267,15 @@ impl<'e> Rdf<'e, '_> {
         };
         let mut a_key = None;
         for t in &n.types {
-            let o = self.resource(&t.iri.iri, t.iri.span);
-            if let Some(Node::Iri(i)) = o {
-                self.reference(t.iri.span, i, Role::Object, t.iri.form);
-            }
+            // The key before its value, as in the text: the references stay
+            // in order.
             if a_key != Some(t.key) {
                 a_key = Some(t.key);
                 self.reference(t.key, self.v.rdf_type, Role::Predicate, Form::A);
+            }
+            let o = self.resource(&t.iri.iri, t.iri.span);
+            if let Some(Node::Iri(i)) = o {
+                self.reference(t.iri.span, i, Role::Object, t.iri.form);
             }
             if let (Some(s), Some(o)) = (&s, o) {
                 let st = *stmt.get_or_insert_with(|| self.statement(n, s));
@@ -379,19 +385,22 @@ impl<'e> Rdf<'e, '_> {
         if l.items.is_empty() {
             return Some(Node::Iri(self.v.nil));
         }
-        let nodes: Vec<Node> = l.items.iter().map(|_| self.fresh()).collect();
+        // One blank node per item, numbered before any node nested in them.
+        let head = self.bnodes + 1;
+        self.bnodes += l.items.len() as u32;
         for (i, item) in l.items.iter().enumerate() {
+            let node = Node::Blank(BlankId(head + i as u32));
             let span = item.span();
             if let Some((o, _)) = self.object(item, g, Some(stmt)) {
-                self.emit(&nodes[i], self.v.first, o, span, span, stmt, g);
+                self.emit(&node, self.v.first, o, span, span, stmt, g);
             }
-            let (rest, rest_span) = match nodes.get(i + 1) {
-                Some(n) => (n.clone(), l.items[i + 1].span()),
+            let (rest, rest_span) = match l.items.get(i + 1) {
+                Some(next) => (Node::Blank(BlankId(head + i as u32 + 1)), next.span()),
                 None => (Node::Iri(self.v.nil), span),
             };
-            self.emit(&nodes[i], self.v.rest, rest, span, rest_span, stmt, g);
+            self.emit(&node, self.v.rest, rest, span, rest_span, stmt, g);
         }
-        Some(nodes[0].clone())
+        Some(Node::Blank(BlankId(head)))
     }
 
     /// Object to RDF Conversion (§7.3) of a value object; `None` when its
@@ -522,7 +531,7 @@ pub(crate) fn jcs(v: &Json, out: &mut String) {
             out.push(']');
         }
         Value::Object(o) => {
-            let mut members = o.entries();
+            let mut members: Vec<&Member> = o.entries().collect();
             members.sort_by(|a, b| a.key.encode_utf16().cmp(b.key.encode_utf16()));
             out.push('{');
             for (i, m) in members.into_iter().enumerate() {

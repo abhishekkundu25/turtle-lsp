@@ -938,7 +938,9 @@ pub(crate) struct LineStarts(Vec<u32>);
 impl LineStarts {
     pub(crate) fn new(text: &str) -> LineStarts {
         let b = text.as_bytes();
-        let breaks = text.match_indices(['\n', '\r']).map(|(i, _)| i + 1);
+        // Bytes, not characters: neither byte is part of a longer character.
+        let breaks = b.iter().enumerate();
+        let breaks = breaks.filter_map(|(i, c)| matches!(c, b'\n' | b'\r').then_some(i + 1));
         let breaks = breaks.filter(|&x| starts_line(b, x)).map(|x| x as u32);
         LineStarts(std::iter::once(0).chain(breaks).collect())
     }
@@ -1636,6 +1638,22 @@ mod tests {
             most = most.max(n);
         }
         assert!(most > 0 && most <= bound, "{most} bytes scanned");
+    }
+
+    #[test]
+    fn a_line_starts_after_each_line_ending() {
+        let starts = |t: &str| LineStarts::new(t).0;
+        assert_eq!(starts(""), [0]);
+        assert_eq!(starts("ab"), [0]);
+        assert_eq!(starts("ab\n"), [0, 3]);
+        // `\r\n` is one ending; a `\r` alone is one too, also at the end.
+        assert_eq!(starts("a\r\nb\rc\n\nd"), [0, 3, 5, 7, 8]);
+        assert_eq!(starts("\r\r\n\n\r"), [0, 1, 3, 4, 5]);
+        // Bytes, not characters: 2, 3 and 4 bytes each.
+        assert_eq!(
+            starts("\u{e9}\n\u{65e5}\u{672c}\r\n\u{1f600}\rx"),
+            [0, 3, 11, 16]
+        );
     }
 
     #[test]

@@ -105,20 +105,26 @@ test("a 20,000-line file draws the lines in view only, edits quickly, and draws 
     assert.ok(drawn > 20 && drawn < 400, `${drawn} lines drawn`)
     const height = await page.evaluate(() => document.getElementById("hl").scrollHeight - document.getElementById("editor").scrollHeight)
     assert.ok(Math.abs(height) < 40, `the drawn text is as tall as the input (${height}px apart)`)
-    // An edit costs a screenful of lines, not the file (a full draw of 20,000
-    // lines takes seconds). Best of three: CI runners are shared.
+    // An edit costs a screenful of lines, not the file. Best of three: CI
+    // runners are shared. The clock starts once Chrome has laid out the new
+    // value of the textarea: that layout is the browser's, over the whole
+    // file, and costs as much with no highlight at all (50 ms on an M-series
+    // Mac, 200 ms on a CI runner). The edit itself is under 10 ms on that
+    // Mac with the CPU slowed 4x; drawing all 20,000 lines takes 125 ms
+    // there at full speed.
     const ms = await page.evaluate(() => {
       const ed = document.getElementById("editor")
       let best = Infinity
       for (let i = 0; i < 3; i++) {
         ed.value = "# x\n" + ed.value
+        void ed.scrollTop
         const t0 = performance.now()
         ed.dispatchEvent(new Event("input"))
         best = Math.min(best, performance.now() - t0)
       }
       return best
     })
-    assert.ok(ms < 200, `an edit took ${ms} ms`)
+    assert.ok(ms < 50, `an edit took ${ms} ms`)
     // Scrolled far down, those lines are drawn and coloured.
     await page.evaluate(() => (document.getElementById("editor").scrollTop = 19 * 15_000))
     await page.locator('#hl .line[data-n="15005"]').waitFor()

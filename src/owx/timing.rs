@@ -181,7 +181,7 @@ const CLOSE: &str = "</Ontology>\n";
 #[allow(unsafe_code)]
 pub(super) mod work {
     use super::super::reader::Str;
-    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::alloc::{GlobalAlloc, Layout};
     use std::cell::Cell;
     use std::hash::{Hash, Hasher};
 
@@ -227,32 +227,38 @@ pub(super) mod work {
         (out, WORK.get())
     }
 
-    /// The system allocator, counting on the threads that count.
+    /// The server's allocator (mimalloc, as `main.rs` sets it), counting on
+    /// the threads that count. The lib tests then time what the server
+    /// runs: with the system allocator a parse that allocates more is slower
+    /// still, by an amount that depends on the platform (JSON-LD makes 5.5x
+    /// the allocations of Turtle on the same data).
     struct Counting;
+
+    const ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
 
-    // SAFETY: every call goes to `System` with its arguments unchanged.
+    // SAFETY: every call goes to mimalloc with its arguments unchanged.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             add(|w| (w.allocations, w.bytes) = (w.allocations + 1, w.bytes + layout.size() as u64));
-            unsafe { System.alloc(layout) }
+            unsafe { ALLOC.alloc(layout) }
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             add(|w| (w.allocations, w.bytes) = (w.allocations + 1, w.bytes + layout.size() as u64));
-            unsafe { System.alloc_zeroed(layout) }
+            unsafe { ALLOC.alloc_zeroed(layout) }
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
+            unsafe { ALLOC.dealloc(ptr, layout) }
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let grown = new_size.saturating_sub(layout.size()) as u64;
             add(|w| (w.allocations, w.bytes) = (w.allocations + 1, w.bytes + grown));
-            unsafe { System.realloc(ptr, layout, new_size) }
+            unsafe { ALLOC.realloc(ptr, layout, new_size) }
         }
     }
 

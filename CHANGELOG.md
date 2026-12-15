@@ -2,8 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- **JSON-LD parses faster.** On a 30,000-line document a parse takes about
+  15% less time and makes 18% fewer allocations, and a keystroke about 11%
+  less time. An object with no duplicate key is read without a copy of its
+  member list, a node skips the type-scoped contexts when no term has one,
+  and the references of a document in the usual layout need no sort. The
+  line index of a file in any format is built about 40% faster.
+
 ### Fixed
 
+- **A `turtle/graph` layout** stops when its request is cancelled and at
+  shutdown. The server stayed up after `exit` until the layout ended,
+  seconds for a large graph.
 - **SPARQL `PREFIX:` with no space** is now read as the prefixed name
   `PREFIX:`, as the grammar reads it, never as the keyword and the empty
   prefix. `DESCRIBE prefix: <urn:o>` no longer gives false `unused-prefix`
@@ -41,6 +53,16 @@
 - **The JSON-LD "Add prefix" fix and prefix completion dropped a
   `"@context": null` reset.** They now write `[null, { … }]`, so the node
   still does not take the outer context (its `@language`, for one).
+- **The graph view showed the parent of a sub-property as a class.** Both
+  ends of an `rdfs:subPropertyOf` link are properties now; only
+  `rdfs:subClassOf` links make a class.
+- **The SHACL lint took a sub-property for a known class.** `sh:class` and
+  `sh:targetClass` with a term linked only by `rdfs:subPropertyOf` now get
+  the `shacl-unknown-class` warning.
+- **The JSON-LD "Add prefix" fix and prefix completion had no effect on a
+  context array that ends in `null`** (`[{ … }, null]`). The member went
+  into the object before the `null`, which then dropped it. It now goes
+  after the last `null`.
 - **SPARQL variable completion before an operator** replaced the operator
   too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
   `-1`. Completion now replaces the token being completed, up to its end.

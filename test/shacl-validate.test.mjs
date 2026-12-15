@@ -152,19 +152,32 @@ test("pull clients get the results after a refresh", async () => {
       workspace: { diagnostics: { refreshSupport: true } },
     },
   })
-  const file = path.join(w.dir, "data", "pump.ttl")
   try {
-    w.s.open(w.pump, BAD)
+    // The buffer is the file's text: opening it changes no data, so nothing
+    // is validated and the first pull has no results. (A buffer that differs
+    // from the file is validated at once, racing the pull.)
+    w.s.open(w.pump, GOOD)
     const pull = () => w.s.request("textDocument/diagnostic", { textDocument: { uri: w.pump } })
     assert.deepEqual(shacl((await pull()).items), [])
     const refreshes = () => w.s.serverRequests.filter((r) => r.method === "workspace/diagnostic/refresh").length
-    const before = refreshes()
-    save(w.s, w.pump, file, BAD)
+    // Typed, not saved: a save changes the indexed file, whose own refresh
+    // would bring the results as well. Once typing pauses the violation is
+    // validated, and the server asks the client to pull again.
+    let asked = refreshes()
+    w.s.change(w.pump, BAD)
     const end = Date.now() + 5000
-    while (refreshes() === before && Date.now() < end) await sleep(25)
-    const items = shacl((await pull()).items)
-    assert.equal(items.length, 1)
-    assert.equal(items[0].message, MESSAGE)
+    for (;;) {
+      while (refreshes() === asked) {
+        if (Date.now() > end) throw new Error("no workspace/diagnostic/refresh brought the violation within 5 s")
+        await sleep(25)
+      }
+      asked = refreshes()
+      const items = shacl((await pull()).items)
+      if (items.length === 0) continue
+      assert.equal(items.length, 1, JSON.stringify(items, null, 1))
+      assert.equal(items[0].message, MESSAGE)
+      break
+    }
   } finally {
     await w.end()
   }

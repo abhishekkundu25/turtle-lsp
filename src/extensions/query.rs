@@ -53,7 +53,7 @@
 //! stop every run. Embedded ([`Spawn::Inline`]), it runs
 //! inline, with no cap and no cancellation.
 
-use super::{ErrorCode, Out, Request, Sender, Session, Spawn};
+use super::{ErrorCode, Out, Request, Runs, Sender, Session, Spawn};
 use crate::analysis::Analysis;
 use crate::clock::Instant;
 use crate::knowledge::Source;
@@ -61,12 +61,11 @@ use crate::query::render::json_term;
 use crate::query::{self, Answer, Inference, Inferred, Limits, QueryError};
 use crate::settings::Reasoning;
 use crate::syntax::PrefixMap;
-use lsp_server::{RequestId, Response};
-use rustc_hash::{FxHashMap, FxHashSet};
+use lsp_server::RequestId;
+use rustc_hash::FxHashSet;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How many `turtle/query` requests run at a time.
@@ -138,54 +137,7 @@ fn workspace_uris(k: &crate::knowledge::Knowledge) -> FxHashSet<&str> {
         .collect()
 }
 
-/// The runs going on, by request id: each one's cancellation flag.
-type Runs = Arc<Mutex<FxHashMap<RequestId, Arc<AtomicBool>>>>;
-
 pub(super) const METHOD: &str = "turtle/query";
-
-/// The runs going on. The server owns the one `State`; the threads hold
-/// only its map ([`Runs`]) and remove their own run when it ends, so
-/// dropping the `State` (the server ends) stops every run.
-#[derive(Default)]
-pub(crate) struct State {
-    running: Runs,
-}
-
-fn lock(runs: &Runs) -> std::sync::MutexGuard<'_, FxHashMap<RequestId, Arc<AtomicBool>>> {
-    runs.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-impl State {
-    /// The runs going on.
-    fn count(&self) -> usize {
-        lock(&self.running).len()
-    }
-
-    fn remove(&self, id: &RequestId) -> Option<Arc<AtomicBool>> {
-        lock(&self.running).remove(id)
-    }
-
-    /// Stop the run of request `id`, if one goes on. Its thread answers
-    /// `RequestCanceled` when the evaluator stops.
-    pub(crate) fn cancel(&self, id: &RequestId) {
-        if let Some(flag) = self.remove(id) {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Stop every run (the server is going away).
-    pub(crate) fn cancel_all(&self) {
-        for flag in lock(&self.running).values() {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        self.cancel_all();
-    }
-}
 
 /// The name of the query file whose prefixes the query gets.
 const QUERY_FILE: &str = "query.rq";
@@ -208,7 +160,7 @@ struct Job {
 /// `initialize` named them (the browser build has no paths).
 pub(super) fn request(
     req: Request,
-    runs: &State,
+    runs: &Runs,
     root_uris: &[String],
     spawn: Spawn,
     out: Sender<Out>,
@@ -326,43 +278,22 @@ pub(super) fn request(
         .map(Some)
 }
 
+/// The name of a `turtle/query` run in [`Runs`].
+const RUN: &str = "query";
+
 /// The rest of [`request`] on a thread, which answers the request itself
-/// and removes its run from [`State`].
-fn on_thread(state: &State, out: Sender<Out>, id: RequestId, mut job: Job) -> super::Answer {
-    if state.count() >= MAX_RUNNING {
+/// and is stopped through `runs`.
+fn on_thread(runs: &Runs, out: Sender<Out>, id: RequestId, mut job: Job) -> super::Answer {
+    if runs.count(RUN) >= MAX_RUNNING {
         return Err((
             ErrorCode::RequestFailed,
             format!("{MAX_RUNNING} queries are running: try again when one has answered"),
         ));
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    job.limits.cancel = Some(cancel.clone());
-    let runs = state.running.clone();
-    lock(&runs).insert(id.clone(), cancel);
-    let done_id = id.clone();
-    let started = Spawn::Thread.run(
-        "query request",
-        crate::server::WORKER_STACK,
-        move || execute(&job).and_then(|v| crate::server::json(&v)),
-        move |answer| {
-            lock(&runs).remove(&done_id);
-            let msg = match answer.unwrap_or_else(|e| Err((ErrorCode::InternalError, e))) {
-                Ok(json) => Out::Result { id: done_id, json },
-                Err((code, message)) => {
-                    Out::Message(Response::new_err(done_id, code as i32, message).into())
-                }
-            };
-            let _ = out.send(msg);
-        },
-    );
-    if let Err(e) = started {
-        state.remove(&id);
-        return Err((
-            ErrorCode::InternalError,
-            format!("turtle-lsp could not start a thread for the query: {e}"),
-        ));
-    }
-    Ok(None)
+    super::on_thread(runs, out, id, RUN, move |stop| {
+        job.limits.cancel = Some(stop);
+        execute(&job).and_then(|v| crate::server::json(&v))
+    })
 }
 
 /// Run `job`; its answer as JSON, or the error to answer with.

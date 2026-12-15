@@ -455,6 +455,207 @@ mod tests {
         assert_eq!(r.role, Role::Graph);
     }
 
+    /// Subject, predicate and object of each triple of `text`, sorted.
+    fn spo(text: &str) -> Vec<(String, String, String)> {
+        let p = parse(text, Some(BASE), &NoNetwork::default());
+        let errors: Vec<_> = p.errors.iter().filter(|e| e.severity == Error).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut got: Vec<_> = triples(text, &p)
+            .into_iter()
+            .map(|t| (t.0, t.1, t.2))
+            .collect();
+        got.sort();
+        got
+    }
+
+    fn integer(n: usize) -> String {
+        format!("\"{n}\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+    }
+
+    #[test]
+    fn an_object_reads_as_a_map_with_and_without_a_duplicate_key() {
+        let row = |p: &str, n| {
+            (
+                "<http://e/s>".to_string(),
+                format!("http://e/{p}"),
+                integer(n),
+            )
+        };
+        // No key twice: every member counts.
+        assert_eq!(
+            spo(r#"{"@id": "http://e/s", "http://e/p": 1, "http://e/q": 2}"#),
+            [row("p", 1), row("q", 2)]
+        );
+        // A key twice: only the last member with it counts.
+        assert_eq!(
+            spo(r#"{"@id": "http://e/x", "http://e/p": 1, "http://e/q": 2,
+                    "http://e/p": 3, "@id": "http://e/s"}"#),
+            [row("p", 3), row("q", 2)]
+        );
+        // The same for an object of more than 16 members.
+        let members: Vec<String> = (10..30)
+            .map(|i| format!("\"http://e/p{i}\": {i}"))
+            .collect();
+        let mut want: Vec<_> = (10..30).map(|i| row(&format!("p{i}"), i)).collect();
+        let text = format!("{{\"@id\": \"http://e/s\", {}}}", members.join(", "));
+        assert_eq!(spo(&text), want);
+        let text = format!(
+            "{{\"@id\": \"http://e/s\", {}, \"http://e/p13\": 99}}",
+            members.join(", ")
+        );
+        want[3] = row("p13", 99);
+        want.sort();
+        assert_eq!(spo(&text), want);
+    }
+
+    #[test]
+    fn a_type_scoped_context_applies_where_a_term_has_one() {
+        // The predicate `p` expands to, in a node of the types `types`.
+        let p_in = |context: &str, types: &str| {
+            let text =
+                format!(r#"{{"@context": {context}, "@id": "http://e/s", {types}, "p": 1}}"#);
+            let got = spo(&text);
+            let mut p = got.iter().filter(|t| t.1 != crate::syntax::RDF_TYPE);
+            let found = p.next().unwrap().1.clone();
+            assert!(p.next().is_none(), "{got:?}");
+            found
+        };
+        // No term has a scoped context.
+        let plain = r#"{"@vocab": "http://e/", "t": "@type", "A": "http://e/A"}"#;
+        assert_eq!(p_in(plain, r#""@type": "A""#), "http://e/p");
+        assert_eq!(p_in(plain, r#""t": "A""#), "http://e/p");
+        // Two have one.
+        let scoped = r#"{"@vocab": "http://e/", "t": "@type",
+            "A": {"@id": "http://e/A", "@context": {"p": "http://a/p"}},
+            "B": {"@id": "http://e/B", "@context": {"p": "http://b/p"}}}"#;
+        assert_eq!(p_in(scoped, r#""@type": "A""#), "http://a/p");
+        assert_eq!(p_in(scoped, r#""t": "B""#), "http://b/p");
+        assert_eq!(p_in(scoped, r#""@type": "http://e/C""#), "http://e/p");
+        // Types apply in order: `A` before `B`, and the key `@type` before `t`.
+        assert_eq!(p_in(scoped, r#""@type": ["B", "A"]"#), "http://b/p");
+        assert_eq!(p_in(scoped, r#""t": "A", "@type": "B""#), "http://a/p");
+        // A later context took the term away.
+        let gone = format!(r#"[{scoped}, {{"A": null}}]"#);
+        assert_eq!(p_in(&gone, r#""@type": "A""#), "http://e/p");
+        assert_eq!(p_in(&gone, r#""@type": "B""#), "http://b/p");
+    }
+
+    #[test]
+    fn a_json_literal_is_read_with_and_without_scoped_contexts() {
+        let json =
+            "\"{\\\"a\\\":2,\\\"b\\\":1}\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON>";
+        for context in [
+            r#"{"j": "@json", "t": "@type"}"#,
+            r#"{"j": "@json", "t": "@type", "A": {"@id": "http://e/A", "@context": {"x": "http://e/x"}}}"#,
+        ] {
+            for ty in [r#""@type": "@json""#, r#""t": "j""#] {
+                let text = format!(
+                    r#"{{"@context": {context}, "@id": "http://e/s",
+                        "http://e/d": {{"@value": {{"b": 1, "a": 2}}, {ty}}}}}"#
+                );
+                assert_eq!(
+                    spo(&text),
+                    [(
+                        "<http://e/s>".to_string(),
+                        "http://e/d".to_string(),
+                        json.to_string()
+                    )],
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn references_are_in_text_order_wherever_the_id_is() {
+        let refs = |text: &'static str| -> Vec<&'static str> {
+            let p = parse(text, Some(BASE), &NoNetwork::default());
+            assert!(p.errors.is_empty(), "{:?}", p.errors);
+            p.refs.iter().map(|r| at(text, r.span)).collect()
+        };
+        // Written first, as most documents have it.
+        assert_eq!(
+            refs(
+                r#"{"@id": "http://e/s", "@type": ["http://e/A", "http://e/B"],
+                     "http://e/p": {"@id": "http://e/o", "@type": "http://e/C"}}"#
+            ),
+            [
+                "http://e/s",
+                "@type",
+                "http://e/A",
+                "http://e/B",
+                "http://e/p",
+                "http://e/o",
+                "@type",
+                "http://e/C"
+            ]
+        );
+        // Written last.
+        assert_eq!(
+            refs(
+                r#"{"@type": ["http://e/A", "http://e/B"],
+                     "http://e/p": {"@type": "http://e/C", "@id": "http://e/o"},
+                     "@id": "http://e/s"}"#
+            ),
+            [
+                "@type",
+                "http://e/A",
+                "http://e/B",
+                "http://e/p",
+                "@type",
+                "http://e/C",
+                "http://e/o",
+                "http://e/s"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_is_one_chain_and_the_nodes_in_it_are_apart() {
+        let text = r#"{"@id": "http://e/s",
+            "http://e/l": {"@list": [1, {"http://e/x": 2}, {"@list": [3]}, 4]}}"#;
+        let got = spo(text);
+        let object = |s: &str, p: &str| {
+            let mut found = got.iter().filter(|t| t.0 == s && t.1.ends_with(p));
+            let o = found
+                .next()
+                .unwrap_or_else(|| panic!("{s} {p}: {got:?}"))
+                .2
+                .clone();
+            assert!(found.next().is_none(), "{s} {p}: {got:?}");
+            o
+        };
+        let nil = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>";
+        // The cells of the list at `head` and what each holds.
+        let chain = |head: String| {
+            let (mut cells, mut items, mut cell) = (Vec::new(), Vec::new(), head);
+            while cell != nil {
+                assert!(cells.len() < 8, "the chain does not end: {got:?}");
+                items.push(object(&cell, "#first"));
+                let rest = object(&cell, "#rest");
+                cells.push(std::mem::replace(&mut cell, rest));
+            }
+            (cells, items)
+        };
+        let (cells, items) = chain(object("<http://e/s>", "/l"));
+        assert_eq!(items.len(), 4, "{got:?}");
+        assert_eq!((&items[0], &items[3]), (&integer(1), &integer(4)));
+        assert_eq!(object(&items[1], "/x"), integer(2));
+        let (inner_cells, inner_items) = chain(items[2].clone());
+        assert_eq!(inner_items, [integer(3)]);
+        // Four cells, the nested node and the inner list's cell: six nodes.
+        let mut nodes: Vec<&String> = cells
+            .iter()
+            .chain(&inner_cells)
+            .chain([&items[1]])
+            .collect();
+        assert!(nodes.iter().all(|n| n.starts_with("_:b")), "{nodes:?}");
+        nodes.sort();
+        nodes.dedup();
+        assert_eq!(nodes.len(), 6);
+        assert_eq!(got.len(), 12, "{got:?}");
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{
@@ -691,9 +892,11 @@ mod tests {
     /// IRIs, @type, @id references, typed and language-tagged values, a
     /// nested blank node and a @list) against the same data in Turtle.
     /// Prints both times; fails when JSON-LD is over 4 times as slow. The
-    /// parse also builds the source index, about 2.3x Turtle on a fast core
-    /// and up to 3.1x on a slow CI runner; the 3x budget is on open to
-    /// diagnostics, in tests/jsonld_budget.rs.
+    /// parse also builds the source index, and makes 5.5x Turtle's
+    /// allocations: 2.3-2.5x Turtle's time on an arm64 Mac with mimalloc,
+    /// the allocator the server ships and the lib tests use (2.6-2.7x with
+    /// the system allocator; 4.26x on a Windows runner with it). The 3x
+    /// budget is on open to diagnostics, in tests/jsonld_budget.rs.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_parses_30000_lines_within_4x_of_turtle() {
