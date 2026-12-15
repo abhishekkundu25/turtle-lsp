@@ -222,6 +222,18 @@ describe("labels, model, colours and diagnostics", () => {
     assert.equal(truncate("x".repeat(40)).length, 32)
   })
 
+  test("node search matches names and IRIs without matching the file in a blank or literal id", () => {
+    const m = buildModel({ nodes: [
+      { id: "_:file:///work/person.ttl:1", name: "_:b1" },
+      { id: '["file:///work/person.ttl","urn:s","urn:p",["Alice","urn:type",null,null],1]', name: '"Alice"', literal: true },
+      { id: "http://example.org/Person", name: "ex:Person" },
+    ] })
+    assert.deepEqual(searchNodes(m, "Person"), [2])
+    assert.deepEqual(searchNodes(m, "example.org"), [2])
+    assert.deepEqual(searchNodes(m, "Alice"), [1])
+    assert.deepEqual(searchNodes(m, "_:b1"), [0])
+  })
+
   test("a loop edge is listed once", () => {
     for (const predicates of [["p"], ["p", "q"]]) {
       const edges = predicates.map((predicate) => ({ source: 0, target: 0, predicate }))

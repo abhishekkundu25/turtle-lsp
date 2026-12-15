@@ -87,14 +87,15 @@ export function triplesOf(model, i) {
   return { out, in: inc }
 }
 
-/** Nodes whose label, name or id contains `query` (case-insensitive): exact matches first, then prefixes, then by degree. */
+/** Nodes whose label, name or IRI contains `query` (case-insensitive): exact matches first, then prefixes, then by degree. */
 export function searchNodes(model, query, limit = 20) {
   const q = String(query ?? "").trim().toLowerCase()
   if (!q || !model) return []
   const hits = []
   for (let i = 0; i < model.n; i++) {
     const d = model.nodes[i]
-    const keys = [d.label, d.name, d.id].filter(Boolean).map((s) => String(s).toLowerCase())
+    const iri = d.literal || d.id.startsWith("_:") ? null : d.id
+    const keys = [d.label, d.name, iri].filter(Boolean).map((s) => String(s).toLowerCase())
     let rank = -1
     for (const k of keys) rank = Math.max(rank, k === q ? 2 : k.startsWith(q) ? 1 : k.includes(q) ? 0 : -1)
     if (rank >= 0) hits.push([rank, i])
