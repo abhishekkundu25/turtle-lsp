@@ -74,7 +74,9 @@ use crate::server::progress::Progress;
 use crate::settings::{Reasoning, Settings};
 use crate::syntax::PrefixMap;
 use crate::worker::Spawn;
-use crate::workspace::{Workspace, is_sparql_path, normalize_uri, path_to_uri, uri_to_path};
+use crate::workspace::{
+    Workspace, is_sparql_path, normalize_uri, path_to_uri, uri_to_path, without_bom,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lsp_server::{ErrorCode, RequestId, Response};
@@ -340,6 +342,7 @@ impl State {
                         )
                     })?;
                 let text = std::fs::read_to_string(&path)
+                    .map(without_bom)
                     .map_err(|e| (ErrorCode::InvalidParams, format!("{}: {e}", path.display())))?;
                 (text, uri.clone(), ws.external_prefixes_for(&uri))
             }

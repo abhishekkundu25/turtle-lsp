@@ -75,13 +75,15 @@ fn ends_word(c: u8) -> bool {
 }
 
 /// The word around `offset`: from the start of the word that ends there
-/// to the end of the word it is in.
+/// to the end of the word it is in. A leading byte order mark is no part of
+/// the first word, as the lexer reads it.
 fn word(text: &str, offset: usize) -> Span {
     let b = text.as_bytes();
+    let first = if text.starts_with('\u{feff}') { 3 } else { 0 };
     let start = b[..offset]
         .iter()
         .rposition(|&c| ends_word(c))
-        .map_or(0, |i| i + 1);
+        .map_or(first, |i| i + 1);
     let end = offset
         + b[offset..]
             .iter()
@@ -345,7 +347,8 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
         return None;
     }
     let word = word(text, offset);
-    if text[word.start as usize..offset].starts_with("_:") {
+    // Before a byte order mark nothing is typed.
+    if text.get(word.start as usize..offset)?.starts_with("_:") {
         return None;
     }
     let (from, in_ontology) = restart(text, parsed, word.start);
@@ -771,6 +774,31 @@ mod tests {
         assert_eq!(sub, [(Cat::Annotation, 0), (Cat::ClassExpression, 0)]);
         let card = slots(K::DataMinCardinality, &[Operand::Integer, Operand::Iri]).1;
         assert_eq!(card, [(Cat::DataRange, 0)]);
+    }
+
+    /// A byte order mark is no character of the document: the first word
+    /// starts after it, so what is typed is matched without it and an
+    /// accepted item leaves it.
+    #[test]
+    fn a_byte_order_mark_is_before_the_first_keyword() {
+        let expected = |text: &str, offset: u32| {
+            let parsed = crate::ofn::parse(text, None);
+            let e = at(text, &parsed, offset).expect("a slot");
+            (e.word, e.keywords)
+        };
+        assert_eq!(
+            expected("\u{feff}Ont", 6),
+            (Span::new(3, 6), DOCUMENT.to_vec())
+        );
+        assert_eq!(expected("\u{feff}Ont", 6).1, expected("Ont", 3).1);
+        // A document that holds only the mark.
+        assert_eq!(
+            expected("\u{feff}", 3),
+            (Span::new(3, 3), DOCUMENT.to_vec())
+        );
+        // Before the mark nothing is typed: no edit goes in front of it.
+        let parsed = crate::ofn::parse("\u{feff}Ont", None);
+        assert_eq!(at("\u{feff}Ont", &parsed, 0).map(|e| e.word), None);
     }
 
     #[test]
