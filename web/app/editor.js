@@ -113,7 +113,7 @@ const saveWarning = () => `Not kept: ${notKept()}. Download or export the files 
 
 // The folder opened in place that `path` is in, if any.
 function rootOf(path) {
-  for (const [root, handle] of W.roots) if (under(path, root)) return { root, handle }
+  for (let root = path; root; root = dirOf(root)) if (W.roots.has(root)) return { root, handle: W.roots.get(root) }
   return null
 }
 // Whether `path` has changes not on disk (only files opened in place can).

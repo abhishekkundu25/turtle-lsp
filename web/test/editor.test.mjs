@@ -802,6 +802,48 @@ test("Save All writes every unsaved file, and a new file in the folder is create
   }
 })
 
+test("a linked folder moved into another keeps saving to its own disk folder", inPlace, async () => {
+  const context = await inPlaceContext({ "a.ttl": A }, "outer")
+  try {
+    const { page } = await open({ context })
+    const picker = page.getByRole("button", { name: "Open Folder in Place" })
+    await picker.click()
+    await item(page, "outer/a.ttl").waitFor()
+    await page.evaluate(async (text) => {
+      const inner = await (await navigator.storage.getDirectory()).getDirectoryHandle("inner", { create: true })
+      const writer = await (await inner.getFileHandle("a.ttl", { create: true })).createWritable()
+      await writer.write(text)
+      await writer.close()
+      window.showDirectoryPicker = async () => inner
+    }, B)
+    await picker.click()
+    await item(page, "inner").dragTo(item(page, "outer"))
+    for (const marker of ["# moved", "# reloaded"]) {
+      for (const [dir, root] of [["outer/inner", "inner"], ["outer", "outer"]]) {
+        const path = dir + "/a.ttl"
+        const before = await disk(page, "a.ttl", root)
+        await item(page, path).click()
+        await at(page, before, 0)
+        await page.keyboard.type(marker + "\n")
+        await page.keyboard.press("ControlOrMeta+s")
+        const toast = page.locator("#toast", { hasText: `Saved ${path} to disk` })
+        const dialog = page.getByRole("dialog")
+        await toast.or(dialog).waitFor()
+        assert.deepEqual(await dialog.allInnerTexts(), [])
+        assert.equal(await disk(page, "a.ttl", root), marker + "\n" + before)
+      }
+      assert.equal(await disk(page, "inner/a.ttl", "outer"), null)
+      if (marker === "# moved") {
+        await saved(page)
+        await page.reload()
+        await page.locator("body[data-ready=true]").waitFor()
+      }
+    }
+  } finally {
+    await context.close()
+  }
+})
+
 test("a folder opened in place keeps saving to its disk folder after a rename; deleting it unlinks it", inPlace, async () => {
   const context = await inPlaceContext({ "a.ttl": A })
   try {
