@@ -1058,11 +1058,10 @@ mod tests {
     ///
     /// TurbOWL checks its cancel handle (time limit or cancel) once per
     /// round, and each round here costs about 3x the one before: the rounds
-    /// end at about 4%, 14%, 44%, 90% and 96% of the run. So a stop asked
-    /// for at a tenth of the run comes at 14%, or, when the request comes
-    /// a little after that round ends, at 44-51% (the macOS runners). The
-    /// tests allow [`STOPPED_BY`] of the run: more than a stop in the
-    /// longest round, less than a run that does not stop.
+    /// end at about 4%, 14%, 44%, 90% and 96% of the run. A stop asked for at
+    /// a tenth of the run must end before half of it ([`STOPPED_BY`]). A stop
+    /// that waits for the end of a long round misses that line: the fix is
+    /// a cancel check inside a round (turbowl#5), not a wider line.
     fn slow() -> (Source, Arc<Analysis>) {
         let mut text = String::from(
             "@prefix ex: <http://example.org/> .\n\
@@ -1079,7 +1078,7 @@ mod tests {
 
     /// The share of a whole run by which a stop asked for at a tenth of it
     /// has ended ([`slow`]).
-    const STOPPED_BY: f64 = 0.75;
+    const STOPPED_BY: f64 = 0.5;
 
     /// How long a run over [`animals`] and [`slow`] takes here, with no
     /// time limit.
