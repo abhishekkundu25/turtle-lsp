@@ -16,6 +16,32 @@
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.
+- **"Organise prefixes" in Turtle keeps the file header.** A comment such
+  as a licence directly above the first prefix moved with it or was
+  deleted when the prefix was unused.
+- **"Organise prefixes" in SPARQL** is no longer offered when a line
+  between declarations holds text other than a comment. It could delete
+  the line when the first syntax error was above the declarations.
+- **The command line reads files and standard input with a UTF-8 byte
+  order mark** as the editor does. `check` reported a syntax error at 1:1,
+  `format` refused the file, and `check --fix` wrote its declaration before
+  the mark. `format` and `check --fix` keep the mark when they rewrite a
+  file.
+- **SPARQL `PREFIX:` with no space** is now read as the prefixed name
+  `PREFIX:`, as the grammar reads it, never as the keyword and the empty
+  prefix. `DESCRIBE prefix: <urn:o>` no longer gives false `unused-prefix`
+  hints, "Shorten IRI" offers `prefix:` there, and `PREFIX:<…>` after the
+  `;` of an update is a syntax error, as it is at the start. `PREFIX:<…>`
+  declares nothing now: besides its syntax error, `PREFIX:` and the uses of
+  `:` are reported as undeclared prefixes.
+- **SPARQL completion in a subquery's projection and modifiers** now
+  offers what a query's does: functions in `ORDER BY ASC(…)`, aggregates
+  in `(COUNT(…) AS ?n)` and `HAVING` under `OPTIONAL`, `MINUS` or `GRAPH`,
+  `WHERE` after the projection and the solution modifiers after its
+  `WHERE` group.
+- **SPARQL hover and "Shorten IRI" / "Expand to full IRI" between two
+  touching tokens** (`?s<iri>|?o`) take the token that starts at the cursor,
+  as definition and rename do. They took the IRI that ends there.
 - **The "Add prefix" quick fix of an older diagnostic** is no longer offered
   once the prefix is declared, in Turtle and SPARQL. It added a second
   declaration that bound the prefix to another namespace.

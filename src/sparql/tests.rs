@@ -158,6 +158,24 @@ fn lexing_from_a_kept_state_gives_the_tokens_of_the_whole_text() {
     }
 }
 
+/// The lexer's state at any offset of a document, from a kept state and a
+/// window, is the state a lex of the whole text reaches there.
+#[test]
+fn the_lexer_state_at_an_offset_is_the_whole_texts() {
+    let part = r#"{ SELECT ?x (COUNT(?o) AS ?n) WHERE { ?s ?p ?o # a { comment (
+        FILTER(?o < 3 && STRLEN("a ) } \" b") > 1) } GROUP BY ?x ORDER BY DESC(?n) }
+        ?t ?q <<( ?s ?p <http://e/o> )>> . FILTER(?t = <<( ?a ?b ?c )>>)
+        BIND('''(x''' AS ?y) OPTIONAL { SELECT (MAX(?o) AS ?m) { ?s ?p ?o } }
+"#;
+    let text = format!("SELECT * WHERE {{ {} }}", part.repeat(20));
+    let d = doc(&text);
+    assert!(text.len() > 8 * 512, "{} bytes", text.len());
+    for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
+        let whole = lexer::resume_until(&text, Default::default(), offset).1;
+        assert!(d.lexer_state(offset as u32) == whole, "at {offset}");
+    }
+}
+
 #[test]
 fn the_lexer_may_start_in_the_whitespace_after_a_long_token() {
     let text = format!(
@@ -293,12 +311,11 @@ fn names_tags_blank_nodes_and_variables() {
             (Error, "é"),
         ]
     );
-    // `PREFIX:` before an IRI is the keyword and the empty prefix.
+    // `PREFIX:` is the longest name, a prefixed name wherever it is.
     assert_eq!(
         lex("PREFIX:<http://e/>"),
-        vec![(Keyword, "PREFIX"), (PName, ":"), (Iri, "<http://e/>")]
+        vec![(PName, "PREFIX:"), (Iri, "<http://e/>")]
     );
-    // After the keyword it is the name declared.
     assert_eq!(
         lex("PREFIX PREFIX:<http://e/>"),
         vec![
@@ -318,41 +335,41 @@ fn names_tags_blank_nodes_and_variables() {
             (Punct, "}")
         ]
     );
-    // Only an IRI after it, comments and spaces between, makes it the keyword.
     assert_eq!(
         lex("PREFIX: # c\n<http://e/>"),
-        vec![
-            (Keyword, "PREFIX"),
-            (PName, ":"),
-            (Comment, "# c"),
-            (Iri, "<http://e/>")
-        ]
+        vec![(PName, "PREFIX:"), (Comment, "# c"), (Iri, "<http://e/>")]
     );
+    // A token does not depend on the text after it: a window that ends at
+    // `PREFIX:` lexes it as the whole text does.
+    assert_eq!(lex("PREFIX:"), vec![(PName, "PREFIX:")]);
     assert_eq!(lex("prefix:"), vec![(PName, "prefix:")]);
     assert_eq!(lex("prefix: ;"), vec![(PName, "prefix:"), (Punct, ";")]);
 }
 
-/// `PREFIX:` is read as declaring `:` only before an IRI; elsewhere outside
-/// a group it is a prefixed name too.
+/// `PREFIX:` is a prefixed name, never the keyword and `:`: no
+/// declaration, and the grammar's error where a declaration was meant.
 #[test]
 fn a_prefix_named_prefix_outside_a_group() {
     let text = "PREFIX prefix: <http://example.org/>\nCLEAR GRAPH prefix: ;\nPREFIX ex: <http://example.org/ex/>\nINSERT DATA { ex:s ex:p ex:o }";
     assert!(diags(text).is_empty(), "{:?}", diags(text));
+    let text = "PREFIX prefix: <http://example.org/>\nDESCRIBE prefix: <urn:o>";
+    assert!(diags(text).is_empty(), "{:?}", diags(text));
+    let names: Vec<_> = (doc(text).structure().prefixes.iter())
+        .map(|p| p.name.clone())
+        .collect();
+    assert_eq!(names, ["prefix"]);
     for text in [
-        "PREFIX: <http://example.org/>\nSELECT * { :s :p :o }",
-        "PREFIX: # c\n<http://example.org/>\nSELECT * { :s :p :o }",
-        "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX: <http://example.org/>\nINSERT DATA { :s :p :o }",
+        "PREFIX:<http://example.org/>\nSELECT * { ?s ?p ?o }",
+        "PREFIX: # c\n<http://example.org/>\nSELECT * { ?s ?p ?o }",
+        "INSERT DATA { <urn:s> <urn:p> 1 } ;\nPREFIX:# c\n<http://example.org/>\nINSERT DATA { <urn:s> <urn:p> 2 }",
     ] {
-        // The walker reads the declaration of `:` (`spargebra` reads
-        // `PREFIX:` as one prefixed name and reports it, as before).
         let d = doc(text);
-        let names: Vec<_> = d
-            .structure()
-            .prefixes
-            .iter()
-            .map(|p| p.name.as_str())
+        assert!(d.structure().prefixes.is_empty(), "{text}");
+        let syntax: Vec<_> = (d.diagnostics().iter())
+            .filter(|d| d.code == "syntax")
+            .map(|d| at(text, d.span))
             .collect();
-        assert_eq!(names, [""], "{text}");
+        assert!(!syntax.is_empty(), "{text}: {:?}", diags(text));
     }
 }
 

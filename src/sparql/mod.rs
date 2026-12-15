@@ -174,6 +174,22 @@ impl Document {
         }
     }
 
+    /// The lexer's state at `offset`, a token start or a place between
+    /// tokens: what is open there.
+    pub(crate) fn lexer_state(&self, offset: u32) -> lexer::State {
+        let (from, state) = self.lexer_state_at(offset);
+        // To `offset`, or to the end of a token that holds it: a token
+        // lexes from its own text and the state before it, so the window
+        // lexes as the whole text does.
+        let i = self.tokens.partition_point(|t| t.span.end <= offset);
+        let to = match self.tokens.get(i) {
+            Some(t) if t.span.start < offset => t.span.end,
+            _ => offset,
+        };
+        let window = &self.text[from as usize..to as usize];
+        lexer::resume_until(window, state, (offset - from) as usize).1
+    }
+
     /// The prologue, operations, groups, scopes, variables and IRIs.
     pub(crate) fn structure(&self) -> &Structure {
         &self.structure

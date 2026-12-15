@@ -52,7 +52,7 @@ pub(crate) fn rename(
         Target::Var(v) => {
             changes.insert(edited_uri(&q.uri)?, rename_var(q, enc, v, new_name)?);
         }
-        Target::Prefix { name, span } => {
+        Target::Prefix { name, span, .. } => {
             changes.insert(
                 edited_uri(&q.uri)?,
                 rename_prefix(q, enc, &name, span.start, new_name, prefix_file)?,
@@ -509,11 +509,18 @@ mod tests {
         let query = |text: &str| {
             SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(PrefixMap::default()))
         };
-        let q = query("PREFIX:<http://e/>\nSELECT * { :s :p ?o }\n");
-        let edits = rename_prefix(&q, Encoding::Utf8, "", 6, "ex", None).unwrap();
+        let q = query("PREFIX :<http://e/>\nSELECT * { :s :p ?o }\n");
+        let edits = rename_prefix(&q, Encoding::Utf8, "", 7, "ex", None).unwrap();
         assert_eq!(
             applied(&q, &edits),
             "PREFIX ex:<http://e/>\nSELECT * { ex:s ex:p ?o }\n"
+        );
+        // A name glued to the variable before it.
+        let q = query("PREFIX : <http://e/>\nSELECT * { ?s:p ?o }\n");
+        let edits = rename_prefix(&q, Encoding::Utf8, "", 7, "ex", None).unwrap();
+        assert_eq!(
+            applied(&q, &edits),
+            "PREFIX ex: <http://e/>\nSELECT * { ?s ex:p ?o }\n"
         );
         let q = query("PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:b) }\n");
         let mut changes = HashMap::new();

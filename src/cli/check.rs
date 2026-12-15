@@ -65,7 +65,7 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
                 continue;
             }
             let file = &ws.files[i];
-            match files::write_back(&file.path, file.stamp, &fixed.text) {
+            match files::write_back(&file.path, file.stamp, &file.signed(&fixed.text)) {
                 Ok(()) => {
                     changed += 1;
                     new_texts.push((i, fixed.text));
