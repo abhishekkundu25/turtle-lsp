@@ -455,6 +455,58 @@ test("a read-only tab writes nothing: Ctrl+S, Replace and Compare with Saved lea
   }
 })
 
+const refuseWrites = (page) => page.evaluate(() => {
+  const transaction = IDBDatabase.prototype.transaction
+  IDBDatabase.prototype.transaction = function (stores, mode) {
+    if (mode === "readwrite") throw new DOMException("over quota", "QuotaExceededError")
+    return transaction.call(this, stores, mode)
+  }
+})
+
+test("a browser save that fails is said, and leaving asks", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await saved(page)
+    await refuseWrites(page)
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob")
+    await page.keyboard.type("# not kept\n")
+    await page.locator("body[data-saved=error]").waitFor()
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].getAction("file.saveAll").run())
+    const message = await page.locator("#toast").innerText()
+    const dialogs = []
+    page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await page.reload()
+    assert.deepEqual({ message, dialogs }, {
+      message: "Not kept: this browser refuses storage. Download or export the files to keep a copy.",
+      dialogs: ["beforeunload"],
+    })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("leaving while a browser save waits for its timer keeps the edit without asking", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await openFile(page, "data/people.ttl")
+    await saved(page)
+    const dialogs = []
+    page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await at(page, "id:bob")
+    await page.keyboard.type("# kept\n")
+    assert.equal(await page.locator("body").getAttribute("data-saved"), "false")
+    await page.reload()
+    await page.locator("body[data-ready=true]").waitFor()
+    assert.deepEqual(dialogs, [])
+    assert.match(await text(page, "data/people.ttl"), /# kept\nid:bob/)
+  } finally {
+    await ctx.close()
+  }
+})
+
 test("a hand-over that cannot write keeps the workspace in the first tab, with its text, and says why", async () => {
   const ctx = await newContext()
   try {
@@ -465,13 +517,7 @@ test("a hand-over that cannot write keeps the workspace in the first tab, with i
     await notice.waitFor()
 
     // From here on this browser refuses to write the first tab's workspace.
-    await first.page.evaluate(() => {
-      const transaction = IDBDatabase.prototype.transaction
-      IDBDatabase.prototype.transaction = function (stores, mode) {
-        if (mode === "readwrite") throw new DOMException("over quota", "QuotaExceededError")
-        return transaction.call(this, stores, mode)
-      }
-    })
+    await refuseWrites(first.page)
     await openFile(first.page, "data/people.ttl")
     await at(first.page, "id:bob")
     await first.page.keyboard.type("# not kept\n")
@@ -600,7 +646,7 @@ test("the workspace store: a conflict is kept until the workspace is read again;
       texts.set("a.ttl", "a from two")
       two.touch("a.ttl")
       const conflicted = await two.flush()
-      const afterConflict = [two.state, [...two.conflicts]]
+      const afterConflict = [two.state, [...two.conflicts], two.atRisk]
       two.touch("a.ttl")
       const again = await two.flush()
       const still = [two.state, [...two.conflicts]]
@@ -621,13 +667,41 @@ test("the workspace store: a conflict is kept until the workspace is read again;
     })
     assert.equal(out.firstFlush, true)
     assert.equal(out.conflicted, false, "a conflicting write is not a kept one")
-    assert.deepEqual(out.afterConflict, ["conflict", ["a.ttl"]])
+    assert.deepEqual(out.afterConflict, ["conflict", ["a.ttl"], true])
     assert.equal(out.again, false)
     assert.deepEqual(out.still, ["conflict", ["a.ttl"]], "the conflict stays: no clean status without a write")
     assert.deepEqual(out.reloaded, ["clean", []])
     assert.equal(out.released, true)
     assert.deepEqual(out.after, ["reader", "readonly", false], "released, the store writes nothing more")
     assert.deepEqual(out.kept, [["a.ttl", "a from three"], ["b.ttl", "b late"]])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("the workspace store: a refused write puts text at risk until a retry succeeds", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    const out = await page.evaluate(async () => {
+      const { createWorkspaceStore } = await import(location.origin + "/workspace-store.js")
+      const { open } = await import(location.origin + "/store.js")
+      const name = "retry-test"
+      const db = await open(name)
+      const store = createWorkspaceStore({ name, source: { file: () => ({ text: "a" }) } })
+      store.touch("a.ttl")
+      const waiting = store.atRisk
+      db.transaction = () => { throw new DOMException("over quota", "QuotaExceededError") }
+      const writing = store.flush()
+      const during = store.atRisk
+      await writing
+      const refused = store.atRisk
+      delete db.transaction
+      await store.flush()
+      indexedDB.deleteDatabase(name)
+      return { waiting, during, refused, retried: store.atRisk }
+    })
+    assert.deepEqual(out, { waiting: false, during: false, refused: true, retried: false })
   } finally {
     await ctx.close()
   }
@@ -646,11 +720,13 @@ test("the workspace store: the files of a write under way are listed as not kept
       const during = store.unsaved
       // Another tab takes the workspace while the write is under way.
       store.setReadOnly(true)
+      const readerAtRisk = store.atRisk
       const kept = await writing
       indexedDB.deleteDatabase("in-flight-test")
-      return { during, kept, after: [store.ownership, store.unsaved] }
+      return { during, readerAtRisk, kept, after: [store.ownership, store.unsaved] }
     })
     assert.deepEqual(out.during, ["a.ttl"])
+    assert.equal(out.readerAtRisk, true)
     assert.equal(out.kept, false)
     assert.deepEqual(out.after, ["reader", ["a.ttl"]])
   } finally {

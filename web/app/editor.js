@@ -109,6 +109,8 @@ function notKept() {
   return ws.state === "conflict" ? `${c.join(", ")} ${c.length === 1 ? "was" : "were"} changed in another tab` : "this browser refuses storage"
 }
 
+const saveWarning = () => `Not kept: ${notKept()}. Download or export the files to keep a copy.`
+
 // The folder opened in place that `path` is in, if any.
 function rootOf(path) {
   for (const [root, handle] of W.roots) if (under(path, root)) return { root, handle }
@@ -783,7 +785,7 @@ async function save(path = shownFile(), { quiet = false } = {}) {
   if (!rootOf(path)) {
     const kept = await ws.flush()
     saved()
-    if (!quiet) toast(kept ? "Kept in this browser: files are saved here as you type. Download or export them to keep a copy." : `Not kept: ${notKept()}. Download or export the files to keep a copy.`)
+    if (!quiet) toast(kept ? "Kept in this browser: files are saved here as you type. Download or export them to keep a copy." : saveWarning())
     return kept
   }
   try {
@@ -803,6 +805,7 @@ async function saveAll() {
   const paths = [...W.files.keys()].filter(dirty)
   let n = 0
   for (const p of paths) if (await save(p, { quiet: true })) n++
+  if (!(await ws.flush())) return toast(saveWarning())
   toast(paths.length ? `Saved ${n} of ${paths.length} file${paths.length === 1 ? "" : "s"} to disk` : "No unsaved changes")
 }
 
@@ -1713,20 +1716,18 @@ async function main() {
   monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, command: "editor.action.quickCommand" })
 
   wire()
-  // Leaving with changes not saved to disk asks first, as closing VS Code does;
-  // so does a tab that no longer owns the workspace with files it did not keep.
   // Monaco cancels work it no longer needs (word highlighting when the file
   // shown changes) by rejecting with "Canceled", which it treats as expected.
   addEventListener("unhandledrejection", (e) => e.reason?.name === "Canceled" && e.preventDefault())
   addEventListener("beforeunload", (e) => {
-    if ([...W.files.keys()].some(dirty) || (!ws.writable && ws.unsaved.length)) e.preventDefault()
+    if ([...W.files.keys()].some(dirty) || ws.atRisk) e.preventDefault()
   })
   if (!claimed.owner) readOnlyNotice()
   if (kept?.files) restoreWorkspace(kept)
   else resetWorkspace(WORKSPACE)
   changed({ tree: true, tabs: true, problems: true, status: true })
   // Hand over what is waiting to be written when the page goes.
-  addEventListener("pagehide", () => ws.flush())
+  addEventListener("pagehide", () => ws.flush(true))
   document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && ws.flush())
   try {
     if (!localStorage.getItem(INTRO_SEEN)) (localStorage.setItem(INTRO_SEEN, "1"), intro())
