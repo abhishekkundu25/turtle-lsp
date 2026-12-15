@@ -540,33 +540,71 @@ pub(crate) fn write_back(path: &Path, read: Stamp, new: &str) -> Result<(), Stri
         .map_err(|e| format!("cannot resolve the path: {e}"))?;
     let meta = std::fs::metadata(&target).map_err(|e| e.to_string())?;
     if Stamp::of(&meta) != read {
-        return Err("changed since it was read; not written".to_string());
+        return Err(CHANGED.to_string());
     }
     if meta.permissions().readonly() {
         return Err("is read-only; not written".to_string());
     }
-    let dir = target.parent().ok_or("has no folder")?;
-    let name = target
-        .file_name()
-        .ok_or("has no name")?
-        .to_string_lossy()
-        .into_owned();
-    let tmp = dir.join(format!(".{name}.turtle-lsp-{}.tmp", std::process::id()));
-    let write = || -> std::io::Result<()> {
+    Staged::new(target, meta.permissions(), new)?.commit(read)
+}
+
+const CHANGED: &str = "changed since it was read; not written";
+
+/// The new text of a file in a temporary file beside it, which this value
+/// made and removes unless [`Staged::commit`] renamed it.
+struct Staged {
+    tmp: PathBuf,
+    target: PathBuf,
+    renamed: bool,
+}
+
+impl Staged {
+    /// Writes `new` to a new temporary file in the folder of `target`, with
+    /// `mode`. A file that has the temporary file's name is not ours: this
+    /// fails and leaves it.
+    fn new(target: PathBuf, mode: std::fs::Permissions, new: &str) -> Result<Staged, String> {
+        let cannot = |e: std::io::Error| format!("cannot write: {e}");
+        let dir = target.parent().ok_or("has no folder")?;
+        let name = target.file_name().ok_or("has no name")?.to_string_lossy();
+        let tmp = dir.join(format!(".{name}.turtle-lsp-{}.tmp", std::process::id()));
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
-        f.write_all(new.as_bytes())?;
-        f.set_permissions(meta.permissions())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &target)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot write: {e}")
-    })
+            .open(&tmp)
+            .map_err(cannot)?;
+        let staged = Staged {
+            tmp,
+            target,
+            renamed: false,
+        };
+        f.write_all(new.as_bytes())
+            .and_then(|()| f.set_permissions(mode))
+            .and_then(|()| f.sync_all())
+            .map_err(cannot)?;
+        Ok(staged)
+    }
+
+    /// Renames the temporary file over the target, if the target is still
+    /// the file that was read (`read`). The comparison is the last step
+    /// before the rename, so a save made while the temporary file was
+    /// written is kept.
+    fn commit(mut self, read: Stamp) -> Result<(), String> {
+        let as_read = |m: std::fs::Metadata| m.is_file() && Stamp::of(&m) == read;
+        if !std::fs::metadata(&self.target).is_ok_and(as_read) {
+            return Err(CHANGED.to_string());
+        }
+        std::fs::rename(&self.tmp, &self.target).map_err(|e| format!("cannot write: {e}"))?;
+        self.renamed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +730,127 @@ mod tests {
             assert!(e.contains("cannot write"), "{e}");
             assert_eq!(std::fs::read(&f).unwrap(), b"old");
             assert_eq!(d.names(), ["a.ttl"]);
+        }
+    }
+
+    /// The name `write_back` gives its temporary file for `target`.
+    fn tmp_name(target: &str) -> String {
+        format!(".{target}.turtle-lsp-{}.tmp", std::process::id())
+    }
+
+    /// A file with the temporary file's name is not ours: a failed
+    /// write-back leaves it.
+    #[test]
+    fn write_back_leaves_a_temporary_file_it_did_not_make() {
+        let d = Dir::new("foreign");
+        let f = d.write("a.ttl", b"old");
+        let other = d.write(&tmp_name("a.ttl"), b"not ours");
+        let e = write_back(&f, stamp(&f), "new").unwrap_err();
+        assert!(e.contains("cannot write"), "{e}");
+        assert_eq!(std::fs::read(&f).unwrap(), b"old");
+        assert_eq!(d.names(), [tmp_name("a.ttl"), "a.ttl".to_string()]);
+        assert_eq!(std::fs::read(&other).unwrap(), b"not ours");
+    }
+
+    fn stage(f: &Path, new: &str) -> Staged {
+        let mode = std::fs::metadata(f).unwrap().permissions();
+        Staged::new(f.to_path_buf(), mode, new).unwrap()
+    }
+
+    /// An editor saves after the temporary file is written and before the
+    /// rename: the save stays, and the run says the file changed.
+    #[test]
+    fn a_save_between_staging_and_the_rename_is_kept() {
+        let d = Dir::new("save");
+        let f = d.write("a.ttl", b"read");
+        let read = stamp(&f);
+        let staged = stage(&f, "formatted");
+        std::fs::write(&f, b"saved by the editor").unwrap();
+        let e = staged.commit(read).unwrap_err();
+        assert!(e.contains("changed since it was read"), "{e}");
+        assert_eq!(std::fs::read(&f).unwrap(), b"saved by the editor");
+        assert_eq!(d.names(), ["a.ttl"]);
+    }
+
+    /// Whatever another writer does to the file, before the write-back or
+    /// between its two steps, and whether or not a file of another owner has
+    /// the temporary file's name: the new text is written only over the file
+    /// that was read, the other writer's bytes are never lost, and no
+    /// temporary file of ours stays.
+    #[test]
+    fn write_back_never_loses_another_writers_bytes() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum State {
+            Unchanged,
+            SameLengthLater,
+            AnotherLength,
+            Deleted,
+            Folder,
+        }
+        use State::*;
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let other_writer = |f: &Path, state: State| match state {
+            Unchanged => {}
+            SameLengthLater => {
+                std::fs::write(f, b"that").unwrap();
+                let file = std::fs::File::options().write(true).open(f).unwrap();
+                file.set_modified(later).unwrap();
+            }
+            AnotherLength => std::fs::write(f, b"another length").unwrap(),
+            Deleted => std::fs::remove_file(f).unwrap(),
+            Folder => {
+                std::fs::remove_file(f).unwrap();
+                std::fs::create_dir(f).unwrap();
+            }
+        };
+        let states = [Unchanged, SameLengthLater, AnotherLength, Deleted, Folder];
+        let mut case = 0;
+        for state in states {
+            for foreign in [false, true] {
+                for between_the_steps in [false, true] {
+                    case += 1;
+                    let what = format!("{state:?}, foreign {foreign}, between {between_the_steps}");
+                    let d = Dir::new(&format!("table-{case}"));
+                    let f = d.write("a.ttl", b"read");
+                    let read = stamp(&f);
+                    if foreign {
+                        d.write(&tmp_name("a.ttl"), b"not ours");
+                    }
+                    let result = if between_the_steps {
+                        let mode = std::fs::metadata(&f).unwrap().permissions();
+                        let staged = Staged::new(f.clone(), mode, "ours");
+                        other_writer(&f, state);
+                        staged.and_then(|s| s.commit(read))
+                    } else {
+                        other_writer(&f, state);
+                        write_back(&f, read, "ours")
+                    };
+                    assert_eq!(result.is_ok(), state == Unchanged && !foreign, "{what}");
+                    match state {
+                        _ if result.is_ok() => assert_eq!(std::fs::read(&f).unwrap(), b"ours"),
+                        Unchanged => assert_eq!(std::fs::read(&f).unwrap(), b"read", "{what}"),
+                        SameLengthLater => {
+                            assert_eq!(std::fs::read(&f).unwrap(), b"that", "{what}");
+                            assert_eq!(f.metadata().unwrap().modified().unwrap(), later);
+                        }
+                        AnotherLength => {
+                            assert_eq!(std::fs::read(&f).unwrap(), b"another length", "{what}")
+                        }
+                        Deleted => assert!(!f.exists(), "{what}"),
+                        Folder => assert!(f.is_dir(), "{what}"),
+                    }
+                    let mut names = vec!["a.ttl".to_string()];
+                    if state == Deleted {
+                        names.clear();
+                    }
+                    if foreign {
+                        names.insert(0, tmp_name("a.ttl"));
+                        let other = std::fs::read(d.0.join(tmp_name("a.ttl"))).unwrap();
+                        assert_eq!(other, b"not ours", "{what}");
+                    }
+                    assert_eq!(d.names(), names, "{what}");
+                }
+            }
         }
     }
 

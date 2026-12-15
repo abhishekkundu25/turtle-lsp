@@ -16,7 +16,7 @@ the run that must fail on `main` in its place; the close-out (16) has none. Size
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A write-back replaces only the file it read](01-write-back.md) | A1/A5/A5-1, B2/T3/b2-T3-5 | todo | — | **`src/cli/files.rs`** (`write_back` ~:525-570 and its tests), **`test/cli.test.mjs`** |
+| 01 | [A write-back replaces only the file it read](01-write-back.md) | A1/A5/A5-1, B2/T3/b2-T3-5 | done | — | **`src/cli/files.rs`** (`write_back` ~:525-570 and its tests), **`test/cli.test.mjs`** |
 | 02 | [Writing 2,000 files takes about as long as checking them](02-write-speed.md) | — (P8; decision D2) | todo | 01 | **`src/cli/files.rs`** (one line in `write_back`), `bench/perf.mjs` (new scenario) |
 | 03 | [Every reader of a disk file drops the byte order mark](03-bom-readers.md) | A1/S2/S2-7, A1/S9/S9-2, A1/S5/S5-5 | todo | — | `src/extensions/run_query.rs` (~:342), `src/settings.rs` (~:48), `src/ofn/expected.rs` (`word` ~:79-91), `test/bom.test.mjs` (new), `test/settings-file.test.mjs` |
 | 04 | [Standard input replaces the file it names, through a link too](04-stdin-link.md) | A1/A5/A5-12 | todo | 01 | **`src/cli/files.rs`** (`Targets::read` ~:112-133, the context filter ~:362-368), `test/cli-stdin.test.mjs` |

@@ -558,6 +558,24 @@ test("check --fix: a file that cannot be written does not stop the others; exit 
   assert.match(r.out, /^b-readonly\.ttl:1:14: error\[undeclared-prefix\]/m)
 })
 
+test("format: a file that has the temporary file's name is not the run's, and stays; exit 2", { skip: process.platform === "win32" }, (t) => {
+  const ws = workspace(t, { "x.ttl": UNFORMATTED })
+  // The shell makes the file under its own PID, which `exec` gives to the formatter.
+  const script = ': > ".x.ttl.turtle-lsp-$$.tmp"; exec "$0" format x.ttl'
+  const r = spawnSync("sh", ["-c", script, serverPath], {
+    cwd: ws,
+    encoding: "utf8",
+    timeout: 60000,
+    env: { ...process.env, TURTLE_LSP_CACHE_DIR: path.join(ws, ".cache"), NO_COLOR: "1" },
+  })
+  assert.equal(r.status, 2, r.stderr)
+  assert.match(r.stderr, /^x\.ttl: not formatted: cannot write/m)
+  assert.equal(read(ws, "x.ttl"), UNFORMATTED)
+  const left = fs.readdirSync(ws).filter((n) => n.endsWith(".tmp"))
+  assert.equal(left.length, 1, "the other owner's file is still there")
+  assert.match(left[0], /^\.x\.ttl\.turtle-lsp-\d+\.tmp$/)
+})
+
 test("format: a symbolic link keeps pointing at its file, and the file's mode is kept", { skip: process.platform === "win32" }, (t) => {
   const ws = workspace(t, { "real/a.ttl": UNFORMATTED })
   fs.symlinkSync(path.join(ws, "real", "a.ttl"), path.join(ws, "link.ttl"))
