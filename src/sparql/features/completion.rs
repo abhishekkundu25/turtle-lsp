@@ -6,12 +6,13 @@
 //!   before any operation (or after the `;` that ends one); `WHERE`, `FROM`
 //!   after a projection; solution modifiers after the `WHERE` group; the
 //!   words that continue an update operation;
+//! - in a subquery's own braces: `WHERE`, then the solution modifiers;
 //! - in a group: graph pattern keywords where a triple pattern may start,
 //!   then prefixes and terms (the Turtle candidates and ranking: classes
 //!   after `a`, properties in predicate position, ranked by the subject's
 //!   `a` classes written in the group, by `rdfs:domain` and SHACL);
-//! - in an expression: built-in functions (and aggregates in a projection,
-//!   `HAVING` or `ORDER BY`);
+//! - in an expression (as the lexer reads it): built-in functions (and
+//!   aggregates in a projection or a solution modifier, a subquery's too);
 //! - after `?` or `$`: the document's variables, with the typed sigil.
 //!
 //! Nothing is offered inside a string, an IRI or a comment. Accepting a term
@@ -330,70 +331,44 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
     let st = q.doc.structure();
     let toks = q.doc.tokens();
     let before = &toks[..toks.partition_point(|t| t.span.end <= at)];
-    let code: Vec<&Token> = before
-        .iter()
-        .rev()
-        .filter(|t| t.kind != TokenKind::Comment)
-        .take(1)
-        .collect();
-    let prev = code.first().copied();
+    let prev = before.iter().rev().find(|t| t.kind != TokenKind::Comment);
     let group = open_group(st, at);
     let op = st
         .operations
         .iter()
         .rev()
         .find(|o| o.keyword.start < at && prev.is_none_or(|p| !is_punct(q, p, ";")));
-    let region = match (group, op) {
-        (Some(g), _) => st.groups[g as usize].open.end,
-        (None, Some(o)) => o.keyword.start,
-        (None, None) => at,
-    };
 
-    // Which parentheses between the region's start and the cursor are open,
-    // and whether each holds an expression; and whether the last closed one
-    // did.
-    let mut stack: Vec<bool> = Vec::new();
-    let mut closed_expr = false;
-    let from = before.partition_point(|t| t.span.start < region);
-    let mut last: Option<&Token> = None;
-    for t in before[from..]
-        .iter()
-        .filter(|t| t.kind != TokenKind::Comment)
-    {
-        if is_punct(q, t, "(") {
-            let expr = stack.last().copied().unwrap_or(false)
-                || last.is_some_and(|l| match l.kind {
-                    TokenKind::Function => true,
-                    TokenKind::Keyword => {
-                        matches!(
-                            keyword_of(q, l),
-                            Some("FILTER" | "BIND" | "HAVING" | "BY" | "IN" | "SELECT")
-                        )
-                    }
-                    TokenKind::Var | TokenKind::Punct => group.is_none(),
-                    TokenKind::PName | TokenKind::Iri => {
-                        group.is_none() || is_function_ref(st, l.span)
-                    }
-                    _ => false,
-                })
-                || (group.is_none() && last.is_none_or(|l| keyword_of(q, l) != Some("VALUES")));
-            stack.push(expr);
-        } else if is_punct(q, t, ")") {
-            closed_expr = stack.pop().unwrap_or(false);
-        }
-        last = Some(t);
-    }
-    let in_group_kind = group.map(|g| st.groups[g as usize].kind);
-    let aggregates = matches!(in_group_kind, None | Some(GroupKind::Subquery));
-    if stack.last().copied().unwrap_or(false)
+    // The lexer knows which parentheses hold an expression, and where a
+    // SELECT clause or solution modifier is, a subquery's too.
+    let lexed = q.doc.lexer_state(at);
+    if lexed.in_expression()
         || prev.is_some_and(|p| matches!(keyword_of(q, p), Some("FILTER" | "HAVING" | "BY")))
     {
-        return Context::Expression { aggregates };
+        return Context::Expression {
+            aggregates: lexed.in_clause(),
+        };
     }
 
     let Some(g) = group else {
         return Context::Top(top_keywords(q, st, op, prev, at));
     };
+    // A subquery's own braces hold what a query's top level does.
+    if let Some(sel) = st.selects.iter().find(|s| s.group == Some(g)) {
+        let where_done = sel
+            .where_group
+            .is_some_and(|w| st.groups[w as usize].close.is_some_and(|c| c.end <= at));
+        let mut words = vec!["WHERE"];
+        if where_done {
+            words = MODIFIERS.to_vec();
+        } else if prev.and_then(|p| keyword_of(q, p)) == Some("SELECT") {
+            words.extend(["DISTINCT", "REDUCED"]);
+        }
+        return Context::Top(words);
+    }
+    // After `)`: whether it closes an expression (`FILTER(...)`).
+    let closed_expr = prev
+        .is_some_and(|p| is_punct(q, p, ")") && q.doc.lexer_state(p.span.start).in_expression());
     let slot = slot_at(q, st, g, prev, closed_expr, at);
     let words: Vec<&'static str> = match st.groups[g as usize].kind {
         GroupKind::Values => vec!["UNDEF"],
@@ -415,12 +390,6 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
         },
     };
     Context::Group(slot, words)
-}
-
-fn is_function_ref(st: &Structure, span: Span) -> bool {
-    st.refs
-        .iter()
-        .any(|r| r.span == span && r.role == crate::sparql::TermRole::Function)
 }
 
 fn top_keywords(
@@ -833,6 +802,7 @@ mod tests {
         // A comparison `<` blocks nothing: the same items as without it.
         let modifier =
             "SELECT * WHERE { { SELECT ?o WHERE { ?s ?p ?o } ORDER BY ASC(?o <STRL|) } }";
+        has(&offered(modifier), &["STRLEN"]);
         assert_eq!(offered(modifier), offered(&modifier.replace(" <", " ")));
     }
 
@@ -923,6 +893,44 @@ mod tests {
         has(
             &offered(&format!("{EX}SELECT * WHERE {{ ?s ex:p ?o }} HAVING (c|")),
             &["COUNT", "CONCAT"],
+        );
+    }
+
+    /// A subquery's projection and modifiers complete as a query's do,
+    /// whatever group holds it.
+    #[test]
+    fn a_subquery_completes_like_a_query() {
+        for open in ["{", "OPTIONAL {", "MINUS {", "GRAPH ?g {"] {
+            let sub =
+                |rest: &str| format!("{EX}SELECT * WHERE {{ ?s ex:p ?o {open} SELECT {rest} }} }}");
+            let where_ = "?o WHERE { ?s ex:p ?o }";
+            for (text, want) in [
+                (sub("(COU| AS ?n) WHERE { ?s ex:p ?o }"), "COUNT"),
+                (sub(&format!("{where_} GROUP BY (STRL|)")), "STRLEN"),
+                (sub(&format!("{where_} GROUP BY ?o HAVING (COU|)")), "COUNT"),
+                (sub(&format!("{where_} ORDER BY ASC(?o <STRL|)")), "STRLEN"),
+                (sub(&format!("{where_} ORDER BY DESC(COU|)")), "COUNT"),
+                (sub(&format!("{where_} |")), "ORDER BY"),
+                (sub("?o |"), "WHERE"),
+                (sub("|"), "DISTINCT"),
+                (sub("|"), "REDUCED"),
+            ] {
+                let got = offered(&text);
+                has(&got, &[want]);
+                lacks(&got, &["OPTIONAL"]);
+            }
+            // Its pattern is a group, its filter no place for an aggregate.
+            let filter = offered(&sub("?o WHERE { ?s ex:p ?o FILTER(|) }"));
+            has(&filter, &["STRLEN"]);
+            lacks(&filter, &["COUNT"]);
+            has(&offered(&sub("?o WHERE { ?s ex:p ?o . | }")), &["OPTIONAL"]);
+        }
+        // After the subquery, its group is a pattern again.
+        has(
+            &offered(&format!(
+                "{EX}SELECT * WHERE {{ {{ SELECT ?o WHERE {{ ?s ex:p ?o }} }} | }}"
+            )),
+            &["OPTIONAL"],
         );
     }
 

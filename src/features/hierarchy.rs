@@ -60,8 +60,7 @@ fn kind_of(k: &Knowledge, iri: Iri) -> Option<Kind> {
         return Some(Kind::Property);
     }
     let class = vocab_kind(&iri) == Some(TermKind::Class)
-        || !k.super_classes(&iri).is_empty()
-        || !k.sub_classes(&iri).is_empty()
+        || k.in_class_hierarchy(&iri)
         || !k.instances(&iri).is_empty()
         || k.types(&iri).iter().any(|t| t.ends_with("Class"));
     class.then_some(Kind::Class)

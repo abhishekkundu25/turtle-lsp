@@ -78,13 +78,23 @@ impl<'t> Tokens<'t> {
         None
     }
 
-    /// The objects directly in the array at token `open`, and where it
-    /// closes (its `]`, or the end of the text).
-    fn array_elements(&self, open: usize) -> (Vec<usize>, usize) {
+    /// The objects directly in the array at token `open` after its last
+    /// `null`, where that `null` ends, and where the array closes (its `]`,
+    /// or the end of the text). A `null` resets the context: the objects
+    /// before it no longer count.
+    fn array_elements(&self, open: usize) -> (Vec<usize>, Option<usize>, usize) {
         let mut objs = Vec::new();
+        let mut reset = None;
         let mut depth = 0usize;
         for i in open + 1..self.toks.len() {
             match self.toks[i].kind {
+                TokenKind::Literal if depth == 0 => {
+                    let span = self.toks[i].span;
+                    if &self.text[span.start as usize..span.end as usize] == "null" {
+                        objs.clear();
+                        reset = Some(span.end as usize);
+                    }
+                }
                 TokenKind::LBrace | TokenKind::LBracket => {
                     if depth == 0 && self.toks[i].kind == TokenKind::LBrace {
                         objs.push(self.start(i));
@@ -93,14 +103,14 @@ impl<'t> Tokens<'t> {
                 }
                 TokenKind::RBrace | TokenKind::RBracket => {
                     if depth == 0 {
-                        return (objs, self.start(i));
+                        return (objs, reset, self.start(i));
                     }
                     depth -= 1;
                 }
                 _ => {}
             }
         }
-        (objs, self.text.len())
+        (objs, reset, self.text.len())
     }
 
     /// The `{` of each object around `offset`, outermost first.
@@ -136,7 +146,7 @@ impl<'t> Tokens<'t> {
             match self.toks[vi].kind {
                 TokenKind::LBrace => return insert_member(b, v, MEMBER),
                 TokenKind::LBracket => {
-                    let (objs, close) = self.array_elements(vi);
+                    let (objs, reset, close) = self.array_elements(vi);
                     if let Some(&last) = objs.last() {
                         return insert_member(b, last, MEMBER);
                     }
@@ -145,9 +155,14 @@ impl<'t> Tokens<'t> {
                         _ => "",
                     };
                     // Unclosed, the array runs to the end of the text, where a
-                    // comment or an unclosed string would take the text in.
+                    // comment or an unclosed string would take the text in:
+                    // the member goes first, or right after the last `null`,
+                    // which would reset it.
                     if close == text.len() {
-                        return (v + 1, 0, format!("{{ {MEMBER} }}{sep}"));
+                        return match reset {
+                            Some(end) => (end, 0, format!(", {{ {MEMBER} }}")),
+                            None => (v + 1, 0, format!("{{ {MEMBER} }}{sep}")),
+                        };
                     }
                     return (close, 0, format!("{sep}{{ {MEMBER} }}"));
                 }
@@ -348,6 +363,52 @@ mod tests {
             });
             assert_eq!(alice, Some(None), "{got}");
         }
+    }
+
+    /// A `null` in a context array resets what comes before it: the added
+    /// prefix goes after the last reset, so the document gets the binding.
+    #[test]
+    fn a_member_goes_after_the_last_null_of_a_context_array() {
+        let text = r#"{ "@context": [{ "ex": "https://example.org/" }, null], "@id": "urn:a", "|rdfs:label": "A" }"#;
+        let rdfs = r#""rdfs": "http://www.w3.org/2000/01/rdf-schema#""#;
+        for add in [add, add_in] {
+            let got = add(text);
+            assert_eq!(
+                got,
+                r#"{ "@context": [{ "ex": "https://example.org/" }, null, { "p": "n" }], "@id": "urn:a", "rdfs:label": "A" }"#
+            );
+            let got = got.replace(r#""p": "n""#, rdfs);
+            let parsed = crate::jsonld::parse(&got, None, &NoNetwork::default());
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            let predicates: Vec<&str> = parsed.triples.iter().map(|t| &*t.p).collect();
+            assert_eq!(
+                predicates,
+                ["http://www.w3.org/2000/01/rdf-schema#label"],
+                "{got}"
+            );
+            // An object after the last reset takes the member; a `null`
+            // inside a context object is no reset.
+            assert_eq!(
+                add(r#"{ "@context": [null, { "a": null }], "|x:y": 1 }"#),
+                r#"{ "@context": [null, { "p": "n", "a": null }], "x:y": 1 }"#
+            );
+            assert_eq!(
+                add(r#"{ "@context": [{ "a": "b" }, null, { "c": "d" }], "|x:y": 1 }"#),
+                r#"{ "@context": [{ "a": "b" }, null, { "p": "n", "c": "d" }], "x:y": 1 }"#
+            );
+            // With no object after the reset, a new one goes at the end, as
+            // for an array of URLs.
+            assert_eq!(
+                add(r#"{ "@context": [null, "b.jsonld"], "|x:y": 1 }"#),
+                r#"{ "@context": [null, "b.jsonld", { "p": "n" }], "x:y": 1 }"#
+            );
+        }
+        // Half typed: the array is not closed, and the member still goes
+        // after the reset.
+        assert_eq!(
+            add(r#"{ "|x:y": 1, "@context": [{ "a": "b" }, null"#),
+            r#"{ "x:y": 1, "@context": [{ "a": "b" }, null, { "p": "n" }"#
+        );
     }
 
     #[test]

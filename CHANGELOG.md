@@ -2,8 +2,46 @@
 
 ## Unreleased
 
+### Changed
+
+- **JSON-LD parses faster.** On a 30,000-line document a parse takes about
+  15% less time and makes 18% fewer allocations, and a keystroke about 11%
+  less time. An object with no duplicate key is read without a copy of its
+  member list, a node skips the type-scoped contexts when no term has one,
+  and the references of a document in the usual layout need no sort. The
+  line index of a file in any format is built about 40% faster.
+
 ### Fixed
 
+- **A `turtle/graph` layout** stops when its request is cancelled and at
+  shutdown. The server stayed up after `exit` until the layout ended,
+  seconds for a large graph.
+- **"Organise prefixes" in Turtle keeps the file header.** A comment such
+  as a licence directly above the first prefix moved with it or was
+  deleted when the prefix was unused.
+- **"Organise prefixes" in SPARQL** is no longer offered when a line
+  between declarations holds text other than a comment. It could delete
+  the line when the first syntax error was above the declarations.
+- **The command line reads files and standard input with a UTF-8 byte
+  order mark** as the editor does. `check` reported a syntax error at 1:1,
+  `format` refused the file, and `check --fix` wrote its declaration before
+  the mark. `format` and `check --fix` keep the mark when they rewrite a
+  file.
+- **SPARQL `PREFIX:` with no space** is now read as the prefixed name
+  `PREFIX:`, as the grammar reads it, never as the keyword and the empty
+  prefix. `DESCRIBE prefix: <urn:o>` no longer gives false `unused-prefix`
+  hints, "Shorten IRI" offers `prefix:` there, and `PREFIX:<…>` after the
+  `;` of an update is a syntax error, as it is at the start. `PREFIX:<…>`
+  declares nothing now: besides its syntax error, `PREFIX:` and the uses of
+  `:` are reported as undeclared prefixes.
+- **SPARQL completion in a subquery's projection and modifiers** now
+  offers what a query's does: functions in `ORDER BY ASC(…)`, aggregates
+  in `(COUNT(…) AS ?n)` and `HAVING` under `OPTIONAL`, `MINUS` or `GRAPH`,
+  `WHERE` after the projection and the solution modifiers after its
+  `WHERE` group.
+- **SPARQL hover and "Shorten IRI" / "Expand to full IRI" between two
+  touching tokens** (`?s<iri>|?o`) take the token that starts at the cursor,
+  as definition and rename do. They took the IRI that ends there.
 - **OWL/XML completion declared a prefix a second time** when a
   `<Prefix>` element with an error in its tag already named it (a stray
   quote before `name`, a `>` in a value, a character reference in the
@@ -31,6 +69,16 @@
 - **The JSON-LD "Add prefix" fix and prefix completion dropped a
   `"@context": null` reset.** They now write `[null, { … }]`, so the node
   still does not take the outer context (its `@language`, for one).
+- **The graph view showed the parent of a sub-property as a class.** Both
+  ends of an `rdfs:subPropertyOf` link are properties now; only
+  `rdfs:subClassOf` links make a class.
+- **The SHACL lint took a sub-property for a known class.** `sh:class` and
+  `sh:targetClass` with a term linked only by `rdfs:subPropertyOf` now get
+  the `shacl-unknown-class` warning.
+- **The JSON-LD "Add prefix" fix and prefix completion had no effect on a
+  context array that ends in `null`** (`[{ … }, null]`). The member went
+  into the object before the `null`, which then dropped it. It now goes
+  after the last `null`.
 - **SPARQL variable completion before an operator** replaced the operator
   too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
   `-1`. Completion now replaces the token being completed, up to its end.
