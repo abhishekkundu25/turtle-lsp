@@ -287,11 +287,11 @@ fn iri(
                     .is_some()
             };
             if cands.iter().any(added) {
-                let declarable = expected::declarable(text, root);
+                let declarable = expected::declarable(text, &a.parsed, root);
                 cands.retain(|c| match &c.import {
-                    Some((p, _)) if added(c) => declarable
-                        .as_ref()
-                        .is_some_and(|named| !named.contains(&p.as_str())),
+                    Some((p, _)) if added(c) => {
+                        declarable.as_ref().is_some_and(|named| !named.contains(p))
+                    }
                     _ => true,
                 });
             }
@@ -1047,6 +1047,17 @@ mod tests {
             // `name=` inside a value before the real `name`.
             format!("<Prefix IRI=\"{skos}'name='ex'\" name=\"skos\"/>"),
             "<Prefix name=\"skos\" IRI=\"&skos;\"/>".to_string(),
+            // Chaos 49143730907, iteration 31521: a stray quote before
+            // `name`, which the scanner skips.
+            format!("<Prefix 'name=\"skos\" IRI=\"{skos}\"/>"),
+            // A `>` inside a value does not end the tag.
+            format!("<Prefix IRI=\"{skos}a>b\" name=\"skos\"/>"),
+            // The name as the scanner decodes it.
+            format!("<Prefix name=\"sk&#111;s\" IRI=\"{skos}\"/>"),
+            // A name the scanner reads to the first byte that ends a name.
+            format!(
+                "<a!b:Prefix xmlns:a!b=\"http://www.w3.org/2002/07/owl#\" name=\"skos\" IRI=\"{skos}\"/>"
+            ),
         ] {
             let text = onto(&format!(
                 "<Declaration><Class abbreviatedIRI=\":A\"/></Declaration>\n    {prefix}\n    <SubClassOf><Class abbreviatedIRI=\":Pump\"/><Class abbreviatedIRI=\"skos:Conc|\"/></SubClassOf>"
@@ -1066,6 +1077,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A `<Prefix>` in a comment declares nothing: its prefix's terms are
+    /// offered, and accepting one declares it with no error.
+    #[test]
+    fn a_prefix_in_a_comment_is_declared_on_accept() {
+        let skos = "http://www.w3.org/2004/02/skos/core#";
+        let text = onto(&format!(
+            "<!-- <Prefix name=\"skos\" IRI=\"{skos}\"/> -->\n    <SubClassOf><Class abbreviatedIRI=\":Pump\"/><Class abbreviatedIRI=\"skos:Conc|\"/></SubClassOf>"
+        ));
+        let at = at_doc(&text);
+        let after = at.accepted(&at.item("skos:Concept"));
+        assert!(
+            after.contains(&format!("<Prefix name=\"skos\" IRI=\"{skos}\"/>\n")),
+            "{after}"
+        );
+        assert_eq!(errors(&after), Vec::<String>::new(), "{after}");
     }
 
     /// Chaos 46260681264, iteration 71930: the reader stops an axiom at its

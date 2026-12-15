@@ -711,28 +711,69 @@ pub(crate) fn declare(
 /// (a `<` in a value cut it, and the element would go into the value);
 /// else the names it may not be added for, those a `<Prefix>` element of
 /// `text` names, misplaced or with an error included: a second one would be
-/// declared twice.
-pub(crate) fn declarable(text: &str, root: Span) -> Option<Vec<&str>> {
+/// declared twice. The names are read by the scanner the reader reads with,
+/// so a tag with an error gives the name the reader sees in it; when every
+/// `<Prefix>` element is one the reader declared ([`all_declared`]), they
+/// are the names of `parsed`, and the text is not scanned again.
+pub(crate) fn declarable(text: &str, parsed: &Parsed, root: Span) -> Option<Vec<String>> {
     if !text
         .get(..root.end as usize)
         .is_some_and(|t| t.ends_with('>'))
     {
         return None;
     }
-    let named = text.match_indices("Prefix").filter_map(|(i, _)| {
-        // `<Prefix` or `<p:Prefix`, then its attributes up to `>`.
-        let head = &text[..i];
-        let head = head.strip_suffix(':').map_or(head, |h| {
-            h.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        });
-        if !head.ends_with('<') {
-            return None;
+    if all_declared(text, parsed, root) {
+        return Some(parsed.prefixes.iter().map(|p| p.name.clone()).collect());
+    }
+    let prolog = xml::Prolog::read(text);
+    let mut scanner = xml::Scanner::new(text, &prolog);
+    let mut named = Vec::new();
+    loop {
+        match scanner.next() {
+            // `<Prefix>` or `<p:Prefix>`, in any namespace.
+            xml::Event::Start(tag) if tag.name.local() == "Prefix" => named.extend(
+                tag.attrs
+                    .into_iter()
+                    .filter(|a| a.name.raw == "name")
+                    .map(|a| a.value.text.into_owned()),
+            ),
+            xml::Event::Eof => return Some(named),
+            _ => {}
         }
-        let tag = &text[i + "Prefix".len()..];
-        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        attribute(tag, "name")
-    });
-    Some(named.collect())
+    }
+}
+
+/// Whether every start tag of `text` that the scanner may read as a
+/// `<Prefix>` is the start of a declaration of `parsed`: no entity of the
+/// DOCTYPE holds markup (its text could hold one), and each `Prefix` that
+/// ends an element's name, as the scanner reads names (from `<` to a byte
+/// that ends one), after `<` or a `:`, starts one. It errs towards no:
+/// `Prefix` in a comment, or as a local name in a value after `<`, counts
+/// as a tag.
+fn all_declared(text: &str, parsed: &Parsed, root: Span) -> bool {
+    let prolog = &text[..root.start as usize];
+    if prolog.contains("<!ENTITY") && xml::Prolog::read(text).has_markup() {
+        return false;
+    }
+    text.match_indices("Prefix").all(|(i, m)| {
+        let after = text.as_bytes().get(i + m.len());
+        let head = &text[..i];
+        if after.is_some_and(|&b| !xml::ends_name(b)) || !head.ends_with(['<', ':']) {
+            return true;
+        }
+        let Some(lt) = head
+            .bytes()
+            .rposition(xml::ends_name)
+            .filter(|&lt| head.as_bytes()[lt] == b'<')
+        else {
+            return true;
+        };
+        // Without markup entities, the declarations are in text order.
+        parsed
+            .prefixes
+            .binary_search_by_key(&(lt as u32), |p| p.span.start)
+            .is_ok()
+    })
 }
 
 /// The value of attribute `name` in `attrs`, the text of a start tag after
