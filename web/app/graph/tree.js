@@ -25,42 +25,45 @@ export function createTreeView(el, on) {
   let selected = -1
   const expanded = new Set()
 
-  function item(i, level) {
-    const kids = hier.children.get(i)
+  const branches = new WeakMap()
+  function item(i, branch) {
+    const level = branch.size + 1
+    const kids = !branch.has(i) && hier.children.get(i)
     const li = h(doc, "li", { role: "treeitem", "aria-level": level, "aria-selected": String(i === selected), "aria-expanded": kids ? String(expanded.has(i)) : null, tabindex: "-1", "data-i": i },
       h(doc, "div", { class: "graph-row" },
         h(doc, "span", { class: "graph-twist", "aria-hidden": "true", text: kids ? (expanded.has(i) ? "▾" : "▸") : "" }),
         h(doc, "span", { class: "graph-tree-name", text: nameOf(model.nodes[i]) }),
         kids ? h(doc, "span", { class: "graph-count", text: hier.size[i].toLocaleString("en") }) : h(doc, "span", { class: "graph-count", text: KINDS[model.kind[i]] ?? "" })))
-    if (kids && expanded.has(i)) li.append(group(kids, level + 1))
+    if (kids && expanded.has(i)) li.append(group(kids, new Set(branch).add(i)))
     return li
   }
-  function group(ids, level, from = 0) {
+  function group(ids, branch) {
     const ul = h(doc, "ul", { role: "group" })
-    fill(ul, ids, level, from)
+    fill(ul, ids, branch, 0)
     return ul
   }
-  function fill(ul, ids, level, from) {
-    for (const i of ids.slice(from, from + PAGE)) ul.append(item(i, level))
+  function fill(ul, ids, branch, from) {
+    branches.set(ul, branch)
+    for (const i of ids.slice(from, from + PAGE)) ul.append(item(i, branch))
     if (ids.length > from + PAGE) {
       const more = h(doc, "li", { role: "none" }, h(doc, "button", { type: "button", class: "graph-more-row", text: `+${(ids.length - from - PAGE).toLocaleString("en")} more` }))
-      more.firstChild.addEventListener("click", () => {
+      more.firstChild.addEventListener("click", (e) => {
+        e.stopPropagation()
         more.remove()
-        fill(ul, ids, level, from + PAGE)
+        fill(ul, ids, branch, from + PAGE)
       })
       ul.append(more)
     }
   }
-  const rowOf = (i) => list.querySelector(`[role="treeitem"][data-i="${i}"]`)
   const items = () => [...list.querySelectorAll('[role="treeitem"]')]
 
   function setExpanded(li, open) {
     const i = Number(li.dataset.i)
-    if (!hier.children.has(i) || expanded.has(i) === open) return
+    if (!li.hasAttribute("aria-expanded") || li.getAttribute("aria-expanded") === String(open)) return
     open ? expanded.add(i) : expanded.delete(i)
     li.setAttribute("aria-expanded", String(open))
     li.querySelector(".graph-twist").textContent = open ? "▾" : "▸"
-    if (open) li.append(group(hier.children.get(i), Number(li.getAttribute("aria-level")) + 1))
+    if (open) li.append(group(hier.children.get(i), new Set(branches.get(li.parentElement)).add(i)))
     else li.querySelector(':scope > [role="group"]')?.remove()
   }
   function current(li, focus = true) {
@@ -120,7 +123,7 @@ export function createTreeView(el, on) {
       selected = -1
       if (hier.roots.length <= 10) for (const r of hier.roots) if (hier.children.has(r)) expanded.add(r)
       list.replaceChildren()
-      fill(list, hier.roots, 1, 0)
+      fill(list, hier.roots, new Set(), 0)
       note.textContent = hier.roots.length ? "" : "No classes or rdfs:subClassOf links pass the filters."
       const first = list.querySelector('[role="treeitem"]')
       if (first) first.tabIndex = 0
@@ -129,12 +132,20 @@ export function createTreeView(el, on) {
     reveal(i, focus = true) {
       if (!hier || !(i >= 0)) return false
       const path = pathTo(hier, i)
-      for (const p of path.slice(0, -1)) {
-        const li = rowOf(p)
-        if (li) setExpanded(li, true)
+      let ul = list, ids = hier.roots, li
+      for (const p of path) {
+        const index = ids.indexOf(p)
+        if (index < 0) continue // pathTo can start inside a cycle, before its root
+        while (index >= ul.childElementCount - 1 && ul.lastElementChild?.getAttribute("role") === "none") {
+          ul.lastElementChild.firstChild.click()
+        }
+        li = ul.children[index]
+        if (p === i) break
+        setExpanded(li, true)
+        ul = li.querySelector(':scope > [role="group"]')
+        ids = hier.children.get(p)
       }
-      const li = rowOf(i)
-      if (!li) return false
+      if (!li || Number(li.dataset.i) !== i) return false
       choose(li, focus)
       li.scrollIntoView?.({ block: "nearest" })
       return true
