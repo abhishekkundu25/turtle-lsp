@@ -6,7 +6,7 @@ use crate::batch::BatchFile;
 use crate::settings::{Ignored, Layer, SETTINGS_FILE, Settings, read_settings_file};
 use crate::workspace::{
     MAX_FILE_BYTES, MAX_FILES, Scan, canonical, is_rdf_file, is_sparql_path, path_to_uri,
-    scan_roots_capped,
+    scan_roots_capped, without_bom,
 };
 use rayon::prelude::*;
 use serde_json::Value;
@@ -492,9 +492,9 @@ fn over_the_size_limit() -> (&'static str, String) {
     )
 }
 
-/// The text in `bytes`, or the `encoding` problem.
+/// As in the editor, strip the leading byte order mark. Rewrites omit it.
 fn decode(bytes: Vec<u8>) -> Result<String, (&'static str, String)> {
-    String::from_utf8(bytes).map_err(|e| {
+    String::from_utf8(bytes).map(without_bom).map_err(|e| {
         (
             ENCODING_CODE,
             format!(

@@ -13,6 +13,15 @@
 
 ### Fixed
 
+- **"Organise prefixes" in Turtle keeps the file header.** A comment such
+  as a licence directly above the first prefix moved with it or was
+  deleted when the prefix was unused.
+- **"Organise prefixes" in SPARQL** is no longer offered when a line
+  between declarations holds text other than a comment. It could delete
+  the line when the first syntax error was above the declarations.
+- **The command line reads files and standard input with a UTF-8 byte
+  order mark** as the editor does. `format` and `check --fix` omit the
+  mark when they rewrite a file.
 - **The "Add prefix" quick fix of an older diagnostic** is no longer offered
   once the prefix is declared, in Turtle and SPARQL. It added a second
   declaration that bound the prefix to another namespace.

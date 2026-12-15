@@ -449,7 +449,7 @@ fn organise(q: &SparqlAnalysis, enc: Encoding) -> Option<TextEdit> {
             span: p.span,
         })
         .collect();
-    let (span, new_text) = organise_block(text, &directives, |n| used.contains(n), true)?;
+    let (span, new_text) = organise_block(text, &directives, |n| used.contains(n), start as usize)?;
     Some(TextEdit {
         range: q.range(enc, span),
         new_text,
@@ -544,6 +544,19 @@ mod tests {
             out.push((a.title, after));
         }
         out
+    }
+
+    #[test]
+    fn organise_refuses_a_non_comment_line_between_prefixes() {
+        let text =
+            "foo\nPREFIX b: <http://b/>\nbar\nPREFIX a: <http://a/>\nSELECT * { a:x b:y ?z }\n";
+        let actions = offered(text, "foo");
+        assert!(
+            !actions
+                .iter()
+                .any(|(title, _)| title == "Organise prefixes"),
+            "{actions:?}"
+        );
     }
 
     #[test]

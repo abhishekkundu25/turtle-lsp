@@ -57,6 +57,25 @@ const read = (ws, name) => fs.readFileSync(path.join(ws, name), "utf8")
 
 // ---- check ----
 
+test("a leading UTF-8 byte order mark is ignored on input and omitted on rewrite", (t) => {
+  const ttl = "\uFEFF@prefix ex: <http://example.org/> .\nex:a ex:p ex:b .\n"
+  const ws = workspace(t, {
+    "bom.ttl": ttl,
+    "ask.rq": "\uFEFFASK { <http://example.org/a> ?p ?o }\n",
+    "fix.ttl": "\uFEFF\n<urn:a> rdfs:label \"Hello\" .\n",
+  })
+  const check = run(ws, ["check", "--no-shacl", "bom.ttl"])
+  assert.equal(check.code, 0, check.out)
+  assert.equal(run(ws, ["check", "-"], ttl).code, 0)
+  assert.equal(run(ws, ["query", "ask.rq", "bom.ttl"]).out, "true\n")
+  assert.equal(run(ws, ["format", "--check", "bom.ttl"]).code, 1)
+  assert.equal(read(ws, "bom.ttl"), ttl)
+  assert.equal(run(ws, ["format", "bom.ttl"]).code, 0)
+  assert.equal(read(ws, "bom.ttl"), "@prefix ex: <http://example.org/> .\n\nex:a ex:p ex:b .\n")
+  assert.equal(run(ws, ["check", "--fix", "fix.ttl"]).code, 0)
+  assert.equal(read(ws, "fix.ttl"), '\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n<urn:a> rdfs:label "Hello" .\n')
+})
+
 test("check -: problems are reported under stdin.ttl, or the --stdin-filename path", (t) => {
   const ws = workspace(t, { "a.ttl": CLEAN })
   const r = run(ws, ["check", "-"], "ex:a ex:b ex:c .\n")

@@ -460,11 +460,13 @@ fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
         .collect();
     let used = used_names(a);
     let keep_unused = file_uri_name(&a.uri).as_deref() == Some(PREFIX_FILE);
+    // Leave the same header in place as "Add prefix".
+    let (after_header, _) = declaration_point(a, first.span.start);
     let (span, new_text) = organise_block(
         text,
         &block,
         |name| keep_unused || used.contains(name),
-        false,
+        after_header,
     )?;
     Some(TextEdit {
         range: a.range(enc, span),
@@ -475,75 +477,62 @@ fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
 /// The span to replace and its new text that sort a leading block of
 /// prefix declarations, drop the duplicates and those `keep` rejects, and
 /// carry along the comment lines above each one and the comment after it.
-/// The comment lines directly above the first one stay where they are with
-/// `header_stays`, else they move with it. `None` when the block holds
-/// something else or nothing would change.
+/// Comments before `after_header` stay in place even when the first prefix
+/// moves or goes away. `None` when the block holds something else or
+/// nothing would change.
 pub(crate) fn organise_block(
     text: &str,
     block: &[Directive],
     keep: impl Fn(&str) -> bool,
-    header_stays: bool,
+    after_header: usize,
 ) -> Option<(Span, String)> {
     let (first, last) = (block.first()?, block.last()?);
     let region_end = line_content_end(text, last.span.end as usize);
     let mut units: Vec<Unit> = Vec::new();
     let mut region_start = line_start(text, first.span.start as usize);
-    let mut prev_end: Option<usize> = None;
+    while region_start > after_header {
+        let above = line_start(text, region_start - 1);
+        if !text[above..region_start]
+            .trim_start_matches([' ', '\t'])
+            .starts_with('#')
+        {
+            break;
+        }
+        region_start = above;
+    }
+
+    let mut prev_end = region_start;
     for (i, d) in block.iter().enumerate() {
         let (start, end) = (d.span.start as usize, d.span.end as usize);
-        let ls = line_start(text, start);
+        let ls = line_start(text, start).max(prev_end);
+        if !text[ls..start].trim_matches([' ', '\t']).is_empty() {
+            return None;
+        }
         let mut comments = Vec::new();
-        match prev_end {
-            // Shares a line with the previous directive.
-            Some(pe) if pe > ls => {
-                if !text[pe..start].trim().is_empty() {
-                    return None;
-                }
+        for line in text[prev_end..ls].split(['\n', '\r']) {
+            let line = line.trim_matches([' ', '\t']);
+            if line.is_empty() {
+                continue;
             }
-            Some(pe) => {
-                if !text[ls..start].trim().is_empty() {
-                    return None;
-                }
-                let between = &text[line_content_end(text, pe)..ls];
-                comments.extend(
-                    between
-                        .split(['\n', '\r'])
-                        .map(str::trim)
-                        .filter(|l| l.starts_with('#'))
-                        .map(str::to_string),
-                );
+            if !line.starts_with('#') {
+                return None;
             }
-            None => {
-                if !text[ls..start].trim().is_empty() {
-                    return None;
-                }
-                // Comment lines directly above the first directive go with it.
-                while region_start > 0 && !header_stays {
-                    let above = line_start(text, region_start - 1);
-                    let line = text[above..region_start].trim();
-                    if !line.starts_with('#') {
-                        break;
-                    }
-                    comments.push(line.to_string());
-                    region_start = above;
-                }
-                comments.reverse();
-            }
+            comments.push(line);
         }
         // The rest of the line: the next directive, a comment, or nothing.
         let next_start = block.get(i + 1).map(|n| n.span.start as usize);
         let le = line_content_end(text, end);
         let stop = next_start.filter(|n| *n < le).unwrap_or(le);
-        let rest = text[end..stop].trim();
-        if !(rest.is_empty() || rest.starts_with('#')) {
+        let rest = text[end..stop].trim_matches([' ', '\t']);
+        if !(rest.is_empty() || (stop == le && rest.starts_with('#'))) {
             return None;
         }
-        comments.push(text[start..stop].trim_end().to_string());
+        comments.push(text[start..stop].trim_end());
         units.push(Unit {
             name: d.name,
             text: comments.join("\n"),
         });
-        prev_end = Some(end);
+        prev_end = stop;
     }
 
     let mut seen: FxHashSet<&str> = FxHashSet::default();
@@ -933,6 +922,24 @@ mod tests {
         assert_eq!(
             run(text, "http://example.org/a", "Extract prefix", false),
             None
+        );
+    }
+
+    #[test]
+    fn organise_keeps_the_file_header_when_dropping_or_sorting_prefixes() {
+        let stale = "# SPDX-License-Identifier: MIT\n@prefix stale: <urn:stale:> .\n<urn:s> <urn:p> <urn:o> .\n";
+        assert_eq!(
+            run(stale, "urn:s", "Organise prefixes", false).unwrap(),
+            "# SPDX-License-Identifier: MIT\n\n<urn:s> <urn:p> <urn:o> .\n"
+        );
+
+        let header = "# baseURI: http://example.org/onto\n# imports: http://example.org/other\n";
+        let owl = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n";
+        let ex = "@prefix ex: <http://example.org/> .\n";
+        let text = format!("{header}{owl}{ex}\nex:a a owl:Thing .\n");
+        assert_eq!(
+            run(&text, "ex:a", "Organise prefixes", false).unwrap(),
+            format!("{header}{ex}{owl}\nex:a a owl:Thing .\n")
         );
     }
 
