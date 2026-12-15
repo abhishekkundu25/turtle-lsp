@@ -675,6 +675,49 @@ test("a folder opened in place: unsaved marks, Ctrl+S saves to disk, Revert read
   }
 })
 
+test("opening the same folder again keeps unsaved edits, also after a reload", inPlace, async () => {
+  const context = await inPlaceContext({ "a.ttl": A, "b.ttl": A, "c.ttl": A })
+  try {
+    const { page } = await open({ context })
+    const picker = page.getByRole("button", { name: "Open Folder in Place" })
+    await picker.click()
+    for (const file of ["a.ttl", "c.ttl"]) {
+      await openFile(page, "proj/" + file)
+      await at(page, "@prefix", 0)
+      await page.keyboard.type("# unsaved\n")
+    }
+    await saved(page)
+    await page.evaluate(async (text) => {
+      const dir = await window.showDirectoryPicker()
+      for (const file of ["b.ttl", "c.ttl", "new.ttl"]) {
+        const writer = await (await dir.getFileHandle(file, { create: true })).createWritable()
+        await writer.write(text)
+        await writer.close()
+      }
+    }, B)
+    await picker.click()
+    await item(page, "proj/new.ttl").waitFor()
+    assert.equal(await text(page, "proj/a.ttl"), "# unsaved\n" + A)
+    assert.equal(await page.locator('.tab[data-path="proj/a.ttl"]').getAttribute("class"), "tab dirty")
+    assert.equal(await text(page, "proj/b.ttl"), B)
+    assert.equal(await text(page, "proj/c.ttl"), "# unsaved\n" + A)
+    assert.match(await page.locator("#toast").innerText(), /2 kept with unsaved changes.*1 changed on disk/)
+    await openFile(page, "proj/c.ttl")
+    await at(page, "ex:a", 0)
+    await page.keyboard.press("ControlOrMeta+s")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByText("c.ttl changed on disk since it was opened").waitFor()
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    assert.equal(await disk(page, "c.ttl"), B)
+    await saved(page)
+    await page.reload()
+    await page.locator("body[data-ready=true]").waitFor()
+    assert.equal(await text(page, "proj/a.ttl"), "# unsaved\n" + A)
+  } finally {
+    await context.close()
+  }
+})
+
 test("a file changed on disk outside the editor is not overwritten by Ctrl+S until Overwrite; nor is a new file another program made", inPlace, async () => {
   const context = await inPlaceContext({ "a.ttl": A })
   try {

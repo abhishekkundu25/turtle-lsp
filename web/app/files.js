@@ -173,3 +173,10 @@ function firstBadByte(bytes) {
   }
   return at
 }
+
+/** What to do on reopening a linked folder, given the last disk text, the buffer and the new disk text. */
+export function refreshed({ disk, live, now }) {
+  if (live === disk) return "take"
+  if (now === disk) return "keep"
+  return now === live ? "same" : "conflict"
+}

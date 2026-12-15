@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { esc } from "../app/dom.js"
 import { lineStarts, offsetOf, positionAt, lineAt, applyEdits, replaceSpans, work } from "../app/text.js"
 import { dirOf, nameOf, join, under, uriOf, ROOT } from "../app/paths.js"
-import { KNOWN, LIMITS, admit, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
+import { KNOWN, LIMITS, admit, refreshed, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
 import { languageOf, READ_ONLY, COMPLETED } from "../app/editor-lsp.js"
 import { createWorkspaceStore } from "../app/workspace-store.js"
 import { resolveIn, listen } from "./static-server.mjs"
@@ -151,6 +151,20 @@ const dirEntry = (name, fullPath, children) => ({
   },
 })
 const item = (entry) => ({ webkitGetAsEntry: () => entry })
+
+test("refreshed takes disk text only for a clean buffer", () => {
+  const texts = ["", "a", "b"]
+  for (const disk of [...texts, null]) {
+    for (const live of texts) {
+      for (const now of texts) {
+        const input = { disk, live, now }
+        const action = refreshed(input)
+        assert.equal(action === "take", live === disk, JSON.stringify(input))
+        if (live !== disk) assert.equal(action, now === live ? "same" : now === disk ? "keep" : "conflict", JSON.stringify(input))
+      }
+    }
+  }
+})
 
 test("one set of limits: admit leaves out unknown extensions, big files and what is over the count", () => {
   const entries = [file("a.ttl"), file("b.md"), file("c.rq", LIMITS.fileBytes + 1), file("d.jsonld"), file("e.nt")].map((f) => ({ file: f, path: f.name }))

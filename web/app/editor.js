@@ -7,7 +7,7 @@ import { zip } from "./zip.js"
 import { createWorkspaceStore, claim } from "./workspace-store.js"
 import { $, esc } from "./dom.js"
 import { dirOf, nameOf, join, under, uriOf } from "./paths.js"
-import { LIMITS, picked, walkDropped, walkHandle, admit, limitsNote, readTextCapped, readUtf8 } from "./files.js"
+import { LIMITS, picked, walkDropped, walkHandle, admit, refreshed, limitsNote, readTextCapped, readUtf8 } from "./files.js"
 import { toMonacoRange, fromMonacoRange } from "./text.js"
 import { createSearch } from "./search.js"
 import { createSettings } from "./settings.js"
@@ -138,13 +138,18 @@ function folderList() {
 }
 
 // `disk`: the text on disk, for a file in a folder opened in place.
-function addFile(path, text, { disk } = {}) {
+function addFile(path, text, { disk, refresh = false } = {}) {
   const existing = W.files.get(path)
   if (existing) {
+    if (refresh) {
+      const action = refreshed({ disk: existing.disk, live: existing.model.getValue(), now: text })
+      if (action === "same") setDisk(existing, text)
+      if (action !== "take") return action
+    }
     // Importing a file again replaces its text (undoable).
     existing.model.pushEditOperations([], [{ range: existing.model.getFullModelRange(), text }], () => null)
     if (disk !== undefined) setDisk(existing, disk)
-    return
+    return "take"
   }
   const uri = monaco.Uri.parse(uriOf(path))
   const model = monaco.editor.createModel(text, languageOf(path), uri)
@@ -166,6 +171,7 @@ function addFile(path, text, { disk } = {}) {
   // normalised the line endings of `text`.
   client.notify("textDocument/didOpen", { textDocument: { uri: key, languageId: languageOf(path), version: model.getVersionId(), text: model.getValue() } })
   touch(path)
+  return "add"
 }
 
 // `keepGroups`: a group left without tabs stays (a move puts the tab back).
@@ -645,12 +651,12 @@ async function renderOutline() {
 // `skipped`: files already left out by the walk that found them.
 async function importEntries(entries, dir = "", skipped = 0) {
   if (!writable()) return
-  let added = 0, replaced = 0
+  const counts = { add: 0, take: 0, same: 0, keep: 0, conflict: 0 }
   let first = null
   const { take, skipped: refused } = admit(entries, { have: W.files.size })
   skipped += refused
   const unread = []
-  for (const { file, path, onDisk } of take) {
+  for (const { file, path, onDisk, refresh } of take) {
     const dest = join(dir, path)
     let text
     try {
@@ -659,16 +665,18 @@ async function importEntries(entries, dir = "", skipped = 0) {
       unread.push(`${dest} not read: ${e.message}`)
       continue
     }
-    if (W.files.has(dest)) replaced++
-    else added++
-    addFile(dest, text, { disk: onDisk ? text : undefined })
+    const action = addFile(dest, text, { disk: onDisk ? text : undefined, refresh })
+    counts[action]++
     first ??= dest
     for (let d = dirOf(dest); d; d = dirOf(d)) W.expanded.add(d)
   }
   if (first) openTab(first, { focus: false })
   changed({ tree: true, layout: true })
+  const { add: added, take: replaced, conflict: conflicts } = counts
+  const kept = counts.keep + conflicts
   const parts = [`${added} file${added === 1 ? "" : "s"} imported`]
   if (replaced) parts.push(`${replaced} replaced`)
+  if (kept) parts.push(`${kept} kept with unsaved changes (${conflicts} changed on disk)`)
   if (skipped) parts.push(`${skipped} skipped (${limitsNote()})`)
   if (unread.length) parts.push(unread.length > 3 ? `${unread.slice(0, 3).join(", ")} and ${unread.length - 3} more not read` : unread.join(", "))
   toast(parts.join(", "))
@@ -699,6 +707,7 @@ async function openInPlace() {
     for (let k = 2; taken(root); k++) root = `${dir.name} (${k})`
   }
   const { entries, skipped } = await walkHandle(dir, root)
+  if (W.roots.has(root)) for (const entry of entries) entry.refresh = true
   W.roots.set(root, dir)
   await importEntries(entries, "", skipped)
   $("status-storage").textContent = `${root}: Ctrl+S saves to disk`

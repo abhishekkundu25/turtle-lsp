@@ -17,7 +17,7 @@ what holds them. Sizes are changed source lines without tests: S under about 100
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [Opening the same folder again keeps unsaved edits](01-reopen-folder.md) | B2/T10/b2-T10-7 | todo | — | **`web/app/editor.js`** (`addFile` ~:142-148, `importEntries` ~:646-675, `openInPlace` ~:683-705), `web/app/files.js` (`refreshed`, new), `web/test/editor.test.mjs`, `web/test/app-modules.test.mjs` |
+| 01 | [Opening the same folder again keeps unsaved edits](01-reopen-folder.md) | B2/T10/b2-T10-7 | done | — | **`web/app/editor.js`** (`addFile` ~:142-148, `importEntries` ~:646-675, `openInPlace` ~:683-705), `web/app/files.js` (`refreshed`, new), `web/test/editor.test.mjs`, `web/test/app-modules.test.mjs` |
 | 02 | [A browser save that failed is said, and leaving asks](02-failed-browser-save.md) | B2/T10/b2-T10-8 | todo | 01 | **`web/app/editor.js`** (`saveAll` ~:792-798, `beforeunload` ~:1707-1709), `web/app/workspace-store.js` (`atRisk`, new getter ~:266), `web/test/editor-workspace.test.mjs` |
 | 03 | [A linked folder moved into another keeps its disk folder](03-linked-roots.md) | B2/T10/b2-T10-11 (decision D6b) | todo | 02 | **`web/app/editor.js`** (`rootOf` ~:113-116), `web/test/editor.test.mjs` |
 | 04 | [Replace All replaces every match](04-replace-all.md) | B2/T10/b2-T10-4 | done | — | `web/app/search.js` (~:9-10, ~:86-123, ~:186-198, ~:238), `web/test/editor-search.test.mjs` |
