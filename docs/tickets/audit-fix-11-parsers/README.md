@@ -1,0 +1,228 @@
+# Tickets: audit fix 11, the readers (JSON-LD, RDF/XML, OWL, SPARQL)
+
+Spec: [docs/specs/audit-fix-11-parsers.md](../../specs/audit-fix-11-parsers.md).
+Findings: [all-bugs.tsv](../../audits/2026-12-15/all-bugs.tsv), by
+`audit/report/id`; plan: [ROOT-CAUSE-PLAN.md](../../audits/2026-12-15/ROOT-CAUSE-PLAN.md)
+F10 (old PRs 22, 23 and 24) and issue #217. Lock files in **bold**.
+Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
+(`shacl`) and 12 (`imports-and-leftovers`), after waves A to C (PRs 01 to
+09) are merged. Line numbers (`~:N`) are those of the planning tree
+(`main` 8d0766c5); the earlier waves move some of them.
+
+| # | Ticket | Findings | Status | Blocked by | Files |
+|---|---|---|---|---|---|
+| 01 | [A work counter every reader's test can use; one pair of IRI budget constants](01-counted-work-and-iri-budget.md) | — (seam) | todo | — | **`src/owx/timing.rs`** (`work`), `src/syntax/mod.rs`, **`src/rdfxml/grammar.rs`** (~:145-151), **`src/ofn/rdf.rs`** (~:136-141), **`src/owx/reader.rs`** (imports) |
+| 02 | [One function says whether a string is a compact IRI](02-compact-iri-split.md) | — (seam; plan item O9) | todo | — | **`src/jsonld/context.rs`** (~:282, ~:833-846, ~:1865-1871), **`src/jsonld/expand.rs`** (~:365-379), `src/jsonld/source.rs`, **`src/jsonld/lint.rs`** (~:221-235), `src/jsonld/rename.rs` |
+| 03 | [One bad term definition does not undo the context; a bad default language is reported](03-context-fault-isolation.md) | `A1/S3/S3-11` (+dup `B1/S3/S3-K2`), `A1/A2/A2-16` | todo | 02 (lock) | **`src/jsonld/context.rs`** (~:1238, ~:1786-1834, ~:1946-1953, ~:2248-2262, ~:2315-2323), **`src/jsonld/mod.rs`**, `src/jsonld/context/tests.rs`, `test/jsonld.test.mjs` |
+| 04 | [Many terms with scoped contexts are processed in linear time](04-scoped-context-freeze.md) | `A1/S3/S3-07` | todo | 03 (lock), 01 | **`src/jsonld/context.rs`** (`Terms` ~:623-673, step 21 ~:2215-2246), `src/jsonld/context/tests.rs` |
+| 05 | [A dropped JSON-LD value says the right reason, about the right IRI](05-drop-reasons.md) | `A1/S3/S3-12`, `A1/S3/S3-13` | todo | 02 (lock) | **`src/jsonld/expand.rs`** (~:716-725, ~:849, ~:1345-1360), **`src/jsonld/lint.rs`** (`dropped` ~:61-109), `src/features/diagnostics.rs` (~:709), `tests/jsonld_lints.rs` |
+| 06 | [The IRIs a JSON-LD parse makes are charged to a budget](06-expanded-iri-budget.md) | `A1/A2/A2-14` | todo | 01, 05 | **`src/jsonld/expand.rs`** (`Expander` ~:305-323, `expand_kind` ~:396-429), **`src/jsonld/mod.rs`** (tests) |
+| 07 | [Two different `@index` values for one node are an error](07-conflicting-indexes.md) | `A1/A2/A2-17` | todo | 05 (lock) | **`src/jsonld/expand.rs`** (~:110-127, ~:289-303, ~:919-928, ~:1183), `src/jsonld/to_rdf.rs` (~:143-155, ~:251-352), **`src/jsonld/mod.rs`** (tests), `tests/w3c_jsonld.rs` |
+| 08 | [One set-up of the SPARQL parser; a bad prefix setting is one readable error](08-sparql-parser-setup.md) | `A1/S2/S2-8`, `A1/S2/S2-6` | todo | — | `src/sparql/spargebra_input.rs`, **`src/sparql/diagnostics.rs`** (~:56-79, ~:204-227), `src/sparql/format.rs` (~:157-172), `src/query/mod.rs` (~:429-470), **`src/query/tests.rs`**, **`src/sparql/tests.rs`**, `test/query-cli.test.mjs` |
+| 09 | [Vendored spargebra: blank node labels per pattern, and `GROUP BY (?v AS ?alias)`](09-spargebra-labels-and-alias.md) | `A1/S2/S2-5`, `B1/S2/S2b-1`, `B1/S2/S2b-2` | todo | — | **`vendor/spargebra/src/parser.rs`** (~:1100, ~:1255-1267, ~:2383-2385), `vendor/spargebra/blank-node-scopes.patch` (new), `vendor/spargebra/group-alias.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/validate.rs`** (~:162-166), **`src/sparql/tests.rs`**, **`src/query/tests.rs`**, `tests/w3c_sparql.rs` |
+| 10 | [A syntax error is reported where the query stops making sense](10-keyword-failures.md) | `A1/S2/S2-3` (+dup `A1/S2/S2-9`) | todo | 09, 08 (lock) | **`src/sparql/validate.rs`** (`locate` ~:162-178), **`vendor/spargebra/src/parser.rs`** (~:2598-2609), `vendor/spargebra/keyword-start.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/tests.rs`** |
+| 11 | [A bad `PREFIX` or `BASE` after an update separator is an error](11-update-prologues.md) | `A1/A1/A1-03` | todo | 08 (lock) | **`src/sparql/diagnostics.rs`** (~:85-128), `src/sparql/structure.rs` (~:707-775), **`src/sparql/tests.rs`** |
+| 12 | [The W3C SPARQL 1.2 evaluation tests run](12-sparql12-eval.md) | — (CI gap 6) | todo | — | `tests/w3c_sparql_eval.rs`, `tests/w3c/sparql-tests/sparql12/eval-status.tsv` (new) |
+| 13 | [RDF/XML: the grammar reports what the specification refuses, and keeps what it keeps](13-rdfxml-grammar.md) | `A1/S4/S4-2`, `A1/S4/S4-3`, `A1/S4/S4-4` (+dup `A1/A2/A2-10`), `B1/S4/S4b-2` | todo | PR 06 (tickets 01, 04) | **`src/rdfxml/grammar.rs`**, `src/rdfxml/expected.rs` (`fixes_object` ~:517-542), **`src/rdfxml/xml.rs`** (one accessor), **`src/rdfxml/grammar/tests.rs`** |
+| 14 | [RDF/XML: long lists, large entities and unexpanded references](14-rdfxml-limits-and-entities.md) | `B1/S4/S4b-1`, `B1/S4/S4b-6`, `A1/S4/S4-5` | todo | 13 (lock); PR 06 (ticket 01) | **`src/rdfxml/xml.rs`** (`Scanner`, `Refs`, `entity_decl`, `expand`, `start_tag`), **`src/rdfxml/grammar.rs`** (~:218-221, ~:876-911, ~:1119-1152, ~:1508-1515), `src/rdfxml/rename.rs` (~:517-538), `src/rdfxml/mod.rs`, **`src/rdfxml/grammar/tests.rs`**, `src/owx/tests.rs` (~:1279) |
+| 15 | [OWL Functional: one typing mistake costs one error and loses one item](15-ofn-recovery.md) | `A1/S5/S5-1`, `B1/S5/S5b-1`, `A1/S5/S5-3`, `A1/A3/A3-9`, `A1/A3/A3-8` (+dup `A1/S5/S5-6`) | todo | — | `src/ofn/grammar.rs`, `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, `test/ofn-editor.test.mjs` |
+| 16 | [The OWL mapper: budgets in source order, a notice at the error cap, linear time](16-ofn-mapper.md) | `A1/A3/A3-5`, `A1/A3/A3-7`, `A1/A3/A3-6` | todo | 01 (lock) | **`src/ofn/rdf.rs`** (`map_with`, `Mapper`, `iri`, `declarations`, `lang_literal`), `src/ofn/mod.rs` (~:104-183), **`src/owx/reader.rs`** (`finish` ~:596-603), `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, **`src/owx/timing.rs`** |
+| 17 | [OWL literals: an unused language does not break the literal, and `rdf:langString` keeps its language](17-language-literals.md) | `B1/S6/S6-N1`, `B1/S6/S6-N2` (+dup `B1/S5/S5b-4`) | todo | 16 (lock) | **`src/owx/reader.rs`** (`literal_body` ~:1538-1552), **`src/ofn/rdf.rs`** (`literal`, `plain_literals` ~:825-913), `src/owx/annotation_tests.rs`, `src/ofn/rdf_tests.rs` |
+| 18 | [Issue #217: measure the JSON-LD keystroke on x86, and name what limits it](18-jsonld-keystroke-measure.md) | — (issue #217) | todo | 01 | **`src/jsonld/mod.rs`** (tests), this README |
+| 19 | [Issue #217: the JSON reader borrows its strings from the text](19-jsonld-borrowed-strings.md) | — (issue #217) | todo (gated by 18) | 18, 03-07 (lock) | `src/jsonld/json.rs`, **`src/jsonld/context.rs`**, **`src/jsonld/expand.rs`**, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `src/jsonld/rename.rs`, **`src/jsonld/mod.rs`**, `src/jsonld/format.rs`, `tests/format.rs` |
+| 20 | [Issue #217: re-read one `@graph` item on a keystroke](20-jsonld-graph-splice.md) | — (issue #217) | todo (gated by D8(a); not built by default) | 19 | if built: `src/analysis.rs`, `src/oracle.rs`, `src/syntax/splice.rs`, `src/jsonld/mod.rs`, `src/jsonld/expand.rs`, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `tests/chaos.rs`, `tests/jsonld_budget.rs` |
+| 21 | [Close-out, PR 11](21-close-out.md) | — | todo | 01-19; the gate of 20 recorded | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/jsonld.md`, the spec, this README |
+
+Sizes (changed source lines, tests not counted): S: 01 (moves only), 02
+(net deletion), 04, 05, 06, 07, 09 (plus the patch records), 11, 17. M:
+03 (about 120), 08 (about 120; three inline set-ups go), 10 (S for its
+step 1, M with the vendor patch of step 2), 13 (about 150), 14, 15, 16.
+**L: 19** (about 250 to 400 lines, nearly all signatures: one type gets a
+lifetime in seven files; it cannot land in halves, it changes no
+behaviour, and it is built only if ticket 18's measurement asks for it).
+**L: 20** (two tickets if built; not built by default, decision D8(a)).
+12 and 18 are test code only; 21 is documents only.
+
+## How the lock files stay apart
+
+Four lanes that share no file: JSON-LD (02 to 07, 18 to 20), SPARQL (08
+to 12), RDF/XML (13, 14), OWL (15 to 17). Ticket 01 touches one line
+range in the RDF/XML and OWL lanes before they start.
+
+- **`src/jsonld/context.rs`**: 02 (the helper at ~:282 and two call
+  sites), then 03 (~:1238, ~:1786-1834, ~:1946-1953, ~:2248-2262,
+  ~:2315-2323), then 04 (`Terms` ~:623-673 and step 21 ~:2215-2246, which
+  lies beside 03's step 22), then 19 (the types).
+- **`src/jsonld/expand.rs`**: 02 (`pname_colon` ~:365-379), then 05
+  (~:716-725, ~:849, ~:1345-1360), then 06 (`Expander` ~:305-323,
+  `expand_kind` ~:396-429) beside 07 (`NodeObject` ~:110-127, `Map`
+  ~:289-303, the `@index` arm ~:919-928, ~:1183), then 19.
+- **`src/jsonld/lint.rs`**: 02 (`form_of`), then 05 (`dropped`).
+- **`src/jsonld/mod.rs`**: 03 edits ~:163 and adds tests; 06, 07 and 18
+  add tests at separate places; 19 changes signatures last.
+- **`vendor/spargebra/src/parser.rs`**, **`PATCH.md`**,
+  **`tools/check-vendor.sh`**, **`src/sparql/validate.rs`**: 09, then 10.
+  Each patch file is its own file; the `CRATES` row gets one name per
+  patch, in order.
+- **`src/sparql/diagnostics.rs`**: 08 (the set-up ~:56-79 and
+  `syntax_message`), then 11 (the blanked loop ~:85-128).
+- **`src/sparql/tests.rs`**, **`src/query/tests.rs`**: 08, 09, 10 and 11
+  each add tests beside the test their file names.
+- **`src/rdfxml/grammar.rs`**, **`src/rdfxml/xml.rs`**,
+  **`src/rdfxml/grammar/tests.rs`**: 13, then 14. 01 only replaces two
+  constants of `grammar.rs` (~:145-151) by an import, a hunk no line of
+  13 touches, so 01 and 13 run together.
+- **`src/ofn/rdf.rs`**: 01 (~:136-141), then 16, then 17.
+- **`src/owx/reader.rs`**: 01 (an import, if any), 16 (`finish`
+  ~:596-603, one call), 17 (`literal_body` ~:1538-1552). Separate
+  functions; 17 after 16.
+- **`src/owx/timing.rs`**: 01 (the visibility of `work`), then 16 (one
+  new test).
+
+### Files shared with PR 10 and PR 12 (same PR wave)
+
+- `src/features/diagnostics.rs`: ticket 05 here (`jsonld_lints` ~:709,
+  one call); PR 10 ticket 13 (`syntax_errors` ~:574-624). Separate
+  functions.
+- `src/owx/reader.rs`: tickets 16 and 17 here (`finish`,
+  `literal_body`); PR 12 ticket 15 (`joins` ~:962-990). Separate
+  functions.
+- `src/owx/tests.rs`: ticket 14 here (one count at ~:1279); PR 12
+  ticket 15 (a new test and one expected list at ~:636).
+- `src/owx/timing.rs`: tickets 01 and 16 here; PR 12 ticket 15 extends
+  one test (~:454).
+- `src/sparql/tests.rs`: tickets 08 to 11 here; PR 12 ticket 10 (a test
+  beside `many_short_chains_are_no_long_chain` ~:1313).
+- `src/query/tests.rs`: tickets 08 and 09 here; PR 10 ticket 18 (a test
+  beside `ask_true_and_false`). New tests at separate places.
+- `tests/format.rs`: ticket 19 here (one line at ~:555, if built); PR 12
+  tickets 09 and 14 (new tests).
+- `src/syntax/splice.rs`: only ticket 20 here, if it is built (~:201-204);
+  PR 12 ticket 08 (`Splice::new`, `relex`).
+- `src/jsonld/format.rs`: PR 12 ticket 14 (`format` ~:21-26 and one
+  test). Here only ticket 19, if it is built (`write` ~:63, `same` ~:112:
+  the tree's types). Separate functions; 19 is the last source ticket of
+  this PR and rebases over PR 12's one line if PR 12 is merged first.
+- `src/jsonld/mod.rs` (`Dropped` ~:64-69, module doc ~:29-30),
+  `src/ofn/mod.rs` (module doc), `src/sparql/mod.rs` (~:75): PR 12
+  ticket 19 edits them, only after this PR is merged.
+- `src/shacl/sparql.rs` and `src/features/shacl_lint/sparql.rs`: not
+  edited here. Ticket 08 leaves their inline parser set-up; PR 12
+  ticket 19 moves them to `spargebra_input::parser_with` after PRs 10
+  and 11 are merged.
+- `tests/chaos.rs`, `src/analysis.rs`, `src/oracle.rs`: only ticket 20
+  here, and only if it is built; PR 12 ticket 17 edits `tests/chaos.rs`
+  and `src/oracle.rs`. If 20 is built, it lands after PR 12's ticket 17:
+  PR 12 merges after this PR (its ticket 19 waits for this PR's merge), so
+  a built 20 is a PR of its own on `main` after PR 12, and the close-out
+  here does not wait for it.
+- `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`: the three close-outs.
+
+## Ticket waves
+
+At most 8 slices at a time.
+
+1. **A:** 01, 02, 08, 09, 12, 13, 15.
+2. **B:** 03 and 05 (after 02; different files but for `mod.rs` tests),
+   10 (after 08, 09), 11 (after 08), 14 (after 13), 16 (after 01), 18
+   (after 01).
+3. **C:** 04 (after 03), 06 beside 07 (after 05), 17 (after 16).
+4. **D:** 19, if ticket 18's gate asks for it.
+5. **E:** 20, only if decision D8(a) and ticket 19's numbers ask for it.
+6. **F:** 21, after the full validation.
+
+## Seams this PR builds on
+
+- PR 06 (wave C): ticket 01 there adds the one start-tag scan to
+  `src/rdfxml/xml.rs` and edits `src/rdfxml/expected.rs`; tickets 13 and
+  14 here edit `Scanner` and `fixes_object` after it. Ticket 05 there
+  edits `src/ofn/expected.rs`, whose paren stack mirrors the grammar's
+  recovery; ticket 15 here must leave PR 06's completion oracle (ticket
+  11 there) green.
+- PR 01 (wave A): `jsonld::json::path_to`; ticket 19 gives it the
+  lifetime of the tree.
+- PR 09 (wave C): ticket 11 there edits `src/jsonld/expand.rs`
+  (~:1015-1019 and `index_map` ~:1108-1212), `source.rs` and `to_rdf.rs`
+  (~:269-284); tickets 12 and 14 there edit `src/jsonld/rename.rs`
+  (~:97-160, ~:327-430, ~:480-510, ~:539-650); ticket 03 there edits
+  `src/rdfxml/xml.rs` (~:243-256, ~:1360-1375) and `src/rdfxml/rename.rs`;
+  ticket 10 there edits `src/sparql/structure.rs`. Tickets 02, 05, 07,
+  11, 13, 14 and 19 here edit those files as PR 09 leaves them (02's
+  three rename closures and 14's `Refs` match are found again by name).
+- PR 07 (wave C): ticket 11 there edits `src/jsonld/to_rdf.rs`
+  (~:102-128, ~:323-343); ticket 07 here edits other parts. The scope
+  sweep of ticket 02 there is what ticket 08 here finds in the SPARQL
+  diagnostics.
+- PR 03 (wave B): ticket 02 there edits other lines of
+  `src/query/mod.rs`; `analysis::LineStarts` is used as it is.
+- PR #219 (merged): mimalloc under the lib tests and the per-thread
+  counter in `src/owx/timing.rs` (ticket 01). PR #220 (merged): the
+  SPARQL lexer and checkpoints tickets 08 to 11 build on.
+
+## Open choices local to this PR
+
+- **11-A (ticket 03):** the warning for an ill-formed default language
+  has the code `invalid-language-tag`; the smaller option is
+  `jsonld-context`.
+- **11-B (ticket 13):** an attribute on `rdf:RDF` is an error; the other
+  option is a warning (an error blocks rename).
+- **11-C (ticket 17):** `rdf:langString` with no language is an error;
+  the other option is OWL API's split at the last `@`.
+- **11-D (ticket 08):** an empty query is refused with the "unsupported"
+  kind; the other option is a syntax error.
+- **11-E (ticket 03):** a term error is isolated only in the document's
+  own context; a remote context still fails whole.
+- **11-F (ticket 14):** RDF/XML depth 16,384 and triple-term depth 128;
+  entity floor 1 MiB.
+- **11-G (tickets 18 to 20):** whether the JSON-LD budget becomes the
+  portable allocation ratio; it is decision D8(a)'s second branch.
+
+## Issue #217: the numbers
+
+(Ticket 18 fills this in: runner, run count, median, min-max; the
+per-stage allocation counts and x86 times; the gate result.)
+
+## Departures
+
+(none yet)
+
+## Follow-ups
+
+- Context term definitions under one long namespace expand inside
+  `Processor`, which has no text length to budget against (the second
+  site of `A2-14`'s shape; measure first).
+- Reading parameter entities in an RDF/XML DOCTYPE (ticket 14 only stops
+  the made-up IRI).
+- A comment inside an entity's replacement text is still dropped from an
+  XML literal (ticket 13).
+- RDF/XML also accepts `rdf:datatype="…langString"` (ticket 17 is
+  OWL only).
+- `validate::check_tokens` throws its parsed query away and
+  `query::parse` parses again (plan P6; no audit row).
+- A runtime `signature::check` behind an environment variable for the
+  integration chaos tests (ticket 15 adds the lib property test).
+- The RDF 1.2 RDF/XML suite (`rdf12-xml-dir-*`) is not vendored; only the
+  RDF 1.1 suite runs.
+- The duplicate later-prologue loop of `sparql::format` (~:173-197) and
+  `diagnostics` (~:85-128), with different rules.
+
+## Coverage
+
+31 distinct bugs (0 critical, 2 high, 20 medium, 9 low) and 5 merged
+duplicate rows (`B1/S3/S3-K2` beside `A1/S3/S3-11`, `A1/A2/A2-10` beside
+`A1/S4/S4-4`, `A1/S5/S5-6` beside `A1/A3/A3-8`, `B1/S5/S5b-4` beside
+`B1/S6/S6-N2`, `A1/S2/S2-9` beside `A1/S2/S2-3`), each in exactly one
+ticket; plus issue #217 (tickets 18 to 20), which has no TSV row. They are
+the 7, 17 and 7 bugs of old PRs 22, 23 and 24. Checked by a script over
+`all-bugs.tsv` (`python3 -I SP/waveD/coverage.py <tree> 11`; SP is the
+planning scratchpad, and the script goes with the PR description): it
+reads the Findings column above, compares it with the F10 ids of
+ROOT-CAUSE-PLAN.md section 2, asserts the severity split from the TSV,
+that no id is in two tickets or in another PR's README, that each
+duplicate sits beside its primary, that each id is named in its ticket
+file, and that each ticket with findings has a "Red first" line that says
+it fails on the base.
+
+The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
+`python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
+and the files shared between PRs are in [the map](../audit-fix/README.md).

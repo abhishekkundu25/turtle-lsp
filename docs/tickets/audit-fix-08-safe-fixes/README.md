@@ -1,0 +1,128 @@
+# Tickets: audit fix 08, fixes that are safe to apply
+
+Spec: [docs/specs/audit-fix-08-safe-fixes.md](../../specs/audit-fix-08-safe-fixes.md).
+Findings: [all-bugs.tsv](../../audits/2026-12-15/all-bugs.tsv), by
+`audit/report/id`; plan: [ROOT-CAUSE-PLAN.md](../../audits/2026-12-15/ROOT-CAUSE-PLAN.md)
+F6a (old PR 16). Lock files in **bold**. Integration branch:
+`fix/audit-08-safe-fixes`, built in PR wave C beside 06, 07 and 09.
+
+Line numbers (`~:N`) are those of the planning tree (`main` 8d0766c5).
+Waves A and B land first and move some of them; find each hunk by the
+function the ticket names.
+
+Every ticket with findings is red, then green. Each acceptance line that
+starts with `Red first` names a test that the implementer shows failing on
+the base (`main` at the commit the PR branch is cut from) before the fix,
+also where the line does not repeat "Fails on the base". A `Red first`
+line that names no file is a test in the file that the `Red first` line
+before it names. Then comes the smallest fix at the root cause, then the
+class test the ticket or the oracle ticket names.
+
+| # | Ticket | Findings | Status | Blocked by | Files |
+|---|---|---|---|---|---|
+| 01 | [One fix round applies every fix that does not conflict](01-fix-round.md) | `A1/S10/S10-2`, `B2/T3/b2-T3-12` | todo | — | **`src/batch.rs`** (~:42, ~:235-240, ~:447-512), `src/cli/check.rs` (~:90-98), `test/cli.test.mjs` |
+| 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | todo | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
+| 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | todo | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
+| 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | todo | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
+| 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | todo | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
+| 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | todo | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
+| 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | todo | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
+| 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | todo | — | `src/imports/mod.rs` (~:613-640) |
+| 09 | [The fix oracle](09-fix-oracle.md) | — | todo | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
+| 10 | [Close-out, PR 08](10-close-out.md) | — | todo | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+
+Sizes (changed source lines, tests not counted): 01 M, 02 S, 03 S, 04 M,
+05 M, 06 S, 07 S, 08 S, 09 tests only, 10 docs only. No L ticket.
+
+## How the lock files stay apart
+
+Inside this PR:
+
+- **`src/batch.rs`**: 01, 02 and 03 all edit `fix_all_in` (~:447-512), a
+  65-line function, so they run one after the other (01, then 02, then 03).
+  04 edits only `Input::fixes` (~:694-731) and runs beside them. 03 also
+  edits the code lists (~:44-49) and `as_fixes` (~:749-754), which no other
+  ticket touches. New tests: 01 beside ~:1540 and ~:1573, 02 and 03 beside
+  ~:1122, at separate places.
+- **`src/features/quickfix.rs`**: 05 edits the `Fixer` fields and
+  `written` (~:243-290) and the `unknown-term` and `label-whitespace` match
+  arms (~:505-533); 06 edits `edit`/`quick` (~:386-400). Two separate
+  hunks; 02 adds a test only.
+- **`test/cli.test.mjs`**: 01, 02, 03 (in order) and 06. 06 adds its test
+  after "format and check --fix: CRLF files stay CRLF" (~:574); 01-03 add
+  theirs after "check --fix: a file whose name a URI must escape is fixed
+  too" (~:218).
+
+Shared with other PRs of wave C (each PR on its own branch; the hunks do
+not overlap):
+
+- **`src/features/navigation/jsonld.rs`** (PR 09, JSON-LD track): this PR
+  edits only `Changes` and `push_spans` (~:108-170) and adds one test at
+  the end of the test module. PR 09 edits `use_spans` and
+  `definition_location` (~:58-100) and `check_term_renamable` and
+  `term_rename` (~:215-320), and does not touch `Changes`.
+- **`src/sparql/features/actions.rs`** (PR 07): this PR edits the quick-fix
+  half (~:29-160); PR 07 edits `shortenable` and `shorten_all_edits`
+  (~:290-415) and the lazy-action test at ~:200-206.
+- **`src/features/diagnostics.rs`** (PR 07): this PR edits
+  `vocabulary_terms`, `bare_replacement` and `jsonld_term_uses`; PR 07
+  edits one call in `undeclared_prefixes` (~:652).
+- **`src/features/refactor.rs`** (PR 07): this PR edits `resolve`,
+  `extract_edits`, `organise` and adds `keeps_kind` after `apply` (~:627-650); PR 07
+  edits `leading_block` (~:573-616).
+- **`src/jsonld/source.rs`** (PR 09, track J): ticket 02 may add one
+  field to `SourceIndex` (a context did not load), set in
+  `SourceIndex::finish` or by its caller; PR 09 edits `UseKind` and the
+  de-duplication in `finish`. One line each; if the two meet, 02 passes
+  the document's errors to `undefined_prefixes` instead and edits no
+  file of PR 09.
+- **`tests/chaos.rs`** (PR 06): this PR adds one assertion in
+  `fix_all_keeps_the_tokens` (~:1318-1333); PR 06 edits
+  `xml_completions_keep_the_parse` (~:838-858). PR 09 does not edit the
+  file.
+- **`CHANGELOG.md`**, **`README.md`**, **`ARCHITECTURE.md`**: each PR's
+  close-out adds its own lines under `## Unreleased` and its own rows. The
+  PR that merges second rebases its close-out commit only.
+
+Not shared in wave C: `src/batch.rs`, `src/cli/check.rs`,
+`src/features/quickfix.rs`, `src/imports/mod.rs`, `src/jsonld/lint.rs`,
+`test/cli.test.mjs`.
+`test/jsonld.test.mjs` is run here and not edited (PR 09 adds tests
+there).
+
+## Ticket waves
+
+1. **A:** 01, 04, 05, 06, 07, 08 (six slices; lock files as above).
+2. **B:** 02.
+3. **C:** 03.
+4. **D:** 09.
+5. **E:** 10, after the full validation.
+
+One implementer can take 01, 02, 03 in order; the others are independent.
+
+## Seams this PR builds on
+
+- `jsonld::json::path_to` (PR 01, wave A): decoded sibling keys, for 05.
+  If PR 01 lands the function under another name, 05 uses that one.
+- The file-kind table (PR 03, wave B) through `Syntax::of`: read by 06,
+  not edited.
+- `cli::files::write_back` (PR 01 keeps its signature): `check --fix`
+  writes through it; no edit here. "The active layer" is PR 01's one
+  active source per file in `Knowledge`.
+
+## Coverage
+
+15 distinct bugs (0 critical, 5 high, 10 medium, 0 low) and 1 merged
+duplicate (`A1/S3/S3-08`, beside its primary `A1/A2/A2-15`), each in
+exactly one ticket. Checked by a script over `all-bugs.tsv`: it reads the
+Findings column of the table above, compares it with the scope list of old
+PR 16 (the F6 ids of ROOT-CAUSE-PLAN.md section 2, split by section 4's
+counts), asserts the severity split from the TSV, that no id is in two
+tickets, that a duplicate sits with its primary, and that each id is named
+in its ticket file
+(`python3 -I SP/waveC/coverage.py 08 <tree>`; SP is the planning
+scratchpad, the script goes with the PR description).
+
+The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
+`python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
+and the files shared between PRs are in [the map](../audit-fix/README.md).
