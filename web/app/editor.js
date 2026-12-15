@@ -861,11 +861,11 @@ function ask(message, detail, buttons) {
 const FETCHED = { "text/turtle": "ttl", "application/x-turtle": "ttl", "application/n-triples": "nt", "application/trig": "trig", "application/n-quads": "nq" }
 async function fetchImport(iri) {
   if (!writable()) return
+  const invalid = /[\u0000-\u0020<>"{}|^`\\]/
   let u
   try {
     u = new URL(iri)
-    // The IRI also goes into a Turtle line below: nothing that ends its brackets.
-    if ((u.protocol !== "http:" && u.protocol !== "https:") || /[\u0000-\u0020<>"{}|^`\\]/.test(iri)) throw new Error("not an address")
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || invalid.test(iri)) throw new Error("not an address")
   } catch {
     return toast(`Could not fetch ${String(iri).slice(0, 200)}: it is not an http or https address.`)
   }
@@ -892,7 +892,10 @@ async function fetchImport(iri) {
     const stem = (u.pathname.split("/").filter(Boolean).pop() ?? "").replace(/\.[^.]*$/, "") || "ontology"
     let path = `imports/${u.host}/${stem}.${ext}`
     for (let k = 2; W.files.has(path); k++) path = `imports/${u.host}/${stem}-${k}.${ext}`
-    const head = `# Fetched from <${iri}> on ${new Date().toISOString().slice(0, 10)}.\n<${iri}> a <http://www.w3.org/2002/07/owl#Ontology> .\n\n`
+    const url = r.url || iri
+    if (invalid.test(url)) return toast(`Could not fetch ${iri}: the final address is not a valid IRI.`)
+    const base = ext === "ttl" || ext === "trig" ? `@base <${url}> .\n` : ""
+    const head = `# Fetched from <${iri}> on ${new Date().toISOString().slice(0, 10)}.\n${base}<${iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology> .\n\n`
     addFile(path, head + text)
     for (let d = dirOf(path); d; d = dirOf(d)) W.expanded.add(d)
     changed({ tree: true, layout: true })

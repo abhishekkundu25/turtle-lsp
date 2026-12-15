@@ -1200,6 +1200,50 @@ test("the fetch quick fix loads an unresolved import into the workspace", async 
   }
 })
 
+async function fetchVocab(page, ext, type, body) {
+  const iri = `https://example.org/vocab.${ext}`
+  await page.route(iri, (route) => route.fulfill({ headers: { "content-type": type, "access-control-allow-origin": "*" }, body }))
+  await page.evaluate((iri) => window.monaco.editor.getEditors()[0].trigger("test", "turtle.fetchImport", iri), iri)
+  const path = `imports/example.org/vocab.${ext}`
+  await item(page, path).waitFor()
+  await settled(page)
+  return path
+}
+
+const relativeFormats = [["ttl", "text/turtle"], ["trig", "application/trig"]]
+
+test("a fetched import is valid in the syntax of its content type", async () => {
+  const { page, close } = await open()
+  try {
+    const errors = []
+    for (const [ext, type] of [...relativeFormats, ["nt", "application/n-triples"], ["nq", "application/n-quads"]]) {
+      const path = await fetchVocab(page, ext, type, "<urn:s> <urn:p> <urn:o> .")
+      errors.push(...await page.evaluate((path) => {
+        const resource = window.monaco.Uri.parse("file:///work/" + path)
+        return window.monaco.editor.getModelMarkers({ resource }).filter((m) => m.severity === window.monaco.MarkerSeverity.Error).map((m) => m.message)
+      }, path))
+    }
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("a fetched import keeps the base it was fetched from", async () => {
+  const { page, close } = await open()
+  try {
+    for (const [ext, type] of relativeFormats) await fetchVocab(page, ext, type, "<#Thing> <urn:p> <urn:o> .")
+    await openFile(page, "queries/people.rq")
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].getModel().setValue("SELECT ?s WHERE { ?s <urn:p> <urn:o> }"))
+    await page.getByLabel("Inferred", { exact: true }).selectOption("off")
+    await page.getByRole("button", { name: "Run Query" }).click()
+    await page.locator(".qtable").waitFor()
+    assert.deepEqual((await page.locator(".qtable td").allTextContents()).sort(), ["<https://example.org/vocab.trig#Thing>", "<https://example.org/vocab.ttl#Thing>"])
+  } finally {
+    await close()
+  }
+})
+
 test("a fetch that fails or returns another format says why and adds nothing", async () => {
   for (const [respond, why] of [
     [(route) => route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, body: "" }), /HTTP 404/],
