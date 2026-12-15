@@ -60,7 +60,8 @@ pub(crate) use disk::{Parsed, Reparsed, read_text, scan_roots_matching};
 pub(crate) use disk::{Scan, scan_roots_capped, without_bom};
 use disk::{Stamp, Touched, stamp_of};
 use document::{
-    Analyzed, Doc, KindFrom, OpenAnalysis, ParseRecord, Reparse, analyze, analyze_open, prepared,
+    Analyzed, Doc, KindFrom, OpenAnalysis, ParseRecord, Reparse, Standing, analyze, analyze_open,
+    prepared,
 };
 #[cfg(test)]
 pub(crate) use document::{PANIC_IN_ANALYSIS, PANIC_IN_FACTS};
@@ -71,11 +72,12 @@ use prefixes::{PrefixEntry, is_prefix_uri};
 pub(crate) use sparql_files::SPARQL_REFRESHES;
 use sparql_files::SparqlFile;
 pub(crate) use sparql_files::SparqlFreshness;
+use uri::is_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use uri::real;
 pub(crate) use uri::{
-    as_uri, canonical, file_path_of, file_uri_name, file_url_of, normalize_uri, path_to_uri,
-    uri_to_path,
+    as_uri, canonical, file_key, file_path_of, file_uri_name, file_url_of, normalize_uri,
+    path_to_uri, uri_to_path,
 };
 
 pub(crate) const PREFIX_FILE: &str = "prefixes.ttl";
@@ -394,10 +396,11 @@ impl Workspace {
         self.disk.get(uri)
     }
 
-    /// An open document that is a cached copy of an import: analyzed, but
-    /// neither registered with the knowledge index nor diagnosed.
-    pub(crate) fn is_cached_import(&self, uri: &str) -> bool {
-        self.open.get(uri).is_some_and(|d| d.cached_import)
+    /// Whether `uri` gets diagnostics: not an open cached copy of an import,
+    /// which is analyzed, but neither registered with the knowledge index
+    /// nor diagnosed.
+    pub(crate) fn is_diagnosed(&self, uri: &str) -> bool {
+        self.open.get(uri).is_none_or(|d| d.standing.diagnosed())
     }
 
     // ---- documents ----
@@ -443,12 +446,17 @@ impl Workspace {
         kind: DocKind,
         from: KindFrom,
     ) -> Effects {
-        let cached_import = kind != DocKind::Sparql
-            && self.import_cache.as_ref().is_some_and(|cache| {
-                uri_to_path(&uri).is_some_and(|p| canonical(&p).starts_with(cache))
-            });
+        let cached =
+            |cache: &PathBuf| uri_to_path(&uri).is_some_and(|p| canonical(&p).starts_with(cache));
+        let standing = if is_view(&uri) {
+            Standing::View
+        } else if kind != DocKind::Sparql && self.import_cache.as_ref().is_some_and(cached) {
+            Standing::CachedImport
+        } else {
+            Standing::Workspace
+        };
         // A SPARQL document never replaces an indexed RDF copy.
-        let supersedes = !cached_import && kind != DocKind::Sparql;
+        let supersedes = standing.registered() && kind != DocKind::Sparql;
         // The data changes unless the text is the indexed copy's.
         let changed = supersedes && self.disk.get(&uri).is_none_or(|a| *a.text != *text);
         if supersedes {
@@ -468,7 +476,7 @@ impl Workspace {
                 from,
                 analyzed: Analyzed::No,
                 query: None,
-                cached_import,
+                standing,
                 kept: Kept::default(),
             },
         );
@@ -593,7 +601,7 @@ impl Workspace {
         let mut data = false;
         if !gone
             .as_ref()
-            .is_some_and(|d| d.cached_import || d.kind == DocKind::Sparql)
+            .is_some_and(|d| !d.standing.registered() || d.kind == DocKind::Sparql)
         {
             // Only what the scan would index goes back to the index: an RDF file
             // below a root (a .txt opened as Turtle, or a file elsewhere, does not).
@@ -629,7 +637,7 @@ impl Workspace {
     /// open document's (once analyzed), else the disk copy's.
     fn sync(&mut self, uri: &str) {
         match self.open.get(uri) {
-            Some(d) if d.cached_import || d.kind == DocKind::Sparql => {}
+            Some(d) if !d.standing.registered() || d.kind == DocKind::Sparql => {}
             Some(d) => {
                 if let Some(a) = d.analyzed.current() {
                     self.knowledge.set(uri, Source::Open, a.clone());

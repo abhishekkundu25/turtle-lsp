@@ -10,7 +10,7 @@ use crate::jsonld::rename;
 use crate::jsonld::source::{DefId, Definition, Origin, UseKind};
 use crate::knowledge::{Knowledge, Source};
 use crate::syntax::{Span, Syntax};
-use crate::workspace::{normalize_uri, uri_to_path};
+use crate::workspace::{file_key, uri_to_path};
 use lsp_types::{Location, TextEdit, Uri};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ pub(crate) fn definition_location(
         Origin::Document => super::loc(a, enc, d.key),
         Origin::Remote(_) => None,
         Origin::File(url) => {
-            let uri = normalize_uri(url);
+            let uri = file_key(url);
             if let Some(file) = k.get(&uri).filter(|f| spells(&f.text)) {
                 return super::loc(file, enc, d.key);
             }
@@ -98,7 +98,7 @@ pub(crate) fn definition_location(
 /// A workspace context file's URI and text, by its URL: its analysis's
 /// text, else its text on disk.
 pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>)> {
-    let uri = normalize_uri(url);
+    let uri = file_key(url);
     if let Some(f) = k.get(&uri) {
         let text = f.text.clone();
         return Some((uri, text));
@@ -262,7 +262,7 @@ pub(crate) fn term_rename(
                 Some(d.key),
             )?;
             out.push_spans(&a.uri, &a.text, enc, edits)?;
-            (normalize_uri(&a.uri), Vec::new())
+            (file_key(&a.uri), Vec::new())
         }
         Origin::File(url) => {
             let (file_uri, file_text) =
@@ -279,14 +279,14 @@ pub(crate) fn term_rename(
         if src != Source::External
             && other.parsed.syntax == Syntax::JsonLd
             && other.uri != a.uri
-            && normalize_uri(&other.uri) != file_uri
+            && file_key(&other.uri) != file_uri
         {
             docs.push(other);
         }
     }
     let same = |source: &str, key: Span, term: &str| {
         source.starts_with("file:")
-            && normalize_uri(source) == file_uri
+            && file_key(source) == file_uri
             && key == d.key
             && term == &*d.term
     };
@@ -308,7 +308,7 @@ pub(crate) fn term_rename(
         if !in_scope {
             continue;
         }
-        let in_file = |o: &Origin| matches!(o, Origin::File(u) if normalize_uri(u) == file_uri);
+        let in_file = |o: &Origin| matches!(o, Origin::File(u) if file_key(u) == file_uri);
         let edits = rename::term_edits(&r, &doc.text, Some(dix), id, &in_file, None)
             .map_err(|e| format!("{e} (in {})", super::shown(&doc.uri)))?;
         out.push_spans(&doc.uri, &doc.text, enc, edits)?;

@@ -1199,3 +1199,89 @@ fn guard_turns_a_panic_into_an_error() {
     assert!(msg.contains("hover") && msg.contains("boom"), "{msg}");
     assert_eq!(guard("x", || 7), Ok(7));
 }
+
+/// b2-T6-7: an editor opens two revisions of one file as two buffers, under
+/// URIs that differ in the query. Each is its own document.
+#[test]
+fn one_revision_is_formatted_with_its_own_text() {
+    let mut e = embedded();
+    let (one, two) = ("file:///w/a.ttl?revision=1", "file:///w/a.ttl?revision=2");
+    open(
+        &mut e,
+        one,
+        "<http://example.org/first> <http://example.org/p> 1 .",
+    );
+    open(
+        &mut e,
+        two,
+        "<http://example.org/other> <http://example.org/p>  2.",
+    );
+    let names = |e: &mut Embedded, id, uri: &str| {
+        let symbols = ask(
+            e,
+            id,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        let names = symbols.as_array().into_iter().flatten();
+        names
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&mut e, 1, one), ["<http://example.org/first>"]);
+    assert_eq!(names(&mut e, 2, two), ["<http://example.org/other>"]);
+    let options = json!({"tabSize": 2, "insertSpaces": true});
+    let edits = ask(
+        &mut e,
+        3,
+        "textDocument/formatting",
+        json!({"textDocument": {"uri": one}, "options": options}),
+    );
+    for edit in edits.as_array().unwrap() {
+        let new = edit["newText"].as_str().unwrap();
+        assert!(
+            !new.contains("other") && !new.contains('2'),
+            "the other revision's text: {new}"
+        );
+    }
+    let edits = ask(
+        &mut e,
+        4,
+        "textDocument/formatting",
+        json!({"textDocument": {"uri": two}, "options": options}),
+    );
+    let new: Vec<_> = edits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["newText"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        new.concat(),
+        "<http://example.org/other> <http://example.org/p> 2 .\n"
+    );
+
+    // Closing one leaves the other open.
+    e.handle(vec![notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": two}}),
+    )]);
+    assert_eq!(names(&mut e, 5, one), ["<http://example.org/first>"]);
+    let position = json!({"textDocument": {"uri": one}, "position": {"line": 0, "character": 3}});
+    let hover = ask(&mut e, 6, "textDocument/hover", position);
+    assert!(
+        hover.to_string().contains("http://example.org/first"),
+        "{hover}"
+    );
+}
+
+/// The diagnostics of a document are published under the URI the client
+/// opened it with, whatever one spelling the server keys it by.
+#[test]
+fn a_revision_is_answered_under_the_clients_spelling() {
+    let mut e = embedded();
+    let uri = "file:///c%3A/x/a.ttl?r=1";
+    let sent = open(&mut e, uri, "<urn:a> <urn:p> .\n");
+    let errors = published(&sent, uri).expect("diagnostics under the client's URI");
+    assert!(!errors.is_empty());
+}

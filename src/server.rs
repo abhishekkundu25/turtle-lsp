@@ -1465,7 +1465,7 @@ impl Server {
 
     /// Diagnostics for `uri`, or the panic message if computing them failed.
     fn diagnostics_for(&mut self, uri: &str) -> Result<Option<Vec<Diagnostic>>, String> {
-        let cached_import = self.ws.is_cached_import(uri);
+        let cached_import = !self.ws.is_diagnosed(uri);
         guard("diagnostics", || {
             let status = |iri: &str| self.imports.statuses().get(iri);
             let imported = |uri: &str| crate::imports::imports_file(self.imports.files(), uri);

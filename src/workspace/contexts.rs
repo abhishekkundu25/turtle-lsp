@@ -4,7 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::Effects;
-use super::{Doc, DocKind, Workspace, normalize_uri, uri_to_path};
+use super::{Doc, DocKind, Workspace, file_key, uri_to_path};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex};
 
 pub(super) type ContextUses = Mutex<FxHashMap<String, Vec<String>>>;
 
-/// Record the contexts `uri`'s analysis asked for, a `file:` URL in the
-/// spelling documents are keyed by ([`normalize_uri`]), so a lookup compares
-/// strings. A document that asked for none, where none did, costs nothing.
+/// Record the contexts `uri`'s analysis asked for, a `file:` URL as the key
+/// of the file it names ([`file_key`]: the spelling the file's document is
+/// keyed by, without the fragment), so a lookup compares strings. A document that asked for none, where none did, costs nothing.
 fn record_contexts(uses: &mut FxHashMap<String, Vec<String>>, uri: &str, mut asked: Vec<String>) {
     if !asked.is_empty() {
         for u in asked.iter_mut().filter(|u| u.starts_with("file:")) {
-            *u = normalize_uri(u);
+            *u = file_key(u);
         }
         uses.insert(uri.to_string(), asked);
     } else if !uses.is_empty() {
@@ -86,7 +86,7 @@ impl<'a> DocContexts<'a> {
     }
 
     fn file(&self, url: &str) -> Result<RemoteDocument, LoadError> {
-        let key = normalize_uri(url);
+        let key = file_key(url);
         if let Some(d) = self.open.get(&key) {
             return Ok(RemoteDocument {
                 url: url.to_string(),
@@ -218,7 +218,7 @@ impl Workspace {
         if disk {
             self.context_changes += 1;
         }
-        let key = normalize_uri(url);
+        let key = file_key(url);
         let users = self.context_users(|u| u == key);
         let mut paths = Vec::new();
         for u in &users {
