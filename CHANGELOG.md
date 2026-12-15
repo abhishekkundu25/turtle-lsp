@@ -38,6 +38,16 @@
 - **The JSON-LD "Add prefix" fix and prefix completion dropped a
   `"@context": null` reset.** They now write `[null, { … }]`, so the node
   still does not take the outer context (its `@language`, for one).
+- **The graph view showed the parent of a sub-property as a class.** Both
+  ends of an `rdfs:subPropertyOf` link are properties now; only
+  `rdfs:subClassOf` links make a class.
+- **The SHACL lint took a sub-property for a known class.** `sh:class` and
+  `sh:targetClass` with a term linked only by `rdfs:subPropertyOf` now get
+  the `shacl-unknown-class` warning.
+- **The JSON-LD "Add prefix" fix and prefix completion had no effect on a
+  context array that ends in `null`** (`[{ … }, null]`). The member went
+  into the object before the `null`, which then dropped it. It now goes
+  after the last `null`.
 - **SPARQL variable completion before an operator** replaced the operator
   too: accepting `?price` at `?pr` in `?pr-1` wrote `?price` and dropped
   `-1`. Completion now replaces the token being completed, up to its end.

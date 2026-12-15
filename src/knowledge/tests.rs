@@ -1523,3 +1523,48 @@ fn a_sub_property_link_puts_both_ends_in_the_property_hierarchy() {
         assert_eq!(k.in_property_hierarchy(&iri), property, "ex:{local}");
     }
 }
+
+/// `in_class_hierarchy` answers what `super_classes` and `sub_classes`
+/// answer: both ends of a sub-class link, from a workspace source and an
+/// external one, and the bundled vocabularies; no end of a sub-property
+/// link, also when a source states both links between the same two terms.
+#[test]
+fn the_class_hierarchy_test_agrees_with_the_class_edges() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:Sub rdfs:subClassOf ex:Super .\n\
+         ex:C rdfs:subClassOf ex:X .\n\
+         ex:p rdfs:subPropertyOf ex:X .\n\
+         ex:both rdfs:subClassOf ex:target .\n\
+         ex:label rdfs:subPropertyOf rdfs:label .\n",
+    );
+    put_ttl(&mut k, "b", "ex:both rdfs:subPropertyOf ex:target .\n");
+    let none = Arc::new(PrefixMap::default());
+    let ext = format!("{CURATION_HEADER}ex:E rdfs:subClassOf ex:F .\n");
+    k.add_external("import:e", analysis("import:e", &ext, &none));
+    let rdfs = "http://www.w3.org/2000/01/rdf-schema#";
+    let owl = "http://www.w3.org/2002/07/owl#";
+    let skos = "http://www.w3.org/2004/02/skos/core#";
+    for (iri, class) in [
+        ("http://ex.org/Sub".to_string(), true),
+        ("http://ex.org/Super".to_string(), true),
+        ("http://ex.org/C".to_string(), true),
+        ("http://ex.org/X".to_string(), true),
+        ("http://ex.org/p".to_string(), false),
+        ("http://ex.org/both".to_string(), false),
+        ("http://ex.org/target".to_string(), false),
+        ("http://ex.org/label".to_string(), false),
+        ("http://ex.org/E".to_string(), true),
+        ("http://ex.org/F".to_string(), true),
+        ("http://ex.org/none".to_string(), false),
+        (format!("{owl}Class"), true),
+        (format!("{skos}prefLabel"), false),
+        (format!("{rdfs}label"), false),
+    ] {
+        let edges = !k.super_classes(&iri).is_empty() || !k.sub_classes(&iri).is_empty();
+        assert_eq!(edges, class, "{iri}: the class edges");
+        assert_eq!(k.in_class_hierarchy(&iri), class, "{iri}");
+    }
+}

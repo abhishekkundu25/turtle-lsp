@@ -230,8 +230,43 @@ impl Knowledge {
             .any(|id| analysis(id).super_properties.contains_key(&key))
             || e.object.iter().any(|id| {
                 let subs = self.slot(*id).facts.subs.get(key).unwrap_or_default();
-                subs.iter().any(|s| self.states_super_property(*s, key))
+                // The source that links `s` to `iri` says which link it is.
+                let supers = &analysis(id).super_properties;
+                subs.iter()
+                    .any(|s| supers.get(s).is_some_and(|v| v.contains(&key)))
             })
+    }
+
+    /// Whether `iri` is an end of an `rdfs:subClassOf` link: whether
+    /// [`Knowledge::super_classes`] or [`Knowledge::sub_classes`] has a
+    /// term, without collecting them.
+    pub(crate) fn in_class_hierarchy<K: IriKey + ?Sized>(&self, iri: &K) -> bool {
+        let Some(key) = iri.iri_key() else {
+            return false;
+        };
+        let vocab = vocab_term(&key).filter(|t| t.kind != TermKind::Property);
+        let vocab_class = vocab.is_some_and(|t| {
+            (t.supers.iter()).any(|o| Iri::get(o).is_none_or(|o| !self.is_super_property(key, o)))
+        });
+        let Some(e) = self.entries.get(&key) else {
+            return vocab_class;
+        };
+        vocab_class
+            || e.subject.iter().any(|id| {
+                let supers = self.slot(*id).analysis.supers.get(&key);
+                (supers.into_iter().flatten()).any(|o| !self.is_super_property(key, *o))
+            })
+            || e.object.iter().any(|id| {
+                let subs = self.slot(*id).facts.subs.get(key).unwrap_or_default();
+                subs.iter().any(|s| !self.is_super_property(*s, key))
+            })
+    }
+
+    /// Whether [`Knowledge::super_properties`] of `s` holds `o`.
+    fn is_super_property(&self, s: Iri, o: Iri) -> bool {
+        self.states_super_property(s, o)
+            || vocab_term(&s)
+                .is_some_and(|t| t.kind == TermKind::Property && t.supers.iter().any(|x| **x == *o))
     }
 
     /// Whether a source states `s rdfs:subPropertyOf o`.

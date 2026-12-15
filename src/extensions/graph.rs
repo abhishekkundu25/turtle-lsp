@@ -911,8 +911,8 @@ fn kind_of_types(types: &[Iri]) -> Option<NodeKind> {
 /// An IRI's kind: a shape by its types; else the term kind the workspace
 /// gives it ([`Knowledge::term_kind`]), property before class before
 /// concept; else the well-known vocabulary's; else its other types; else
-/// how the workspace uses it (a predicate is a property; what has
-/// instances, sub or super classes is a class).
+/// how the workspace uses it (a predicate or an end of a sub-property link
+/// is a property; what has instances, sub or super classes is a class).
 fn iri_kind(k: &Knowledge, iri: Iri) -> NodeKind {
     let types = k.types(&iri);
     if kind_of_types(&types) == Some(NodeKind::Shape) {
@@ -938,10 +938,10 @@ fn iri_kind(k: &Knowledge, iri: Iri) -> NodeKind {
     if let Some(kind) = kind_of_types(&types) {
         return kind;
     }
-    if k.used_as_predicate(&iri) {
+    if k.used_as_predicate(&iri) || k.in_property_hierarchy(&iri) {
         return NodeKind::Property;
     }
-    if !k.instances(&iri).is_empty() || !k.subs(&iri).is_empty() || !k.supers(&iri).is_empty() {
+    if k.in_class_hierarchy(&iri) || !k.instances(&iri).is_empty() {
         return NodeKind::Class;
     }
     NodeKind::Other
@@ -1407,6 +1407,30 @@ mod tests {
         assert_eq!(kind("ex:PumpShape"), NodeKind::Shape);
         assert_eq!(kind("ex:p1"), NodeKind::Individual);
         assert_eq!(kind("ex:p2"), NodeKind::Other);
+    }
+
+    /// Catches a classifier that reads every sub-term link as a class link:
+    /// the parent of an `rdfs:subPropertyOf` link is a property, and a
+    /// class and a property under one parent keep their kinds.
+    #[test]
+    fn a_sub_property_link_makes_both_ends_properties() {
+        let k = knowledge(&[(
+            "onto",
+            "ex:child rdfs:subPropertyOf ex:parent .\n\
+             ex:Sub rdfs:subClassOf ex:Super .\n\
+             ex:C rdfs:subClassOf ex:X .\n\
+             ex:p rdfs:subPropertyOf ex:X .\n",
+        )]);
+        let r = run(&k, serde_json::json!({}));
+        let kind = |n: &str| node(&r, n).kind;
+        assert_eq!(kind("ex:child"), NodeKind::Property);
+        assert_eq!(kind("ex:parent"), NodeKind::Property);
+        assert_eq!(kind("ex:Sub"), NodeKind::Class);
+        assert_eq!(kind("ex:Super"), NodeKind::Class);
+        assert_eq!(kind("ex:C"), NodeKind::Class);
+        assert_eq!(kind("ex:p"), NodeKind::Property);
+        // The parent of both links is a property, as in the type hierarchy.
+        assert_eq!(kind("ex:X"), NodeKind::Property);
     }
 
     /// Catches a label taken from the name, or a name that ignores the
