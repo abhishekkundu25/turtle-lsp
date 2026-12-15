@@ -92,6 +92,8 @@ export class LspClient {
     w.terminate()
     this.worker = null
     const message = "the language server stopped" + (cause ? `: ${cause}` : "")
+    const startup = this.pending.get(this.initId)
+    this.pending.delete(this.initId)
     for (const p of this.pending.values()) p.reject(new Error(message))
     this.pending.clear()
     this.inflight = 0
@@ -100,11 +102,14 @@ export class LspClient {
     const now = Date.now()
     this.crashes = [...this.crashes.filter((t) => now - t < 60_000), now]
     if (!this.initParams || this.crashes.length >= 3) {
+      startup?.reject(new Error(message))
       this.handlers.crash(message, { state: "off", dropped: [...this.open.keys()] })
       return
     }
     this.start()
-    this.post({ kind: "initialize", params: this.initParams }).catch(() => {})
+    const retry = this.initialize(this.initParams)
+    if (startup) startup.resolve(retry)
+    else retry.catch(() => {})
     if (this.config) this.send("workspace/didChangeConfiguration", this.config)
     for (const [uri, d] of this.open) this.send("textDocument/didOpen", { textDocument: { uri, ...d } })
     this.handlers.crash(message, { state: "restarted", dropped: [] })
@@ -152,6 +157,7 @@ export class LspClient {
     if (!this.worker) return Promise.reject(new Error("the language server is off"))
     if (token?.isCancellationRequested) return Promise.reject(canceled())
     const id = ++this.nextId
+    if (message.kind === "initialize") this.initId = id
     this.inflight++
     this.handlers.busy(true)
     return new Promise((resolve, reject) => {

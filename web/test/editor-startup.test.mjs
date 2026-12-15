@@ -89,3 +89,44 @@ test("a file shown for the first time gets the server's colours within 150 ms, n
     await ctx.close()
   }
 })
+
+test("the page starts when the first worker dies while it starts", async (t) => {
+  const ctx = await context()
+  t.after(() => ctx.close())
+  const page = await ctx.newPage()
+  await page.route("**/lsp-worker.js", (route) => route.fulfill({
+    contentType: "text/javascript", body: 'throw Error("simulated worker startup failure")',
+  }), { times: 1 })
+  await page.goto(origin + "/index.html")
+  await page.locator("body[data-ready='true'], body[data-ready='error']").waitFor()
+  assert.equal(await page.locator("body").getAttribute("data-ready"), "true")
+  assert.match(await page.locator("#status-version").textContent(), /^turtle-lsp \d/)
+  await page.locator('[role=treeitem][data-path="data/people.ttl"]').click()
+  await page.evaluate(() => {
+    const ed = window.monaco.editor.getEditors()[0]
+    const model = ed.getModel()
+    ed.setPosition(model.getPositionAt(model.getValue().indexOf("ex:worksFor") + 4))
+    ed.focus()
+    ed.trigger("test", "editor.action.showHover", {})
+  })
+  await page.locator(".monaco-hover", { hasText: "works for" }).waitFor()
+})
+
+test("Problems lists a file once after twenty renames", async (t) => {
+  const ctx = await context()
+  t.after(() => ctx.close())
+  const page = await ctx.newPage()
+  await page.goto(origin + "/index.html")
+  await page.locator("body[data-ready='true']").waitFor()
+  await page.getByRole("tab", { name: /^Problems/ }).click()
+  let file = "core.ttl"
+  for (let i = 0; i < 20; i++) {
+    await page.locator(`[role=treeitem][data-path="ontology/${file}"]`).click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Rename" }).click()
+    file = `core-${i}.ttl`
+    await page.locator(".tree-input").fill(file)
+    await page.locator(".tree-input").press("Enter")
+  }
+  await page.locator(".problem-file", { hasText: file }).waitFor()
+  assert.equal(await page.locator(".problem-file", { hasText: "ontology/core" }).count(), 1)
+})

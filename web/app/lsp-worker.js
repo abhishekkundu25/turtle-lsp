@@ -23,7 +23,6 @@ const ready = fetch(new URL("engine.wasm", import.meta.url))
   .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`engine.wasm: HTTP ${r.status}`))))
   .then(createEngine)
   .then((engine) => ({
-    engine,
     server: new EmbeddedServer(engine, {
       diagnostics: (uri, list) => post({ type: "diagnostics", uri, list }),
       request: (method, params) => post({ type: "serverRequest", method, params }),
@@ -72,7 +71,7 @@ async function pump() {
   }
 }
 
-async function handle({ engine, server }, items) {
+async function handle({ server }, items) {
   const { run, dropped } = plan(items)
   for (const { id } of dropped) post({ type: "response", id, error: "request cancelled" })
   const answers = []
@@ -108,7 +107,7 @@ async function handle({ engine, server }, items) {
     else {
       flush()
       if (kind === "initialize") reply(id, () => server.initialize(params))
-      else if (kind === "fixAll") reply(id, () => engine.call("fix_all", { files: params.files, settings: params.settings }))
+      else if (kind === "fixAll") reply(id, () => server.call("fix_all", params))
     }
   }
   flush()

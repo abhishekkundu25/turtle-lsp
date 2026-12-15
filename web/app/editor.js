@@ -1605,10 +1605,15 @@ function startServer() {
     if (!busy) for (const r of idle.splice(0)) r()
   })
   client.on("diagnostics", (uri, list) => {
-    W.diags.set(uri, list)
-    W.tally.set(uri, { e: list.filter((d) => d.severity === 1).length, w: list.filter((d) => d.severity === 2).length })
     const path = pathByUri.get(uri)
     const model = path && W.files.get(path)?.model
+    if (!model && !list.length) {
+      W.diags.delete(uri)
+      W.tally.delete(uri)
+    } else {
+      W.diags.set(uri, list)
+      W.tally.set(uri, { e: list.filter((d) => d.severity === 1).length, w: list.filter((d) => d.severity === 2).length })
+    }
     if (model) monaco.editor.setModelMarkers(model, "turtle-lsp", markers(monaco, list))
     changed({ tree: true, tabs: true, problems: true, status: true })
   })

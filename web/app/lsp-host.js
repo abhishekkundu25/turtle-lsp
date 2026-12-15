@@ -213,7 +213,18 @@ export class EmbeddedServer {
   run(op, payload) {
     let out
     try {
-      out = this.engine.call(op, payload)
+      out = this.call(op, payload)
+    } catch (e) {
+      if (e.crashed) return // call already rejected the pending requests
+      throw e
+    }
+    this.schedule(out.due)
+    for (const m of out.messages) this.received(m)
+  }
+
+  call(op, payload) {
+    try {
+      return this.engine.call(op, payload)
     } catch (e) {
       if (!e.crashed) throw e
       // `state`: "restarted" (with every document), "dropped" (without the
@@ -241,10 +252,8 @@ export class EmbeddedServer {
       for (const p of this.pending.values()) p.reject(error)
       this.pending.clear()
       this.on.crash?.(error)
-      return
+      throw error
     }
-    this.schedule(out.due)
-    for (const m of out.messages) this.received(m)
   }
 
   // A fresh server with the open documents, after a crash. If the replay
@@ -311,8 +320,10 @@ export class EmbeddedServer {
       } catch {}
       this.send({ jsonrpc: "2.0", id: m.id, result })
     } else if (m.method === "textDocument/publishDiagnostics") {
-      this.published.set(m.params.uri, m.params.diagnostics)
-      this.on.diagnostics?.(m.params.uri, m.params.diagnostics)
+      const { uri, diagnostics } = m.params
+      if (!diagnostics.length && !this.open.has(uri)) return this.forget(uri)
+      this.published.set(uri, diagnostics)
+      this.on.diagnostics?.(uri, diagnostics)
     } else {
       this.on.notification?.(m.method, m.params)
     }

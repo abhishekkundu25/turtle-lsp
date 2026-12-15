@@ -551,7 +551,7 @@ test("a worker that dies fails what waits on it, and a new one takes over with t
 
 test("a message the worker cannot read is a death too, and the third in a minute leaves the language server off", async () => {
   const { client, events, worker } = await fakeClient()
-  client.initialize({ processId: null }).catch(() => {})
+  const startup = client.initialize({ processId: null })
   worker().onmessageerror({ preventDefault() {} })
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted"])
   die(worker())
@@ -561,6 +561,7 @@ test("a message the worker cannot read is a death too, and the third in a minute
   die(worker())
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted", "restarted", "off"])
   assert.deepEqual(events.crash[2].dropped, [URI])
+  await assert.rejects(startup, /language server stopped/)
   assert.equal(FakeWorker.all.length, count)
   assert.equal(client.inflight, 0)
   assert.match((await settled(client.request("textDocument/hover", {}))).message, /is off/)
@@ -616,4 +617,108 @@ test("Fix All is asked with the settings last sent to the server", async () => {
   const files = [{ name: "a.ttl", text: "" }]
   client.fixAll(files).catch(() => {})
   assert.deepEqual(worker().sent.at(-1), { kind: "fixAll", params: { files, settings }, id: client.nextId })
+})
+
+test("a trap in Fix All restarts the server with the open documents", async (t) => {
+  const Instance = WebAssembly.Instance
+  let trap = false
+  t.mock.method(WebAssembly, "Instance", function (...args) {
+    const { exports } = new Instance(...args)
+    const wrapped = {
+      ...exports,
+      tl_call(...call) {
+        if (trap) {
+          trap = false
+          throw new WebAssembly.RuntimeError("injected trap")
+        }
+        return exports.tl_call(...call)
+      },
+    }
+    return { exports: wrapped }
+  })
+  t.mock.method(globalThis, "fetch", async () => new Response(wasm))
+  let answer, idle
+  globalThis.self = {
+    postMessage(m) {
+      if (m.type === "response") answer(m)
+      if (m.type === "idle" && !m.busy) idle?.()
+    },
+  }
+  t.after(() => delete globalThis.self)
+  await import("../app/lsp-worker.js?trap")
+  let id = 0
+  const send = (kind, params, method) => new Promise((resolve) => {
+    answer = resolve
+    self.onmessage({ data: { id: ++id, kind, params, method } })
+  })
+  const textDocument = { uri: URI }
+  await send("initialize", { capabilities: {} })
+  self.onmessage({ data: { kind: "notify", method: "textDocument/didOpen", params: {
+    textDocument: { ...textDocument, languageId: "turtle", version: 1, text: TEXT },
+  } } })
+  const symbols = () => send("request", { textDocument }, "textDocument/documentSymbol")
+  const settled = new Promise((resolve) => (idle = resolve))
+  const before = await symbols()
+  await settled
+  assert.ok(before.result.length)
+  trap = true
+  assert.match((await send("fixAll", { files: [] })).error, /injected trap/)
+  const replayed = new Promise((resolve) => (idle = resolve))
+  const after = await symbols()
+  assert.equal(after.error, undefined)
+  assert.deepEqual(after.result, before.result)
+  await replayed
+})
+
+test("a closed document leaves no entry in the host's publications", async (t) => {
+  const host = new EmbeddedServer(await createEngine(wasm))
+  t.after(() => host.stop())
+  await host.initialize({ capabilities: {} })
+  for (let i = 0; i < 100; i++) {
+    const uri = `file:///work/${i}.ttl`
+    host.notify("textDocument/didOpen", { textDocument: { uri, languageId: "turtle", version: 1, text: "" } })
+    host.notify("textDocument/didClose", { textDocument: { uri } })
+  }
+  assert.equal(host.published.size, 0)
+})
+
+test("a trap at each step either replays the current document or reports the server off", async () => {
+  for (const op of ["lsp", "fix_all", "lsp_tick"]) {
+    for (const step of ["before initialize", "after open", "after edit"]) {
+      const real = await createEngine(wasm)
+      let armed = false
+      const crashes = []
+      const host = new EmbeddedServer({
+        call(name, payload) {
+          if (armed && name === op) {
+            armed = false
+            throw Object.assign(new Error("injected trap"), { crashed: true })
+          }
+          return real.call(name, payload)
+        },
+      }, { crash: (e) => crashes.push(e.state) })
+      const textDocument = { uri: URI }
+      const symbols = () => host.request("textDocument/documentSymbol", { textDocument })
+      try {
+        if (step !== "before initialize") {
+          await host.initialize({ capabilities: {} })
+          host.notify("textDocument/didOpen", { textDocument: { ...textDocument, languageId: "turtle", version: 1, text: TEXT } })
+          if (step === "after edit") host.notify("textDocument/didChange", {
+            textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text: TEXT.replace("ex:a", "ex:edited") }],
+          })
+        }
+        armed = true
+        if (op === "fix_all") assert.throws(() => host.call(op, { files: [] }), /injected trap/)
+        else if (op === "lsp_tick") host.run(op, {})
+        else await assert.rejects(symbols(), /injected trap/)
+        assert.deepEqual(crashes, [step === "before initialize" ? "off" : "restarted"], `${op} ${step}`)
+        if (step !== "before initialize") {
+          const names = (await symbols()).map((s) => s.name)
+          assert.ok(names.includes(step === "after edit" ? "ex:edited" : "ex:a"), JSON.stringify(names))
+        }
+      } finally {
+        host.stop()
+      }
+    }
+  }
 })
