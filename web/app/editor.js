@@ -167,6 +167,10 @@ function addFile(path, text, { disk, refresh = false } = {}) {
     const contentChanges = e.changes.map((c) => ({ range: fromMonacoRange(c.range), text: c.text }))
     client.notify("textDocument/didChange", { textDocument: { uri: key, version: model.getVersionId() }, contentChanges })
     touch(path)
+    if (path === shownFile() && !$("view-outline").hidden) {
+      clearTimeout(outlineTimer)
+      outlineTimer = setTimeout(renderOutline, 300)
+    }
     changed({ tabs: true })
   })
   // The model's text, which the server's copy must equal: Monaco may have
@@ -189,6 +193,7 @@ function removeFile(path, { keepGroups = false } = {}) {
   W.files.delete(path)
   touch(path)
   for (let i = W.groups.length - 1; i >= 0; i--) {
+    if (!keepGroups) queries.replaceFile(W.groups[i], f)
     W.groups[i].views.delete(path)
     closeTab(path, { group: i, quiet: true, force: true, keepGroup: keepGroups })
   }
@@ -211,6 +216,7 @@ function movePath(from, to) {
     removeFile(p, { keepGroups: true })
     addFile(dest, text, { disk: root && under(root.root, from) ? f.disk : undefined })
     for (const { g, tab, active } of was) {
+      queries.replaceFile(g, f, W.files.get(dest))
       if (tab >= 0) g.tabs.splice(Math.min(tab, g.tabs.length), 0, dest)
       if (active) reopen.set(g, dest)
     }
@@ -538,7 +544,10 @@ function addGroup() {
   el.innerHTML = `<div class="tabs" role="tablist" aria-label="Open files"></div><div class="crumbs"><span class="crumbs-path"></span></div><div class="editor-host"></div><div class="welcome" hidden><p><b>No file open.</b> Pick one in the explorer.</p><p><kbd>Ctrl</kbd>+<kbd>P</kbd> Go to file · <kbd>F1</kbd> Commands · <kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> Format · <kbd>F2</kbd> Rename · <kbd>Ctrl</kbd>+<kbd>.</kbd> Quick fix</p></div>`
   $("groups").append(el)
   const ed = monaco.editor.create(el.querySelector(".editor-host"), editorOptions())
-  const g = { tabs: [], active: null, views: new Map(), editor: ed, el }
+  const g = {
+    tabs: [], active: null, views: new Map(), editor: ed, el,
+    get file() { return W.files.get(this.active) },
+  }
   W.groups.push(g)
   ed.onDidFocusEditorText(() => focusGroup(W.groups.indexOf(g)))
   ed.onDidChangeCursorPosition(() => changed({ status: true }))
@@ -629,12 +638,17 @@ function reveal(path, range) {
   editor.focus()
 }
 
+let outlineTimer
 async function renderOutline() {
+  clearTimeout(outlineTimer)
+  if ($("view-outline").hidden) return
   const box = $("outline")
-  const file = shownFile()
+  const file = W.groups[W.g].file
   if (!file) return (box.innerHTML = "")
-  const model = W.files.get(file).model
+  const { model } = file
+  const version = model.getVersionId()
   const symbols = (await client.request("textDocument/documentSymbol", { textDocument: { uri: model.uri.toString() } }).catch(() => null)) ?? []
+  if ($("view-outline").hidden || W.groups[W.g].file !== file || model.getVersionId() !== version) return
   let html = ""
   const walk = (list, depth) => {
     for (const s of list) {

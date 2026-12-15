@@ -508,6 +508,50 @@ test("Go to File finds symbols across the workspace with '#' and in the file wit
   }
 })
 
+test("the Outline follows an edit of its document", async () => {
+  const { page, close } = await open()
+  try {
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage
+      // Monaco's sticky scroll asks for the same symbols independently.
+      window.monaco.editor.getEditors()[0].updateOptions({ stickyScroll: { enabled: false } })
+      window.symbolRequests = 0
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m?.method === "textDocument/documentSymbol") window.symbolRequests++
+        return post.call(this, m, ...rest)
+      }
+      window.monaco.editor.getEditors()[0].getModel().setValue("<urn:old> <urn:p> <urn:o> .")
+    })
+    await page.locator("#act-outline").click()
+    const rows = page.locator("#outline [data-line]")
+    await rows.filter({ hasText: "<urn:old>" }).waitFor()
+    const calls = () => page.evaluate(() => window.symbolRequests)
+    const start = await calls()
+    await page.evaluate(() => {
+      const ed = window.monaco.editor.getEditors()[0]
+      ed.getModel().setValue("\n<urn:new> <urn:p> <urn:o> .")
+      ed.focus()
+    })
+    const comment = "#1234567890123456789"
+    await page.keyboard.type(comment)
+    assert.equal(await calls(), start)
+    await settled(page)
+    await page.waitForTimeout(800)
+    assert.deepEqual(await rows.allTextContents(), ["<urn:new>"])
+    assert.equal(await calls(), start + 1)
+    await rows.first().click()
+    assert.equal(await page.evaluate(() => window.monaco.editor.getEditors()[0].getPosition().lineNumber), 2)
+    await page.locator("#act-explorer").click()
+    const hidden = await calls()
+    await at(page, comment, 0)
+    await page.keyboard.type(comment)
+    await page.waitForTimeout(800)
+    assert.equal(await calls(), hidden)
+  } finally {
+    await close()
+  }
+})
+
 test("edits travel as ranges and the server keeps the same text", async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   // Record what the page sends the language server worker.
