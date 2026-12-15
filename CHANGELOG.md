@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **JSON-LD parses faster.** On a 30,000-line document a parse takes about
+  15% less time and makes 18% fewer allocations, and a keystroke about 11%
+  less time. An object with no duplicate key is read without a copy of its
+  member list, a node skips the type-scoped contexts when no term has one,
+  and the references of a document in the usual layout need no sort. The
+  line index of a file in any format is built about 40% faster.
+
 ### Fixed
 
 - **A `turtle/graph` layout** stops when its request is cancelled and at

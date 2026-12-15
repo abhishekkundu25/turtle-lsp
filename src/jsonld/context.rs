@@ -267,7 +267,7 @@ const TERM_KEYWORDS: &[&str] = &[
 ];
 
 pub(crate) fn is_keyword(s: &str) -> bool {
-    KEYWORDS.contains(&s)
+    s.starts_with('@') && KEYWORDS.contains(&s)
 }
 
 /// `@` followed by one or more ASCII letters: reserved for future keywords.
@@ -607,6 +607,9 @@ type DefMap = FxHashMap<Arc<str>, Arc<TermDefinition>>;
 struct Terms {
     base: Arc<DefMap>,
     overlay: Arc<FxHashMap<Arc<str>, Option<Arc<TermDefinition>>>>,
+    /// Whether a definition with a scoped context was ever set here; it
+    /// stays true when that definition goes.
+    scoped: bool,
 }
 
 impl Terms {
@@ -618,6 +621,7 @@ impl Terms {
     }
 
     fn set(&mut self, term: &str, def: Option<Arc<TermDefinition>>) {
+        self.scoped |= def.as_ref().is_some_and(|d| d.context.is_some());
         let overlay = Arc::make_mut(&mut self.overlay);
         if def.is_none() && !self.base.contains_key(term) {
             overlay.remove(term);
@@ -720,6 +724,12 @@ impl ActiveContext {
 
     pub(crate) fn term(&self, term: &str) -> Option<&TermDefinition> {
         self.terms.get(term).map(|d| &**d)
+    }
+
+    /// Whether a term may have a scoped context; false when none ever had
+    /// one, so no `@type` value can bring a type-scoped context.
+    pub(crate) fn has_scoped_terms(&self) -> bool {
+        self.terms.scoped
     }
 
     /// Every term definition, in no particular order.
