@@ -100,9 +100,10 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
                 if a.diff {
                     // Like git: `a/abs/x.ttl`, not `a//abs/x.ttl`.
                     let label = shown.trim_start_matches('/');
+                    // With the byte order mark, so the patch applies to the file.
                     let d = diff::unified(
-                        &file.text,
-                        &text,
+                        &file.signed(&file.text),
+                        &file.signed(&text),
                         &format!("a/{label}"),
                         &format!("b/{label}"),
                     );

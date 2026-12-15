@@ -79,6 +79,8 @@ test("a leading UTF-8 byte order mark is ignored on input and kept on rewrite", 
   assert.equal(run(ws, ["format", "--check", "-"], formatted).code, 0)
   assert.equal(run(ws, ["format", "-"], formatted).out, formatted)
   assert.equal(run(ws, ["format", "-"], ttl).out, formatted)
+  // A patch from --diff applies to the file: its first line has the mark.
+  assert.match(run(ws, ["format", "--diff", "a.jsonld"]).out, /^-\uFEFF\{"a":1\}$/m)
   assert.equal(run(ws, ["format", "a.jsonld"]).code, 0)
   assert.equal(read(ws, "a.jsonld"), `${BOM}{\n  "a": 1\n}\n`)
   assert.equal(run(ws, ["check", "--fix", "fix.ttl"]).code, 0)
