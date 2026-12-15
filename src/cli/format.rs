@@ -66,7 +66,9 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
                 passed_over += 1;
                 continue;
             }
-            FormatOutcome::Unchanged if stdin && !dry => out.write_all(file.text.as_bytes()),
+            FormatOutcome::Unchanged if stdin && !dry => {
+                out.write_all(file.signed(&file.text).as_bytes())
+            }
             FormatOutcome::Unchanged => continue,
             FormatOutcome::Refused(reason) => {
                 eprintln!("{}: not formatted: {reason}", file.shown);
@@ -77,7 +79,7 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
             FormatOutcome::Changed(text) => {
                 let shown = &file.shown;
                 if !dry && !stdin {
-                    match files::write_back(&file.path, file.stamp, &text) {
+                    match files::write_back(&file.path, file.stamp, &file.signed(&text)) {
                         Ok(()) => {
                             changed += 1;
                             listed.push(json!({ "path": shown, "status": "formatted" }));
@@ -110,7 +112,7 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
                 } else if dry {
                     Ok(())
                 } else {
-                    out.write_all(text.as_bytes())
+                    out.write_all(file.signed(&text).as_bytes())
                 }
             }
         };

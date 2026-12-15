@@ -491,7 +491,13 @@ pub(crate) fn organise_block(
     let mut units: Vec<Unit> = Vec::new();
     let mut region_start = line_start(text, first.span.start as usize);
     while region_start > after_header {
-        let above = line_start(text, region_start - 1);
+        // Back over the line end of the line above: `\r\n` is one.
+        let eol = if text[..region_start].ends_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let above = line_start(text, region_start - eol);
         if !text[above..region_start]
             .trim_start_matches([' ', '\t'])
             .starts_with('#')
@@ -941,6 +947,29 @@ mod tests {
             run(&text, "ex:a", "Organise prefixes", false).unwrap(),
             format!("{header}{ex}{owl}\nex:a a owl:Thing .\n")
         );
+    }
+
+    /// A comment above the first prefix, below the header, moves or goes
+    /// with that prefix, with `\r\n` line ends as with `\n`.
+    #[test]
+    fn organise_carries_the_first_prefix_comment_with_either_line_end() {
+        for eol in ["\n", "\r\n"] {
+            let lines = |l: &[&str]| l.iter().map(|l| format!("{l}{eol}")).collect::<String>();
+            let (b, a) = ("@prefix b: <http://b/> .", "@prefix a: <http://a/> .");
+            let moved = lines(&["# header", "", "# about b", b, a, "a:x b:y ."]);
+            assert_eq!(
+                run(&moved, "a:x", "Organise prefixes", false).unwrap(),
+                lines(&["# header", "", a, "# about b", b, "a:x b:y ."]),
+                "{eol:?}"
+            );
+            let stale = "@prefix stale: <urn:stale:> .";
+            let dropped = lines(&["# header", "", "# about stale", stale, a, "a:x a:y ."]);
+            assert_eq!(
+                run(&dropped, "a:x", "Organise prefixes", false).unwrap(),
+                lines(&["# header", "", a, "a:x a:y ."]),
+                "{eol:?}"
+            );
+        }
     }
 
     #[test]

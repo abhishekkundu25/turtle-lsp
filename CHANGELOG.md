@@ -20,8 +20,10 @@
   between declarations holds text other than a comment. It could delete
   the line when the first syntax error was above the declarations.
 - **The command line reads files and standard input with a UTF-8 byte
-  order mark** as the editor does. `format` and `check --fix` omit the
-  mark when they rewrite a file.
+  order mark** as the editor does. `check` reported a syntax error at 1:1,
+  `format` refused the file, and `check --fix` wrote its declaration before
+  the mark. `format` and `check --fix` keep the mark when they rewrite a
+  file.
 - **The "Add prefix" quick fix of an older diagnostic** is no longer offered
   once the prefix is declared, in Turtle and SPARQL. It added a second
   declaration that bound the prefix to another namespace.
