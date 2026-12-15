@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- **A `turtle/graph` layout** stops when its request is cancelled and at
+  shutdown. The server stayed up after `exit` until the layout ended,
+  seconds for a large graph.
 - **"Organise prefixes" in Turtle keeps the file header.** A comment such
   as a licence directly above the first prefix moved with it or was
   deleted when the prefix was unused.

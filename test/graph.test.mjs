@@ -4,7 +4,10 @@ import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
+import { createRequire } from "node:module"
 import { startServer, uriOf, tempDir, positionOf } from "./lsp-client.mjs"
+
+const { CancellationTokenSource } = createRequire(import.meta.url)("vscode-jsonrpc/node")
 
 const PREFIXES = `@prefix ex: <http://example.org/> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
@@ -20,6 +23,7 @@ ex:v1 a ex:Valve .
 const EX = "http://example.org/"
 const SUBCLASS = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
 const InvalidParams = -32602
+const RequestCanceled = -32800
 
 const ids = (r) => r.nodes.map((n) => n.id).sort()
 const edges = (r) => r.edges.map((e) => `${r.nodes[e.source].id} ${e.predicate} ${r.nodes[e.target].id}`).sort()
@@ -155,15 +159,27 @@ describe("turtle/graph on a big workspace", () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  test("a long layout does not hold back other requests", async () => {
+  test("the largest graph a request can ask for comes over the wire whole", async () => {
+    const r = await s.request("turtle/graph", { maxNodes: N, layout: { iterations: 0 } })
+    assert.equal(r.nodes.length, N)
+    assert.equal(r.positions.length, 2 * N)
+  })
+
+  // The largest layout a request can ask for: seconds on any machine (3 s
+  // on 12 cores, 15 s on one). No test waits for it to end.
+  const LONGEST = { maxNodes: N, layout: { iterations: 1000 } }
+
+  test("a long layout does not hold back other requests, and $/cancelRequest stops it", async () => {
     const smallUri = uriOf(path.join(dir, "small.ttl"))
     s.open(smallUri, model)
     await s.diagnosticsFor(smallUri)
-    let graphDone = 0
+    const source = new CancellationTokenSource()
+    let graphDone = null
     const t0 = performance.now()
-    const graph = s
-      .request("turtle/graph", { maxNodes: N, layout: { iterations: 1000 } })
-      .then((r) => ((graphDone = performance.now()), r))
+    const graph = s.request("turtle/graph", LONGEST, source.token).then(
+      (r) => ((graphDone = performance.now()), r),
+      (e) => ((graphDone = performance.now()), e),
+    )
     // Let the server take the graph request first.
     await new Promise((r) => setTimeout(r, 50))
     const hover = await s.request("textDocument/hover", {
@@ -172,11 +188,32 @@ describe("turtle/graph on a big workspace", () => {
     })
     const hoverDone = performance.now()
     assert.match(hover.contents.value, /Pump/)
-    const r = await graph
-    assert.equal(r.nodes.length, N)
-    assert.ok(graphDone - t0 > 500, `the layout took ${Math.round(graphDone - t0)} ms: too short to tell`)
-    assert.ok(hoverDone < graphDone, `hover answered after the graph (${Math.round(hoverDone - t0)} ms, ${Math.round(graphDone - t0)} ms)`)
+    assert.equal(graphDone, null, `the graph was answered before the hover (${Math.round(graphDone - t0)} ms)`)
     assert.ok(hoverDone - t0 < 1000, `hover took ${Math.round(hoverDone - t0)} ms`)
+    // Cancelled while it runs: the layout stops at its next step (one step
+    // of 20,000 nodes is about 15 ms on one core).
+    const cancelled = performance.now()
+    source.cancel()
+    const answer = await graph
+    assert.equal(answer.code, RequestCanceled, JSON.stringify(answer))
+    assert.ok(graphDone - cancelled < 1000, `the layout went on for ${Math.round(graphDone - cancelled)} ms after the cancel`)
+  })
+
+  test("shutdown stops a running layout: the server exits at once", async () => {
+    const own = await startServer({ cwd: dir })
+    try {
+      await indexed(own, N)
+      own.request("turtle/graph", LONGEST).catch(() => {})
+      // Messages are taken in order: once this is answered, the layout runs.
+      await own.request("workspace/symbol", { query: "n1" })
+    } catch (e) {
+      await own.stop()
+      throw e
+    }
+    const t0 = performance.now()
+    await own.stop()
+    const took = performance.now() - t0
+    assert.ok(took < 1000, `the server took ${Math.round(took)} ms to exit`)
   })
 })
 

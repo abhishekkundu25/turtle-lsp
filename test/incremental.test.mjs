@@ -143,6 +143,10 @@ for (const c of cases) {
     const uri = uriOf(path.join(ws, path.basename(c.file)))
     const s = await startServer({ cwd: ws })
     try {
+      // Until the initial index lands, findings that say a term is known
+      // nowhere are left out; a request is answered only after it lands.
+      // So the edits and the reopen are diagnosed against the same index.
+      await s.request("workspace/symbol", { query: "" })
       const { text, diagnostics } = await edited(s, uri, c)
       assert.ok(diagnostics.length > 0, "the edits leave something to report")
       assert.deepEqual(diagnostics, await reopened(s, uri, text, c.lang))

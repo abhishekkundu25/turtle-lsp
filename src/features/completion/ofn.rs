@@ -809,64 +809,71 @@ mod tests {
     /// mapping in full: a Functional document is not spliced). The context
     /// is read from the last axiom mapped whole, not from the start; the
     /// terms are the document's 3,134 classes, cut to the 200 shown. On an
-    /// M-series laptop at load 7 (other builds running): the analysis
-    /// 7.4 ms; completion 15 µs at the axiom, 0.51 ms in the class slot and
-    /// 0.60 ms after `ex:C_00`, a twelfth of it. The checks are ratios, as
-    /// in `src/workspace/tests.rs`, with three times that room; the
+    /// M-series laptop: the analysis 5-7 ms; completion 7-15 µs at the axiom
+    /// and 0.35-0.75 ms in the class slot, 0.07-0.11 of the analysis with
+    /// mimalloc or the system allocator alike.
+    ///
+    /// Each round times an analysis and then a completion, and each case is
+    /// checked on the median of its rounds' ratios, as in
+    /// `tests/jsonld_budget.rs`: a slow moment on a shared runner slows the
+    /// two of a round alike (a macOS runner once timed one completion burst
+    /// at 3.6x the one before it, against a single analysis). The bound is
+    /// a quarter of the analysis, more than twice what is measured; a
+    /// completion that analyses the document again is over one. The
     /// wall-clock bound only catches a completion gone badly wrong.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_completion_in_a_large_functional_document_is_a_fraction_of_its_analysis() {
+        const ROUNDS: usize = 7;
         let base = large(1 << 20);
         let mid = base.len() / 2;
         let line = mid + base[mid..].find("\nSubClassOf(").unwrap() + 1;
         let slot = line + base[line..].find(' ').unwrap() + 1;
         let cases = [(line, ""), (slot, ""), (slot, "ex:C_00")];
-        let median = |v: &mut Vec<std::time::Duration>| {
-            v.sort();
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
             v[v.len() / 2]
         };
-        let mut analyses = Vec::new();
-        let mut completions = Vec::new();
+        let mut report = Vec::new();
         for (at, typed) in cases {
             let text = format!("{}{typed}{}", &base[..at], &base[at..]);
-            let t = std::time::Instant::now();
-            let a = Arc::new(Analysis::new(URI.into(), &text, Arc::default(), true));
-            analyses.push(t.elapsed());
-            assert!(a.parsed.errors.is_empty() || !typed.is_empty());
-            let mut k = Knowledge::default();
-            k.set(URI, Source::Open, a.clone());
-            let pos = a.position(Encoding::Utf16, (at + typed.len()) as u32);
-            let mut times = Vec::new();
-            let mut list = None;
-            for _ in 0..7 {
+            let mut ratios = Vec::new();
+            let mut slowest = std::time::Duration::ZERO;
+            for _ in 0..ROUNDS {
+                let t = std::time::Instant::now();
+                let a = Arc::new(Analysis::new(URI.into(), &text, Arc::default(), true));
+                let analysis = t.elapsed();
+                assert!(a.parsed.errors.is_empty() || !typed.is_empty());
+                let mut k = Knowledge::default();
+                k.set(URI, Source::Open, a.clone());
+                let pos = a.position(Encoding::Utf16, (at + typed.len()) as u32);
                 let t = std::time::Instant::now();
                 let got = super::super::complete_in(&a, &k, Encoding::Utf16, pos, true);
-                times.push(t.elapsed());
-                list = Some(got);
+                let completion = t.elapsed();
+                ratios.push(completion.as_secs_f64() / analysis.as_secs_f64());
+                slowest = slowest.max(completion);
+                let CompletionResponse::List(list) = got else {
+                    panic!("a list")
+                };
+                let labels: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
+                let want = if at == line {
+                    "SubClassOf"
+                } else {
+                    "ex:C_0000001"
+                };
+                assert!(labels.contains(&want), "{typed:?}: {labels:?}");
+                assert!(list.items.len() <= super::LIMIT);
             }
-            let Some(CompletionResponse::List(list)) = list else {
-                panic!("a list")
-            };
-            let labels: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
-            let want = if at == line {
-                "SubClassOf"
-            } else {
-                "ex:C_0000001"
-            };
-            assert!(labels.contains(&want), "{typed:?}: {labels:?}");
-            assert!(list.items.len() <= super::LIMIT);
-            completions.push(median(&mut times));
+            report.push((median(ratios), slowest));
         }
-        let analysis = median(&mut analyses);
         let msg = format!(
-            "{} bytes: analysis {analysis:?}; completions {completions:?}",
+            "{} bytes: completion / analysis, median of {ROUNDS} rounds, and the slowest completion: {report:.3?}",
             base.len()
         );
         eprintln!("{msg}");
-        for c in &completions {
-            assert!(*c * 4 < analysis, "{msg}");
-            assert!(c.as_millis() < 200, "{msg}");
+        for (ratio, slowest) in &report {
+            assert!(*ratio < 0.25, "{msg}");
+            assert!(slowest.as_millis() < 200, "{msg}");
         }
     }
 }
