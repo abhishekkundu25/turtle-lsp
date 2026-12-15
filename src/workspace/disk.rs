@@ -31,11 +31,15 @@ pub(super) struct Stamp {
 /// open it. Positions in a closed file are then the ones the client sees
 /// once it opens it, and a Turtle parser need not read the mark.
 pub(crate) fn read_text(path: &Path) -> Option<String> {
-    let mut text = std::fs::read_to_string(path).ok()?;
+    std::fs::read_to_string(path).ok().map(without_bom)
+}
+
+/// Strip one leading UTF-8 byte order mark in place.
+pub(crate) fn without_bom(mut text: String) -> String {
     if text.starts_with('\u{feff}') {
-        text.drain(..'\u{feff}'.len_utf8());
+        text.remove(0);
     }
-    Some(text)
+    text
 }
 
 pub(super) fn stamp_of(path: &Path) -> Option<Stamp> {

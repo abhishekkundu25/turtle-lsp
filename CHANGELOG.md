@@ -16,6 +16,17 @@
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.
+- **"Organise prefixes" in Turtle keeps the file header.** A comment such
+  as a licence directly above the first prefix moved with it or was
+  deleted when the prefix was unused.
+- **"Organise prefixes" in SPARQL** is no longer offered when a line
+  between declarations holds text other than a comment. It could delete
+  the line when the first syntax error was above the declarations.
+- **The command line reads files and standard input with a UTF-8 byte
+  order mark** as the editor does. `check` reported a syntax error at 1:1,
+  `format` refused the file, and `check --fix` wrote its declaration before
+  the mark. `format` and `check --fix` keep the mark when they rewrite a
+  file.
 - **SPARQL `PREFIX:` with no space** is now read as the prefixed name
   `PREFIX:`, as the grammar reads it, never as the keyword and the empty
   prefix. `DESCRIBE prefix: <urn:o>` no longer gives false `unused-prefix`

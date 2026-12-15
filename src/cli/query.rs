@@ -36,7 +36,9 @@ pub(crate) fn run(a: QueryArgs) -> Result<i32, Failure> {
         QuerySource::File(p) => {
             let path = files::real(&cwd.join(p));
             let shown = p.to_string_lossy().replace('\\', "/");
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("{shown}: {e}"))?;
+            let text = std::fs::read_to_string(&path)
+                .map(crate::workspace::without_bom)
+                .map_err(|e| format!("{shown}: {e}"))?;
             BatchFile::at_path(&path, &shown, text, false)
         }
         QuerySource::Inline(text) => {

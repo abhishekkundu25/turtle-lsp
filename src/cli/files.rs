@@ -6,7 +6,7 @@ use crate::batch::BatchFile;
 use crate::settings::{Ignored, Layer, SETTINGS_FILE, Settings, read_settings_file};
 use crate::workspace::{
     MAX_FILE_BYTES, MAX_FILES, Scan, canonical, is_rdf_file, is_sparql_path, path_to_uri,
-    scan_roots_capped,
+    scan_roots_capped, without_bom,
 };
 use rayon::prelude::*;
 use serde_json::Value;
@@ -69,7 +69,11 @@ pub(crate) struct File {
     pub(crate) root_relative: Option<String>,
     /// The file's `file:` URI.
     pub(crate) uri: String,
+    /// Without a leading byte order mark, which the editor does not see either.
     pub(crate) text: String,
+    /// The file started with a UTF-8 byte order mark: a rewrite puts it back,
+    /// so formatting and fixes never change a file's encoding signature.
+    pub(crate) bom: bool,
     pub(crate) reported: bool,
     /// Named by the user (a file path, or standard input), not found in a
     /// folder: `format` says why it leaves such a file alone, even when it
@@ -78,6 +82,15 @@ pub(crate) struct File {
 }
 
 impl File {
+    /// `text` as it is written back: with the byte order mark the file had.
+    pub(crate) fn signed<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        if self.bom {
+            format!("\u{feff}{text}").into()
+        } else {
+            text.into()
+        }
+    }
+
     pub(crate) fn batch(&self) -> BatchFile {
         BatchFile::at_path(&self.path, &self.shown, self.text.clone(), !self.reported)
             .expect("an absolute path has a file URI")
@@ -387,35 +400,35 @@ pub(crate) fn load_lenient(
     if let Some((path, _)) = &stdin {
         named.insert(path.clone());
     }
-    let entry =
-        |path: PathBuf, reported: bool, read: Result<(String, Stamp), (&'static str, String)>| {
-            let shown = shown(&path, &cwd);
-            let root_relative = relative(&path, &root);
-            let named = named.contains(&path);
-            let uri = path_to_uri(&path).unwrap_or_default();
-            match read {
-                Ok((text, stamp)) => Ok(File {
-                    root_relative,
+    let entry = |path: PathBuf, reported: bool, read: Read| {
+        let shown = shown(&path, &cwd);
+        let root_relative = relative(&path, &root);
+        let named = named.contains(&path);
+        let uri = path_to_uri(&path).unwrap_or_default();
+        match read {
+            Ok((text, bom, stamp)) => Ok(File {
+                root_relative,
+                uri,
+                shown,
+                path,
+                stamp,
+                text,
+                bom,
+                reported,
+                named,
+            }),
+            Err((code, message)) => Err((
+                reported,
+                Unread {
                     uri,
+                    root_relative,
                     shown,
-                    path,
-                    stamp,
-                    text,
-                    reported,
-                    named,
-                }),
-                Err((code, message)) => Err((
-                    reported,
-                    Unread {
-                        uri,
-                        root_relative,
-                        shown,
-                        code,
-                        message,
-                    },
-                )),
-            }
-        };
+                    code,
+                    message,
+                },
+            )),
+        }
+    };
     // Standard input is the one reported file, so it comes first.
     let stdin = stdin.map(|(path, bytes)| {
         let stamp = Stamp {
@@ -427,7 +440,7 @@ pub(crate) fn load_lenient(
         } else {
             decode(bytes)
         };
-        entry(path, true, text.map(|t| (t, stamp)))
+        entry(path, true, text.map(|(t, bom)| (t, bom, stamp)))
     });
     let read: Vec<Result<File, (bool, Unread)>> = stdin
         .into_iter()
@@ -468,9 +481,13 @@ fn is_rdf_or_sparql(path: &Path) -> bool {
     is_rdf_file(path) || is_sparql_path(path)
 }
 
-/// The text of the file at `path` and its [`Stamp`], or the code
-/// (`io` or `encoding`) and message of what went wrong.
-fn read_text(path: &Path) -> Result<(String, Stamp), (&'static str, String)> {
+/// What reading a file gave: its text (see [`decode`]), whether it had a
+/// byte order mark and its [`Stamp`]; or the code and message of the problem.
+type Read = Result<(String, bool, Stamp), (&'static str, String)>;
+
+/// The text of the file at `path` (see [`decode`]) and its [`Stamp`], or
+/// the code (`io` or `encoding`) and message of what went wrong.
+fn read_text(path: &Path) -> Read {
     let io = |e: std::io::Error| (IO_CODE, e.to_string());
     let mut file = std::fs::File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
@@ -479,7 +496,8 @@ fn read_text(path: &Path) -> Result<(String, Stamp), (&'static str, String)> {
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.read_to_end(&mut bytes).map_err(io)?;
-    Ok((decode(bytes)?, Stamp::of(&meta)))
+    let (text, bom) = decode(bytes)?;
+    Ok((text, bom, Stamp::of(&meta)))
 }
 
 fn over_the_size_limit() -> (&'static str, String) {
@@ -492,17 +510,21 @@ fn over_the_size_limit() -> (&'static str, String) {
     )
 }
 
-/// The text in `bytes`, or the `encoding` problem.
-fn decode(bytes: Vec<u8>) -> Result<String, (&'static str, String)> {
-    String::from_utf8(bytes).map_err(|e| {
-        (
-            ENCODING_CODE,
-            format!(
-                "not valid UTF-8 (first bad byte at offset {})",
-                e.utf8_error().valid_up_to()
-            ),
-        )
-    })
+/// The text in `bytes` without a leading byte order mark, as the editor
+/// reads it, and whether it had one; or the `encoding` problem.
+fn decode(bytes: Vec<u8>) -> Result<(String, bool), (&'static str, String)> {
+    let bom = bytes.starts_with(b"\xEF\xBB\xBF");
+    String::from_utf8(bytes)
+        .map(|t| (without_bom(t), bom))
+        .map_err(|e| {
+            (
+                ENCODING_CODE,
+                format!(
+                    "not valid UTF-8 (first bad byte at offset {})",
+                    e.utf8_error().valid_up_to()
+                ),
+            )
+        })
 }
 
 /// Replace the contents of the file at `path` with `new`, if it is still as
