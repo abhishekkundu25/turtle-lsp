@@ -213,6 +213,17 @@ test("check: --fix applies the safe fixes, --unsafe-fixes the renames too", (t) 
   assert.notEqual(read(ws2, "a.ttl"), text)
 })
 
+test("check --fix --unsafe-fixes: a JSON-LD label is trimmed at its @value in one run; an @index with the same text stays", (t) => {
+  const doc = (label) => `{"http://www.w3.org/2000/01/rdf-schema#label":{"@index":" X ","@value":"${label}"}}\n`
+  const ws = workspace(t, { "a.jsonld": doc(" X ") })
+  const r = run(ws, ["check", "--fix", "--unsafe-fixes"])
+  assert.equal(read(ws, "a.jsonld"), doc("X"))
+  assert.match(r.err, /Applied 1 fix in 1 file/)
+  const again = run(ws, ["check", "--fix", "--unsafe-fixes"])
+  assert.equal(read(ws, "a.jsonld"), doc("X"))
+  assert.doesNotMatch(again.err, /Applied/)
+})
+
 // Its URI was written with the brackets as they are, which is not a URI:
 // the file was checked, and no fix was offered for it.
 test("check --fix: a file whose name a URI must escape is fixed too", (t) => {
