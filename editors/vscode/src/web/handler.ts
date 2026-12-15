@@ -27,7 +27,7 @@
 
 import { uriMap, type UriMap } from "./uris.ts"
 import { ContentModified, Layers, StaleEdit, type ContentChange } from "./layers.ts"
-import { EmbeddedServer, plan } from "../../../../web/app/lsp-host.js"
+import { EmbeddedServer, WorkerHost } from "../../../../web/app/lsp-host.js"
 
 type Json = Record<string, unknown>
 
@@ -98,8 +98,6 @@ function withoutWatchers(p: Json): Json {
 
 /** The worker's handling of client messages: `post` sends one to the client. */
 export function createHandler(engine: Engine | Promise<Engine>, post: (message: Json) => void): Handler {
-  const ready = Promise.resolve(engine)
-  ready.catch(() => {}) // answered to each request, in pump()
   const layers = new Layers()
   let uris: UriMap = uriMap([])
   let server: EmbeddedServer | null = null
@@ -113,8 +111,6 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
   // rejected or has not answered is sent again when the server asks again
   // (after a restart).
   let registered = new Set<string>()
-  const queue: Item[] = []
-  let pumping: Promise<void> | null = null
 
   const respond = (id: number | string, answer: { result: unknown } | { error: { code: number; message: string } }) => post({ jsonrpc: "2.0", id, ...answer })
   const fail = (id: number | string, code: number, message: string) => respond(id, { error: { code, message } })
@@ -227,91 +223,28 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
     }
   }
 
-  // Requests and notifications in one engine call; the answers as they settle.
-  function batch(items: Item[]): Promise<unknown>[] {
-    const answers: Promise<unknown>[] = []
-    const run = () => {
-      for (const item of items) {
-        if (item.kind === "notify") notification(item.method, item.params)
-        else if (item.kind === "request") {
-          const { id, method } = item
-          if (!server) {
-            fail(id, ErrorCodes.ServerNotInitialized, "The Turtle language server is not initialized.")
-            continue
+  const host = new WorkerHost(engine, {
+    server: () => server,
+    notify: notification,
+    single: ({ id, params }: { id: string | number; params: unknown }, e: Engine) => initialize(id, params, e),
+    cancelled: (id: string | number) => fail(id, ErrorCodes.RequestCancelled, "The request was cancelled."),
+    loadFailed: (id: string | number, err: Error) => fail(id, ErrorCodes.InternalError, `The Turtle engine did not load: ${err?.message ?? err}`),
+    request(id: string | number, method: string, params: unknown) {
+      if (!server) return fail(id, ErrorCodes.ServerNotInitialized, "The Turtle language server is not initialized.")
+      return server.request(method, uris.toServer(params)).then(
+        (result) => {
+          try {
+            respond(id, { result: layers.forClient(uris.toClient(result ?? null)) })
+          } catch (err) {
+            if (!(err instanceof StaleEdit)) throw err
+            fail(id, ErrorCodes.ContentModified, err.message)
           }
-          answers.push(
-            server.request(method, uris.toServer(item.params)).then(
-              (result) => {
-                try {
-                  respond(id, { result: layers.forClient(uris.toClient(result ?? null)) })
-                } catch (err) {
-                  if (!(err instanceof StaleEdit)) throw err
-                  fail(id, ErrorCodes.ContentModified, err.message)
-                }
-              },
-              (err: { code?: number; message?: string }) => fail(id, err?.code ?? ErrorCodes.InternalError, uris.toClient({ message: String(err?.message ?? err) }).message),
-            ),
-          )
-        }
-      }
-    }
-    try {
-      if (server) server.batch(run)
-      else run()
-    } catch {
-      // The engine refused the batch: its requests were answered with the error.
-    }
-    return answers
-  }
-
-  async function handle(items: Item[], e: Engine): Promise<void> {
-    const { run, dropped }: { run: Item[]; dropped: Item[] } = plan(items)
-    for (const item of dropped) if (isId(item.id)) fail(item.id, ErrorCodes.RequestCancelled, "The request was cancelled.")
-    const answers: Promise<unknown>[] = []
-    let pending: Item[] = []
-    for (const item of run) {
-      if (item.kind !== "initialize") {
-        pending.push(item)
-        continue
-      }
-      answers.push(...batch(pending))
-      pending = []
-      await initialize(item.id, item.params, e)
-    }
-    answers.push(...batch(pending))
-    await Promise.all(answers)
-  }
-
-  async function pump(): Promise<void> {
-    while (queue.length) {
-      let e: Engine
-      try {
-        e = await ready
-      } catch (err) {
-        for (const item of queue.splice(0)) {
-          if (item.kind !== "notify" && item.kind !== "cancel") fail(item.id, ErrorCodes.InternalError, `The Turtle engine did not load: ${(err as Error)?.message ?? err}`)
-        }
-        continue
-      }
-      // Whatever came while the engine was busy is in this batch.
-      await handle(queue.splice(0), e)
-      // A turn of the event loop, for the messages that came meanwhile.
-      await new Promise((r) => setTimeout(r))
-    }
-  }
-
-  function enqueue(item: Item): void {
-    queue.push(item)
-    wake()
-  }
-
-  // An item queued after the pump's last look at the queue starts it again.
-  function wake(): void {
-    pumping ??= pump().finally(() => {
-      pumping = null
-      if (queue.length) wake()
-    })
-  }
+        },
+        (err: { code?: number; message?: string }) => fail(id, err?.code ?? ErrorCodes.InternalError, uris.toClient({ message: String(err?.message ?? err) }).message),
+      )
+    },
+  })
+  const enqueue = (item: Item) => host.enqueue(item)
 
   return {
     receive(data) {
@@ -339,7 +272,7 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
       }
     },
     async idle() {
-      while (pumping) await pumping
+      await host.idle()
       await server?.settle()
     },
   }

@@ -29,7 +29,7 @@ what holds them. Sizes are changed source lines without tests: S under about 100
 | 10 | [The Toolbox drops a removed file's problems at once](10-toolbox-removed-file.md) | B2/T10/b2-T10-5 | done | — | `web/app/app.js` (`showLocation` ~:576-585, the remove handler ~:697-706), `web/test/toolbox.test.mjs` |
 | 11 | [The graph page: loops, cycles, pages and marks](11-graph-page.md) | B2/T10/b2-T10-16, B2/T10/b2-T10-17, B2/T10/b2-T10-18, B2/T10/b2-T10-22 | done | — | `web/app/graph/model.js` (`triplesOf` ~:76-88, `diagnosticMarks` ~:145-168), `web/app/graph/tree.js` (~:28-64, ~:130-141), `web/test/graph-ui.test.mjs` |
 | 12 | [`turtle/graph` ids name the node, not its position](12-graph-ids.md) | A1/S10/S10-4 | done | — | `src/extensions/graph.rs` (`Key` ~:476-507), `test/graph.test.mjs`, `web/test/graph-engine.test.mjs` |
-| 13 | [One pump for the page's worker and VS Code for the Web (`WorkerHost`)](13-worker-host.md) | — (O13; refactor) | todo | 08 | `web/app/lsp-host.js`, `web/app/lsp-worker.js`, `editors/vscode/src/web/handler.ts`, `web/test/host.test.mjs` |
+| 13 | [One pump for the page's worker and VS Code for the Web (`WorkerHost`)](13-worker-host.md) | — (O13; refactor) | done | 08 | `web/app/lsp-host.js`, `web/app/lsp-worker.js`, `editors/vscode/src/web/handler.ts`, `web/test/host.test.mjs` (source lines 813 → 762 across the three modules) |
 | 14 | [Close-out](14-close-out.md) | — | todo | 01-13 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/web-editor.md`, the spec, this README |
 
 ## How the lock files stay apart
