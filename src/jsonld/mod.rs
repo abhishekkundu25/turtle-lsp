@@ -892,9 +892,11 @@ mod tests {
     /// IRIs, @type, @id references, typed and language-tagged values, a
     /// nested blank node and a @list) against the same data in Turtle.
     /// Prints both times; fails when JSON-LD is over 4 times as slow. The
-    /// parse also builds the source index, about 2.3x Turtle on a fast core
-    /// and up to 3.1x on a slow CI runner; the 3x budget is on open to
-    /// diagnostics, in tests/jsonld_budget.rs.
+    /// parse also builds the source index, and makes 5.5x Turtle's
+    /// allocations: 2.3-2.5x Turtle's time on an arm64 Mac with mimalloc,
+    /// the allocator the server ships and the lib tests use (2.6-2.7x with
+    /// the system allocator; 4.26x on a Windows runner with it). The 3x
+    /// budget is on open to diagnostics, in tests/jsonld_budget.rs.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_parses_30000_lines_within_4x_of_turtle() {

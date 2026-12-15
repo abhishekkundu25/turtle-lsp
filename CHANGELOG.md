@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- **A `turtle/graph` layout** stops when its request is cancelled and at
+  shutdown. The server stayed up after `exit` until the layout ended,
+  seconds for a large graph.
 - **The "Add prefix" quick fix of an older diagnostic** is no longer offered
   once the prefix is declared, in Turtle and SPARQL. It added a second
   declaration that bound the prefix to another namespace.
