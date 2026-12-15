@@ -481,11 +481,13 @@ impl Frame {
     }
 }
 
-/// A token that is part of a bare word: `ex:a` is `ex`, `:`, `a`.
+/// A token that is a bare word, or the start of one. `ex:a` (`ex`, `:`, `a`)
+/// is one word too: a colon belongs to a word when a word that is no JSON
+/// value touches it on the right. Any other colon is the member's separator.
 fn is_bare_token(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Number | TokenKind::Literal | TokenKind::Invalid | TokenKind::Colon
+        TokenKind::Number | TokenKind::Literal | TokenKind::Invalid
     )
 }
 
@@ -505,6 +507,9 @@ fn scan(text: &str, offset: usize, is_type: &dyn Fn(&str) -> bool) -> Cursor {
     let mut in_string: Option<(usize, usize)> = None;
     // The run of touching bare tokens (`ex`, `:`, `a`) the last token ends.
     let mut bare: Option<(usize, usize)> = None;
+    // That run with a colon that touches it, until the next token says
+    // whether the colon is part of the word.
+    let mut colon: Option<(usize, usize)> = None;
     let mut lexemes = json::lex(text);
     let mut after = None;
     for l in lexemes.by_ref() {
@@ -514,10 +519,14 @@ fn scan(text: &str, offset: usize, is_type: &dyn Fn(&str) -> bool) -> Cursor {
             after = Some(l);
             break;
         }
-        bare = match (is_bare_token(t.kind), bare) {
-            (false, _) => None,
-            (true, Some((s, e))) if e == i => Some((s, t_end)),
-            (true, _) => Some((i, t_end)),
+        let with_colon = colon.take().filter(|&(_, e)| e == i);
+        bare = match (t.kind, with_colon) {
+            (TokenKind::Colon, _) => {
+                colon = bare.filter(|&(_, e)| e == i).map(|(s, _)| (s, t_end));
+                None
+            }
+            (TokenKind::Invalid, Some((s, _))) => Some((s, t_end)),
+            (kind, _) => is_bare_token(kind).then_some((i, t_end)),
         };
         match t.kind {
             TokenKind::Comment => {
@@ -596,11 +605,19 @@ fn scan(text: &str, offset: usize, is_type: &dyn Fn(&str) -> bool) -> Cursor {
             let (s, mut e) = bare
                 .filter(|&(_, e)| e >= offset)
                 .unwrap_or((offset, offset));
-            for l in after.into_iter().chain(lexemes) {
-                if l.token.span.start as usize != e || !is_bare_token(l.token.kind) {
+            let mut rest = after.into_iter().chain(lexemes).map(|l| l.token);
+            while let Some(mut t) = rest.next().filter(|t| t.span.start as usize == e) {
+                if t.kind == TokenKind::Colon && e > s {
+                    match rest.next() {
+                        Some(n) if n.kind == TokenKind::Invalid && n.span.start == t.span.end => {
+                            t = n
+                        }
+                        _ => break,
+                    }
+                } else if !is_bare_token(t.kind) {
                     break;
                 }
-                e = l.token.span.end as usize;
+                e = t.span.end as usize;
             }
             ((s, e), false)
         }
@@ -766,6 +783,76 @@ mod tests {
             accept(r#"{"@context":{"a\"b":"urn:property"},a|"#),
             r#"{"@context":{"a\"b":"urn:property"},"a\"b""#
         );
+    }
+
+    /// The document at `marked` without its `|`, and the items offered there.
+    fn items_at(marked: &str) -> (Analysis, Vec<CompletionItem>) {
+        use std::sync::Arc;
+        let offset = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+        let pos = a.position(Encoding::Utf16, offset as u32);
+        let k = crate::knowledge::Knowledge::default();
+        let items = match super::super::complete(&a, &k, Encoding::Utf16, pos) {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(items) => items,
+        };
+        (a, items)
+    }
+
+    /// The text of `a` after `item` is accepted: its edit and its additional
+    /// edits.
+    fn accepted(a: &Analysis, item: &CompletionItem) -> String {
+        let Some(CompletionTextEdit::Edit(main)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        let mut edits: Vec<&TextEdit> = item.additional_text_edits.iter().flatten().collect();
+        edits.push(main);
+        let offset = |p: Position| a.offset(Encoding::Utf16, p).unwrap() as usize;
+        edits.sort_by_key(|e| std::cmp::Reverse(offset(e.range.start)));
+        let mut text = a.text.to_string();
+        for e in edits {
+            text.replace_range(offset(e.range.start)..offset(e.range.end), &e.new_text);
+        }
+        text
+    }
+
+    /// `marked` after the item `label` offered at its `|` is accepted.
+    fn accept(marked: &str, label: &str) -> Result<String, String> {
+        let (a, items) = items_at(marked);
+        let item = items.iter().find(|i| i.label == label);
+        let labels = || items.iter().map(|i| &*i.label).collect::<Vec<_>>();
+        let item = item.ok_or_else(|| format!("no item {label}: {:?}", labels()))?;
+        Ok(accepted(&a, item))
+    }
+
+    /// A key written before its value, without quotes: the colon after it is
+    /// the member's separator, so accepting an item replaces the key only
+    /// and the value stays, whatever it is.
+    #[test]
+    fn a_key_completion_keeps_the_members_value() {
+        let context = r#"{"@context":{"name":"http://example.org/name"},"#;
+        let mut failures = Vec::new();
+        for (member, value) in [
+            ("na|:123}", "123"),
+            ("na|:-1.5e+10}", "-1.5e+10"),
+            ("na|:true}", "true"),
+            ("na|:null}", "null"),
+            ("na|:\"x\"}", "\"x\""),
+            ("na|: 123}", "123"),
+        ] {
+            let out = accept(&format!("{context}{member}"), "name").unwrap();
+            let doc = json::parse(&out);
+            let kept = doc
+                .root
+                .as_ref()
+                .and_then(|r| r.as_object()?.get("name"))
+                .map(|m| &out[m.value.span.start as usize..m.value.span.end as usize]);
+            if !doc.errors.is_empty() || kept != Some(value) {
+                failures.push(format!("{member} gave {out}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// The chaos input (seed 42207436534, iteration 80675): a `/* */`
