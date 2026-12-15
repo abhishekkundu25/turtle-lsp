@@ -81,3 +81,22 @@ test("turtle/graph with an empty focus is an InvalidParams error, and the server
   assert.equal(ids.has("http://example.org/Device"), false, "a.ttl's triples are left out")
   assert.ok(res.edges.every((e) => e.uri === B))
 })
+
+test("blank and literal positions follow the node through a file filter and a new document", async () => {
+  const uri = "file:///work/c.ttl"
+  const first = "file:///work/0.ttl"
+  const open = (uri, text) => server.notify("textDocument/didOpen", { textDocument: { uri, text, languageId: "turtle", version: 1 } })
+  try {
+    open(uri, '<urn:s> <urn:p> [ <urn:q> "value" ] .')
+    const all = await server.request("turtle/graph", { literals: true, layout: { iterations: 0 } })
+    const nodes = all.nodes.filter((n) => n.uri === uri)
+    assert.equal(nodes.length, 3)
+    const positions = Object.fromEntries(nodes.map((n, i) => [n.id, [10 + i, 20 + i]]))
+    open(first, '<urn:x> <urn:p> [ <urn:q> "value" ] .')
+    const filtered = await server.request("turtle/graph", { files: [uri], literals: true, layout: { iterations: 0, positions } })
+    assert.equal(filtered.nodes.length, 3)
+    filtered.nodes.forEach((n, i) => assert.deepEqual(filtered.positions.slice(i * 2, i * 2 + 2), positions[n.id]))
+  } finally {
+    for (const name of [first, uri]) server.notify("textDocument/didClose", { textDocument: { uri: name } })
+  }
+})

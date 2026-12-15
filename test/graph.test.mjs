@@ -252,3 +252,30 @@ describe("turtle/graph with an .owl file", () => {
     assert.ok(r.facets.files.some((f) => f.uri === owlUri), JSON.stringify(r.facets.files))
   })
 })
+
+test("the ids of a blank node and a literal stay when another file or triple is added", async (t) => {
+  const dir = tempDir("turtle-lsp-graph-")
+  const s = await startServer({ cwd: dir })
+  t.after(async () => {
+    await s.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const a = uriOf(path.join(dir, "a.ttl"))
+  const b = uriOf(path.join(dir, "b.ttl"))
+  const body = 'ex:s ex:p [ ex:name "in b" ] ; ex:v "lit b" .\n'
+  const graph = (params) => s.request("turtle/graph", { literals: true, layout: { iterations: 0 }, ...params })
+  s.open(b, PREFIXES + body)
+  const before = await graph()
+  const blank = before.nodes.find((n) => n.id.startsWith("_:")).id
+  const literal = before.nodes.find((n) => n.name === '"lit b"').id
+  const near = await graph({ focus: blank, depth: 1 })
+  assert.equal(near.nodes.length, 3)
+  s.open(a, PREFIXES + 'ex:t ex:p [ ex:name "in a" ] .\n')
+  s.change(b, PREFIXES + "ex:z ex:p ex:x .\n" + body)
+  const after = await graph()
+  assert.deepEqual(ids(await graph({ focus: blank, depth: 1 })), ids(near))
+  assert.equal(after.nodes.find((n) => n.uri === b && n.id.startsWith("_:")).id, blank)
+  assert.equal(after.nodes.find((n) => n.name === '"lit b"').id, literal)
+  s.change(b, PREFIXES + 'ex:s ex:v "other" .\n')
+  for (const focus of [blank, literal]) assert.deepEqual(ids(await graph({ focus, depth: 1 })), [])
+})
