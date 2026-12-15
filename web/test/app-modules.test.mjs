@@ -258,6 +258,25 @@ test("walking a dropped tree ends at the scan and depth limits instead of readin
   assert.equal(shallow.skipped, 1)
 })
 
+test("a folder walk skips a branch past the depth limit and keeps the files after it", async () => {
+  const dir = (children) => ({ kind: "directory", async *entries() { yield* Object.entries(children) } })
+  const root = dir({ first: dir({ deep: dir({}) }), "top.ttl": { kind: "file", getFile: async () => ({ name: "top.ttl" }) } })
+  const { entries, skipped } = await walkHandle(root, "", { depth: 1, scan: 100 })
+  assert.deepEqual(entries.map((e) => e.path), ["top.ttl"])
+  assert.equal(skipped, 1)
+})
+
+test("a dropped folder is read no further than the scan limit", async () => {
+  let reads = 0
+  const root = { isDirectory: true, createReader: () => ({
+    readEntries: (ok) => ok(++reads <= 10 ? [fileEntry("a.ttl", "/dir/a.ttl")] : []),
+  }) }
+  const { entries, skipped } = await walkDropped([item(root)], { depth: 5, scan: 2 })
+  assert.ok(reads <= 2, `${reads} readEntries calls`)
+  assert.equal(entries.length, 1)
+  assert.equal(skipped, 1)
+})
+
 test("walking a folder opened in place takes known files, skips hidden folders and node_modules, and stops at the limits", async () => {
   const dir = (children) => ({ kind: "directory", async *entries() { yield* Object.entries(children) } })
   const f = (name) => ({ kind: "file", getFile: async () => ({ name, size: 3 }) })
@@ -267,6 +286,61 @@ test("walking a folder opened in place takes known files, skips hidden folders a
   assert.equal(skipped, 0)
   const cut = await walkHandle(root, "proj", { ...LIMITS, scan: 2 })
   assert.equal(cut.skipped, 1)
+})
+
+test("both walks respect every scan budget and depth across different tree and batch sizes", async () => {
+  for (const width of [1, 4]) for (const height of [1, 3]) for (const batch of [1, 3]) {
+    const files = []
+    let visits, batches, ends
+    const tree = (level, path) => {
+      const children = []
+      if (level < height) children.push(tree(level + 1, path + "/sub"))
+      for (let i = 0; i < width; i++) {
+        const name = i + ".ttl"
+        files.push({ level, path: path + "/" + name })
+        children.push({ ...fileEntry(name, "/" + path + "/" + name), kind: "file", getFile: async () => ({ name }) })
+      }
+      return {
+        name: "sub", isDirectory: true, kind: "directory",
+        async *entries() {
+          for (const child of children) {
+            visits++
+            yield [child.name, child]
+          }
+        },
+        createReader() {
+          let at = 0
+          return {
+            readEntries(ok) {
+              const next = children.slice(at, at + batch)
+              at += batch
+              if (next.length) batches++
+              else ends++
+              ok(next)
+            },
+          }
+        },
+      }
+    }
+    const root = tree(0, "root")
+    const size = files.length + height + 1
+    for (let depth = 0; depth <= height + 1; depth++) {
+      for (let scan = 1; scan <= size + 1; scan++) {
+        visits = batches = ends = 0
+        const opened = await walkHandle(root, "root", { depth, scan })
+        const dropped = await walkDropped([item(root)], { depth, scan })
+        assert.ok(visits <= scan + 1)
+        assert.ok(batches < scan) // the dropped root itself costs one entry
+        assert.ok(ends <= height + 1) // one empty batch ends each directory
+        for (const [result, levels] of [[opened, depth], [dropped, depth - 1]]) {
+          const allowed = files.filter((f) => f.level <= levels).map((f) => f.path)
+          const paths = result.entries.map((e) => e.path)
+          assert.ok(paths.length <= scan)
+          assert.deepEqual(paths, scan > size ? allowed : allowed.slice(0, paths.length))
+        }
+      }
+    }
+  }
 })
 
 test("a response is read only up to its cap: by content-length, and by the bytes that arrive when it does not say", async () => {

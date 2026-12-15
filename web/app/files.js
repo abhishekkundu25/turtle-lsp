@@ -33,7 +33,8 @@ export async function walkDropped(items, limits = LIMITS) {
   let skipped = 0
   let truncated = false
   const walk = async (entry, depth, inFolder) => {
-    if (seen++ >= limits.scan || depth > limits.depth) return void (truncated = true)
+    seen++
+    if (depth > limits.depth) return void (truncated = true)
     if (entry.isFile) {
       if (inFolder && !KNOWN.test(entry.name)) return void skipped++
       const file = await new Promise((res, rej) => entry.file(res, rej))
@@ -42,13 +43,23 @@ export async function walkDropped(items, limits = LIMITS) {
       if (depth > 0 && skipsFolder(entry.name)) return
       const reader = entry.createReader()
       for (;;) {
+        if (seen >= limits.scan) return void (truncated = true)
         const batch = await readEntries(reader)
         if (!batch.length) break
-        for (const e of batch) await walk(e, depth + 1, true)
+        for (const e of batch) {
+          if (seen >= limits.scan) return void (truncated = true)
+          await walk(e, depth + 1, true)
+        }
       }
     }
   }
-  for (const entry of [...items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean)) await walk(entry, 0, false)
+  for (const entry of [...items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean)) {
+    if (seen >= limits.scan) {
+      truncated = true
+      break
+    }
+    await walk(entry, 0, false)
+  }
   return { entries, skipped: skipped + (truncated ? 1 : 0) }
 }
 
@@ -61,26 +72,27 @@ export async function walkDropped(items, limits = LIMITS) {
 export async function walkHandle(dir, prefix = "", limits = LIMITS) {
   const entries = []
   let seen = 0
-  let truncated = false
+  let deep = false
+  let spent = false
   const walk = async (handle, base, depth) => {
     for await (const [name, h] of handle.entries()) {
-      if (seen++ >= limits.scan) return void (truncated = true)
+      if (seen++ >= limits.scan) return void (spent = true)
       const path = base ? `${base}/${name}` : name
       if (h.kind === "directory") {
         if (skipsFolder(name)) continue
         if (depth >= limits.depth) {
-          truncated = true
+          deep = true
           continue
         }
         await walk(h, path, depth + 1)
-        if (truncated) return
+        if (spent) return
       } else if (KNOWN.test(name)) {
         entries.push({ file: await h.getFile(), path, onDisk: true })
       }
     }
   }
   await walk(dir, prefix, 0)
-  return { entries, skipped: truncated ? 1 : 0 }
+  return { entries, skipped: deep || spent ? 1 : 0 }
 }
 
 /**
