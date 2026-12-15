@@ -104,6 +104,8 @@ pub struct Array {
 pub struct Object {
     /// Members in text order, duplicates included.
     pub members: Vec<Member>,
+    /// Whether two members have the same key, as the parser found.
+    pub(crate) duplicates: bool,
     /// The `{`.
     pub(crate) open: Span,
     /// The `}`; `None` when the object is unclosed.
@@ -130,15 +132,28 @@ impl Object {
     }
 
     /// The members as a map reads them, in text order: with duplicate keys,
-    /// only the last one. Linear in the member count.
-    pub(crate) fn entries(&self) -> Vec<&Member> {
-        let last = last_per_key(&self.members);
+    /// only the last one. Linear in the member count; without a duplicate
+    /// key it allocates nothing.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Member> + Clone {
+        let last = self.duplicates.then(|| last_per_key(&self.members));
         self.members
             .iter()
-            .zip(last)
-            .filter_map(|(m, last)| last.then_some(m))
-            .collect()
+            .enumerate()
+            .filter(move |(i, _)| last.as_ref().is_none_or(|last| last[*i]))
+            .map(|(_, m)| m)
     }
+}
+
+/// Whether two of `members` have the same key. Allocates nothing for up to
+/// 16 members.
+fn has_duplicate_key(members: &[Member]) -> bool {
+    if members.len() <= 16 {
+        return members
+            .iter()
+            .enumerate()
+            .any(|(i, m)| members[i + 1..].iter().any(|later| later.key == m.key));
+    }
+    last_per_key(members).contains(&false)
 }
 
 /// Per member of `members`, whether no later member has its key: the one a
@@ -1257,10 +1272,11 @@ impl<'a> Parser<'a> {
         }
         self.depth -= 1;
         self.open_objects -= 1;
-        self.duplicate_keys(&members);
+        let duplicates = self.duplicate_keys(&members);
         Json {
             value: Value::Object(Object {
                 members,
+                duplicates,
                 open,
                 close,
             }),
@@ -1269,10 +1285,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Warns at each key of `members` that a later member repeats.
-    fn duplicate_keys(&mut self, members: &[Member]) {
-        if self.quiet || self.stopped || members.len() < 2 {
-            return;
+    /// Whether two of `members` have the same key; warns at each key that a
+    /// later member repeats.
+    fn duplicate_keys(&mut self, members: &[Member]) -> bool {
+        if !has_duplicate_key(members) {
+            return false;
+        }
+        if self.quiet || self.stopped {
+            return true;
         }
         for (m, last) in members.iter().zip(last_per_key(members)) {
             if !last {
@@ -1286,6 +1306,7 @@ impl<'a> Parser<'a> {
                 );
             }
         }
+        true
     }
 
     /// A missing ',' is reported on the value before it, as Turtle marks the

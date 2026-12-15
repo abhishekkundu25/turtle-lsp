@@ -338,10 +338,9 @@ enum Colon {
 /// An object's entries as a map: with duplicate keys, the last one. A key
 /// the parser recovered from an unquoted word (`false "k": 1`) is in no
 /// string, so it is no term: no use to hover, rename or correct.
-fn map_entries(o: &Object) -> Vec<&Member> {
-    let mut entries = o.entries();
-    entries.retain(|m| !matches!(m.value.value, Value::Invalid) && m.key_span != m.key_inner);
-    entries
+fn map_entries(o: &Object) -> impl Iterator<Item = &Member> + Clone {
+    o.entries()
+        .filter(|m| !matches!(m.value.value, Value::Invalid) && m.key_span != m.key_inner)
 }
 
 /// A value, or each item of an array.
@@ -615,8 +614,10 @@ impl<'a> Expander<'a, '_, '_, '_> {
         let mut ctx: Cow<ActiveContext> = Cow::Borrowed(active);
         // 7
         if !from_map && let Some(previous) = active.previous() {
-            let mut keep = entries.len() == 1 && self.is_alias(active, &entries[0].key, "@id");
-            for m in &entries {
+            let mut first = entries.clone();
+            let only = first.next().filter(|_| first.next().is_none());
+            let mut keep = only.is_some_and(|m| self.is_alias(active, &m.key, "@id"));
+            for m in entries.clone() {
                 keep = keep || self.is_alias(active, &m.key, "@value");
             }
             if !keep {
@@ -630,7 +631,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             ctx = Cow::Owned(self.scoped(&ctx, &sc, p.span, true));
         }
         // 9
-        if let Some(m) = entries.iter().find(|m| &*m.key == "@context") {
+        if let Some(m) = entries.clone().find(|m| &*m.key == "@context") {
             match self
                 .processor
                 .process(&ctx, &m.value, self.base, Options::default())
@@ -647,10 +648,19 @@ impl<'a> Expander<'a, '_, '_, '_> {
         }
         // 10, 11
         let type_scoped = ctx.clone();
+        // Step 11 does nothing when no term has a scoped context: the type
+        // keys are not collected, only the first in key order, for step 12.
+        let scoped = type_scoped.has_scoped_terms();
         let mut type_keys: Vec<&'a Member> = Vec::new();
-        for &m in &entries {
+        let mut first_type: Option<&'a Member> = None;
+        for m in entries.clone() {
             if self.is_alias(&ctx, &m.key, "@type") {
-                type_keys.push(m);
+                if first_type.is_none_or(|first| m.key < first.key) {
+                    first_type = Some(m);
+                }
+                if scoped {
+                    type_keys.push(m);
+                }
             }
         }
         type_keys.sort_by(|a, b| a.key.cmp(&b.key));
@@ -667,15 +677,14 @@ impl<'a> Expander<'a, '_, '_, '_> {
             }
         }
         // 12
-        let input_json = type_keys
-            .first()
+        let input_json = first_type
             .and_then(|m| items_of(&m.value).last())
             .and_then(Json::as_str)
             .is_some_and(|t| self.is_alias(&ctx, t, "@json"));
         // 13, 14
         self.index.scope(el.span, o.close.is_some(), &ctx);
         let mut r = Map::default();
-        self.entries(&ctx, &type_scoped, prop, &entries, input_json, &mut r);
+        self.entries(&ctx, &type_scoped, prop, entries, input_json, &mut r);
         self.finish(prop, el, o, r)
     }
 
@@ -685,12 +694,12 @@ impl<'a> Expander<'a, '_, '_, '_> {
         ctx: &ActiveContext,
         type_scoped: &ActiveContext,
         prop: Option<Prop<'a>>,
-        entries: &[&'a Member],
+        entries: impl Iterator<Item = &'a Member>,
         input_json: bool,
         r: &mut Map<'a>,
     ) {
         let mut nests: Vec<&'a Member> = Vec::new();
-        for &m in entries {
+        for m in entries {
             let key: &'a str = &m.key;
             let kspan = m.key_inner;
             // 13.1
@@ -760,7 +769,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 self.index.scope(nested.span, no.close.is_some(), &nctx);
                 let inner = map_entries(no);
                 if let Some(v) = inner
-                    .iter()
+                    .clone()
                     .find(|e| is_alias_with(&nctx, &e.key, "@value"))
                 {
                     self.error(
@@ -770,7 +779,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                     );
                     continue;
                 }
-                self.entries(&nctx, type_scoped, prop, &inner, input_json, r);
+                self.entries(&nctx, type_scoped, prop, inner, input_json, r);
             }
         }
     }
