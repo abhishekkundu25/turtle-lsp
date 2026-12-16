@@ -37,6 +37,8 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::features::diagnostics::SOURCE;
+use crate::features::quickfix::FixData;
+use crate::jsonld::loader::is_web;
 use crate::knowledge::{DocFacts, Knowledge, Source};
 use crate::syntax::{self, Iri, Node, PrefixMap};
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,7 +72,7 @@ const KEY_PREFIX: &str = "import:";
 /// on its unresolved-import diagnostic.
 pub(crate) const FETCH_COMMAND: &str = "turtle.fetchImport";
 /// The code of the diagnostic on an import that is not loaded.
-const UNRESOLVED: &str = "unresolved-import";
+pub(crate) const UNRESOLVED: &str = "unresolved-import";
 /// The code of the diagnostic on an import with an error in it.
 const TRUNCATED: &str = "import-truncated";
 
@@ -131,6 +133,9 @@ pub(crate) struct Done {
     /// The workspace files the imports were read from, or failed to be
     /// read from (canonical): see [`imports_file`].
     files: FxHashSet<PathBuf>,
+    /// The unresolved imports the Fetch command can load (12-D), by `norm`:
+    /// the URL a catalog maps them to, or their IRI, is a web address.
+    fetchable: FxHashSet<String>,
 }
 
 /// What one workspace document says about ontologies.
@@ -301,6 +306,8 @@ pub(crate) struct Imports {
     status: FxHashMap<String, Status>,
     /// See [`Done::files`].
     files: FxHashSet<PathBuf>,
+    /// See [`Done::fetchable`].
+    fetchable: FxHashSet<String>,
     /// External source keys registered with the knowledge index.
     registered: FxHashSet<String>,
     /// Workspace URI -> its analysis when [`DocOnto`] was computed.
@@ -344,6 +351,7 @@ impl Imports {
             seen: None,
             status: FxHashMap::default(),
             files: FxHashSet::default(),
+            fetchable: FxHashSet::default(),
             registered: FxHashSet::default(),
             per_doc: FxHashMap::default(),
             cache: match spawn {
@@ -477,6 +485,7 @@ impl Imports {
                 status: vec![],
                 loaded: vec![],
                 files: FxHashSet::default(),
+                fetchable: FxHashSet::default(),
             });
         }
         if self.spawn == Spawn::Inline {
@@ -498,6 +507,7 @@ impl Imports {
                 status,
                 loaded: vec![],
                 files: FxHashSet::default(),
+                fetchable: FxHashSet::default(),
             });
         }
         let job = Job {
@@ -581,7 +591,16 @@ impl Imports {
             self.files = done.files;
             changed = true;
         }
+        if done.fetchable != self.fetchable {
+            self.fetchable = done.fetchable;
+            changed = true;
+        }
         changed
+    }
+
+    /// See [`Done::fetchable`].
+    pub(crate) fn fetchable(&self) -> &FxHashSet<String> {
+        &self.fetchable
     }
 
     /// The workspace files the imports are read from ([`imports_file`]).
@@ -595,13 +614,21 @@ impl Imports {
     }
 }
 
+/// Whether `iri` is in a [`Done::fetchable`] set.
+pub(crate) fn fetchable_in(set: &FxHashSet<String>, iri: &str) -> bool {
+    !set.is_empty() && set.contains(norm(iri))
+}
+
 /// Diagnostics on the imports of `a`: information on one not loaded
 /// (`unresolved-import`), a warning on one with an error in it
-/// (`import-truncated`). The status of each import is looked up by `status`.
+/// (`import-truncated`). The status of each import is looked up by `status`;
+/// an unresolved one that `fetchable` says Fetch can load is marked for the
+/// quick fix ([`FixData::Fetch`](crate::features::quickfix::FixData)).
 pub fn diagnostics_with<'s>(
     a: &Analysis,
     enc: Encoding,
     status: impl Fn(&str) -> Option<&'s Status>,
+    fetchable: impl Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
     // A document with no `owl:imports` written has no import triple, but
     // in a syntax that writes the keyword `Import`.
@@ -620,20 +647,25 @@ pub fn diagnostics_with<'s>(
                 Status::Truncated(_, m) => (DiagnosticSeverity::WARNING, TRUNCATED, m),
                 Status::Local | Status::Loaded(_) => return None,
             };
-            Some(Diagnostic {
+            let mut d = Diagnostic {
                 range: a.range(enc, t.o_span),
                 severity: Some(severity),
                 code: Some(NumberOrString::String(code.into())),
                 source: Some(SOURCE.to_string()),
                 message: message.clone(),
                 ..Default::default()
-            })
+            };
+            if code == UNRESOLVED && fetchable(o) {
+                FixData::Fetch { fetch: true }.attach(&mut d);
+            }
+            Some(d)
         })
         .collect()
 }
 
-/// "Fetch <iri> and cache it" quick fixes for the unresolved web imports among
-/// the diagnostics of `params`; each runs [`FETCH_COMMAND`].
+/// "Fetch <iri> and cache it" quick fixes for the unresolved imports among the
+/// diagnostics of `params` that are web IRIs or marked fetchable (an import a
+/// catalog maps to a web URL); each runs [`FETCH_COMMAND`].
 pub(crate) fn fetch_actions(
     a: &Analysis,
     enc: Encoding,
@@ -668,7 +700,8 @@ pub(crate) fn fetch_actions(
         let Some(&iri) = imports.get(&d.range) else {
             continue;
         };
-        if !(iri.starts_with("http://") || iri.starts_with("https://")) {
+        let marked = matches!(FixData::of(d), Some(FixData::Fetch { .. }));
+        if !marked && !is_web(without_fragment(&iri)) {
             continue;
         }
         out.push(CodeActionOrCommand::CodeAction(CodeAction {
@@ -832,9 +865,7 @@ mod tests {
         );
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Local;
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &missing } else { &ok })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &missing } else { &ok }));
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::INFORMATION));
         assert_eq!(d[0].range.start.character, 31);
@@ -850,9 +881,7 @@ mod tests {
         assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Loaded("/w/y.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &missing } else { &ok })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &missing } else { &ok }));
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].code, Some(NumberOrString::String(UNRESOLVED.into())));
         assert_eq!(
@@ -876,7 +905,7 @@ mod tests {
         let missing = Status::Unresolved("nope".into());
         let part = Status::Truncated("/w/y.owl".into(), "cut".into());
         let ok = Status::Loaded("/w/z.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
+        let d = diagnostics_of(&a, |i| {
             Some(match i.as_bytes().last() {
                 Some(b'x') => &missing,
                 Some(b'y') => &part,
@@ -919,9 +948,7 @@ mod tests {
         let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
         let part = Status::Truncated("/w/x.owl".into(), "cut".into());
         let whole = Status::Loaded("/w/y.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &part } else { &whole })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &part } else { &whole }));
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(d[0].code, Some(NumberOrString::String(TRUNCATED.into())));
@@ -942,6 +969,14 @@ mod tests {
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
     }
 
+    /// [`diagnostics_with`] in UTF-16, with nothing marked fetchable.
+    fn diagnostics_of<'s>(
+        a: &Analysis,
+        status: impl Fn(&str) -> Option<&'s Status>,
+    ) -> Vec<Diagnostic> {
+        diagnostics_with(a, Encoding::Utf16, status, |_| false)
+    }
+
     #[test]
     fn fetch_actions_are_offered_on_unresolved_web_imports() {
         let text = format!(
@@ -955,9 +990,7 @@ mod tests {
         );
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Local;
-        let diags = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('z') { &ok } else { &missing })
-        });
+        let diags = diagnostics_of(&a, |i| Some(if i.ends_with('z') { &ok } else { &missing }));
         assert_eq!(diags.len(), 2);
         let mut params = CodeActionParams {
             text_document: lsp_types::TextDocumentIdentifier {
@@ -1023,7 +1056,7 @@ mod tests {
                 Arc::new(PrefixMap::default()),
                 false,
             );
-            let diagnostics = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing));
+            let diagnostics = diagnostics_of(&a, |_| Some(&missing));
             assert_eq!(diagnostics.len(), n);
             let params = CodeActionParams {
                 text_document: lsp_types::TextDocumentIdentifier {

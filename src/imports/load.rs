@@ -27,6 +27,7 @@ use super::ntriples::stopped_at;
 use super::ntriples::{functional_to_ntriples, owl_xml_to_ntriples, rdf_xml_to_ntriples};
 use super::worker::{Kept, Memo, Ontology, RETRY_FETCH_AFTER};
 use super::*;
+use crate::jsonld::loader::is_web;
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
 use crate::syntax::sniff::SNIFF_BYTES;
@@ -231,6 +232,16 @@ impl ContextLoader for Beside<'_> {
     }
 }
 
+/// Whether the Fetch command can load import `iri`: the URL a catalog maps
+/// it to, else the IRI, is a web address.
+pub(super) fn fetchable(iri: &str, catalog: &Catalog) -> bool {
+    match catalog.lookup(iri) {
+        Some((Target::File(_), _)) => false,
+        Some((Target::Url(u), _)) => is_web(u),
+        None => is_web(without_fragment(iri)),
+    }
+}
+
 /// Load one import: (where from, the ontology, freshly parsed). A file in
 /// the workspace it is read from is added to `files`, loaded or not.
 pub(super) fn load(
@@ -244,6 +255,7 @@ pub(super) fn load(
 ) -> Result<(String, Ontology, bool), String> {
     let base = without_fragment(iri);
     let mut url = base.to_string();
+    let mut mapped = None;
     if let Some((target, cat)) = catalog.lookup(iri) {
         match target {
             Target::File(path) => {
@@ -265,7 +277,10 @@ pub(super) fn load(
                         )
                     });
             }
-            Target::Url(u) => url = u.clone(),
+            Target::Url(u) => {
+                url = u.clone();
+                mapped = Some(cat);
+            }
         }
     }
     if url::Url::parse(&url).is_ok_and(|u| u.scheme() == "file") {
@@ -286,7 +301,7 @@ pub(super) fn load(
     {
         return Ok((url, o, fresh));
     }
-    let web = url.starts_with("http://") || url.starts_with("https://");
+    let web = is_web(&url);
     let allowed = req.network || req.fetch.iter().any(|f| norm(f) == norm(iri));
     if !allowed || !web {
         let how = if !web {
@@ -294,9 +309,15 @@ pub(super) fn load(
         } else {
             "Use the quick fix to fetch it once, map it to a local file in a catalog-v001.xml, or enable turtle.imports.network to fetch web imports automatically"
         };
-        return Err(format!(
-            "Import <{iri}> is not resolved: no ontology with this IRI in the workspace, no catalog-v001.xml entry and nothing in the import cache. {how}"
-        ));
+        return Err(match mapped {
+            Some(cat) => format!(
+                "Import <{iri}> is mapped to {url} by {}, which is not in the import cache. {how}",
+                cat.display()
+            ),
+            None => format!(
+                "Import <{iri}> is not resolved: no ontology with this IRI in the workspace, no catalog-v001.xml entry and nothing in the import cache. {how}"
+            ),
+        });
     }
     // Failures are remembered under the import, not under where a catalog
     // sends it, so asking to fetch the import again finds the memo.

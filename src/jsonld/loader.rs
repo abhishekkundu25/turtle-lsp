@@ -78,9 +78,7 @@ impl ContextLoader for NoNetwork {
                 url: url.to_string(),
                 text: text.clone(),
             }),
-            None if url.starts_with("http://") || url.starts_with("https://") => {
-                Err(LoadError::NetworkNotAllowed)
-            }
+            None if is_web(url) => Err(LoadError::NetworkNotAllowed),
             None => Err(LoadError::NotFound),
         }
     }
@@ -151,9 +149,7 @@ static BUNDLED: &[BundledContext] = &[
 /// The bundled context served for `url`, if any. Its `url` is where the
 /// bundled copy was fetched from.
 pub(crate) fn bundled(url: &str) -> Option<RemoteDocument> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = after_web_scheme(url)?;
     BUNDLED
         .iter()
         .find(|c| c.urls.contains(&rest))
@@ -183,8 +179,16 @@ fn refused(url: &str) -> LoadError {
     }
 }
 
-fn is_web(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
+/// Whether `url` is a web address: `http:` or `https:`, the scheme in any
+/// letter case (RFC 3986, 3.1). The one test of it.
+pub(crate) fn is_web(url: &str) -> bool {
+    after_web_scheme(url).is_some()
+}
+
+/// What follows `http://` or `https://` in `url`, the scheme in any case.
+fn after_web_scheme(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")).then_some(rest)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1034,6 +1038,36 @@ mod desktop_tests {
         let doc = super::desktop::fetch(&format!("{base}/separate"), loopback()).unwrap();
         assert_eq!(doc.url, format!("{base}/ctx"));
         assert_eq!(*log.lock().unwrap(), ["/separate", "/ctx"]);
+    }
+
+    #[test]
+    fn a_context_with_an_upper_case_scheme_is_fetched() {
+        let (base, log) = serve();
+        let url = format!("{}/ctx.jsonld", base.replacen("http://", "HTTP://", 1));
+        let l = DesktopLoader::new_with(None, true, loopback());
+        assert!(l.load(&url).unwrap().text.contains("ex.org"));
+        assert_eq!(*log.lock().unwrap(), ["/ctx.jsonld"]);
+        // Offline, it is a web address the network would fetch.
+        let off = DesktopLoader::new_with(None, false, loopback());
+        assert_eq!(off.load(&url), Err(LoadError::NetworkNotAllowed));
+        assert_eq!(
+            NoNetwork::default().load("HTTPS://example.org/c"),
+            Err(LoadError::NetworkNotAllowed)
+        );
+        for scheme in ["http", "HTTP", "Http", "https", "HTTPS", "hTtPs"] {
+            assert!(is_web(&format!("{scheme}://example.org/")), "{scheme}");
+        }
+        for url in [
+            "file:///x",
+            "FILE:///x",
+            "urn:x:y",
+            "ftp://example.org/",
+            "httpx://e/",
+        ] {
+            assert!(!is_web(url), "{url}");
+        }
+        // A bundled context is found whatever the case of its scheme.
+        assert!(bundled("HTTPS://schema.org/").is_some());
     }
 
     /// Fetches a context from the web: only with TURTLE_LSP_NETWORK_TESTS=1.

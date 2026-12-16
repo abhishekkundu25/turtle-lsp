@@ -2,7 +2,7 @@
 //! catalogs, cache, network) and sends the answers back.
 
 use super::catalog::Catalog;
-use super::load::{Budget, Inputs, load};
+use super::load::{Budget, Inputs, fetchable, load};
 use super::*;
 
 // ---- background thread ----
@@ -63,6 +63,7 @@ pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
             .collect(),
         loaded: vec![],
         files: FxHashSet::default(),
+        fetchable: FxHashSet::default(),
     }
 }
 
@@ -142,6 +143,7 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
     seen.reserve(n);
     let mut roots = Vec::with_capacity(n);
     let mut edges: Vec<(usize, String)> = Vec::new();
+    let mut web = FxHashSet::default();
     let mut status = Vec::with_capacity(n);
     let mut loaded = Vec::new();
     let mut files = Vec::new();
@@ -190,7 +192,12 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
                     });
                     st
                 }
-                Err(msg) => Status::Unresolved(msg),
+                Err(msg) => {
+                    if fetchable(&iri, &catalog) {
+                        web.insert(norm(&iri).to_string());
+                    }
+                    Status::Unresolved(msg)
+                }
             }
         };
         status.push((iri, st));
@@ -223,6 +230,7 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         status,
         loaded,
         files: files.iter().map(|f| canonical(f)).collect(),
+        fetchable: web,
     })
 }
 
@@ -760,6 +768,125 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn an_import_with_an_upper_case_scheme_is_fetched() {
+        let root = tmp("upper-scheme");
+        let (base, log) = serve();
+        let iri = format!("{}/ok-upper", base.replacen("http://", "HTTP://", 1));
+        let mut j = job(&[&iri], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        assert!(
+            matches!(statuses(&done)[iri.as_str()], Status::Loaded(_)),
+            "{:?}",
+            done.status
+        );
+        assert_eq!(*log.lock().unwrap(), ["/ok-upper"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The quick fixes for the diagnostics of `a` under `done`.
+    fn fetch_fixes(a: &Analysis, done: &Done) -> (Vec<Diagnostic>, Vec<serde_json::Value>) {
+        let st = statuses(done);
+        let diags = diagnostics_with(
+            a,
+            Encoding::Utf16,
+            |i| st.get(i),
+            |i| fetchable_in(&done.fetchable, i),
+        );
+        let params = CodeActionParams {
+            text_document: lsp_types::TextDocumentIdentifier {
+                uri: a.uri.parse().unwrap(),
+            },
+            range: lsp_types::Range::default(),
+            context: lsp_types::CodeActionContext {
+                diagnostics: diags.clone(),
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let args = fetch_actions(a, Encoding::Utf16, &params)
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) => c.command?.arguments?.pop(),
+                _ => None,
+            })
+            .collect();
+        (diags, args)
+    }
+
+    #[test]
+    fn a_urn_mapped_to_a_web_url_offers_the_fetch_fix_and_names_the_mapping() {
+        let root = tmp("urn-to-url");
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="urn:book" uri="http://127.0.0.1:9/book"/></catalog>"#,
+        )
+        .unwrap();
+        let text = format!("<http://ex.com/me> <{OWL_IMPORTS}> <urn:book> .\n");
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        let j = job(&["urn:book"], &[], vec![root.clone()], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let (diags, args) = fetch_fixes(&a, &done);
+        assert_eq!(diags.len(), 1, "{:?}", done.status);
+        assert!(
+            diags[0].message.contains("http://127.0.0.1:9/book")
+                && diags[0].message.contains(CATALOG_FILE),
+            "{}",
+            diags[0].message
+        );
+        assert_eq!(args, [serde_json::json!("urn:book")]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The Fetch fix is offered exactly when `Imports::fetch` would load
+    /// the import: its target is a web URL, in any letter case.
+    #[test]
+    fn the_fetch_fix_is_offered_exactly_when_a_fetch_would_load_the_import() {
+        let root = tmp("fetch-table");
+        fs::write(root.join("f.ttl"), "<urn:x:a> <urn:x:b> <urn:x:c> .\n").unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="urn:file" uri="f-missing.ttl"/><uri name="urn:web" uri="http://127.0.0.1:9/w"/><uri name="urn:dead" uri="http://127.0.0.1:9/dead"/></catalog>"#,
+        )
+        .unwrap();
+        let (base, _) = serve();
+        let failing = format!("{base}/missing");
+        let rows: Vec<(String, bool)> = vec![
+            ("urn:nomap".into(), false),
+            ("urn:file".into(), false),
+            ("urn:web".into(), true),
+            ("urn:dead".into(), true),
+            ("http://127.0.0.1:9/off".into(), true),
+            ("HTTP://127.0.0.1:9/upper".into(), true),
+            ("Https://127.0.0.1:9/mixed".into(), true),
+            ("FILE:///nowhere/x.ttl".into(), false),
+            (failing.clone(), true),
+        ];
+        let iris: Vec<&str> = rows.iter().map(|(i, _)| i.as_str()).collect();
+        let text: String = iris
+            .iter()
+            .map(|i| format!("<http://ex.com/me> <{OWL_IMPORTS}> <{i}> .\n"))
+            .collect();
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        // A fetch that fails (404), and a mapped one that cannot be reached.
+        let mut j = job(&iris, &[], vec![root.clone()], None);
+        j.req.fetch = vec![failing.clone(), "urn:dead".into()];
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let (diags, args) = fetch_fixes(&a, &done);
+        assert_eq!(diags.len(), rows.len(), "{:?}", done.status);
+        for (iri, offered) in &rows {
+            assert_eq!(
+                args.contains(&serde_json::json!(iri)),
+                *offered,
+                "{iri}: {:?}",
+                statuses(&done).get(iri.as_str())
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

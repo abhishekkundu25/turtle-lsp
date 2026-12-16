@@ -1514,8 +1514,10 @@ impl Server {
             }
             let status = |iri: &str| self.imports.statuses().get(iri);
             let imported = |uri: &str| crate::imports::imports_file(self.imports.files(), uri);
+            let fetchable = |iri: &str| crate::imports::fetchable_in(self.imports.fetchable(), iri);
             let inputs = DiagnosticInputs {
                 import_status: &status,
+                import_fetchable: &fetchable,
                 imported: &imported,
                 shacl: self.shacl.diagnostics().get(uri).map_or(&[], Vec::as_slice),
                 reasoning: self
