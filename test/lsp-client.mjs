@@ -136,7 +136,8 @@ if (process.env.NODE_TEST_CONTEXT) {
   )
 }
 
-// `capabilities` and `initializationOptions` go into the initialize request;
+// `capabilities` (over what every editor declares, see below) and
+// `initializationOptions` go into the initialize request;
 // `onRequest(method, params)` answers requests from the server (default null).
 export async function startServer({
   cwd = path.join(fixtures, "workspace"),
@@ -202,12 +203,22 @@ export async function startServer({
   })
   conn.listen()
 
+  // What real editors (VS Code, Neovim) declare: code actions as literals
+  // and document symbols as a tree, under the caller's own entries, so a test
+  // of an older client can set them otherwise.
+  const editor = {
+    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "refactor.rewrite", "source", "source.organizeImports"] } } },
+    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+  }
+  const own = capabilities.textDocument ?? {}
+  const textDocument = { ...own }
+  for (const [k, v] of Object.entries(editor)) textDocument[k] = { ...v, ...own[k] }
   const t0 = performance.now()
   const init = await conn.sendRequest("initialize", {
     processId: process.pid,
     rootUri,
     workspaceFolders: [{ uri: rootUri, name: "ws" }],
-    capabilities,
+    capabilities: { ...capabilities, textDocument },
     initializationOptions,
   })
   const initMs = performance.now() - t0

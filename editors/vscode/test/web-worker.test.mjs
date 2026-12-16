@@ -74,7 +74,9 @@ test("initialize answers under the client's id, with the server's capabilities",
 })
 
 const dynamic = { dynamicRegistration: true }
-const DYNAMIC = { textDocument: { formatting: dynamic, rename: dynamic, completion: dynamic, codeAction: dynamic } }
+// As VS Code declares them: code actions as literals.
+const literals = { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "source"] } } }
+const DYNAMIC = { textDocument: { formatting: dynamic, rename: dynamic, completion: dynamic, codeAction: { ...dynamic, ...literals } } }
 
 test("a client that can register features but does not opt in gets them in the initialize answer, and no registration", { skip }, async () => {
   const c = await client()
