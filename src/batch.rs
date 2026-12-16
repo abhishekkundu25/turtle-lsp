@@ -2030,38 +2030,55 @@ mod tests {
         );
     }
 
-    /// B2/T5/b2-T5-9: a clean check of N files takes time in proportion to
-    /// N, with fixes asked for too (the JSON and SARIF outputs ask): the
-    /// knowledge index is not looked over once per file. Double the files,
-    /// at most 2.2 times the time plus 5 ms; the best of three runs each.
-    #[cfg(not(debug_assertions))]
+    /// B2/T5/b2-T5-9: a clean check of N files does work in proportion to
+    /// N, with fixes asked for too (the JSON and SARIF outputs ask). The
+    /// knowledge index looks at each file once to analyze it, and at none
+    /// after that: it looked over every file once per file. Counted, not
+    /// timed: a count is the same on every machine.
     #[test]
-    fn timing_a_clean_check_is_linear_in_the_number_of_files() {
+    fn a_clean_check_looks_at_each_file_once() {
         let opts = Options {
             fixes: true,
             ..Options::default()
         };
-        let best = |n: usize| {
+        for n in [500, 1_000, 2_000] {
             let files: Vec<BatchFile> = (0..n)
                 .map(|i| file(&format!("f{i}.ttl"), "# empty\n"))
                 .collect();
-            let run = || {
-                let start = std::time::Instant::now();
-                let r = report(&files, &opts);
-                assert!(r.files.len() == n && r.files.iter().all(|f| f.problems.is_empty()));
-                start.elapsed().as_secs_f64()
-            };
-            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+            let looks = || crate::workspace::KNOWLEDGE_LOOKS.with(|c| c.get());
+            let before = looks();
+            let r = report(&files, &opts);
+            assert!(r.files.len() == n && r.files.iter().all(|f| f.problems.is_empty()));
+            assert_eq!(looks() - before, n, "{n} files");
+        }
+    }
+
+    /// The same by the clock, as a wide net for any other work that grows
+    /// with the square of the files: 40,000 one-comment files in under two
+    /// seconds, in one of three runs. The scan that the count above
+    /// guards took 0.65 s for 16,000 files, so about 4 s here; a run takes
+    /// about 0.1 s, and a slow runner (0.16 s for 16,000 files was seen)
+    /// about 0.5 s. A ratio of two sizes was the first form of this test:
+    /// a runner's clock gave 3.66 for work that is linear by count.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_clean_check_of_40000_files_is_quick() {
+        let opts = Options {
+            fixes: true,
+            ..Options::default()
         };
-        let (small, big) = (best(8_000), best(16_000));
-        // Plus 5 ms, as the PR's other short timing tests: at 30 ms a run is
-        // cache noise around 2.2. The quadratic scan this guards took 0.65 s
-        // at 16,000 files, far past the bound.
-        assert!(
-            big <= 2.2 * small + 0.005,
-            "8,000 files: {small:.3}s, 16,000 files: {big:.3}s, ratio {:.2}",
-            big / small
-        );
+        let n = 40_000;
+        let files: Vec<BatchFile> = (0..n)
+            .map(|i| file(&format!("f{i}.ttl"), "# empty\n"))
+            .collect();
+        let run = || {
+            let start = std::time::Instant::now();
+            let r = report(&files, &opts);
+            assert!(r.files.len() == n && r.files.iter().all(|f| f.problems.is_empty()));
+            start.elapsed().as_secs_f64()
+        };
+        let runs: Vec<f64> = (0..3).map(|_| run()).take_while(|t| *t >= 2.0).collect();
+        assert!(runs.len() < 3, "{n} files: {runs:.3?} s");
     }
 
     #[cfg(unix)]
