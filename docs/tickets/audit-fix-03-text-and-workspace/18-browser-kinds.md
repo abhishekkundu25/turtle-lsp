@@ -14,7 +14,7 @@ By open choice 03-B (ticket 12): recommended, the SPARQL rows become
 the scan. If the maintainer keeps `Case::Exact`, `kindOf` follows it and
 `q.RQ` is Turtle in both pages; the first test below flips.
 
-**Blocked by:** 12 (the fixture and choice 03-B). **Status:** todo.
+**Blocked by:** 12 (the fixture and choice 03-B). **Status:** done.
 **Size:** S (about 25 lines; two lists are deleted).
 
 Files: `web/app/files.js` (~:7), `web/app/editor-lsp.js` (~:18-21), `web/app/app.js` (~:41 only), `web/test/app-modules.test.mjs`, `web/test/toolbox.test.mjs`, `web/test/editor.test.mjs`.

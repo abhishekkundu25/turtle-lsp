@@ -19,7 +19,7 @@ tests become case-insensitive and the lookup lists the directory once per
 cached directory; the tests below flip their expectation.
 
 **Blocked by:** 08 (same file; that ticket rewrites the lookups this one
-names). **Status:** todo. **Size:** S (about 20 lines).
+names). **Status:** done. **Size:** S (about 20 lines).
 
 Files: `src/workspace/prefixes.rs` (`is_prefix_uri` ~:14-16, ~:56, `find_prefix_file` ~:255-282), `src/workspace/tests.rs`, `test/cli.test.mjs`.
 

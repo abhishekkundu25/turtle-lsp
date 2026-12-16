@@ -33,7 +33,7 @@ edits (`Workspace::change_doc`, `src/workspace.rs` ~:487-541, and
   only the revision part is built.
 
 **Blocked by:** none. `src/analysis.rs` is shared with 02 (separate hunks:
-02 deletes `starts_line` at ~:782 and adds a `use` line; this ticket edits ~:904-980). **Status:** todo.
+02 deletes `starts_line` at ~:782 and adds a `use` line; this ticket edits ~:904-980). **Status:** done.
 **Size:** S to M (about 100 source lines; the cursor is about 40).
 
 Files: `src/analysis.rs` (~:904-980 and tests ~:1373, ~:1660), `src/workspace.rs` (~:355-365, ~:487-541), `src/workspace/document.rs` (the revision field), `src/server.rs` (~:1538-1539: one line, the version part of the result ID), `src/workspace/tests.rs`, `test/protocol.test.mjs`.

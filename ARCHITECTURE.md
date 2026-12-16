@@ -12,7 +12,7 @@ say the rest.
 
 | Module | Owns | Called by |
 |---|---|---|
-| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
+| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
 | `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
 | `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
@@ -75,6 +75,7 @@ Inside the larger modules, these files hold one part each:
 | `src/layout/doc.rs` | The token document: the tokens a formatter lays out, and each comment attached to a token |
 | `src/layout/terms.rs` | The triple terms (`Term`, `Obj`, `Po`) and their widths on one line |
 | `src/layout/printer.rs` | `Printer`, which both formatters write through; `Style` holds the two places where their triple layouts differ |
+| `src/syntax/lines.rs` | Where a line ends: at `\n`, at `\r\n` (one break) or at a lone `\r`, as the lexers and `analysis::LineStarts` read it. Every reader that asks which line a byte is on, or where that line starts or ends, asks here: the N-Triples line rule, the sniffer, the formatters' token documents, the folds, quick fixes and error positions |
 | `src/syntax/splice.rs` | The statement splice: the parse after one edit, from the parse before it and the statements around the edit, or a `Fallback` that says why the caller parses in full |
 | `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it |
 | `src/jsonld/json.rs` | The JSON reader, and the one escape reader that its decoder, `value` and `source_offset` share; `escape` and `quoted` for text written into a JSON string or key; `path_to`, where an offset is (the objects around it, the members it is in, the key or value it is in), the one cursor of the JSON-LD features; `parse_skipping`, a parse that passes the closed objects its reader does not need |
@@ -94,7 +95,7 @@ Inside the larger modules, these files hold one part each:
 | `src/rdfxml/xml/cursor.rs` | The XML cursor, the seam of completion in both XML syntaxes: the elements open at an offset (each with its children closed before it), where the offset is (a name, an attribute value, text, a comment) and the namespaces in scope, read with the scanner up to the construct the offset is in |
 | `src/rdfxml/expected.rs` | What may come at an offset of an RDF/XML text: a node or a property element's name, by the striping of RDF/XML from the root (`rdf:parseType` included), or an `rdf:about`, `rdf:resource` or `rdf:datatype` value; the end tags a new element would take; and where a new `xmlns:p` declaration goes |
 | `src/features/completion/{owx,rdfxml}.rs` | Completion in OWL/XML and RDF/XML, over `owx::expected` and `rdfxml::expected`: the element names (in OWL/XML with snippets), the terms of the slot's kind as full IRIs, `prefix:local` names or qualified names, ranked as Turtle ranks them, and the declaration a term of an undeclared well-known namespace adds |
-| `tests.rs` and `review_tests.rs` beside a module | The module's unit tests in a file of their own (`#[cfg(test)] mod tests;`): `src/{knowledge,server,workspace}/tests.rs`, `src/{server,workspace}/review_tests.rs`, `src/syntax/parser/{tests,review_tests}.rs`, `src/jsonld/{context,json}/tests.rs`, `src/rdfxml/grammar/tests.rs`, `src/shacl/validate/tests.rs` |
+| `tests.rs` and `review_tests.rs` beside a module | The module's unit tests in a file of their own (`#[cfg(test)] mod tests;`): `src/{knowledge,server,workspace}/tests.rs`, `src/{server,workspace}/review_tests.rs`, `src/workspace/replay_tests.rs` (the replay oracle, below), `src/syntax/parser/{tests,review_tests}.rs`, `src/jsonld/{context,json}/tests.rs`, `src/rdfxml/grammar/tests.rs`, `src/shacl/validate/tests.rs` |
 | `src/shacl/model.rs` | The shapes in a graph, with their paths, targets and parameters |
 | `src/shacl/vocab.rs` | The SHACL, RDF, RDFS and OWL IRIs the SHACL code compares against, interned once |
 | `src/reasoning/state.rs` | `Shared`: the result of the run whose findings the server shows (the reasoner, its base and proof cache), and a finished run's result until the server shows or drops it; hover reads the result shown without waiting for a run |
@@ -240,7 +241,15 @@ An open Turtle, TriG, N-Triples or N-Quads document keeps what the next
 analysis builds on, in the `Analyzed` state of its workspace entry: after
 `didChange`, the last analysis, the client's changes since it collapsed into
 one `syntax::splice::Edit`, and the line starts of the text now (moved
-along with each change, not found again). The next analysis splices the
+along with each change, not found again). `Workspace::change_doc` checks a
+client's change once: a `didChange` whose version is lower than the
+document's is refused, and a column past the end of its line is the end
+of the line, so every ranged change applies (`LineStarts::offset` has no
+failure case). `LineStarts` keeps the place of the last position it
+converted, so a batch of edits along one line reads the line once. The
+workspace counts the changes it took since the open
+(`Workspace::revision`), and the result ID of pulled diagnostics uses that
+count, not the client's version. The next analysis splices the
 statements around the edit into the old parse (`syntax::splice`). Any case
 the splice does not cover falls back to a full parse, and so does every
 analysis with the setting `parse.incremental` off, the first one, a change
@@ -268,6 +277,17 @@ errors included, the analysis, the knowledge index and the composed
 diagnostics with a fresh workspace opened on the final text. The chaos
 tests (`tests/chaos.rs`) run it on every iteration of their edit mode, and
 `tests/corpus_edits.rs` runs it on the public corpus.
+
+The workspace replay oracle (`src/workspace/replay_tests.rs`) does the
+same across files: after a seeded sequence of file events and document
+events (files and folders made, changed and deleted, a `prefixes.ttl` and
+a context file on disk and in a buffer, a catalog, the settings prefixes,
+before, during and after the initial index), the workspace must answer as
+a fresh workspace built from the final disk and the final buffers: each
+document's diagnostics, the knowledge index, the documents that refer to
+each IRI and the closed queries. Its driver applies `Effects` as the
+server does. A failure prints `REPLAY_SEED`, `REPLAY_ITERS` and
+`REPLAY_ONLY=<iteration>`.
 
 ## The seams
 
@@ -316,22 +336,55 @@ applies within them.
 
 Every `Workspace` method that changes what the workspace holds (a document
 opened, edited, saved or closed, files changed on disk, the settings'
-prefixes, a context fetched) returns `Effects`: which open documents to
-diagnose again, whether knowledge outside one document changed, whether
-SHACL is due, and which indexed files to parse again. The workspace decides
-what a change means; `Server::apply` acts on it in one place.
+prefixes, a context fetched, the initial index merged, files parsed again
+merged) returns `Effects`: which open documents to diagnose again, whether
+knowledge outside one document changed, whether SHACL is due, and which
+indexed files to parse again. The workspace decides what a change means;
+`Server::apply` acts on it in one place. The merges
+(`merge_initial_index`, `add_reparsed`) list in `reparse` each file that
+was read with prefixes or a context that changed since.
+`Workspace::set_context_loader` and `set_network` are the two that still
+return nothing.
+
+A `prefixes.ttl` has two states. The saved one is the file's
+(`PrefixEntry`, with its stamp): the closed files read it, and a save or a
+change on disk updates it. The live one is the open buffer's
+(`Workspace::live_prefixes`, by directory): the open documents below it
+read it as you type. An edit outdates only the open documents whose
+prefixes it changes. The name is `prefixes.ttl` exactly
+(`is_prefix_name`), on every volume.
+
+Two changes reach closed files later than the event: the indexed files
+parsed again on a thread after their prefixes changed (the server's
+`index` group counts the reparses in flight), and the closed users of an
+open context file edited since they were parsed
+(`Workspace::settle_contexts` parses them again with the buffer's text; a
+keystroke parses no closed file). `Server::settle_cross_file` waits for
+both, and only the requests that read other files call it: definition,
+type definition, implementation, references, prepare rename, rename,
+workspace symbol and type hierarchy. A server test reads the arms of
+`Server::request` and holds that list. Hover, completion and the other
+requests that stay in one document do not wait.
 
 One table in `src/workspace/kinds.rs` says what kind of file a path names,
 for the workspace, the server and the command line's file scan
-(`src/cli/files.rs`). The file-watcher glob (`server::WATCHED_FILES`) lists
-every row, and a test checks it. `Syntax::from_extension` and
-`Syntax::by_content` keep their own lists, because `syntax` cannot read
-`workspace`, and a test checks them against the table's RDF and ontology
-rows. `Syntax::of` (language id, URI, text) is the one place that decides
-a document's syntax: for an `.owl` or `.rdf` name, the text's start says
-Turtle, JSON-LD, OWL Functional syntax, OWL/XML or else RDF/XML. A `.xml`
-name is no row: the server would read every XML file of a workspace. An open document's kind is decided again
-at each change of its text, so a change of syntax parses it in full.
+(`src/cli/files.rs`). Every extension is read in any letter case, the
+catalog's name only as written. The file-watcher glob
+(`kinds::watched_glob()`) is built from the rows, with a character class per
+letter for a row read in any case. `data/file-kinds.json` is the table for
+the clients, which cannot read Rust: a test in `kinds.rs` holds it equal to
+`ROWS`, and a test in each client holds that client's lists to it
+(`editors/vscode/test/manifest.test.mjs`, `test/file-kinds.test.mjs` for
+JetBrains, `test/nvim/spec.lua`, `web/test/app-modules.test.mjs`). The
+browser's `kindOf` (`web/app/files.js`) is the table written out.
+`Syntax::from_extension` and `Syntax::by_content` keep their own lists,
+because `syntax` cannot read `workspace`, and a test checks them against the
+table's RDF and ontology rows. `Syntax::of` (language id, URI, text) is the
+one place that decides a document's syntax: for an `.owl` or `.rdf` name,
+the text's start says Turtle, JSON-LD, OWL Functional syntax, OWL/XML or
+else RDF/XML. A `.xml` name is no row: the server would read every XML file
+of a workspace. An open document's kind is decided again at each change of
+its text, so a change of syntax parses it in full.
 
 The shape lint and the validator read one shape model (`shacl::model`) and
 one vocabulary (`shacl::vocab`). The completion index (`knowledge`) uses
@@ -426,14 +479,14 @@ server drives: `progress` (work-done progress), `shacl` (validation
 scheduling and results), `reasoning` (reasoning runs and their findings),
 `refresh` (pulled-diagnostics result ids and refresh requests), `layers`
 (the settings and their layers) and `index` (the workspace index as it
-arrives). The groups send to the client through `client::Client`, never
-through the server. One piece of state is shared with a thread: the
-reasoner after a run (`reasoning::Shared`). A run reasons on a reasoner of
-its own and hands its result over only when it finishes; the server shows
-it with the run's findings, or drops it with them. A hover reads only the
-result shown, without waiting for a run: an edit supersedes the run going
-on, which stops at its next check (as at its time limit), and neither its
-findings nor its result are shown.
+arrives, and the prefix reparses in flight). The groups send to the client
+through `client::Client`, never through the server. One piece of state is
+shared with a thread: the reasoner after a run (`reasoning::Shared`). A run
+reasons on a reasoner of its own and hands its result over only when it
+finishes; the server shows it with the run's findings, or drops it with
+them. A hover reads only the result shown, without waiting for a run: an
+edit supersedes the run going on, which stops at its next check (as at its
+time limit), and neither its findings nor its result are shown.
 
 Long work runs on worker threads and comes back as messages: the initial
 index, imports (`imports::worker`), JSON-LD context fetches, SHACL

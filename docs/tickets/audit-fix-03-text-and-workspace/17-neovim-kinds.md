@@ -16,7 +16,7 @@
 
 **Blocked by:** 12 (the fixture, for the parity check). `plugin/turtle_lsp.lua`
 is also edited by `audit-fix-05` (`start_xml` and its autocommands, ~:42-96):
-this ticket edits ~:1-22 only. **Status:** todo. **Size:** S (about 25 lines).
+this ticket edits ~:1-22 only. **Status:** done. **Size:** S (about 25 lines).
 
 Files: `plugin/turtle_lsp.lua` (~:1-22 only), `test/nvim/spec.lua` (the checks `test/nvim.test.mjs` runs in headless Neovim).
 

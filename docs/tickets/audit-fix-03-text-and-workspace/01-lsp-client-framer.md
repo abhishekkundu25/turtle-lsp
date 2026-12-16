@@ -8,7 +8,7 @@ time quadratic in its size and every LSP scaling test measures the harness
 in audit report S9). Keep the chunks in a list and join once per complete
 frame. Export `framer` so a test can drive it. No server code changes.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 20 lines).
+**Blocked by:** none. **Status:** done. **Size:** S (about 20 lines).
 
 Files: `test/lsp-client.mjs` (~:337-365 only), `test/harness.test.mjs`.
 

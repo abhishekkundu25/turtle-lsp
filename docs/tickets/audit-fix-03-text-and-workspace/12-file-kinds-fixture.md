@@ -33,7 +33,7 @@ beside its `.owl` and `.rdf` exceptions). If the maintainer keeps
 `Case::Exact`, nothing changes here and ticket 18 makes the browser follow
 the table.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 40 source lines,
+**Blocked by:** none. **Status:** done. **Size:** S (about 40 source lines,
 with the fixture).
 
 Files: `data/file-kinds.json` (new), `src/workspace/kinds.rs` (`watched_glob`, the module doc ~:1-11, tests ~:206-240), `src/server.rs` (~:98-102, ~:1588 only), `test/protocol.test.mjs`.

@@ -16,7 +16,7 @@ next format cannot be left out:
   `editors/jetbrains/src/main/resources/META-INF/plugin.xml` (~:59-66), with
   the fixture's `languageId`.
 
-**Blocked by:** 12 (the fixture). **Status:** todo. **Size:** S (two
+**Blocked by:** 12 (the fixture). **Status:** done. **Size:** S (two
 manifest lines; the tests are about 60 lines).
 
 Files: `editors/vscode/package.json` (~:433, ~:440 only), `editors/vscode/test/manifest.test.mjs` (new tests at the end), `test/file-kinds.test.mjs` (new).

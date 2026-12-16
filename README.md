@@ -199,7 +199,10 @@ Why it is fast:
 
 Turtle files often leave out their `@prefix` lines and rely on a shared header.
 Put the header in a `prefixes.ttl` file: every Turtle file in that directory or
-below it can use those prefixes. You can also set prefixes in
+below it can use those prefixes. The name is `prefixes.ttl` exactly, in lower
+case, also on macOS and Windows. While `prefixes.ttl` is open, the open files
+below it use its prefixes as you type; the other files use the saved file. You
+can also set prefixes in
 [`turtle-lsp.json`](#settings-file-turtle-lspjson) or pass them from the editor:
 
 ```lua
@@ -1034,9 +1037,12 @@ also brings:
 - the file types Neovim does not detect itself: `.ttl` and `.turtle` as
   `turtle`, `.nq` as `nquads`, `.ofn` as `ofn`, `.owx` as `xml` and `.jsonld` as `jsonld`, so plain `.json`
   buffers stay unattached (`.trig`, `.nt`, `.rq` and `.sparql` it already
-  knows; `.ru` stays Ruby);
-- no modelines in Turtle, TriG, SPARQL, `.ofn`, `.owl`, `.rdf` and `.owx`
-  files: `@prefix ex: <...>` or `SubClassOf(ex:A ex:B)` looks like one
+  knows; `.ru` stays Ruby). Every extension is detected in any letter case
+  (`data.TTL`, `a.NQ`); a file type you set yourself for a lower-case
+  extension still wins;
+- no modelines in any file the server reads (every extension above, `.owl`,
+  `.rdf` and `.ru` included, in any letter case): `@prefix ex: <...>`,
+  `SubClassOf(ex:A ex:B)` or a literal such as `"see ex:Book"` looks like one
   (" ex:") and would raise E518 on open.
 
 To change a setting, extend the config: for example
@@ -1125,11 +1131,12 @@ vim.lsp.config("turtle_lsp", {
 })
 vim.lsp.enable("turtle_lsp")
 
--- "@prefix ex: <...>", "PREFIX ex: <...>" and "SubClassOf(ex:A ex:B)" look
--- like a Vim modeline (" ex:"), which raises E518 on open. Turn modelines
--- off for Turtle, TriG, SPARQL, .ofn, .owl, .rdf and .owx files.
+-- "@prefix ex: <...>", "PREFIX ex: <...>", "SubClassOf(ex:A ex:B)" and any
+-- literal with " ex:" look like a Vim modeline, which raises E518 on open.
+-- Turn modelines off for every file the server reads.
 vim.api.nvim_create_autocmd("BufReadPre", {
-  pattern = { "*.ttl", "*.turtle", "*.trig", "*.rq", "*.sparql", "*.ofn", "*.owl", "*.rdf", "*.owx" },
+  pattern = { "*.ttl", "*.turtle", "*.trig", "*.nt", "*.nq", "*.jsonld", "*.rq", "*.sparql", "*.ru",
+    "*.ofn", "*.owl", "*.rdf", "*.owx" },
   callback = function() vim.opt_local.modeline = false end,
 })
 ```
@@ -1206,7 +1213,10 @@ init_options = { inlayHints = { labels = "all" }, format = { lineWidth = 80 } }
 The extension also runs in VS Code for the Web. There it starts the
 WebAssembly engine (`web/engine`) in a web worker instead of the binary,
 and sends it the workspace's RDF and SPARQL files, read through VS Code's
-file system API (on github.dev, the repository's files).
+file system API (on github.dev, the repository's files), and the local
+JSON-LD contexts (`"@context": "ctx.json"`, `@import`) that those documents
+name. A `.json` file is read only as such a context, and its own problems
+are not shown.
 
 The language features work as on the desktop, including cross-file
 features over those files, problems in files that are not open,
@@ -1797,7 +1807,10 @@ the modules.
 - `tests/w3c_conformance.rs`: the vendored W3C suites (`tests/w3c`). Syntax tests must pass or fail as the manifest says; evaluation tests must give a dataset isomorphic to the expected N-Triples/N-Quads. Pass counts print on every run.
 - `tests/w3c_sparql.rs` and `tests/w3c_sparql_eval.rs`: the W3C SPARQL syntax suites, and the SPARQL 1.1 query evaluation tests run through the query engine, against the status list `tests/w3c/sparql-tests/sparql11/eval-status.tsv` (`tests/w3c/README.md` says what is in scope).
 - `tests/chaos.rs`: randomly damaged Turtle, TriG, N-Triples, N-Quads, JSON-LD and SPARQL files through the parser and every editor feature; `CHAOS_ITERS` and `CHAOS_SEED` change the run. `test/protocol-errors.test.mjs` sends the server input an editor never should.
-- `tests/diagnostics_agree.rs`: the editor and `check` give a document the same diagnostics.
+- `tests/diagnostics_agree.rs`: the editor and `check` give a document the same diagnostics, also a closed file and a closed query.
+- `tests/line_ends.rs`: each fixture gives the same diagnostics, formatting, folds and outline with `\n`, `\r\n` and lone `\r` line ends.
+- `src/workspace/replay_tests.rs`: after any order of file and document events (a `prefixes.ttl`, a context file and a catalog among them), the workspace answers as a fresh one built from the final disk and buffers; `REPLAY_SEED`, `REPLAY_ITERS` and `REPLAY_ONLY` change the run.
+- `data/file-kinds.json`: the file-kind table of `src/workspace/kinds.rs` for the clients; a test holds it equal to the Rust table, and `editors/vscode/test/manifest.test.mjs`, `test/file-kinds.test.mjs` (JetBrains), `test/nvim/spec.lua` and `web/test/app-modules.test.mjs` hold each client to it.
 - `tests/corpus_edits.rs`: every Turtle, TriG, N-Triples and N-Quads file of the public corpus, edited at fixed places as an editor edits it, gives what a fresh open of the edited text gives (`turtle_lsp::oracle`). Without the corpus it prints `skipped`, and with `CI=true` it fails.
 - `tests/w3c_jsonld.rs`: the W3C JSON-LD 1.1 suites, against the status list `tests/w3c/jsonld/expected-status.tsv`; a regression or a known failure that starts passing fails the run. `tests/jsonld_oracle.rs` and `tests/jsonld_lints.rs` run on the public JSON-LD corpus that `npm run corpus` downloads. Without it they print `skipped`, and with `CI=true` they fail, so a CI run that checked nothing is never reported as passing. `tests/jsonld_budget.rs` holds release builds to the JSON-LD performance budgets.
 - Pending tests (`todo`, tagged with a phase such as `jsonld:phase2`) run, and their failures do not fail the build; `npm test` prints their count per tag. A pending test that starts passing is listed and fails the run, so it gets promoted.
