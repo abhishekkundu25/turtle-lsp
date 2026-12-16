@@ -332,6 +332,15 @@ use and +0.19 ms.
 
 ## Open points for the maintainer
 
+- **Same-work rename, shipped build (decided: a separate PR after the audit
+  series).** After 7a84b086 the server CPU per 200-file rename is equal to
+  `main` in the profile (4.54 against 4.57 ms), but the round trip is still
+  about 0.9% slower (6.155 against 6.100 ms p50, slower in 20 of 24 rounds;
+  the one-file row is one 0.01 ms step). The planned follow-up: lex only the
+  statements around each edit in a closed file, not the whole file (about
+  4.3 of the 4.5 ms), which makes a rename clearly faster than `main`. The
+  final benchmark of all PRs checks this row again.
+
 1. **Rows that do new, correct work.** A rename now reaches the queries
    of SHACL shapes and checks them: on 300 queries, 0.10 to 1.02 ms
    (about 3 µs a use); their references 0.08 to 0.30 ms (about 0.7 µs a
