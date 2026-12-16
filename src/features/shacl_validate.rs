@@ -961,10 +961,19 @@ impl Placer<'_, '_, '_> {
             }
             // A literal has no description: the first data triple that
             // states it. A SHACL parameter with the same value
-            // (`sh:hasValue "x"`) is not its place.
+            // (`sh:hasValue "x"`) is not its place, and a list cell comes
+            // last: a shape's list (`sh:in ( "x" )`) may hold it too.
             Term::Value(_) => {
                 let data = |t: &(u32, &crate::rdf::graph::GTriple)| !t.1.p.starts_with(SH);
-                let (t, _) = self.g.incoming(node).filter(ws).find(data)?;
+                let cell = |t: &(u32, &crate::rdf::graph::GTriple)| {
+                    t.1.p.strip_prefix(RDF) == Some("first")
+                };
+                let (t, _) = self
+                    .g
+                    .incoming(node)
+                    .filter(ws)
+                    .filter(data)
+                    .min_by_key(cell)?;
                 let (d, tr) = self.origin(t);
                 Some((d, tr.o_span))
             }
@@ -1550,6 +1559,26 @@ mod tests {
             ["\"BAD2\"", "\"BAD2\""]
         );
         assert!(!out.contains_key("file:///w/shapes.ttl"), "{out:#?}");
+    }
+
+    /// Neon review item 5: a shape's list that holds the same literal
+    /// (`sh:in ( "BAD1" )`) is no place for it either, even in a file met
+    /// before the data.
+    #[test]
+    fn a_literal_focus_node_is_not_placed_on_a_shape_list() {
+        let shapes = analysis(
+            "file:///w/a-shapes.ttl",
+            &format!(
+                "{HEAD}ex:Other sh:targetNode ex:z ; sh:in ( \"BAD1\" ) .\nex:CodeShape a sh:NodeShape ; sh:targetObjectsOf ex:code ; sh:pattern \"^[a-z]+$\" .\n"
+            ),
+        );
+        let data = format!("{HEAD}ex:a ex:code \"ok\" , \"BAD1\" .\n");
+        let out = run(
+            &job(vec![shapes, analysis("file:///w/data.ttl", &data)], 1000),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(covered(&out, "file:///w/data.ttl", &data), ["\"BAD1\""]);
     }
 
     /// The class of S7-13, over the fixture workspaces: with a shape that
