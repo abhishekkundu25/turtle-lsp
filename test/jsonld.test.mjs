@@ -1052,7 +1052,9 @@ test("renaming a term in a context with an unsaved edit renames it in the closed
   server.open(at("context.jsonld"), context, "jsonld")
   server.open(at("open.jsonld"), user, "jsonld")
   await server.diagnosticsFor(at("open.jsonld"))
-  const unsaved = context.replace("{", "{ ")
+  // One unsaved space after the first brace: a change of the context that changes no term.
+  const brace = context.indexOf("{") + 1
+  const unsaved = context.slice(0, brace) + " " + context.slice(brace)
   server.change(at("context.jsonld"), unsaved)
   const edit = await server.request("textDocument/rename", {
     textDocument: { uri: at("context.jsonld") },
