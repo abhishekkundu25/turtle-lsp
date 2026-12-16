@@ -549,8 +549,10 @@ fn values(
             // Bundled vocabularies are skipped while nothing is typed, and
             // before a `#`, `/` or `:` is typed matching checks only the
             // local name so typing a scheme or namespace can add matches.
+            // What is typed is the value as read (`&#84;` is `T`).
+            let read = &value.read;
             incomplete =
-                skipped_vocabularies || (!typed.is_empty() && !typed.contains(['#', '/', ':']));
+                skipped_vocabularies || (!read.is_empty() && !read.contains(['#', '/', ':']));
             iris(k, value, slot, vocabularies, &fits, best)
         }
     };
@@ -2290,6 +2292,14 @@ mod tests {
         }
         let labels = at(&onto(&format!("{open}<rdf:type rdf:resource=\"Th|\"/>\n"))).labels();
         assert!(has(&labels, &format!("{OWL}Thing")), "{labels:?}");
+        // Neon review: a `#` in a character reference is none of the
+        // value's (`&#84;` is `T`): the local name is still typed.
+        for typed in ["Thin", "&#84;hin"] {
+            let value = format!("{open}<rdf:type rdf:resource=\"{typed}|\"/>\n");
+            let list = at(&onto(&value)).list();
+            assert!(list.items.len() < super::LIMIT, "{typed}");
+            assert!(list.is_incomplete, "{typed} should be incomplete");
+        }
     }
 
     #[test]
