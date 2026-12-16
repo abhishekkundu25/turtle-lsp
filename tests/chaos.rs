@@ -937,7 +937,7 @@ fn with_value(written: &str) -> String {
         | "versionIRI" | "base" | "facet" => "http://example.org/x",
         "abbreviatedIRI" => "owl:Thing",
         "ID" | "nodeID" | "name" => "zz",
-        "parseType" => "Resource",
+        "parseType" => "Literal",
         "lang" => "en",
         "cardinality" => "1",
         _ => "x",

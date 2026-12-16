@@ -288,7 +288,7 @@ fn with_value(written: &str) -> String {
         // The prefix the documents declare.
         "abbreviatedIRI" => "ex:x",
         "ID" | "nodeID" | "name" => "zz",
-        "parseType" => "Resource",
+        "parseType" => "Literal",
         "lang" => "en",
         "cardinality" => "1",
         _ => "x",
