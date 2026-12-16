@@ -31,9 +31,10 @@ use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticSeverity, Position, Range, TextEdit, Uri,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::path::PathBuf;
@@ -511,24 +512,23 @@ fn fix_all_in(
                 {
                     continue;
                 }
-                let code = match &d.code {
-                    Some(lsp_types::NumberOrString::String(c)) => c.clone(),
-                    _ => String::new(),
-                };
-                let replaced = edits
-                    .iter()
-                    .map(|&(i, s, e, _)| (i, files[i].text.get(s..e).unwrap_or_default().into()))
-                    .collect();
-                offered.push(((n, code, d.message.clone(), replaced), edits));
+                let mut kind = FxHasher::default();
+                (n, &d.code, &d.message).hash(&mut kind);
+                for &(i, s, e, _) in &edits {
+                    (i, files[i].text.get(s..e)).hash(&mut kind);
+                }
+                offered.push((kind.finish(), edits));
             }
         }
-        let mut count: FxHashMap<&FixKind, usize> = FxHashMap::default();
-        for (kind, _) in &offered {
-            *count.entry(kind).or_default() += 1;
-        }
-        for (kind, n) in count {
-            if expected.get(kind).is_some_and(|e| n > *e) {
-                stuck_kinds.insert(kind.clone());
+        if !expected.is_empty() {
+            let mut count: FxHashMap<FixKind, usize> = FxHashMap::default();
+            for (kind, _) in &offered {
+                *count.entry(*kind).or_default() += 1;
+            }
+            for (kind, n) in count {
+                if expected.get(&kind).is_some_and(|e| n > *e) {
+                    stuck_kinds.insert(kind);
+                }
             }
         }
         // Per kind: offered and taken this round.
@@ -577,10 +577,10 @@ fn fix_all_in(
     }
 }
 
-/// A kind of fix in [`fix_all`]: the index of the file it is offered in,
-/// its diagnostic's code and message, and the texts its edits replace (by
-/// file index).
-type FixKind = (usize, String, String, Vec<(usize, String)>);
+/// A kind of fix in [`fix_all`], hashed: the index of the file it is
+/// offered in, its diagnostic's code and message, and the texts its edits
+/// replace (by file index).
+type FixKind = u64;
 
 /// What [`EditTransaction::add`] did with a fix.
 enum Added {
