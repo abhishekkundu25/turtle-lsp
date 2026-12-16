@@ -339,7 +339,7 @@ enum InDirective<'a> {
 }
 
 /// Whether the word that starts at `start` is in a directive, from its
-/// keyword to its `.` (to the line's end for the SPARQL forms), and where:
+/// keyword to its `.` (to its last operand for the SPARQL forms), and where:
 /// read from the three tokens before it at most (keyword, name, IRI).
 fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirective<'a>> {
     let before = &t[..t.partition_point(|t| t.end <= start)];
@@ -362,10 +362,10 @@ fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirectiv
         keyword.kind,
         Kind::SparqlPrefix | Kind::SparqlBase | Kind::SparqlVersion
     );
-    if sparql && text[keyword.end as usize..start as usize].contains(['\n', '\r']) {
+    let prefix = matches!(keyword.kind, Kind::PrefixDirective | Kind::SparqlPrefix);
+    if sparql && n >= if prefix { 2 } else { 1 } {
         return None;
     }
-    let prefix = matches!(keyword.kind, Kind::PrefixDirective | Kind::SparqlPrefix);
     Some(match between {
         None if prefix => InDirective::Name,
         Some(name) if prefix && n == 1 && name.kind == Kind::PName => {
@@ -2031,6 +2031,31 @@ pub(crate) mod tests {
         assert!(labels(&format!("{head}@pre"), "@pre").contains(&"@prefix".to_string()));
         let next = format!("{head}PREFIX foaf: <http://xmlns.com/foaf/0.1/>\nfoaf:Per");
         assert!(labels(&next, "foaf:Per").contains(&"foaf:Person".to_string()));
+    }
+
+    /// Neon review: a SPARQL-style directive ends with its operands, not
+    /// at the line's end: after them a statement starts on the same line,
+    /// and on the next line the namespace may still come.
+    #[test]
+    fn a_sparql_directive_ends_with_its_operands() {
+        let ttl = "file:///w/doc.ttl";
+        for marked in [
+            "PREFIX ex: <http://example.org/> |",
+            "BASE <http://example.org/> |",
+            "VERSION \"1.2\" |",
+        ] {
+            let labels = labels_in(ttl, marked);
+            assert!(
+                labels.iter().any(|l| l == "@prefix"),
+                "{marked}: {labels:?}"
+            );
+            assert!(!labels.iter().any(|l| l == "a"), "{marked}: {labels:?}");
+        }
+        let labels = labels_in(ttl, "PREFIX foaf:\n  |");
+        assert_eq!(labels, ["<http://xmlns.com/foaf/0.1/>"]);
+        // A Turtle directive ends at its `.`.
+        let labels = labels_in(ttl, "@prefix ex: <http://example.org/> |");
+        assert_eq!(labels, Vec::<String>::new());
     }
 
     /// Story 26: an `sh:in` value accepted at a string's start replaces the
