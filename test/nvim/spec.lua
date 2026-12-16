@@ -1341,6 +1341,7 @@ check("a user's own file type for a served extension wins over the plugin's, in 
   vim.filetype.add({ extension = { nq = "nquads" } })
   assert(lower == "text", "a.nq: " .. tostring(lower))
   assert(upper == "nquads", "a.NQ: " .. tostring(upper))
+end)
 
 
 check("a buffer saved into another project gets that project's client", function()
