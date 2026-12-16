@@ -508,13 +508,21 @@ fn check_at(
             .and_then(|i| i.as_str());
         // Property 3: no error that the text with the best placeholder in
         // the item's place does not have, up to the end of the item's
-        // text, and for a term or an item that only adds to the word it
-        // replaces, up to the word after it too. A keyword may leave its
-        // operands to be typed, before what follows. An item that only
+        // text, and but for an item whose operands follow it, or for one
+        // that only adds to the word it replaces, up to the word after it
+        // too. A keyword may leave its operands to be typed, before what
+        // follows. An item that only
         // adds to the word it replaces keeps the text as readable as it
         // was.
         let extends = s < t && main.new_text.starts_with(&text[s..t]);
-        let reach = data.is_some() || extends;
+        // An item whose operands follow it: a keyword, a SPARQL function,
+        // a declaration's prefix name. Every other item reaches the word
+        // after it (Neon review: a namespace or an attribute did not).
+        let label_of = declared && main.new_text.ends_with(':');
+        let keyword = label_of
+            || item.kind == Some(CompletionItemKind::KEYWORD)
+            || item.kind == Some(CompletionItemKind::FUNCTION);
+        let reach = !keyword || extends;
         let until = |text: &str, end: usize| if reach { window(text, end) } else { end };
         let neutral = neutral
             .entry((s, t, extends, reach, attribute))
@@ -545,7 +553,7 @@ fn check_at(
         // the end). Its fusing with what follows is property 4's.
         let end = start + main.new_text.len();
         let last = text[t..].trim().is_empty();
-        let within = match (data.is_some(), last, extends) {
+        let within = match (!keyword, last, extends) {
             (true, _, _) | (false, false, true) => usize::MAX,
             (false, true, _) => end - 1,
             (false, false, false) => end,
