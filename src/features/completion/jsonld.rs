@@ -30,7 +30,7 @@ use super::{
 use crate::analysis::{Analysis, Encoding};
 use crate::features::prefixes::Scope;
 use crate::jsonld::context::{ActiveContext, is_keyword};
-use crate::jsonld::context_edit::{MEMBER, context_edit};
+use crate::jsonld::context_edit::{MEMBER, Tokens};
 use crate::jsonld::json::{self, At};
 use crate::jsonld::source::UseRole;
 use crate::knowledge::Knowledge;
@@ -136,7 +136,6 @@ fn complete_cut(
         typed.into()
     };
     let typed: &str = &typed;
-    let objects: Vec<usize> = path.objects.iter().map(|o| o.open.start as usize).collect();
     let slot = match place {
         Place::Key => Slot::Predicate,
         Place::Type => Slot::Class,
@@ -147,7 +146,7 @@ fn complete_cut(
     let ranked = match place {
         Place::Key => {
             let types = scope
-                .filter(|s| objects.last() == Some(&(s.span.start as usize)))
+                .filter(|s| path.objects.last().map(|o| o.open.start) == Some(s.span.start))
                 .map(|s| types_in(a, s.span))
                 .unwrap_or_default();
             (!types.is_empty()).then(|| {
@@ -271,7 +270,7 @@ fn complete_cut(
     let insertion = std::cell::OnceCell::new();
     let mut items = items(cands, replace, &prefixes, "@context", |p, ns| {
         let (at, del, new_text) = insertion
-            .get_or_init(|| context_edit(text, &objects, offset))
+            .get_or_init(|| Tokens::new(text).add_member_in(index, offset, MEMBER))
             .clone();
         let member = format!(
             "{}: {}",
@@ -537,21 +536,20 @@ fn slot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
-    /// The slot at the `|` of `text`, the word to replace and whether it is
-    /// in quotes; the `{` of each object around it.
-    fn slot_at(text: &str, offset: usize) -> (Option<(Place, Span, bool)>, Vec<usize>) {
+    /// The slot at `offset` of `text`, the word to replace and whether it
+    /// is in quotes.
+    fn slot_at(text: &str, offset: usize) -> Option<(Place, Span, bool)> {
         let doc = json::parse(text);
         let path = json::path_to(&doc, text, offset as u32);
-        let objects = path.objects.iter().map(|o| o.open.start as usize);
-        let is_type = |k: &str| k == "@type" || k == "type";
-        (slot(&path, text, offset, &is_type), objects.collect())
+        slot(&path, text, offset, &|k| k == "@type" || k == "type")
     }
 
     fn place(text: &str) -> (Option<Place>, String, bool) {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        match slot_at(&text, offset).0 {
+        match slot_at(&text, offset) {
             Some((place, word, quoted)) => {
                 let word = &text[word.start as usize..word.end as usize];
                 (Some(place), word.to_string(), quoted)
@@ -674,7 +672,6 @@ mod tests {
 
     /// The document at `marked` without its `|`, and the items offered there.
     fn items_at(marked: &str) -> (Analysis, Vec<CompletionItem>) {
-        use std::sync::Arc;
         let offset = marked.find('|').unwrap();
         let text = marked.replacen('|', "", 1);
         let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
@@ -934,11 +931,12 @@ mod tests {
     fn the_context_edit_never_cuts_into_a_token() {
         let text = "{/*\n /,/ex:a\", {\"@id\": \"\"}\"ex:b\"]\n  }\n} \"e*/x:p\\u00rop\": {\"\"\n ,   \"@value\"\r: \"value\",\n    \"@type\": [\"ex:a\", \"ex:b\":]\n  }\n}";
         let toks = crate::jsonld::json::tokens(text);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), text, Arc::default(), true);
         for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
-            let (Some(_), objects) = slot_at(text, offset) else {
+            if slot_at(text, offset).is_none() {
                 continue;
-            };
-            let (at, _, _) = context_edit(text, &objects, offset);
+            }
+            let (at, _, _) = Tokens::new(text).add_member_in(&a.source_index, offset, MEMBER);
             let cut = toks
                 .iter()
                 .find(|t| (t.span.start as usize) < at && at < t.span.end as usize);
@@ -952,8 +950,9 @@ mod tests {
     fn edit(text: &str) -> String {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        let (at, del, new) = context_edit(&text, &slot_at(&text, offset).1, offset);
-        let new = new.replace(MEMBER, r#""p": "n""#);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+        let tokens = Tokens::new(&text);
+        let (at, del, new) = tokens.add_member_in(&a.source_index, offset, r#""p": "n""#);
         format!("{}{}{}", &text[..at], new, &text[at + del..])
     }
 
@@ -978,9 +977,54 @@ mod tests {
         assert_eq!(edit(r#"{ "x|" }"#), r#"{ "@context": { "p": "n" }, "x" }"#);
         // The inner object's own context is nearer.
         assert_eq!(
-            edit(r#"{ "@context": { "a": "b" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
-            r#"{ "@context": { "a": "b" }, "y": { "@context": { "p": "n", "c": "d" }, "x" } }"#
+            edit(r#"{ "@context": { "y": "urn:y" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
+            r#"{ "@context": { "y": "urn:y" }, "y": { "@context": { "p": "n", "c": "d" }, "x" } }"#
         );
+        // An object under a key the context does not define is not read:
+        // the member goes to the context of the object around it.
+        assert_eq!(
+            edit(r#"{ "@context": { "a": "b" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
+            r#"{ "@context": { "p": "n", "a": "b" }, "y": { "@context": { "c": "d" }, "x" } }"#
+        );
+    }
+
+    /// A context that does not propagate stops at its own object: for a key
+    /// of an object inside it, the prefix is declared where that key reads
+    /// it, so the key written is the item's IRI.
+    #[test]
+    fn a_prefix_is_added_where_the_key_can_see_it() {
+        use crate::features::diagnostics::diagnostics;
+        let reads_back = |marked: &str| {
+            let out = accept(marked, "foaf:name").unwrap();
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &out, Arc::default(), true);
+            let k = crate::knowledge::Knowledge::default();
+            let codes: Vec<_> = diagnostics(&a, &k, Encoding::Utf16)
+                .into_iter()
+                .filter_map(|d| d.code)
+                .collect();
+            assert_eq!(codes, [], "{out}");
+            let key = out.find("foaf:name").unwrap() as u32;
+            let iri = a.source_index.use_at(key).and_then(|u| u.iri.as_deref());
+            assert_eq!(iri, Some("http://xmlns.com/foaf/0.1/name"), "{out}");
+            out
+        };
+        // The parent's context has a `foaf` of its own, which the child does
+        // not see.
+        let parent = r#""@context":{"@propagate":false,"foaf":"http://example.org/","child":"http://example.org/child"}"#;
+        assert_eq!(
+            reads_back(&format!(r#"{{{parent},"child":{{"foaf:na|":"v"}}}}"#)),
+            format!(
+                r#"{{{parent},"child":{{"@context": {{ "foaf": "http://xmlns.com/foaf/0.1/" }}, "foaf:name":"v"}}}}"#
+            )
+        );
+        // In an array of contexts too; and past it, a context that reaches
+        // the key takes the member.
+        let parent = r#""@context":[{"child":"http://example.org/child"},{"@propagate":false}]"#;
+        reads_back(&format!(r#"{{{parent},"child":{{"foaf:na|":"v"}}}}"#));
+        let out = reads_back(&format!(
+            r#"{{"@context":{{"top":"http://example.org/top"}},"top":{{{parent},"child":{{"foaf:na|":"v"}}}}}}"#
+        ));
+        assert!(out.starts_with(r#"{"@context":{"foaf": "http"#), "{out}");
     }
 
     /// A prefix is added only under a name no term of the context has: a

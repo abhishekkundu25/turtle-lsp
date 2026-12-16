@@ -3,15 +3,17 @@
 //! and the `jsonld-undefined-prefix` quick fix does.
 //!
 //! The objects around the place come from the document's [`SourceIndex`]
-//! ([`add_member_in`]): the JSON objects expansion read, so the inside of a
-//! `@json` literal is never a target. Only text that did not parse into any
-//! object has no index to ask, and [`add_member`] (and [`objects_around`])
-//! then scan the text's [`json::tokens`], so this works on text that is
-//! half typed. Both read strings as the parser does (an unclosed string ends
+//! ([`Tokens::add_member_in`]): the JSON objects expansion read, so the
+//! inside of a `@json` literal is never a target. Only text that did not
+//! parse into any object has no index to ask, and [`objects_around`] then
+//! scans the text's [`json::tokens`], so this works on text that is half
+//! typed. Both read strings as the parser does (an unclosed string ends
 //! at its line; a backslash does not take a line break with it).
 
 use super::json::{self, Token, TokenKind};
 use super::source::SourceIndex;
+use rustc_hash::FxHashMap;
+use std::cell::RefCell;
 
 pub(crate) use super::json::string_end;
 
@@ -19,18 +21,25 @@ pub(crate) use super::json::string_end;
 pub(crate) const MEMBER: &str = "\u{0}member\u{0}";
 
 /// The tokens of a text (comments left out) with the scans over them.
-struct Tokens<'t> {
+pub(crate) struct Tokens<'t> {
     text: &'t str,
     toks: Vec<Token>,
+    /// [`Tokens::context`] by the `{` token of the object: an object around
+    /// many places is read once.
+    contexts: RefCell<FxHashMap<usize, Option<usize>>>,
 }
 
 impl<'t> Tokens<'t> {
-    fn new(text: &'t str) -> Tokens<'t> {
+    pub(crate) fn new(text: &'t str) -> Tokens<'t> {
         let toks = json::tokens(text)
             .into_iter()
             .filter(|t| t.kind != TokenKind::Comment)
             .collect();
-        Tokens { text, toks }
+        Tokens {
+            text,
+            toks,
+            contexts: RefCell::default(),
+        }
     }
 
     fn start(&self, i: usize) -> usize {
@@ -52,30 +61,68 @@ impl<'t> Tokens<'t> {
     }
 
     /// The token of the value of the member `name` of the object whose `{`
-    /// is token `open`.
+    /// is token `open`: the last member whose key reads as `name`, as a map
+    /// reads the object ([`json::Object::get`]).
     fn member_value(&self, open: usize, name: &str) -> Option<usize> {
         let mut depth = 0usize;
         let mut last_key: Option<usize> = None;
+        let mut found = None;
         for i in open + 1..self.toks.len() {
             match self.toks[i].kind {
                 TokenKind::String if depth == 0 => last_key = Some(i),
                 TokenKind::LBrace | TokenKind::LBracket => depth += 1,
                 TokenKind::RBrace | TokenKind::RBracket => {
                     if depth == 0 {
-                        return None;
+                        break;
                     }
                     depth -= 1;
                 }
                 TokenKind::Colon if depth == 0 => {
-                    if last_key.is_some_and(|k| self.content(k) == name) {
-                        return (i + 1 < self.toks.len()).then_some(i + 1);
+                    if last_key.is_some_and(|k| json::value(self.content(k)) == name) {
+                        found = (i + 1 < self.toks.len()).then_some(i + 1);
                     }
                 }
                 TokenKind::Comma if depth == 0 => last_key = None,
                 _ => {}
             }
         }
-        None
+        found
+    }
+
+    /// The token of the value of the `@context` of the object whose `{` is
+    /// token `open`.
+    fn context(&self, open: usize) -> Option<usize> {
+        let mut known = self.contexts.borrow_mut();
+        *known
+            .entry(open)
+            .or_insert_with(|| self.member_value(open, "@context"))
+    }
+
+    /// Whether the context whose value is token `value` reaches the objects
+    /// inside its own: not with `"@propagate": false` in it, or in an object
+    /// of its array.
+    fn propagates(&self, value: usize) -> bool {
+        let stops = |open: usize| {
+            let v = self.member_value(open, "@propagate");
+            v.is_some_and(|v| self.text[self.start(v)..].starts_with("false"))
+        };
+        // The objects to ask: the context itself, or those right in its array.
+        let asked = match self.toks[value].kind {
+            TokenKind::LBrace => 0,
+            TokenKind::LBracket => 1,
+            _ => return true,
+        };
+        let mut depth = 0usize;
+        for i in value..self.toks.len() {
+            match self.toks[i].kind {
+                TokenKind::LBrace if depth == asked && stops(i) => return false,
+                TokenKind::LBrace | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RBracket if depth <= 1 => break,
+                TokenKind::RBrace | TokenKind::RBracket => depth -= 1,
+                _ => {}
+            }
+        }
+        true
     }
 
     /// The objects directly in the array at token `open` after its last
@@ -135,13 +182,26 @@ impl<'t> Tokens<'t> {
             .collect()
     }
 
+    /// The edit adding a member to the nearest `@context` that reaches a
+    /// place, as (offset, length replaced, text with [`MEMBER`] for the
+    /// member). `objects` is the `{` of each object around the place,
+    /// outermost first. The context is the last `@context` member of the
+    /// innermost of them that has one, but for a context of an outer object
+    /// that does not propagate. With none, a new `@context` is added.
     fn context_edit(&self, objects: &[usize], offset: usize) -> (usize, usize, String) {
         let (text, b) = (self.text, self.text.as_bytes());
-        for &o in objects.iter().rev() {
-            let Some(open) = self.at(o) else { continue };
-            let Some(vi) = self.member_value(open, "@context") else {
+        let own = objects.last();
+        // A context around the place that stops at its own object.
+        let mut stopped = false;
+        for o in objects.iter().rev() {
+            let Some(open) = self.at(*o) else { continue };
+            let Some(vi) = self.context(open) else {
                 continue;
             };
+            if Some(o) != own && !self.propagates(vi) {
+                stopped = true;
+                continue;
+            }
             let v = self.start(vi);
             match self.toks[vi].kind {
                 TokenKind::LBrace => return insert_member(b, v, MEMBER),
@@ -180,20 +240,28 @@ impl<'t> Tokens<'t> {
                 _ => {}
             }
         }
-        match objects.first() {
+        // No context to add to: a new one in the outermost object, which
+        // every object reads; in the place's own object when the contexts
+        // around it do not reach it.
+        match if stopped { own } else { objects.first() } {
             Some(&o) => insert_member(b, o, &format!("\"@context\": {{ {MEMBER} }}")),
             None => (offset, 0, format!("\"@context\": {{ {MEMBER} }}")),
         }
     }
-}
 
-/// The edit adding a member to the nearest `@context` object, as (offset,
-/// length replaced, text with [`MEMBER`] for the member): the `@context` of
-/// the innermost object of `objects` (the `{` of each object around the
-/// cursor, outermost first) that has one, else a new `@context` in the
-/// outermost object.
-pub(crate) fn context_edit(text: &str, objects: &[usize], offset: usize) -> (usize, usize, String) {
-    Tokens::new(text).context_edit(objects, offset)
+    /// [`Tokens::context_edit`] for the place at `offset` with `member`
+    /// (`"name": value`, or [`MEMBER`] to fill in later), from the objects
+    /// of `index`, the [`SourceIndex`] of the text, around it.
+    pub(crate) fn add_member_in(
+        &self,
+        index: &SourceIndex,
+        offset: usize,
+        member: &str,
+    ) -> (usize, usize, String) {
+        let objects = objects_in(index, self.text, offset);
+        let (at, del, new_text) = self.context_edit(&objects, offset);
+        (at, del, new_text.replace(MEMBER, member))
+    }
 }
 
 /// Inserts `member` first in the object at `brace`, separated from the next
@@ -237,10 +305,8 @@ pub(crate) fn objects_in(index: &SourceIndex, text: &str, offset: usize) -> Vec<
     out
 }
 
-/// [`context_edit`] for the place at `offset` with `member` (`"name":
-/// value`), as (offset, length replaced, new text), from the objects the
-/// text's tokens show around it. Prefer [`add_member_in`] where the
-/// document's index is at hand.
+/// [`Tokens::context_edit`] for the place at `offset` with `member`, from
+/// the objects the text's tokens show around it.
 #[cfg(test)]
 pub(crate) fn add_member(text: &str, offset: usize, member: &str) -> (usize, usize, String) {
     let toks = Tokens::new(text);
@@ -248,16 +314,15 @@ pub(crate) fn add_member(text: &str, offset: usize, member: &str) -> (usize, usi
     (at, del, new_text.replace(MEMBER, member))
 }
 
-/// [`add_member`] with the objects around `offset` from `index`, the
-/// [`SourceIndex`] of `text`.
+/// [`Tokens::add_member_in`] for one place of `text`.
+#[cfg(test)]
 pub(crate) fn add_member_in(
     index: &SourceIndex,
     text: &str,
     offset: usize,
     member: &str,
 ) -> (usize, usize, String) {
-    let (at, del, new_text) = context_edit(text, &objects_in(index, text, offset), offset);
-    (at, del, new_text.replace(MEMBER, member))
+    Tokens::new(text).add_member_in(index, offset, member)
 }
 
 #[cfg(test)]
@@ -362,6 +427,28 @@ mod tests {
                 _ => None,
             });
             assert_eq!(alice, Some(None), "{got}");
+        }
+    }
+
+    /// The `@context` member is found by the key the parser reads: one
+    /// written with an escape is that member, not a reason for a second.
+    #[test]
+    fn a_member_joins_the_context_object_that_is_there() {
+        let text = r#"{ "\u0040context": { "name": "urn:name" }, "|rdfs:label": 1 }"#;
+        let want = r#"{ "\u0040context": { "p": "n", "name": "urn:name" }, "rdfs:label": 1 }"#;
+        for add in [add, add_in] {
+            assert_eq!(add(text), want);
+        }
+    }
+
+    /// Of two `@context` members JSON-LD reads the last, as a map does: the
+    /// member goes there.
+    #[test]
+    fn with_two_contexts_the_member_joins_the_last() {
+        let text = r#"{ "@context": { "a": "http://a.example/" }, "@context": { "b": "http://b.example/" }, "|x:y": 1 }"#;
+        let want = r#"{ "@context": { "a": "http://a.example/" }, "@context": { "p": "n", "b": "http://b.example/" }, "x:y": 1 }"#;
+        for add in [add, add_in] {
+            assert_eq!(add(text), want);
         }
     }
 

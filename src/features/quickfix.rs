@@ -13,6 +13,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::features::curation::LABEL_WHITESPACE;
 use crate::features::refactor::text_edits_in;
 use crate::jsonld;
+use crate::jsonld::context_edit::Tokens;
 use crate::knowledge::Knowledge;
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::newline;
@@ -235,6 +236,8 @@ pub(crate) struct Fixer<'a> {
     tokens: OnceCell<Cow<'a, [Token]>>,
     /// [`Fixer::flagged`]: the declarations the prefix checks flag now.
     flagged: OnceCell<Flagged>,
+    /// The JSON-LD document's tokens, where a `@context` member is added.
+    json: OnceCell<Tokens<'a>>,
 }
 
 /// The spans of the prefix declarations the diagnostics flag in the document
@@ -260,6 +263,7 @@ impl<'a> Fixer<'a> {
             declarations: RefCell::default(),
             tokens: OnceCell::new(),
             flagged: OnceCell::new(),
+            json: OnceCell::new(),
         }
     }
 
@@ -472,12 +476,9 @@ impl<'a> Fixer<'a> {
                     return Vec::new();
                 };
                 let member = format!("{}: {}", Value::from(prefix), Value::from(namespace));
-                let (at, del, new_text) = jsonld::context_edit::add_member_in(
-                    &a.source_index,
-                    &a.text,
-                    offset as usize,
-                    &member,
-                );
+                let tokens = self.json.get_or_init(|| Tokens::new(&a.text));
+                let (at, del, new_text) =
+                    tokens.add_member_in(&a.source_index, offset as usize, &member);
                 let edit = TextEdit {
                     range: a.range(enc, Span::new(at as u32, (at + del) as u32)),
                     new_text,
@@ -666,7 +667,8 @@ fn owl_pname(a: &Analysis, at: u32) -> Option<String> {
 
 /// Quick fixes for the diagnostics of `params`, plus "add all missing
 /// prefixes". A prefix several diagnostics miss is fixed once, at the first
-/// that gets a fix.
+/// that gets a fix. In JSON-LD it is missing in each context that lacks it:
+/// once for each place its member goes to.
 pub fn code_actions(
     a: &Analysis,
     k: &Knowledge,
@@ -676,13 +678,23 @@ pub fn code_actions(
     let fixer = Fixer::new(a, k, enc, &params.text_document.uri);
     let mut actions = Vec::new();
     let mut missing: Vec<String> = Vec::new();
+    // The members added to a `@context`: where, and the text.
+    let mut members: FxHashSet<(Position, String)> = FxHashSet::default();
     for d in &params.context.diagnostics {
         let data = FixData::of(d);
         let prefix = data.as_ref().and_then(FixData::prefix);
-        if prefix.is_some_and(|p| missing.iter().any(|q| q == p)) {
+        let member = matches!(data, Some(FixData::UndefinedPrefix { .. }));
+        if !member && prefix.is_some_and(|p| missing.iter().any(|q| q == p)) {
             continue;
         }
-        let fixes = fixer.for_diagnostic(d);
+        let mut fixes = fixer.for_diagnostic(d);
+        if member {
+            fixes.retain(|c| {
+                let edits = c.edit.iter().flat_map(|e| e.changes.iter().flatten());
+                let mut edits = edits.flat_map(|(_, edits)| edits);
+                edits.all(|e| members.insert((e.range.start, e.new_text.clone())))
+            });
+        }
         if let Some(p) = prefix
             && !fixes.is_empty()
         {
@@ -914,6 +926,29 @@ mod tests {
         let text = "@prefix a: <http://a/> .\n@prefix b: <http://b/> .\na:x a:p a:o .\n";
         let (_, actions) = fixes("file:///t/doc.ttl", text);
         assert!(actions.iter().any(|c| c.title == "Remove unused prefix"));
+    }
+
+    /// The same prefix missing in two objects that share no context is two
+    /// fixes, one for each object; two uses in one object are one fix.
+    #[test]
+    fn each_object_with_an_undefined_prefix_gets_its_own_action() {
+        use crate::syntax::Syntax;
+        let jsonld = |text: &str| {
+            let uri = "file:///t/doc.jsonld".to_string();
+            Analysis::with_syntax(uri, text, Arc::default(), true, Syntax::JsonLd)
+        };
+        let a = jsonld(r#"[{"rdfs:label":"a","rdfs:comment":"c"},{"rdfs:label":"b"}]"#);
+        let edits: Vec<TextEdit> = fixes_of(&a)
+            .into_iter()
+            .filter(|c| c.title.starts_with("Add \"rdfs\""))
+            .flat_map(|c| c.edit.unwrap().changes.unwrap().into_values().flatten())
+            .collect();
+        let at: Vec<u32> = edits.iter().map(|e| e.range.start.character).collect();
+        assert_eq!(at, [2, 40]);
+        let fixed = crate::features::refactor::apply(&a, Encoding::Utf8, &edits);
+        let after = jsonld(&fixed);
+        let left = crate::jsonld::lint::undefined_prefixes(&fixed, &after.source_index);
+        assert!(left.is_empty(), "{fixed}");
     }
 
     #[test]
