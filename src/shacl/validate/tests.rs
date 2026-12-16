@@ -2452,23 +2452,37 @@ fn an_exhausted_root_stops_only_itself() {
 }
 
 /// Shape checks grow with the focus nodes, not faster: 45 property shapes
-/// on N = 64,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise
-/// (base: linear too, but cut at 40 million checks for the whole
-/// validation, about 870,000 instances).
+/// on N = 64,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise,
+/// the median of seven alternating rounds of the validation (base: linear
+/// too, but cut at 40 million checks for the whole validation, about
+/// 870,000 instances).
 #[test]
 fn timing_shape_checks_over_many_focus_nodes_are_linear() {
-    let time = |n: usize| {
-        let body = many_valid(n);
-        (0..3)
-            .map(|_| {
-                let start = Instant::now();
-                let r = bounded(&body, Budget::default(), || false).unwrap();
-                assert_eq!((r.results.len(), r.failures.len()), (1, 0));
-                start.elapsed().as_secs_f64()
-            })
-            .fold(f64::MAX, f64::min)
+    let graph = |n: usize| {
+        let p = parse(
+            &format!("{HEAD}{}", many_valid(n)),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
     };
-    let (n, two_n) = (time(64_000), time(128_000));
+    let (small, large) = (graph(64_000), graph(128_000));
+    let (small, large) = (Graph::new(&[&small.triples]), Graph::new(&[&large.triples]));
+    let validate = |g: &Graph| {
+        let r = report_over(
+            g,
+            Arc::new(|| false),
+            None,
+            MIN_BATCH,
+            Budget::default(),
+            |_| true,
+            now,
+        )
+        .unwrap();
+        assert_eq!((r.results.len(), r.failures.len()), (1, 0));
+    };
+    let (n, two_n) = median_alternating(&mut || validate(&small), &mut || validate(&large));
     assert!(n >= 0.02, "{n}");
     assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
 }

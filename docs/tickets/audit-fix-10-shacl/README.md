@@ -248,7 +248,9 @@ Each has a recommendation the ticket is written for.
   constraints"; the new failure says "shape checks". The timing test uses
   N = 64,000 instances, not 500: 500 take under 1 ms, far below the 20 ms
   floor of the spec's scaling tests, and 16,000 (25 ms at load 60) leave
-  no margin on a quiet machine. The audit's input
+  no margin on a quiet machine. It times the validation alone, as the
+  test of 04 does (seven alternating rounds, the median): timed first and
+  second in one process, the two sizes failed 1 run in 5 at load 40. The audit's input
   (`audit3/repro/b1-S7/budget/gen.py 1000000 45`, `check .`, no-LTO
   build): one `sh:minCount` violation on `ex:z` and no failure, 7.3 s
   (base: the "40000000 steps" failure and no violation, 6.6 s; machine
