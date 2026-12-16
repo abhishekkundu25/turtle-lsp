@@ -1308,6 +1308,31 @@ check("a client of no root whose buffer goes while it starts stops without a kil
   assert(ok, err)
 end)
 
+check("a server of no root the plugin stops is not killed by a disable meanwhile", function()
+  local dir = rootless_dir()
+  local ok, err = pcall(function()
+    vim.fn.writefile({ triple }, dir .. "/gone.ttl")
+    local b, c = open(dir .. "/gone.ttl")
+    vim.api.nvim_buf_delete(b, { force = true })
+    -- The plugin has asked the server to shut down (Neovim's own flag):
+    -- disable before it has exited.
+    assert(vim.wait(TIMEOUT, function()
+      return c._is_stopping == true
+    end, 1), "the plugin did not stop the client")
+    assert(not exited[c.id], "the server exited before the disable")
+    disable()
+    assert(vim.wait(TIMEOUT, function()
+      return exited[c.id] ~= nil
+    end, 20), "the server did not exit")
+    local e = exited[c.id]
+    assert(e.code == 0 and e.signal == 0, vim.inspect(e))
+  end)
+  enable()
+  buf, client = open(people)
+  wipe_under(dir)
+  assert(ok, err)
+end)
+
 check("a file type set again does not start a second server for a buffer", function()
   local dir = rootless_dir()
   local ok, err = pcall(function()

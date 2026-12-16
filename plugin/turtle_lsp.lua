@@ -133,6 +133,16 @@ local function stop_idle(client, waited)
     end, 50)
   end
   client:stop()
+  -- A second stop before the server has exited (vim.lsp.enable(name, false)
+  -- stops every client) would ask it to shut down again: it refuses, and
+  -- Neovim kills it. This client is stopping already: only a forced stop
+  -- (Neovim's, at exit) still acts.
+  local stop = client.stop
+  client.stop = function(self, force)
+    if force == true then
+      return stop(self, force)
+    end
+  end
 end
 
 -- A buffer whose name gets another root (:saveas, :file) leaves the client
