@@ -147,8 +147,13 @@ changed hot path is no slower than `main` within the run-to-run spread.
 - **08.** Completion takes the objects around the cursor from the index,
   as the quick fix does. `context_edit::Tokens` is `pub(crate)` and keeps
   each object's `@context`, so the quick fixes of one text read it once.
-  Non-propagation is read from the tokens (`"@propagate": false` in the
-  context object or an object of its array).
+  Whether a context of an outer object reaches the place is asked of the
+  place's active context: a term the context defines is that term there
+  (`Tokens::reaches`). So a context that does not propagate, and one that a
+  scoped context resets, are both passed over. A context that defines no
+  term is asked for `"@propagate": false` in its object (in an array the
+  entry does nothing); it then reaches only a place whose context still
+  has the one before it, such as a value object (`7b34fd7e`).
 - **09.** The label trim is an unsafe fix, as it was before: the CLI test
   runs `check --fix --unsafe-fixes`. `src/jsonld/expand.rs` did not change:
   the use of the `@value` key is in the source index already.
@@ -244,13 +249,16 @@ From lane A (01-10):
 - Parallel write-back (above).
 - The `[null]` scoped-context gap: `Tokens::reaches` sees that a scoped
   context resets a context only through a term that context defines. A
-  context that defines no term is taken to reach every place. A remote
-  context that does not propagate is not seen.
+  context that defines no term is asked only whether it propagates: a
+  reset of it by a scoped context is not seen. A remote context that does
+  not propagate is not seen.
 - The sweep's oracle limits: checks 2 and 4 are asked only of an item that
   replaces a word in valid JSON whose contexts load. Check 4 (the word
   reads back as the item's IRI) is not asked where a context of the
   document is `null` or an array that holds `null`, nor when the key
-  replaced is `@context` or `@type`.
+  replaced is `@context` or `@type`. Check 3 asks the keys of a value
+  object itself, not those of an object inside it, which expansion does
+  not read (`2f073722`).
 - The token scan of `context_edit` (above). An empty gap after a value
   with no comma gets no key slot, as before.
 
@@ -267,10 +275,10 @@ test jobs. The machine's load average was 2 to 4.
 | `timing_` tests, one thread | 65 passed |
 | Public interface (`--doc`) | 1 passed |
 | The 22 files of `tests/` | 21 files passed. `vocabulary` failed one of its three tests: see below. 136 tests passed in all |
-| `chaos` with new seeds, 20,000 iterations | Seed 2334615255 passed. Seed 278230440 failed once: see below |
+| `chaos` with new seeds, 20,000 iterations | Seed 2334615255 passed. Seed 278230440 failed once: see below (fixed in `2f073722`) |
 | The 67 Node files of `npm run test:node`, one at a time | 955 tests: 952 passed, 2 skipped (`real`: no private fixtures; `versions`: `RELEASE_TAG` not set), 1 pending (`invalid-literal:xml-literal`, still failing). No pending test passes |
 | `npm run test:latency` | 13 passed |
-| `node web/build.mjs` | **Failed on `56cb5c8a`**: see below. With the one-line fix below (not committed): passed, engine 3,824,377 bytes gzipped of 3,900,000, four unused-code warnings |
+| `node web/build.mjs` | **Failed on `56cb5c8a`**: see below (fixed in `2a394f57`). With the one-line fix below: passed, engine 3,824,377 bytes gzipped of 3,900,000, four unused-code warnings |
 | `web/test/engine.test.mjs` | 45 passed, on the build with the one-line fix |
 | VS Code build and its 11 Node test files | 156 passed. The build copied the engine of the build with the one-line fix |
 | `test/resources.test.mjs` | 19 passed, the client-process test among them |
@@ -279,7 +287,7 @@ test jobs. The machine's load average was 2 to 4.
 | `bench/perf.mjs` against `main` | Not run here: the maintainer runs it |
 | The other `web/test` files (`npm run web:test`), the suite inside VS Code, VS Code for the Web | Not run |
 
-Failures:
+Failures (the first two are fixed since: see "After the validation"):
 
 - **The browser engine does not build.** Ticket 03 (`feebfb00`) imports
   `workspace::without_bom` in `src/extensions/run_query.rs`, which the
@@ -306,6 +314,37 @@ Failures:
   1.5.0), and the test's expectations are for the new file. This branch
   does not touch the test or the vocabulary. `npm run corpus` refreshes
   the copy; it was not run (network).
+
+### After the validation
+
+- `2a394f57` makes the browser engine build: `without_bom` is re-exported
+  for `wasm32` too.
+- `2f073722` settles the sweep's case. It was a limit of the oracle, not a
+  bug of completion: the object under a key that expansion drops (JSON-LD
+  1.1 expansion, step 13.4) is no part of the value object around it, and
+  check 3 now asks the value object's own keys. With `CHAOS_ONLY` the
+  other shards pass, so a replay line replays alone.
+- A review of the whole PR (head `2f073722`) found three bugs, fixed with
+  a red test each where one can be written:
+  - `8d2f1539`: an open view of a query file (`q.rq?rev=1`) was listed with
+    the workspace's SPARQL documents, so references, the reference lens and
+    a rename of an RDF term counted or edited the view beside its file.
+  - `7b34fd7e`: `Tokens::reaches` took a context that defines no term to
+    reach every place, so a parent context with `"@propagate": false` and
+    no term took the prefix (B2/T2/T2-07 again), and it counted an escaped
+    keyword key (`"\u0040vocab"`) as a term. The sweep reads both inputs.
+  - `3cbc28d2`: `Staged::new` closes the temporary file before a failed
+    write removes it. The review's sharing violation on Windows was not
+    reproduced (the standard library opens files there with
+    `FILE_SHARE_DELETE`), and no test can force that write to fail on
+    every platform.
+- Checks on the head with these fixes, release builds without LTO:
+  `cargo fmt --check` and Clippy passed; 1,706 library unit tests, the
+  public interface test and the 71 `chaos` tests passed (default seed and
+  seed 60606); the completion sweep passed with seeds 60606 and 2026121701
+  at 20,000 iterations; `node web/build.mjs` passed (engine 3.8 MB gzipped
+  of 3.9 MB); the Node files `jsonld`, `cli`, `cli-stdin`, `sparql-rename`,
+  `query-lsp`, `lens`, `protocol-errors` and `prefix-import` passed.
 
 ## Coverage
 

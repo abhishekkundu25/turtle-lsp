@@ -1,8 +1,8 @@
 # Audit fix 01, data safety: lost work and crashes in the server and the CLI
 
-Status: tickets 01-16 done. Open: the browser engine build and one case of
-the JSON-LD completion sweep (see Validation in the tickets README); the
-`bench/perf.mjs` run against `main` is the maintainer's.
+Status: tickets 01-16 done, and the findings of the review of the whole PR
+are fixed (see Validation in the tickets README). Open: the
+`bench/perf.mjs` run against `main`, which is the maintainer's.
 Tickets, departures, follow-ups and validation:
 [../tickets/audit-fix-01-data-safety/](../tickets/audit-fix-01-data-safety/README.md).
 PR 01 of 12 of the audit-fix map, PR wave A, beside

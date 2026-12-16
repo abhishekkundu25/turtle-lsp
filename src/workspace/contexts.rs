@@ -31,8 +31,9 @@ fn context_keys(mut asked: Vec<String>) -> Vec<String> {
 /// The key of the file that the loader reads for the context file `key`,
 /// when it is another spelling: the path with its links resolved, in the
 /// letter case the file system has (`INNER.jsonld` opens `inner.jsonld`
-/// where case is ignored). This asks the file system, so it is for a use
-/// that is recorded and a file that changed, never for a keystroke.
+/// where case is ignored). This asks the file system (one `canonicalize`),
+/// for each `file:` context that an analysis asked for (so at a keystroke
+/// in a document that names one) and for a file that changed.
 fn read_key(key: &str) -> Option<String> {
     let read = path_to_uri(&canonical(&uri_to_path(key)?))?;
     (read != key).then_some(read)

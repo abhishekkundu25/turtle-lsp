@@ -13,7 +13,11 @@
   as the `a.ttl?revision=1` an editor opens for a diff. A view gets its own
   diagnostics, hover and formatting from its own text, and adds nothing to
   the workspace: rename, references, reasoning and SHACL read the file, not
-  the view. A rename started in a view edits only the view.
+  the view. A rename or Find References that starts in a view still acts
+  on the workspace: a term is renamed in the workspace's files, and a
+  view of a query is edited with them. Only a name that belongs to the one
+  text, such as a prefix the view declares or a SPARQL variable, is
+  renamed in the view alone.
 - **JSON-LD parses faster.** On a 30,000-line document a parse takes about
   15% less time and makes 18% fewer allocations, and a keystroke about 11%
   less time. An object with no duplicate key is read without a copy of its
@@ -115,8 +119,8 @@
   it offers for the same key without the escape.
   <!-- B1/S3/S3-N4 -->
 - **The prefix that a JSON-LD completion adds goes to the `@context` in
-  force.** A `@context` key written with an escape (`"@context"`) was
-  not found, and a second `@context` was added.
+  force.** A `@context` key written with an escape (`"\u0040context"`)
+  was not found, and a second `@context` was added.
   <!-- A1/A2/A2-11 -->
 - **With two `@context` members in one object,** the prefix goes to the
   last one, which JSON-LD reads, not the first.
