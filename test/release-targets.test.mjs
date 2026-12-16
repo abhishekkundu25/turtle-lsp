@@ -151,6 +151,34 @@ test("install.sh asks for the fixture's archive, for every target and every name
   }
 })
 
+// The JetBrains build (editors/jetbrains/build.gradle.kts) names the host's
+// folder (hostPlatform) and the server's file name (hostExe) for the test
+// sandbox. Read from the file: the os.name prefixes, the os.arch names it
+// takes for arm64 (any other is x64, so it refuses none; the JVM spells them
+// in lower case), and the Windows file name.
+const gradle = {
+  name: "build.gradle.kts",
+  serves: () => true,
+  names: (machine) => machine === machine.toLowerCase() && Object.values(architectures).flat().includes(machine),
+  osName: { darwin: "Mac OS X", linux: "Linux", win32: "Windows 11" },
+}
+test("the JetBrains build names the host's folder and server as the fixture does", () => {
+  const text = fs.readFileSync(path.join(repo, "editors", "jetbrains", "build.gradle.kts"), "utf8")
+  const block = text.slice(text.indexOf("val hostPlatform"), text.indexOf("val testServer"))
+  const prefixes = [...block.matchAll(/os\.startsWith\("(\w+)"\) -> "(\w+)"/g)].map(([, p, o]) => [p, o])
+  const fallback = /else -> "(\w+)"/.exec(block)?.[1]
+  const arm = [...(/if \(([^)]*)\) "arm64" else "x64"/.exec(block)?.[1] ?? "").matchAll(/arch == "(\w+)"/g)].map((m) => m[1])
+  const exe = /val hostExe = if \(hostPlatform\.startsWith\("(\w+)"\)\) "([\w.-]+)" else "([\w.-]+)"/.exec(block)
+  assert.ok(prefixes.length && fallback && arm.length && exe, "hostPlatform or hostExe changed shape: update this test")
+  const got = cases(gradle).map((c) => {
+    const os = gradle.osName[c.os].toLowerCase()
+    const platform = `${prefixes.find(([p]) => os.startsWith(p))?.[1] ?? fallback}-${arm.includes(c.machine) ? "arm64" : "x64"}`
+    const name = platform.startsWith(exe[1]) ? exe[2] : exe[3]
+    return platform === c.target && name === c.binary ? c.archive : `${platform} ${name}`
+  })
+  compare(gradle, got)
+})
+
 // install.ps1 reads PROCESSOR_ARCHITECTURE, which Windows spells in upper case
 // (AMD64, ARM64), and PowerShell's switch compares without case. Its mapping
 // is read from the file: the first archive it asks for on each architecture.

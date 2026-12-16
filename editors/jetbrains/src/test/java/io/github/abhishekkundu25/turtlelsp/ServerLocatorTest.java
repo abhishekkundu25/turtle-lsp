@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -128,6 +129,20 @@ public class ServerLocatorTest {
                 }
             }
         }
+    }
+
+    @Test
+    public void onWindowsTheBundledAndPathBinariesEndInExe() throws IOException {
+        String os = System.getProperty("os.name");
+        Assume.assumeTrue("Windows only (this is " + os + ")", os.toLowerCase(java.util.Locale.ROOT).startsWith("windows"));
+        assertEquals("turtle-lsp.exe", ServerLocator.exe(os));
+        Path bundled = TurtleLanguageServerFactory.bundled();
+        assertTrue(String.valueOf(bundled), bundled != null && bundled.getFileName().toString().equals("turtle-lsp.exe"));
+        // A quote makes a PATH entry malformed on Windows: it is skipped.
+        Path dir = Files.createDirectories(tmp.getRoot().toPath().resolve("path"));
+        Path onPath = Files.createFile(dir.resolve("turtle-lsp.exe"));
+        assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH),
+                ServerLocator.find(null, null, "C:\\bad\"dir;" + dir, "turtle-lsp.exe", ";"));
     }
 
     @Test
