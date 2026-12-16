@@ -960,12 +960,39 @@ impl<'a> Reader<'a> {
     /// A warning at `w`, whose value is `value`, where OWL API reads it
     /// otherwise, joined to the `xml:base` `joined` as strings.
     fn joins(&mut self, w: &Written<'a>, value: Value, joined: Option<u32>) {
-        let (Some(j), Value::Based { .. }) = (joined, value) else {
+        let Value::Based { .. } = value else {
             return;
         };
         let reference: &str = &w.text;
+        // An absolute IRI: resolving removes its dot segments, OWL API keeps
+        // it as written.
+        if has_scheme(reference) {
+            let mut ours = String::new();
+            oxiri::Iri::parse_unchecked(reference)
+                .resolve_into_unchecked(&oxiri::IriRef::parse_unchecked(reference), &mut ours);
+            if ours == reference {
+                return;
+            }
+            let cost = ours.len() + reference.len();
+            if self.warned + cost > self.budget {
+                self.warned = self.budget;
+                let message =
+                    "Read with its dot segments removed; OWL API keeps them, to another IRI";
+                return self.warning(w.span, message);
+            }
+            self.warned += cost;
+            let message = format!(
+                "Read as <{}> (dot segments removed); OWL API reads <{}>",
+                cut(&ours),
+                cut(reference)
+            );
+            return self.warning(w.span, message);
+        }
+        let Some(j) = joined else {
+            return;
+        };
         let j = self.joined[j as usize];
-        if has_scheme(reference) || (j.same && j.shape.joins_alike(reference)) {
+        if j.same && j.shape.joins_alike(reference) {
             return;
         }
         let cost = self.terms.bases[j.base as usize].len() + j.written.len() + 2 * reference.len();

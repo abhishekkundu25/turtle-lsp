@@ -641,11 +641,18 @@ fn iris_resolve_against_the_base_in_scope() {
     // IRI", ROBOT 1.9.11), so `#D` gets no warning naming its reading.
     assert_eq!(
         errors(text, &p),
-        [(
-            CODE,
-            "C",
-            "Read as <http://example.org/one/two/C> (XML Base); OWL API reads <two/C>"
-        )]
+        [
+            (
+                CODE,
+                "C",
+                "Read as <http://example.org/one/two/C> (XML Base); OWL API reads <two/C>"
+            ),
+            (
+                CODE,
+                "http://example.org/a/../E",
+                "Read as <http://example.org/E> (dot segments removed); OWL API reads <http://example.org/a/../E>"
+            )
+        ]
     );
     let iri = "http://example.org/";
     assert_eq!(
@@ -1554,6 +1561,35 @@ fn an_error_quotes_a_long_name_cut() {
 /// query; `Glued` under a base whose path ends in `/`), and where OWL API
 /// does not join (`ontologyIRI`, `versionIRI`, `facet`, no `xml:base`),
 /// no warning.
+#[test]
+fn an_absolute_iri_with_dot_segments_warns_that_owl_api_keeps_them() {
+    let text = "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n<Declaration><Class IRI=\"http://example.org/a/./b/../J\"/></Declaration>\n<Declaration><Class IRI=\"http://example.org/v1.0/../K\"/></Declaration>\n<Declaration><Class IRI=\"urn:x:./L\"/></Declaration>\n</Ontology>";
+    let p = read(text, Some(URL));
+    let warning = |written: &'static str, ours: &str| {
+        (
+            CODE,
+            written,
+            format!("Read as <{ours}> (dot segments removed); OWL API reads <{written}>"),
+        )
+    };
+    let got: Vec<_> = errors(text, &p)
+        .into_iter()
+        .map(|(c, at, m)| (c, at, m.to_string()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            warning("http://example.org/a/./b/../J", "http://example.org/a/J"),
+            warning("http://example.org/v1.0/../K", "http://example.org/K"),
+        ]
+    );
+    assert!(
+        p.errors
+            .iter()
+            .all(|e| e.severity == crate::syntax::Severity::Warning)
+    );
+}
+
 #[test]
 fn a_reference_owl_api_joins_to_the_base_otherwise_is_a_warning() {
     let decl = |r: &str| format!("<Declaration><Class IRI=\"{r}\"/></Declaration>");
