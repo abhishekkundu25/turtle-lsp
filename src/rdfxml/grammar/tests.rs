@@ -1572,6 +1572,29 @@ fn a_long_list_of_nested_rest_elements_is_read() {
     }
 }
 
+/// Review 11/5: a value with a reference left as written gives no IRI at
+/// all, so it cannot take the triples of a valid value that spells the
+/// same text (`&amp;x;`), and names no statement.
+#[test]
+fn an_unexpanded_value_takes_no_other_element_s_iri() {
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/&x;" ex:p="a"/><rdf:Description rdf:about="http://example.org/&amp;x;" ex:p="b"/><rdf:Description rdf:ID="&y;" ex:p="c"/><rdf:Description rdf:about="http://example.org/base#&amp;y;" ex:p="d"/></rdf:RDF>"#;
+    let p = parse(text, Some("http://example.org/base"));
+    assert_eq!(
+        lines_of(&p),
+        [
+            "<http://example.org/&x;> <http://example.org/p> \"b\"",
+            "<http://example.org/base#&y;> <http://example.org/p> \"d\"",
+        ]
+    );
+    let subjects: Vec<&str> = (p.statements.iter())
+        .filter_map(|s| s.subject.as_ref().map(|(i, _)| i.as_str()))
+        .collect();
+    assert_eq!(
+        subjects,
+        ["http://example.org/&x;", "http://example.org/base#&y;"],
+    );
+}
+
 /// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
 /// first element past it, and its triple term is not read.
 #[test]

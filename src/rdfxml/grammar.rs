@@ -920,7 +920,7 @@ impl<'a> Grammar<'a> {
         let raw: &str = &v.text;
         // A reference left as written (reported) is no part of an IRI.
         if v.refs == Refs::Unexpanded {
-            return self.intern_invalid(raw, v.span);
+            return self.v.none;
         }
         let iri = match base {
             Some(b) if resolves(base, raw) => match resolve(b, raw) {
@@ -1171,7 +1171,7 @@ impl<'a> Grammar<'a> {
     fn id(&mut self, attr: &Attr<'_>, base: &Base) -> Iri {
         let v = &attr.value;
         if v.refs == Refs::Unexpanded {
-            return self.intern_invalid(&format!("#{}", v.text), v.span);
+            return self.v.none;
         }
         if !xml::is_nc_name(&v.text) {
             self.error(v.span, "rdf:ID must be an XML NCName");
