@@ -146,6 +146,25 @@ test("check -: the text replaces a file at its path, which is neither context no
   assert.equal(read(ws, "data/people.ttl"), NAMELESS)
 })
 
+test("check -: a stdin name that is a link to a file replaces that file", { skip: process.platform === "win32" }, (t) => {
+  // The shape allows one <urn:p> value; the file has one, and the text changes it.
+  const shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:S> a sh:NodeShape ; sh:targetNode <urn:x> ; sh:property [ sh:path <urn:p> ; sh:maxCount 1 ] .\n"
+  const ws = workspace(t, { "shape.ttl": shape, "data.ttl": '<urn:x> <urn:p> "old" .\n', "sub/.keep": "" })
+  fs.symlinkSync(path.join(ws, "data.ttl"), path.join(ws, "alias.ttl"))
+  // A linked folder, with a link to the file in it.
+  const outside = tempDir("turtle-cli-stdin-links-")
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }))
+  fs.symlinkSync(path.join(ws, "data.ttl"), path.join(outside, "deep.ttl"))
+  fs.symlinkSync(outside, path.join(ws, "linked"))
+  const check = (name) => {
+    const r = run(ws, ["check", "--root", ".", "-", "--stdin-filename", name], '<urn:x> <urn:p> "new" .\n')
+    return { code: r.code, out: r.out, err: r.err }
+  }
+  const direct = check("data.ttl")
+  assert.deepEqual(direct, { code: 0, out: "", err: "" })
+  for (const name of ["alias.ttl", "linked/deep.ttl", "./sub/../data.ttl", "sub/../alias.ttl"]) assert.deepEqual(check(name), direct, name)
+})
+
 test("check -: the root is found from the --stdin-filename folder; --root wins", (t) => {
   // `repo` has a .git and a prefixes.ttl; the current folder has neither.
   const ws = workspace(t, { "repo/.git/HEAD": "", "repo/prefixes.ttl": PREFIXES, "work/.keep": "" })

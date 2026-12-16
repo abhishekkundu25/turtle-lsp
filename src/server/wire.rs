@@ -1,5 +1,12 @@
 //! The server's side of the connection: what it sends ([`Out`]), the stdio
-//! transport that writes it, and the `initialize` handshake.
+//! transport that reads and writes it, and the `initialize` handshake.
+//!
+//! Bytes from the client become [`Message`]s here and nowhere else. The
+//! reader takes a frame by its `Content-Length`, so the input is at the next
+//! frame whatever the body holds, and one bad body fails one message: a
+//! lone UTF-16 surrogate escape is read as U+FFFD at the same position, and
+//! a body that is still no message is answered with an error
+//! ([`Out::Rejected`]).
 //!
 //! A request's result goes out as JSON text ([`encode`]), never as a
 //! `serde_json::Value`: a large answer (25,000 document symbols are 5.5 MB
@@ -23,7 +30,7 @@ use serde::ser::{self, Serializer};
 use serde_json::{Result, Value};
 use std::borrow::Cow;
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read as _, Write};
 
 /// Something the server sends.
 #[derive(Debug)]
@@ -34,21 +41,34 @@ pub(crate) enum Out {
         id: RequestId,
         json: String,
     },
+    /// The answer to a frame that is no message: an error under a null id,
+    /// which lsp-server's `Response` cannot hold. Only the reader of the
+    /// stdio transport sends it.
+    #[cfg(not(target_arch = "wasm32"))]
+    Rejected {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 impl Out {
     /// The message this is: a raw result is parsed back into a `Value`.
-    pub(super) fn into_message(self) -> Message {
+    /// None for [`Out::Rejected`], which no `Message` can hold.
+    pub(super) fn into_message(self) -> Option<Message> {
         match self {
-            Out::Message(m) => m,
-            Out::Result { id, json } => match serde_json::from_str(&json) {
-                Ok(result) => Response {
-                    id,
-                    response_result: Ok(result),
-                },
-                Err(e) => Response::new_err(id, ErrorCode::InternalError as i32, e.to_string()),
-            }
-            .into(),
+            Out::Message(m) => Some(m),
+            Out::Result { id, json } => Some(
+                match serde_json::from_str(&json) {
+                    Ok(result) => Response {
+                        id,
+                        response_result: Ok(result),
+                    },
+                    Err(e) => Response::new_err(id, ErrorCode::InternalError as i32, e.to_string()),
+                }
+                .into(),
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Rejected { .. } => None,
         }
     }
 
@@ -69,6 +89,15 @@ impl Out {
                 w.write_all(b"}")?;
                 w.flush()
             }
+            Out::Rejected { code, message } => {
+                let body = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":{},\"message\":{}}}}}",
+                    *code as i32,
+                    serde_json::to_string(message)?
+                );
+                write!(w, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+                w.flush()
+            }
         }
     }
 }
@@ -81,17 +110,124 @@ fn write_all(outbox: Receiver<Out>, w: &mut impl Write) -> io::Result<()> {
 }
 
 /// Read messages from `input` onto `inbox` until the input ends or `exit`
-/// is read (nothing after `exit` is read).
+/// is read (nothing after `exit` is read). A frame that is no message is
+/// answered on `out` ([`decode`]), and the next frame is read.
 #[cfg(not(target_arch = "wasm32"))]
-fn read(input: &mut impl BufRead, inbox: &Sender<Message>) -> io::Result<()> {
-    while let Some(msg) = Message::read(input)? {
-        let exit = matches!(&msg, Message::Notification(n) if n.method == EXIT);
-        inbox.send(msg).map_err(io::Error::other)?;
-        if exit {
-            break;
+fn read(input: &mut impl BufRead, inbox: &Sender<Message>, out: &Sender<Out>) -> io::Result<()> {
+    while let Some(body) = read_frame(input)? {
+        match decode(body) {
+            Ok(msg) => {
+                let exit = matches!(&msg, Message::Notification(n) if n.method == EXIT);
+                inbox.send(msg).map_err(io::Error::other)?;
+                if exit {
+                    break;
+                }
+            }
+            Err(rejected) => out.send(rejected).map_err(io::Error::other)?,
         }
     }
     Ok(())
+}
+
+/// The body of the next frame: the header lines, then exactly
+/// `Content-Length` bytes, whatever they hold. None at the end of the input.
+/// The headers are read as lsp-server's `Message::read` reads them, and one
+/// that cannot be read is an error: nothing says where the next frame starts.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+    let mut len = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let Some(header) = line.strip_suffix("\r\n") else {
+            return Err(invalid(format!("malformed header: {line:?}")));
+        };
+        if header.is_empty() {
+            break;
+        }
+        let Some((name, value)) = header.split_once(": ") else {
+            return Err(invalid(format!("malformed header: {header:?}")));
+        };
+        if name.eq_ignore_ascii_case("Content-Length") {
+            len = Some(value.parse::<usize>().map_err(|e| invalid(e.to_string()))?);
+        }
+    }
+    let len = len.ok_or_else(|| invalid("no Content-Length".into()))?;
+    // Read as the bytes come: the length is the client's claim, not yet memory.
+    let mut body = Vec::new();
+    input.by_ref().take(len as u64).read_to_end(&mut body)?;
+    if body.len() < len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(Some(body))
+}
+
+/// The message in a frame's `body`, or the error that answers it: a parse
+/// error for a body that is no JSON, an invalid request for JSON that is no
+/// message. A lone surrogate escape is repaired first, and only after the
+/// body failed to decode, so a good body is read once.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode(mut body: Vec<u8>) -> std::result::Result<Message, Out> {
+    let mut failed = match serde_json::from_slice(&body) {
+        Ok(msg) => return Ok(msg),
+        Err(e) => e,
+    };
+    if replace_lone_surrogates(&mut body) {
+        match serde_json::from_slice(&body) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => failed = e,
+        }
+    }
+    let code = match failed.classify() {
+        serde_json::error::Category::Data => ErrorCode::InvalidRequest,
+        _ => ErrorCode::ParseError,
+    };
+    Err(Out::Rejected {
+        code,
+        message: failed.to_string(),
+    })
+}
+
+/// Replace each lone UTF-16 surrogate escape in the JSON text `body` (half
+/// of a character outside the basic plane, which `JSON.stringify` writes as
+/// `\ud83d`) with `\ufffd`. A strict reader refuses the lone half, and to
+/// drop the message would leave the server's text behind the editor's. The
+/// replacement has the same six bytes and is one UTF-16 unit, as the half
+/// was, so every position after it is the one the client counts. A pair
+/// stays, and so does `\\ud83d`, which is a backslash and text. Whether any
+/// was replaced.
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_lone_surrogates(body: &mut [u8]) -> bool {
+    /// The UTF-16 unit of an escape `\uXXXX` at `at`.
+    fn unit(body: &[u8], at: usize) -> Option<u16> {
+        let hex = body.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        let hex = std::str::from_utf8(hex).ok()?;
+        (hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u16::from_str_radix(hex, 16).ok())?
+    }
+    let mut replaced = false;
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        i += match unit(body, i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(body, i + 6), Some(0xDC00..=0xDFFF)) => 12,
+            Some(0xD800..=0xDFFF) => {
+                body[i..i + 6].copy_from_slice(b"\\ufffd");
+                replaced = true;
+                6
+            }
+            Some(_) => 6,
+            // Another escape (`\\`, `\"`): its second byte starts none.
+            None => 2,
+        };
+    }
+    replaced
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,9 +268,12 @@ pub(super) fn stdio() -> io::Result<(Sender<Out>, Receiver<Message>, IoThreads)>
         .name("turtle-lsp-writer".into())
         .spawn(move || write_all(outbox, &mut io::stdout().lock()))?;
     let (inbox_tx, inbox) = unbounded();
+    // The reader answers a frame it cannot decode, so the writer ends when
+    // the server and the reader are both gone.
+    let rejected = out.clone();
     let reader = std::thread::Builder::new()
         .name("turtle-lsp-reader".into())
-        .spawn(move || read(&mut io::stdin().lock(), &inbox_tx))?;
+        .spawn(move || read(&mut io::stdin().lock(), &inbox_tx, &rejected))?;
     Ok((out, inbox, IoThreads { reader, writer }))
 }
 
@@ -144,7 +283,7 @@ pub(super) struct Outbox(Receiver<Out>);
 impl Outbox {
     /// The messages sent since the last call.
     pub(super) fn try_iter(&self) -> impl Iterator<Item = Message> + '_ {
-        self.0.try_iter().map(Out::into_message)
+        self.0.try_iter().filter_map(Out::into_message)
     }
 }
 
@@ -174,23 +313,33 @@ pub(super) fn initialize_start(
     loop {
         match inbox.recv().map_err(|_| disconnected())? {
             Message::Request(req) if req.method == "initialize" => return Ok((req.id, req.params)),
-            Message::Request(req) => {
-                let resp = Response::new_err(
-                    req.id.clone(),
-                    ErrorCode::ServerNotInitialized as i32,
-                    format!("expected initialize request, got {req:?}"),
-                );
-                out.send(Out::Message(resp.into()))?;
-            }
+            Message::Request(req) => not_initialized(out, &req, "initialize request")?,
             Message::Notification(n) if n.method != EXIT => {}
             msg => return Err(format!("expected initialize request, got {msg:?}").into()),
         }
     }
 }
 
+/// Answer `req`, which came before the handshake was over.
+#[cfg(not(target_arch = "wasm32"))]
+fn not_initialized(
+    out: &Sender<Out>,
+    req: &lsp_server::Request,
+    expected: &str,
+) -> std::result::Result<(), Error> {
+    let resp = Response::new_err(
+        req.id.clone(),
+        ErrorCode::ServerNotInitialized as i32,
+        format!("expected {expected}, got {req:?}"),
+    );
+    Ok(out.send(Out::Message(resp.into()))?)
+}
+
 /// Answer `initialize` (request `id`) with `result`, JSON text, and wait for
-/// `initialized`. As lsp-server's `Connection::initialize_finish`: any other
-/// message ends the session with an error.
+/// `initialized`, as [`initialize_start`] waits for `initialize`: a request
+/// before it is answered `ServerNotInitialized`, a notification before it
+/// (`$/setTrace`, a late `$/cancelRequest`) is dropped, and `exit` (or a
+/// response) ends the session with an error.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn initialize_finish(
     out: &Sender<Out>,
@@ -199,10 +348,13 @@ pub(super) fn initialize_finish(
     result: String,
 ) -> std::result::Result<(), Error> {
     out.send(Out::Result { id, json: result })?;
-    match inbox.recv() {
-        Ok(Message::Notification(n)) if n.method == "initialized" => Ok(()),
-        Ok(msg) => Err(format!("expected initialized notification, got: {msg:?}").into()),
-        Err(_) => Err(disconnected()),
+    loop {
+        match inbox.recv().map_err(|_| disconnected())? {
+            Message::Notification(n) if n.method == "initialized" => return Ok(()),
+            Message::Request(req) => not_initialized(out, &req, "initialized notification")?,
+            Message::Notification(n) if n.method != EXIT => {}
+            msg => return Err(format!("expected initialized notification, got: {msg:?}").into()),
+        }
     }
 }
 
@@ -761,7 +913,7 @@ mod tests {
         }
         .into_message();
         match back {
-            Message::Response(r) => {
+            Some(Message::Response(r)) => {
                 assert_eq!(r.id, id);
                 assert_eq!(r.response_result.unwrap(), result);
             }
@@ -855,13 +1007,38 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // Anything but `initialized` after the answer ends the session.
-        tx.send(request(3, "initialize")).unwrap();
-        let e = initialize_finish(&out, &inbox, 3.into(), "{}".into()).unwrap_err();
-        assert!(
-            e.to_string()
-                .starts_with("expected initialized notification, got: Request")
-        );
+        // Before `initialized`, a request is refused and a notification is
+        // dropped (b2-T6-11); `exit` or a response ends the session.
+        for m in [
+            notification("$/setTrace"),
+            request(5, "textDocument/hover"),
+            notification("$/cancelRequest"),
+            notification("initialized"),
+        ] {
+            tx.send(m).unwrap();
+        }
+        initialize_finish(&out, &inbox, 3.into(), "{}".into()).unwrap();
+        match outbox.try_iter().collect::<Vec<_>>().as_slice() {
+            [Message::Response(answer), Message::Response(refused)] => {
+                assert_eq!((&answer.id, &refused.id), (&3.into(), &5.into()));
+                let e = refused.response_result.as_ref().unwrap_err();
+                assert_eq!(e.code, ErrorCode::ServerNotInitialized as i32);
+                assert!(
+                    e.message
+                        .starts_with("expected initialized notification, got Request")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        for (end, got) in [
+            (notification("exit"), "Notification"),
+            (Response::new_ok(9.into(), ()).into(), "Response"),
+        ] {
+            tx.send(end).unwrap();
+            let e = initialize_finish(&out, &inbox, 3.into(), "{}".into()).unwrap_err();
+            let expected = format!("expected initialized notification, got: {got}");
+            assert!(e.to_string().starts_with(&expected), "{e}");
+        }
         drop(tx);
         let e = initialize_finish(&out, &inbox, 4.into(), "{}".into()).unwrap_err();
         assert_eq!(e.to_string(), "disconnected channel");
@@ -893,7 +1070,7 @@ mod tests {
             m.write(&mut input).unwrap();
         }
         let (tx, read_back) = unbounded();
-        read(&mut input.as_slice(), &tx).unwrap();
+        read(&mut input.as_slice(), &tx, &memory().0).unwrap();
         let methods: Vec<String> = read_back
             .try_iter()
             .map(|m| match m {
@@ -903,5 +1080,192 @@ mod tests {
             })
             .collect();
         assert_eq!(methods, ["initialize", "exit"]);
+    }
+
+    /// xorshift64: the same inputs on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    /// `body` as one frame.
+    fn framed(body: &[u8]) -> Vec<u8> {
+        let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+        frame.extend_from_slice(body);
+        frame
+    }
+
+    /// What the reader makes of `input`: the messages, and what it answered.
+    fn read_all(input: &[u8]) -> (Vec<Message>, Vec<Out>) {
+        let (tx, inbox) = unbounded();
+        let (out, answers) = unbounded();
+        read(&mut &*input, &tx, &out).unwrap();
+        (inbox.try_iter().collect(), answers.try_iter().collect())
+    }
+
+    /// Pieces of a JSON string, each as written and as the UTF-16 units it
+    /// stands for. The last four are half a surrogate pair.
+    const PIECES: [(&str, &[u16]); 14] = [
+        ("a", &[0x61]),
+        ("é", &[0xE9]),
+        ("😀", &[0xD83D, 0xDE00]),
+        (r"\n", &[0x0A]),
+        (r#"\""#, &[0x22]),
+        (r"\\", &[0x5C]),
+        (r"\u00e9", &[0xE9]),
+        (r"\ud83d\ude00", &[0xD83D, 0xDE00]),
+        (r"\uD83D\uDE00", &[0xD83D, 0xDE00]),
+        // A backslash and text, not an escape.
+        (r"\\ud83d", &[0x5C, 0x75, 0x64, 0x38, 0x33, 0x64]),
+        (r"\ud83d", &[0xD83D]),
+        (r"\uDBFF", &[0xDBFF]),
+        (r"\ude00", &[0xDE00]),
+        (r"\uDC00", &[0xDC00]),
+    ];
+    const HALVES: usize = 4;
+
+    #[test]
+    fn a_lone_surrogate_is_read_as_one_replacement_character() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut repaired, mut plain) = (0, 0);
+        for round in 0..2000 {
+            // Three strings: a key, a value, and one that ends in a half.
+            let mut halves = false;
+            let mut strings = Vec::new();
+            for last in [None, None, Some(PIECES.len() - 1 - rng.below(HALVES))] {
+                let (mut written, mut units) = (String::new(), Vec::new());
+                let pieces = (0..rng.below(6)).map(|_| rng.below(PIECES.len()));
+                // Two rounds in three hold no half at all.
+                let pieces = pieces
+                    .chain(last)
+                    .filter(|&p| round % 3 == 0 || p < PIECES.len() - HALVES);
+                for p in pieces {
+                    halves |= p >= PIECES.len() - HALVES;
+                    written.push_str(PIECES[p].0);
+                    units.extend_from_slice(PIECES[p].1);
+                }
+                strings.push((written, String::from_utf16_lossy(&units)));
+            }
+            let [(key, key_read), (value, value_read), (end, end_read)] = &strings[..] else {
+                unreachable!()
+            };
+            let id = if round % 2 == 0 { "\"id\":7," } else { "" };
+            let body = format!(
+                "{{\"jsonrpc\":\"2.0\",{id}\"method\":\"m\",\"params\":{{\"k{key}\":[\"{value}\",\"{end}\"]}}}}"
+            );
+            let frame = framed(body.as_bytes());
+
+            let (messages, answers) = read_all(&frame);
+            assert!(answers.is_empty(), "{body}: {answers:?}");
+            let [message] = &messages[..] else {
+                panic!("{body}: {messages:?}")
+            };
+            // Each string is the one sent, with U+FFFD for each lone half:
+            // as many UTF-16 units as the client counts.
+            let params = match message {
+                Message::Request(r) => &r.params,
+                Message::Notification(n) => &n.params,
+                Message::Response(_) => panic!("{body}"),
+            };
+            assert_eq!(
+                params,
+                &json!({ format!("k{key_read}"): [value_read, end_read] }),
+                "{body}"
+            );
+            // A frame lsp-server can read is read as lsp-server reads it.
+            match Message::read(&mut frame.as_slice()) {
+                Ok(theirs) => {
+                    plain += 1;
+                    let theirs = serde_json::to_value(theirs.unwrap()).unwrap();
+                    assert_eq!(serde_json::to_value(message).unwrap(), theirs, "{body}");
+                }
+                Err(_) => {
+                    repaired += 1;
+                    assert!(halves, "lsp-server refused a body with no half: {body}");
+                }
+            }
+        }
+        // Both kinds were generated.
+        assert!(repaired > 300 && plain > 1300, "{repaired} {plain}");
+    }
+
+    #[test]
+    fn a_body_that_is_no_message_is_answered_and_the_next_frame_is_read() {
+        let bad: [(&[u8], ErrorCode); 7] = [
+            (b"{not json", ErrorCode::ParseError),
+            (b"", ErrorCode::ParseError),
+            (b"{\x7f\xff\xfe}", ErrorCode::ParseError),
+            (
+                b"{\"jsonrpc\":\"2.0\",\"method\":\"\xff\"}",
+                ErrorCode::ParseError,
+            ),
+            // A half as the last bytes of a body that ends early.
+            (
+                b"{\"jsonrpc\":\"2.0\",\"method\":\"\\ud83d",
+                ErrorCode::ParseError,
+            ),
+            (b"[1,2]", ErrorCode::InvalidRequest),
+            (
+                b"{\"jsonrpc\":\"2.0\",\"params\":\"\\ud83d\"}",
+                ErrorCode::InvalidRequest,
+            ),
+        ];
+        let good = {
+            let mut w = Vec::new();
+            request(1, "textDocument/hover").write(&mut w).unwrap();
+            w
+        };
+        for (body, code) in bad {
+            let (messages, answers) = read_all(&[framed(body), good.clone()].concat());
+            assert!(
+                matches!(&messages[..], [Message::Request(r)] if r.id == 1.into()),
+                "{messages:?}"
+            );
+            let mut written = Vec::new();
+            for answer in answers {
+                answer.write(&mut written).unwrap();
+            }
+            // One frame, an error response under a null id.
+            let answer: Value = {
+                let text = String::from_utf8(written).unwrap();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                assert_eq!(head, format!("Content-Length: {}", body.len()));
+                serde_json::from_str(body).unwrap()
+            };
+            assert_eq!(answer["jsonrpc"], "2.0");
+            assert_eq!(answer["id"], Value::Null);
+            assert_eq!(answer["error"]["code"], code as i32, "{answer}");
+            assert!(answer["error"]["message"].is_string());
+        }
+    }
+
+    #[test]
+    fn a_frame_is_read_by_its_length_and_a_bad_header_ends_the_input() {
+        // A body is read as its bytes come: one shorter than its length is
+        // an error, and its length is not allocated first.
+        let short = read_frame(&mut &b"Content-Length: 4000000000\r\n\r\n{}"[..]).unwrap_err();
+        assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
+        // Other headers are skipped, and the name's case is ignored.
+        let body = read_frame(&mut &b"Content-Type: x\r\ncontent-length: 2\r\n\r\n{}rest"[..]);
+        assert_eq!(body.unwrap().unwrap(), b"{}");
+        assert_eq!(read_frame(&mut &b""[..]).unwrap(), None);
+        for header in [
+            "Content-Length: abc\r\n\r\n{}",
+            "Content-Length: -5\r\n\r\n{}",
+            "X-Other: 1\r\n\r\n{}",
+            "Content-Length: 2\n\n{}",
+            "Content-Length:2\r\n\r\n{}",
+        ] {
+            let e = read_frame(&mut header.as_bytes()).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{header:?}");
+            // As lsp-server's reader.
+            assert!(Message::read(&mut header.as_bytes()).is_err(), "{header:?}");
+        }
     }
 }

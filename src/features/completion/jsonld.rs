@@ -1,10 +1,10 @@
 //! Completion inside JSON-LD.
 //!
-//! The slot comes from the text before the cursor, read with the parser's
-//! tokens as JSON that may be half typed (an unclosed string ends at its
-//! line, a comment is skipped): a key (in quotes or not), an `@type` value
-//! (or a value of one of its aliases), or nothing. A cursor in a comment has
-//! no slot.
+//! The slot comes from the parser's own reading of the text, which may be
+//! half typed ([`json::path_to`]: an unclosed string ends at its line, a
+//! member starts after a missing comma, a comment is skipped): a key (in
+//! quotes or not), an `@type` value (or a value of one of its aliases), or
+//! nothing. A cursor in a comment or in a `@context` has no slot.
 //! What is offered comes from the active context of the innermost object
 //! around the cursor ([`crate::jsonld::SourceIndex::scope_at`]):
 //!
@@ -29,16 +29,16 @@ use super::{
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::features::prefixes::Scope;
-use crate::jsonld::context::{ActiveContext, is_keyword};
-use crate::jsonld::context_edit::{MEMBER, context_edit};
-use crate::jsonld::json::{self, TokenKind};
+use crate::jsonld::context::{ActiveContext, Container, is_keyword};
+use crate::jsonld::context_edit::{MEMBER, Tokens};
+use crate::jsonld::json::{self, At};
 use crate::jsonld::source::UseRole;
 use crate::knowledge::Knowledge;
 use crate::syntax::{Iri, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::*;
 use rustc_hash::FxHashSet;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Keywords offered in a key.
 const KEYWORDS: &[&str] = &[
@@ -62,16 +62,6 @@ const KEYWORDS: &[&str] = &[
 enum Place {
     Key,
     Type,
-}
-
-/// Where the cursor is, from [`scan`].
-struct Cursor {
-    place: Option<Place>,
-    /// The word to replace: inside the quotes, or a bare word.
-    word: (usize, usize),
-    quoted: bool,
-    /// The `{` of each object around the cursor, outermost first.
-    objects: Vec<usize>,
 }
 
 pub(super) fn complete(
@@ -104,13 +94,75 @@ fn complete_cut(
             &initial
         }
     };
-    let is_type =
-        |key: &str| key == "@type" || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some("@type");
-    let cur = scan(text, offset, &is_type);
-    let Some(place) = cur.place else {
+    // A JSON literal has no RDF properties.
+    if index.in_json_literal(offset as u32) {
+        return empty;
+    }
+    // Whether `key` is `keyword` or an alias of it.
+    let is = |key: &str, keyword: &str| {
+        key == keyword || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(keyword)
+    };
+    let (doc, from) = parse_at(a, offset);
+    let path = json::path_to(&doc, &text[from..], (offset - from) as u32);
+    let is_type = |key: &str| is(key, "@type");
+    let found = slot(&path, &text[from..], offset - from, &is_type);
+    let Some((place, word, quoted)) = found else {
         return empty;
     };
-    let typed = &text[cur.word.0..offset];
+    let word = Span::new(word.start + from as u32, word.end + from as u32);
+    // The keys of a language, index, id or type map are no properties.
+    let maps = [
+        Container::LANGUAGE,
+        Container::INDEX,
+        Container::ID,
+        Container::TYPE,
+    ];
+    let map = path.members.last().is_some_and(|m| {
+        let own = m.value.as_object().zip(path.objects.last());
+        let container = ctx.term(&m.key).map(|d| d.container);
+        own.is_some_and(|(o, last)| std::ptr::eq(o, *last))
+            && container.is_some_and(|c| maps.iter().any(|m| c.contains(*m)))
+    });
+    if map && place == Place::Key {
+        return empty;
+    }
+    // The keys the object has beside the one being typed. None of them is
+    // offered: a second member of a name would hide the first. With `@value`
+    // among them the object is a value object, which takes four keywords.
+    let typing = match path.at {
+        At::Key(Some(m)) => std::ptr::from_ref(m),
+        _ => std::ptr::null(),
+    };
+    let object = path.objects.last().filter(|_| place == Place::Key);
+    let members = object.iter().flat_map(|o| &o.members);
+    let keys: FxHashSet<&str> = members
+        .filter(|m| !std::ptr::eq(*m, typing))
+        .map(|m| &*m.key)
+        .collect();
+    let compact: FxHashSet<(&str, &str)> = keys.iter().filter_map(|k| k.split_once(':')).collect();
+    let free = |p: &str, ns: &str, iri: &str| !compact.contains(&(p, &iri[ns.len()..]));
+    let has = |keyword: &str| keys.iter().any(|k| is(k, keyword));
+    let value_object = has("@value");
+    // Whether a key that is `keyword` fits the object, which has it once,
+    // under one name. A value object takes `@type`, `@language`,
+    // `@direction` and `@index` beside its `@value`, and `@type` not with
+    // one of the next two.
+    let fits_object = |keyword: &str| {
+        !has(keyword)
+            && match keyword {
+                "@type" => !(value_object && (has("@language") || has("@direction"))),
+                "@language" | "@direction" => !(value_object && has("@type")),
+                _ => !value_object || keyword == "@index",
+            }
+    };
+    // What is typed, as the parser reads it: a string with its escapes decoded.
+    let typed = &text[word.start as usize..offset];
+    let typed = if quoted {
+        json::value(typed)
+    } else {
+        typed.into()
+    };
+    let typed: &str = &typed;
     let slot = match place {
         Place::Key => Slot::Predicate,
         Place::Type => Slot::Class,
@@ -121,7 +173,9 @@ fn complete_cut(
     let ranked = match place {
         Place::Key => {
             let types = scope
-                .filter(|s| cur.objects.last() == Some(&(s.span.start as usize)))
+                .filter(|s| {
+                    path.objects.last().map(|o| o.open.start + from as u32) == Some(s.span.start)
+                })
                 .map(|s| types_in(a, s.span))
                 .unwrap_or_default();
             (!types.is_empty()).then(|| {
@@ -153,9 +207,12 @@ fn complete_cut(
     let mut cands: Vec<Candidate> = Vec::new();
     let mut incomplete = false;
     if let Some((pfx, local)) = typed.split_once(':') {
+        let ns = prefixes.get(pfx).map(String::as_str);
+        let ns = ns.or_else(|| VOCABS.by_prefix(pfx).map(|v| v.namespace));
+        let fits = |iri: &str, kind| free(pfx, ns.unwrap_or(""), iri) && fits(iri, kind);
         match prefixed_terms(k, pfx, local, slot, &prefixes, best, &fits) {
-            Some(c) => cands = c,
-            None => return empty,
+            Some(c) if !value_object => cands = c,
+            _ => return empty,
         }
     } else {
         incomplete = true;
@@ -177,7 +234,8 @@ fn complete_cut(
             // A word under `@vocab`: no colon, and no term of that name.
             let under_vocab = |iri: &str, kind: Option<TermKind>| {
                 let local = &iri[vocab.len()..];
-                !local.contains(':') && ctx.term(local).is_none() && fits(iri, kind)
+                let free = ctx.term(local).is_none() && !keys.contains(local);
+                !local.contains(':') && free && fits(iri, kind)
             };
             let label = |l: &str| l.to_string();
             cands.extend(namespace_terms(
@@ -198,6 +256,7 @@ fn complete_cut(
                 for (p, ns) in prefixes.iter() {
                     if namespaces.insert(ns.as_str()) {
                         let label = |l: &str| format!("{p}:{l}");
+                        let fits = |iri: &str, kind| free(p, ns, iri) && fits(iri, kind);
                         cands.extend(namespace_terms(
                             k, ns, typed, slot, &label, None, best, &fits,
                         ));
@@ -215,6 +274,14 @@ fn complete_cut(
     if let Some(ranked) = ranked {
         incomplete |= apply_ranking(&mut cands, ranked, typed, ctx, &prefixes);
     }
+    // The lists that are cut left the object's keys out already.
+    cands.retain(|c| {
+        // The keyword a candidate is, or (a term) stands for.
+        let alias = Some(&c.detail).filter(|d| d.starts_with('@'));
+        let keyword = (c.kind == CompletionItemKind::KEYWORD).then(|| alias.unwrap_or(&c.label));
+        let fits = keyword.map_or(!value_object, |k| fits_object(k));
+        !keys.contains(c.label.as_str()) && fits
+    });
 
     incomplete |= finish(
         &mut cands,
@@ -224,13 +291,24 @@ fn complete_cut(
         k,
         &prefixes,
     );
-    let (start, end) = cur.word;
-    let replace = a.range(enc, Span::new(start as u32, end as u32));
+    let replace = a.range(enc, word);
+    // Where a prefix is declared: found for the first item that adds one.
     let insertion = std::cell::OnceCell::new();
+    let declared =
+        || insertion.get_or_init(|| Tokens::new(text).add_member_in(index, offset, MEMBER));
+    // Half-typed text can read so that this place takes in the word (a
+    // string that is a key to the parser, and the value of a `@context` by
+    // its tokens): two edits of one text. No item adds a prefix then.
+    let adds = |c: &Candidate| c.import.as_ref().is_some_and(|(p, _)| !prefixes.taken(p));
+    if cands.iter().any(adds) {
+        let (at, del, _) = declared();
+        let (from, to) = (*at as u32, (at + del) as u32);
+        if *del > 0 && from <= word.start && word.end <= to {
+            cands.retain(|c| !adds(c));
+        }
+    }
     let mut items = items(cands, replace, &prefixes, "@context", |p, ns| {
-        let (at, del, new_text) = insertion
-            .get_or_init(|| context_edit(text, &cur.objects, offset))
-            .clone();
+        let (at, del, new_text) = declared().clone();
         let member = format!(
             "{}: {}",
             serde_json::to_string(p).unwrap_or_default(),
@@ -247,7 +325,7 @@ fn complete_cut(
     // The label is the name; the edit writes it as JSON.
     for item in &mut items {
         if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
-            e.new_text = if cur.quoted {
+            e.new_text = if quoted {
                 json::escape(&e.new_text)
             } else {
                 json::quoted(&e.new_text)
@@ -453,211 +531,136 @@ fn written(iri: &str, ctx: &ActiveContext, prefixes: &PrefixMap) -> String {
 
 // ---- the text around the cursor ----
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    Key,
-    Colon,
-    Value,
-}
-
-enum Frame {
-    Object {
-        start: usize,
-        expect: Expect,
-        key: Option<(usize, usize)>,
-        in_context: bool,
-    },
-    Array {
-        key: Option<(usize, usize)>,
-        in_context: bool,
-    },
-}
-
-impl Frame {
-    fn in_context(&self) -> bool {
-        match self {
-            Frame::Object { in_context, .. } | Frame::Array { in_context, .. } => *in_context,
-        }
-    }
-}
-
-/// A token that is part of a bare word: `ex:a` is `ex`, `:`, `a`.
-fn is_bare_token(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Number | TokenKind::Literal | TokenKind::Invalid | TokenKind::Colon
-    )
-}
-
-fn is_bare(c: u8) -> bool {
-    !(c.is_ascii_whitespace() || matches!(c, b'"' | b',' | b':' | b'{' | b'}' | b'[' | b']'))
-}
-
-/// Scans the JSON before `offset` (forgiving errors) for what the cursor is
-/// in. `is_type(key)` tells whether a key's value is an `@type` value.
+/// The parse that [`json::path_to`] reads for `offset`, and where its text
+/// starts in the document's. It costs what the cursor's own object costs,
+/// not the document: the index of `a` knows the objects of the document's
+/// parse.
 ///
-/// It reads the parser's tokens ([`json::lex`]), so a quote in a comment is
-/// no string here either, each object it reports is a `{` token, and a bare
-/// word is the tokens the parser reads as one.
-fn scan(text: &str, offset: usize, is_type: &dyn Fn(&str) -> bool) -> Cursor {
-    let b = text.as_bytes();
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut in_string: Option<(usize, usize)> = None;
-    // The run of touching bare tokens (`ex`, `:`, `a`) the last token ends.
-    let mut bare: Option<(usize, usize)> = None;
-    let mut lexemes = json::lex(text);
-    let mut after = None;
-    for l in lexemes.by_ref() {
-        let t = l.token;
-        let (i, t_end) = (t.span.start as usize, t.span.end as usize);
-        if i >= offset {
-            after = Some(l);
-            break;
-        }
-        bare = match (is_bare_token(t.kind), bare) {
-            (false, _) => None,
-            (true, Some((s, e))) if e == i => Some((s, t_end)),
-            (true, _) => Some((i, t_end)),
-        };
-        match t.kind {
-            TokenKind::Comment => {
-                // A line comment, or a block comment left open, takes in the
-                // end of its text too.
-                if offset < t_end || (offset == t_end && !l.closed) {
-                    return Cursor {
-                        place: None,
-                        word: (offset, offset),
-                        quoted: false,
-                        objects: Vec::new(),
-                    };
-                }
-            }
-            TokenKind::String => {
-                // Its closing quote, or (unclosed) the end of its line.
-                let end = if l.closed { t_end - 1 } else { t_end };
-                if offset <= end {
-                    // The cursor is in this string; a bare end runs to the
-                    // end of the word.
-                    let mut e = end;
-                    if !l.closed {
-                        e = offset;
-                        while e < end && (is_bare(b[e]) || b[e] == b':') {
-                            e += 1;
-                        }
-                    }
-                    in_string = Some((i + 1, e));
-                    break;
-                }
-                if let Some(Frame::Object { expect, key, .. }) = stack.last_mut()
-                    && *expect == Expect::Key
-                {
-                    *key = Some((i + 1, end));
-                    *expect = Expect::Colon;
-                }
-            }
-            TokenKind::LBrace => {
-                let in_context = context_child(&stack, text);
-                stack.push(Frame::Object {
-                    start: i,
-                    expect: Expect::Key,
-                    key: None,
-                    in_context,
-                });
-            }
-            TokenKind::LBracket => {
-                let in_context = context_child(&stack, text);
-                let key = match stack.last() {
-                    Some(Frame::Object { key, .. }) => *key,
-                    _ => None,
-                };
-                stack.push(Frame::Array { key, in_context });
-            }
-            TokenKind::RBrace | TokenKind::RBracket => {
-                stack.pop();
-            }
-            TokenKind::Colon => {
-                if let Some(Frame::Object { expect, .. }) = stack.last_mut() {
-                    *expect = Expect::Value;
-                }
-            }
-            TokenKind::Comma => {
-                if let Some(Frame::Object { expect, key, .. }) = stack.last_mut() {
-                    *expect = Expect::Key;
-                    *key = None;
-                }
-            }
-            TokenKind::Number | TokenKind::Literal | TokenKind::Invalid => {}
-        }
+/// - The text is the innermost closed object around the cursor that
+///   expansion read ([`crate::jsonld::SourceIndex::scope_at`]): its parse
+///   alone is its part of the document's parse, since nothing before a
+///   closed object changes how its text is read. With no such object, the
+///   whole text.
+/// - A closed object inside it that the cursor is not in is not read
+///   ([`json::parse_skipping`]), nor are the items that follow it in an
+///   array of such objects: the tree has one object with no member in
+///   their place.
+fn parse_at(a: &Analysis, offset: usize) -> (json::JsonDoc, usize) {
+    let (index, at) = (&a.source_index, offset as u32);
+    let mut around = index.scope_at(at);
+    while let Some(s) = around.filter(|s| !s.closed) {
+        around = index.parent(s);
     }
-    let (word, quoted) = match in_string {
-        Some(w) => (w, true),
-        None => {
-            // The bare run at the cursor, and the bare tokens touching it after.
-            let (s, mut e) = bare
-                .filter(|&(_, e)| e >= offset)
-                .unwrap_or((offset, offset));
-            for l in after.into_iter().chain(lexemes) {
-                if l.token.span.start as usize != e || !is_bare_token(l.token.kind) {
-                    break;
-                }
-                e = l.token.span.end as usize;
-            }
-            ((s, e), false)
+    let whole = Span::new(0, a.text.len() as u32);
+    let read = around.map_or(whole, |s| s.span);
+    let scopes = index.scopes();
+    // The scope to look at first: the one after the object skipped last and
+    // the objects in it (the next item of an array of objects).
+    let next = Cell::new(0);
+    let ends = |open: u32| {
+        let open = open + read.start;
+        let mut i = next.get();
+        if scopes.get(i).is_none_or(|s| s.span.start != open) {
+            i = scopes.partition_point(|s| s.span.start < open);
         }
+        let s = scopes.get(i).filter(|s| s.closed && s.span.start == open)?;
+        if open < at && at < s.span.end {
+            return None;
+        }
+        // With it go the items after it in an array of objects, each closed
+        // and after one `,`, up to the cursor: none of them is read, and the
+        // place between two of them is not passed over.
+        let (mut end, mut j) = (s.span.end, i + 1);
+        loop {
+            // Past the objects inside the one skipped.
+            j += scopes[j..]
+                .iter()
+                .take_while(|x| x.span.start < end)
+                .count();
+            let comma = |x: &&crate::jsonld::source::Scope| {
+                let between = &a.text.as_bytes()[end as usize..x.span.start as usize];
+                between.iter().filter(|c| !b" \t\n\r".contains(c)).eq(b",")
+            };
+            match scopes.get(j).filter(comma) {
+                Some(x) if x.closed && (at < end || x.span.end <= at) => end = x.span.end,
+                _ => break,
+            }
+        }
+        next.set(j);
+        Some(end - read.start)
     };
-    let key_is_type = |key: &Option<(usize, usize)>| key.is_some_and(|(s, e)| is_type(&text[s..e]));
-    let place = match stack.last() {
-        Some(f) if f.in_context() => None,
-        Some(Frame::Object {
-            expect: Expect::Key,
-            ..
-        }) => Some(Place::Key),
-        Some(Frame::Object {
-            expect: Expect::Value,
-            key,
-            ..
-        }) if key_is_type(key) => Some(Place::Type),
-        Some(Frame::Array { key, .. }) if key_is_type(key) => Some(Place::Type),
-        _ => None,
-    };
-    // A bare word in a value is a number or a literal, not a type.
-    let place = place.filter(|p| quoted || *p == Place::Key);
-    let objects = stack
-        .iter()
-        .filter_map(|f| match f {
-            Frame::Object { start, .. } => Some(*start),
-            Frame::Array { .. } => None,
-        })
-        .collect();
-    Cursor {
-        place,
-        word,
-        quoted,
-        objects,
-    }
+    let text = &a.text[read.start as usize..read.end as usize];
+    (json::parse_skipping(text, &ends), read.start as usize)
 }
 
-/// Whether a container opened now is inside a `@context`: its parent is, or
-/// it is the parent's `@context` value.
-fn context_child(stack: &[Frame], text: &str) -> bool {
-    match stack.last() {
-        None => false,
-        Some(f @ Frame::Array { .. }) => f.in_context(),
-        Some(Frame::Object {
-            in_context, key, ..
-        }) => *in_context || key.is_some_and(|(s, e)| &text[s..e] == "@context"),
+/// What belongs at `offset`, whose place in the text is `path`: the slot,
+/// the word to replace (inside the quotes, or a bare word) and whether it is
+/// in quotes. `is_type(key)` tells whether a key's value is an `@type`
+/// value. `None` where nothing is offered: in a `@context`, in a value that
+/// is no type (a bare word is a number or a literal), in a comment, and
+/// between tokens where no key goes.
+fn slot(
+    path: &json::Path,
+    text: &str,
+    offset: usize,
+    is_type: &dyn Fn(&str) -> bool,
+) -> Option<(Place, Span, bool)> {
+    if path.members.iter().any(|m| &*m.key == "@context") {
+        return None;
+    }
+    let at = offset as u32;
+    // A string's text: all of it, or (unclosed, when it runs to the end of
+    // its line) to the end of the word at the cursor, which an escape ends
+    // too: what follows it stays as it reads.
+    // None with the cursor inside an escape of an unclosed string: the
+    // escape is no part of a word, and its backslash holds what follows.
+    let string = |span: Span, inner: Span| {
+        let bytes = text.as_bytes();
+        let rest = &bytes[offset..inner.end as usize];
+        let ends = |c: &u8| c.is_ascii_whitespace() || br#"",{}[]\"#.contains(c);
+        let word = rest.iter().position(ends).unwrap_or(rest.len());
+        let closed = span.end > inner.end;
+        let typed = &bytes[inner.start as usize..offset];
+        let escaping = typed.iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1;
+        let end = if closed { inner.end } else { at + word as u32 };
+        (closed || !escaping).then(|| Span::new(inner.start, end))
+    };
+    match path.at {
+        At::Key(None) => Some((Place::Key, Span::new(at, at), false)),
+        At::Key(Some(m)) if m.key_inner.start > m.key_span.start => {
+            Some((Place::Key, string(m.key_span, m.key_inner)?, true))
+        }
+        At::Key(Some(m)) => Some((Place::Key, json::key_word(m, text), false)),
+        At::Value { member, value, .. } if value.as_str().is_some() && is_type(&member.key) => {
+            Some((Place::Type, string(value.span, value.inner)?, true))
+        }
+        At::Value { .. } | At::Comment | At::Outside => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    /// The slot at `offset` of `text`, the word to replace and whether it
+    /// is in quotes.
+    fn slot_at(text: &str, offset: usize) -> Option<(Place, Span, bool)> {
+        let doc = json::parse(text);
+        let path = json::path_to(&doc, text, offset as u32);
+        slot(&path, text, offset, &|k| k == "@type" || k == "type")
+    }
 
     fn place(text: &str) -> (Option<Place>, String, bool) {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        let c = scan(&text, offset, &|k| k == "@type" || k == "type");
-        (c.place, text[c.word.0..c.word.1].to_string(), c.quoted)
+        match slot_at(&text, offset) {
+            Some((place, word, quoted)) => {
+                let word = &text[word.start as usize..word.end as usize];
+                (Some(place), word.to_string(), quoted)
+            }
+            None => (None, String::new(), false),
+        }
     }
 
     #[test]
@@ -697,6 +700,63 @@ mod tests {
         );
     }
 
+    /// At every offset of a document, whole, half typed and with a bracket
+    /// of the wrong kind, the parse of the cursor's object alone gives what
+    /// the parse of the document gives: the slot, the word, and the object
+    /// around the cursor with its keys.
+    #[test]
+    fn the_parse_of_the_cursors_object_reads_what_the_whole_parse_reads() {
+        let read = |doc: &json::JsonDoc, text: &str, from: usize, offset: usize| {
+            let path = json::path_to(doc, &text[from..], (offset - from) as u32);
+            let slot = slot(&path, &text[from..], offset - from, &|k| k == "@type");
+            let slot = slot.map(|(p, w, q)| (p, w.start as usize + from, w.end as usize + from, q));
+            let keys = |o: &&json::Object| o.members.iter().map(|m| m.key.to_string()).collect();
+            let object = path.objects.last();
+            let object = object.map(|o| (o.open.start as usize + from, keys(o)));
+            let object: Option<(usize, Vec<String>)> = object;
+            (slot, object, path.at == At::Comment)
+        };
+        let whole = r#"{ "@context": { "ex": "http://example.org/", "n": { "@id": "ex:n" }, "j": { "@id": "ex:j", "@type": "@json" } },
+  "@graph": [ { "@id": "ex:a", "@type": ["ex:T", "ex:U"], "n": [ 1, { "@value": "x", "@language": "en" }, [ true ] ] },
+    { "@id": "ex:b", ex:n: null /* c */, "ex:m": { "ex:o": "v", "ex:q": { "@id": "ex:r" } } // d
+    , "j": { "k": { "l": 1 } }, "undefined": { "ex:o": { "ex:p": 1 } } },
+    { "@id": "ex:c" } , {"@id": "ex:d"},{ "@id": "ex:e", "n": 1 } /* c */, { "@id": "ex:f" } ],
+  "ex:last": { "ex:k": [ { "@id": "ex:g" }, "s", { "@id": "ex:h" }, { "@id": "ex:i" } ] } }"#;
+        let wrong = r#"{ "@context": { "ex": "http://example.org/" }, "ex:a": [ { "ex:b": 1, "ex:c": { "ex:d": 2 } ], "ex:e": { "ex:f": 3 }, "ex:g": { "ex:h": [ 4 } }"#;
+        let cuts = [
+            whole.len(),
+            whole.find("ex:q").unwrap(),
+            whole.find("ex:U").unwrap(),
+        ];
+        let texts = cuts.iter().map(|&cut| &whole[..cut]).chain([wrong]);
+        let mut scoped = 0;
+        for text in texts {
+            let a = Analysis::new("file:///t/doc.jsonld".into(), text, Arc::default(), true);
+            let all = json::parse(text);
+            for offset in 0..=text.len() {
+                let (doc, from) = parse_at(&a, offset);
+                scoped += usize::from(from > 0);
+                assert_eq!(
+                    read(&doc, text, from, offset),
+                    read(&all, text, 0, offset),
+                    "at {offset} of {text}"
+                );
+            }
+        }
+        // Many offsets were read in an object of their own, and at a key of
+        // the top object the objects of the graph were not read.
+        assert!(scoped > 300, "{scoped}");
+        let a = Analysis::new("file:///t/doc.jsonld".into(), whole, Arc::default(), true);
+        let (doc, from) = parse_at(&a, whole.find("ex:last").unwrap());
+        let top = doc.root.as_ref().and_then(|r| r.as_object()).unwrap();
+        let graph = top.get("@graph").unwrap().value.as_array().unwrap();
+        // One object for the run of five, and one for the object after the
+        // comment.
+        let members = |j: &json::Json| j.as_object().unwrap().members.len();
+        let read: Vec<usize> = graph.items.iter().map(members).collect();
+        assert_eq!((from, read), (0, vec![0, 0]));
+    }
+
     /// Quotes in a comment are not strings: the slot is the one the parser
     /// sees, and a cursor in a comment has none.
     #[test]
@@ -722,8 +782,12 @@ mod tests {
             place(r#"{ "a": 1, /* c */ex|"#),
             (Some(Place::Key), "ex".into(), false)
         );
-        assert_eq!(place(r#"{ "a": 1, ex:na|me }"#).1, "ex:name");
-        assert_eq!(place(r#"{ 'x'ab|"#).1, "ab");
+        assert_eq!(
+            place(r#"{ "a": 1, ex:na|me }"#),
+            (Some(Place::Key), "ex:name".into(), false)
+        );
+        // The value of the key `'x'`, which the parser cannot read.
+        assert_eq!(place(r#"{ 'x'ab|"#).0, None);
         assert_eq!(
             place(r#"{ "a": 1, |/* c */"#),
             (Some(Place::Key), "".into(), false)
@@ -768,6 +832,317 @@ mod tests {
         );
     }
 
+    /// The document at `marked` without its `|`, and the items offered there.
+    fn items_at(marked: &str) -> (Analysis, Vec<CompletionItem>) {
+        let offset = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+        let pos = a.position(Encoding::Utf16, offset as u32);
+        let k = crate::knowledge::Knowledge::default();
+        let items = match super::super::complete(&a, &k, Encoding::Utf16, pos) {
+            CompletionResponse::List(l) => l.items,
+            CompletionResponse::Array(items) => items,
+        };
+        (a, items)
+    }
+
+    /// The text of `a` after `item` is accepted: its edit and its additional
+    /// edits.
+    fn accepted(a: &Analysis, item: &CompletionItem) -> String {
+        let Some(CompletionTextEdit::Edit(main)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        let mut edits: Vec<&TextEdit> = item.additional_text_edits.iter().flatten().collect();
+        edits.push(main);
+        let offset = |p: Position| a.offset(Encoding::Utf16, p).unwrap() as usize;
+        edits.sort_by_key(|e| std::cmp::Reverse(offset(e.range.start)));
+        let mut text = a.text.to_string();
+        for e in edits {
+            text.replace_range(offset(e.range.start)..offset(e.range.end), &e.new_text);
+        }
+        text
+    }
+
+    /// `marked` after the item `label` offered at its `|` is accepted.
+    fn accept(marked: &str, label: &str) -> Result<String, String> {
+        let (a, items) = items_at(marked);
+        let item = items.iter().find(|i| i.label == label);
+        let labels = || items.iter().map(|i| &*i.label).collect::<Vec<_>>();
+        let item = item.ok_or_else(|| format!("no item {label}: {:?}", labels()))?;
+        Ok(accepted(&a, item))
+    }
+
+    /// A key written before its value, without quotes: the colon after it is
+    /// the member's separator, so accepting an item replaces the key only
+    /// and the value stays, whatever it is.
+    #[test]
+    fn a_key_completion_keeps_the_members_value() {
+        let context = r#"{"@context":{"name":"http://example.org/name"},"#;
+        let mut failures = Vec::new();
+        for (member, value) in [
+            ("na|:123}", "123"),
+            ("na|:-1.5e+10}", "-1.5e+10"),
+            ("na|:true}", "true"),
+            ("na|:null}", "null"),
+            ("na|:\"x\"}", "\"x\""),
+            ("na|: 123}", "123"),
+        ] {
+            let out = accept(&format!("{context}{member}"), "name").unwrap();
+            let doc = json::parse(&out);
+            let kept = doc
+                .root
+                .as_ref()
+                .and_then(|r| r.as_object()?.get("name"))
+                .map(|m| &out[m.value.span.start as usize..m.value.span.end as usize]);
+            if !doc.errors.is_empty() || kept != Some(value) {
+                failures.push(format!("{member} gave {out}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// The labels offered at the `|` of `marked`.
+    fn labels_at(marked: &str) -> Vec<String> {
+        items_at(marked).1.into_iter().map(|i| i.label).collect()
+    }
+
+    const FOAF: &str =
+        r#"{ "@context": {"foaf": "http://xmlns.com/foaf/0.1/"}, "@id": "http://example.org/a", "#;
+
+    /// The parser starts a new member at a string that follows a complete
+    /// value: that string is a key, with or without the comma before it.
+    #[test]
+    fn a_key_after_a_member_with_no_comma() {
+        let with = labels_at(&format!("{FOAF}\"foaf:mbox\": \"x\",\n \"foaf:na|\" }}"));
+        assert!(with.contains(&"foaf:name".to_string()), "{with:?}");
+        let without = labels_at(&format!("{FOAF}\"foaf:mbox\": \"x\"\n \"foaf:na|\" }}"));
+        assert_eq!(without, with);
+        // After an `@type` member too: a key, so the same properties (in
+        // the order of that type) and no class.
+        let (_, items) = items_at(&format!(
+            "{FOAF}\"@type\": \"foaf:Person\"\n \"foaf:na|\" }}"
+        ));
+        let mut labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+        labels.sort();
+        let mut sorted = with.clone();
+        sorted.sort();
+        assert_eq!(labels, sorted);
+        assert!(
+            items
+                .iter()
+                .all(|i| i.kind != Some(CompletionItemKind::CLASS)),
+            "{labels:?}"
+        );
+    }
+
+    /// A compact IRI typed as a key without quotes is one word: its items
+    /// are those of the quoted key, and the edit writes the quotes.
+    #[test]
+    fn a_bare_key_is_completed_and_quoted() {
+        let quoted = labels_at(&format!("{FOAF}\"foaf:na|\" }}"));
+        let marked = format!("{FOAF}foaf:na| }}");
+        assert_eq!(labels_at(&marked), quoted);
+        assert_eq!(
+            accept(&marked, "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\" }}")
+        );
+        // In the middle of the word, and before a value.
+        assert_eq!(
+            accept(&format!("{FOAF}foaf:n|a }}"), "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\" }}")
+        );
+        assert_eq!(
+            accept(&format!("{FOAF}foaf:na|: 1 }}"), "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\": 1 }}")
+        );
+    }
+
+    /// A key is matched as the parser reads it, with its escapes decoded:
+    /// a compact IRI, a word under `@vocab`, and the key that makes its
+    /// value a type.
+    #[test]
+    fn a_prefixed_key_a_vocab_key_and_a_type_value_find_their_slot() {
+        let plain = labels_at(&format!("{FOAF}\"foaf:na|\" }}"));
+        assert!(plain.contains(&"foaf:name".to_string()), "{plain:?}");
+        assert_eq!(labels_at(&format!("{FOAF}\"\\u0066oaf:na|\" }}")), plain);
+
+        let vocab = r#"{ "@context": {"@vocab": "http://xmlns.com/foaf/0.1/"}, "#;
+        let plain = labels_at(&format!("{vocab}\"na|\" }}"));
+        assert!(plain.contains(&"name".to_string()), "{plain:?}");
+        assert_eq!(labels_at(&format!("{vocab}\"n\\u0061|\" }}")), plain);
+
+        let plain = labels_at(&format!("{FOAF}\"@type\": \"foaf:P|\" }}"));
+        assert!(plain.contains(&"foaf:Person".to_string()), "{plain:?}");
+        assert_eq!(
+            labels_at(&format!("{FOAF}\"@typ\\u0065\": \"foaf:P|\" }}")),
+            plain
+        );
+    }
+
+    /// A key the object has is not offered: a second member of that name
+    /// would hide the first one's value. The member being typed does not
+    /// count, and neither does a key of another object.
+    #[test]
+    fn a_key_the_object_has_is_not_offered() {
+        let context = r#""@context":{"name":"http://example.org/name","na":"http://example.org/nameAlt","foaf":"http://xmlns.com/foaf/0.1/"}"#;
+        let has = |marked: &str, label: &str| labels_at(marked).iter().any(|l| l == label);
+        let doc = format!(r#"{{{context},"name":"one","na|":"two"}}"#);
+        assert!(!has(&doc, "name"), "{:?}", labels_at(&doc));
+        assert!(has(&doc, "na"));
+        assert!(has(&format!(r#"{{{context},"na|":"two"}}"#), "name"));
+        // Written with an escape, after the cursor, and in another object.
+        assert!(!has(
+            &format!(r#"{{{context},"na|":"two","n\u0061me":"one"}}"#),
+            "name"
+        ));
+        assert!(has(
+            &format!(r#"{{{context},"name":"one","x":{{"na|":"two"}}}}"#),
+            "name"
+        ));
+        // A keyword, and a compact IRI.
+        assert!(!has(
+            &format!(r#"{{{context},"@id":"urn:a","@i|":1}}"#),
+            "@id"
+        ));
+        assert!(has(&format!(r#"{{{context},"@i|":1}}"#), "@id"));
+        let doc = format!(r#"{{{context},"foaf:name":"one","foaf:na|":"two"}}"#);
+        assert!(!has(&doc, "foaf:name"), "{:?}", labels_at(&doc));
+        assert!(has(&doc, "foaf:surname"));
+
+        // The object's keys are left out before a long list is cut, so the
+        // cut list is as full as the whole one: a compact IRI, and a word
+        // under `@vocab`.
+        let k = super::super::tests::knowledge_of_widgets(6000);
+        for (context, key) in [
+            (r#""ex": "http://example.org/""#, "ex:p"),
+            (r#""@vocab": "http://example.org/""#, "p"),
+        ] {
+            // The properties of the workspace are every seventh term, from 1.
+            let taken: String = (0..9)
+                .map(|i| format!(r#""{key}{}": 1, "#, 1 + 7 * i))
+                .collect();
+            let text = format!(r#"{{"@context": {{{context}}}, {taken}"{key}"#);
+            let prefixes = std::sync::Arc::default();
+            let a = Analysis::new("file:///w/doc.jsonld".into(), &text, prefixes, true);
+            let labels = |cut| match complete_cut(&a, &k, Encoding::Utf16, text.len(), cut) {
+                CompletionResponse::List(l) => l.items.into_iter().map(|i| i.label),
+                CompletionResponse::Array(_) => panic!("no list"),
+            };
+            let cut: Vec<String> = labels(true).collect();
+            assert_eq!(cut.len(), LIMIT, "{key}");
+            assert!(!cut.contains(&format!("{key}1")), "{key}: {cut:?}");
+            assert!(cut.contains(&format!("{key}64")), "{key}: {cut:?}");
+            assert_eq!(cut, labels(false).collect::<Vec<_>>(), "{key}");
+        }
+    }
+
+    /// A value object takes `@type`, `@language`, `@direction` and `@index`
+    /// beside its `@value` (or an alias of it): no property, no other
+    /// keyword.
+    #[test]
+    fn a_value_object_offers_only_its_keywords() {
+        let context = r#""@context":{"name":"http://example.org/name","val":"@value","lang":"@language","foaf":"http://xmlns.com/foaf/0.1/"}"#;
+        for (object, expected) in [
+            (
+                r#"{"@value":"v","|@language":"en"}"#,
+                vec!["@direction", "@index", "@language", "@type", "lang"],
+            ),
+            (
+                r#"{"@value":"v","|"}"#,
+                vec!["@direction", "@index", "@language", "@type", "lang"],
+            ),
+            (r#"{"val":"v","@la|":"en"}"#, vec!["@language", "lang"]),
+            (r#"{"@la|":"en","@value":"v"}"#, vec!["@language", "lang"]),
+            (r#"{"@value":"v","na|":"en"}"#, vec!["lang"]),
+            (r#"{"@value":"v","foaf:na|":"en"}"#, vec![]),
+        ] {
+            let mut labels = labels_at(&format!(r#"{{{context},"name":{object}}}"#));
+            labels.sort();
+            assert_eq!(labels, expected, "{object}");
+        }
+        // A value has a datatype, or a language and a direction.
+        for (object, expected) in [
+            (
+                r#"{"@value":"v","@language":"en","|":1}"#,
+                vec!["@direction", "@index"],
+            ),
+            (
+                r#"{"@value":"v","@direction":"ltr","|":1}"#,
+                vec!["@index", "@language", "lang"],
+            ),
+            (r#"{"@value":"v","@type":"urn:t","|":1}"#, vec!["@index"]),
+            (
+                r#"{"val":"v","lang":"en","|":1}"#,
+                vec!["@direction", "@index"],
+            ),
+        ] {
+            let mut labels = labels_at(&format!(r#"{{{context},"name":{object}}}"#));
+            labels.sort();
+            assert_eq!(labels, expected, "{object}");
+        }
+        // An object under a key of the value object that expansion drops
+        // (the chaos input of iteration 10371, seed 278230440) is no part
+        // of the value object: it is not read, and gets the keys of any
+        // object that is not read.
+        for dropped in ["@x.y", "x"] {
+            let object = format!(r#"{{"@value":"v","{dropped}":{{"|":1}}}}"#);
+            let labels = labels_at(&format!(r#"{{{context},"name":{object}}}"#));
+            for key in ["@id", "@value", "name"] {
+                assert!(
+                    labels.iter().any(|l| l == key),
+                    "{dropped}, {key}: {labels:?}"
+                );
+            }
+        }
+        // No value object yet: `@value` is one of the keys.
+        let labels = labels_at(&format!(r#"{{{context},"name":{{"@va|":"v"}}}}"#));
+        for key in ["@value", "val", "name"] {
+            assert!(labels.iter().any(|l| l == key), "{key}: {labels:?}");
+        }
+    }
+
+    /// The keys of an id, type, index or language map are ids, types,
+    /// indexes and language tags, not properties (the chaos input of
+    /// iteration 371, seed 1592590369): nothing is offered for one. The
+    /// objects in the map are node objects, with keys.
+    #[test]
+    fn nothing_is_offered_for_a_key_of_a_map() {
+        for container in ["@id", "@type", "@index", "@language"] {
+            let context = format!(
+                r#""@context":{{"@vocab":"http://example/","label":"http://example/label","map":{{"@container":"{container}"}}}}"#
+            );
+            let labels = labels_at(&format!(r#"{{{context},"map":{{"la|":{{"label":"x"}}}}}}"#));
+            assert!(labels.is_empty(), "{container}: {labels:?}");
+            let labels = labels_at(&format!(r#"{{{context},"map":{{"|"}}}}"#));
+            assert!(labels.is_empty(), "{container}: {labels:?}");
+        }
+        let context = r#""@context":{"@vocab":"http://example/","label":"http://example/label","map":{"@container":"@id"}}"#;
+        let labels = labels_at(&format!(r#"{{{context},"map":{{"urn:a":{{"la|":"x"}}}}}}"#));
+        assert!(labels.contains(&"label".to_string()), "{labels:?}");
+        // The value of a term with no such container is a node object.
+        let labels = labels_at(&format!(r#"{{{context},"label":{{"la|":"x"}}}}"#));
+        assert!(labels.contains(&"label".to_string()), "{labels:?}");
+    }
+
+    /// The value of a term whose type is `@json` is a JSON literal: it has
+    /// no RDF properties, so nothing is offered in it.
+    #[test]
+    fn nothing_is_offered_inside_a_json_literal() {
+        let context = r#""@context":{"rdfs":"http://www.w3.org/2000/01/rdf-schema#","data":{"@id":"http://example.org/data","@type":"@json"}}"#;
+        for literal in [
+            r#""data":{"@context":{"keep":1},"rdfs:lab|":0}"#,
+            r#""data":{"a":[{"rdfs:lab|":0}]}"#,
+            r#""data":{"|":0}"#,
+            r#""http://example.org/p":{"@type":"@json","@value":{"rdfs:lab|":0}}"#,
+        ] {
+            let labels = labels_at(&format!("{{{context},{literal}}}"));
+            assert!(labels.is_empty(), "{literal}: {labels:?}");
+        }
+        // Beside the literal, keys are offered.
+        let labels = labels_at(&format!(r#"{{{context},"data":{{"a":1}},"rdfs:lab|":0}}"#));
+        assert!(labels.contains(&"rdfs:label".to_string()), "{labels:?}");
+    }
+
     /// The chaos input (seed 42207436534, iteration 80675): a `/* */`
     /// comment with quotes in it. Wherever completion offers a term, the
     /// `@context` edit lands between tokens, never inside one.
@@ -775,12 +1150,12 @@ mod tests {
     fn the_context_edit_never_cuts_into_a_token() {
         let text = "{/*\n /,/ex:a\", {\"@id\": \"\"}\"ex:b\"]\n  }\n} \"e*/x:p\\u00rop\": {\"\"\n ,   \"@value\"\r: \"value\",\n    \"@type\": [\"ex:a\", \"ex:b\":]\n  }\n}";
         let toks = crate::jsonld::json::tokens(text);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), text, Arc::default(), true);
         for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
-            let c = scan(text, offset, &|k| k == "@type");
-            if c.place.is_none() {
+            if slot_at(text, offset).is_none() {
                 continue;
             }
-            let (at, _, _) = context_edit(text, &c.objects, offset);
+            let (at, _, _) = Tokens::new(text).add_member_in(&a.source_index, offset, MEMBER);
             let cut = toks
                 .iter()
                 .find(|t| (t.span.start as usize) < at && at < t.span.end as usize);
@@ -794,9 +1169,9 @@ mod tests {
     fn edit(text: &str) -> String {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        let c = scan(&text, offset, &|k| k == "@type");
-        let (at, del, new) = context_edit(&text, &c.objects, offset);
-        let new = new.replace(MEMBER, r#""p": "n""#);
+        let a = Analysis::new("file:///t/doc.jsonld".into(), &text, Arc::default(), true);
+        let tokens = Tokens::new(&text);
+        let (at, del, new) = tokens.add_member_in(&a.source_index, offset, r#""p": "n""#);
         format!("{}{}{}", &text[..at], new, &text[at + del..])
     }
 
@@ -821,9 +1196,142 @@ mod tests {
         assert_eq!(edit(r#"{ "x|" }"#), r#"{ "@context": { "p": "n" }, "x" }"#);
         // The inner object's own context is nearer.
         assert_eq!(
-            edit(r#"{ "@context": { "a": "b" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
-            r#"{ "@context": { "a": "b" }, "y": { "@context": { "p": "n", "c": "d" }, "x" } }"#
+            edit(r#"{ "@context": { "y": "urn:y" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
+            r#"{ "@context": { "y": "urn:y" }, "y": { "@context": { "p": "n", "c": "d" }, "x" } }"#
         );
+        // An object under a key the context does not define is not read:
+        // the member goes to the context of the object around it.
+        assert_eq!(
+            edit(r#"{ "@context": { "a": "b" }, "y": { "@context": { "c": "d" }, "x|" } }"#),
+            r#"{ "@context": { "p": "n", "a": "b" }, "y": { "@context": { "c": "d" }, "x" } }"#
+        );
+    }
+
+    /// A context that does not propagate stops at its own object: for a key
+    /// of an object inside it, the prefix is declared where that key reads
+    /// it, so the key written is the item's IRI.
+    #[test]
+    fn a_prefix_is_added_where_the_key_can_see_it() {
+        use crate::features::diagnostics::diagnostics;
+        let reads_back = |marked: &str| {
+            let out = accept(marked, "foaf:name").unwrap();
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &out, Arc::default(), true);
+            let k = crate::knowledge::Knowledge::default();
+            let codes: Vec<_> = diagnostics(&a, &k, Encoding::Utf16)
+                .into_iter()
+                .filter_map(|d| d.code)
+                .collect();
+            assert_eq!(codes, [], "{out}");
+            let key = out.find("foaf:name").unwrap() as u32;
+            let iri = a.source_index.use_at(key).and_then(|u| u.iri.as_deref());
+            assert_eq!(iri, Some("http://xmlns.com/foaf/0.1/name"), "{out}");
+            out
+        };
+        // The parent's context has a `foaf` of its own, which the child does
+        // not see.
+        let parent = r#""@context":{"@propagate":false,"foaf":"http://example.org/","child":"http://example.org/child"}"#;
+        assert_eq!(
+            reads_back(&format!(r#"{{{parent},"child":{{"foaf:na|":"v"}}}}"#)),
+            format!(
+                r#"{{{parent},"child":{{"@context": {{ "foaf": "http://xmlns.com/foaf/0.1/" }}, "foaf:name":"v"}}}}"#
+            )
+        );
+        // Past the parent's, a context that reaches the key takes the member.
+        let out = reads_back(&format!(
+            r#"{{"@context":{{"top":"http://example.org/top"}},"top":{{{parent},"child":{{"foaf:na|":"v"}}}}}}"#
+        ));
+        assert!(out.starts_with(r#"{"@context":{"foaf": "http"#), "{out}");
+        // In an array, `@propagate` stops nothing: the context reaches the
+        // child, and takes the member.
+        let parent = r#""@context":[{"child":"http://example.org/child"},{"@propagate":false}]"#;
+        let out = reads_back(&format!(r#"{{{parent},"child":{{"foaf:na|":"v"}}}}"#));
+        assert!(
+            out.contains(r#"{"foaf": "http://xmlns.com/foaf/0.1/", "@propagate":false}"#),
+            "{out}"
+        );
+        // A context scoped to the property resets the one around it (the
+        // chaos input of iteration 435, seed 1592590369): the object's own
+        // context is read after it.
+        let scoped = r#""@context":{"@vocab":"http://example.com/","reset":{"@id":"http://example.com/reset","@context":null}}"#;
+        assert_eq!(
+            reads_back(&format!(r#"{{{scoped},"reset":{{"foaf:na|":"v"}}}}"#)),
+            format!(
+                r#"{{{scoped},"reset":{{"@context": {{ "foaf": "http://xmlns.com/foaf/0.1/" }}, "foaf:name":"v"}}}}"#
+            )
+        );
+    }
+
+    /// A context that defines no term has none to ask for: it reaches the
+    /// objects inside its own unless it says `"@propagate": false`. Its
+    /// keywords are no terms, however they are written.
+    #[test]
+    fn a_context_with_no_term_reaches_a_key_unless_it_does_not_propagate() {
+        use crate::features::diagnostics::diagnostics;
+        let accepted = |marked: &str| {
+            let out = accept(marked, "foaf:name").unwrap();
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &out, Arc::default(), true);
+            let k = crate::knowledge::Knowledge::default();
+            let codes: Vec<_> = diagnostics(&a, &k, Encoding::Utf16)
+                .into_iter()
+                .filter_map(|d| d.code)
+                .collect();
+            assert_eq!(codes, [], "{out}");
+            out
+        };
+        let foaf = r#""foaf": "http://xmlns.com/foaf/0.1/""#;
+        // It does not propagate: the child declares the prefix itself.
+        let parent = r#""@context":{"@version":1.1,"@propagate":false}"#;
+        assert_eq!(
+            accepted(&format!(
+                r#"{{{parent},"http://example.org/c":{{"foaf:na|":"v"}}}}"#
+            )),
+            format!(
+                r#"{{{parent},"http://example.org/c":{{"@context": {{ {foaf} }}, "foaf:name":"v"}}}}"#
+            )
+        );
+        // It propagates: it takes the member, with its keyword written
+        // plainly or with an escape.
+        for vocab in ["@vocab", "\\u0040vocab"] {
+            let rest = format!(r#""{vocab}":"http://example.org/"}},"child":{{"foaf:"#);
+            assert_eq!(
+                accepted(&format!(r#"{{"@context":{{{rest}na|":"v"}}}}"#)),
+                format!(r#"{{"@context":{{{foaf}, {rest}name":"v"}}}}"#),
+                "{vocab}"
+            );
+        }
+    }
+
+    /// Half-typed text whose tokens read a string as the value of a
+    /// `@context` and whose parse reads it as a key (the chaos input of
+    /// iteration 17565, seed 1592590369): a prefix would be declared by
+    /// replacing the string the item is written in. No item declares one.
+    #[test]
+    fn an_item_and_its_prefix_never_edit_the_same_text() {
+        let (a, items) = items_at("{\n/\"@context\": \"http:|//example.com/ctx\"*  \"@");
+        let offset = |p: Position| a.offset(Encoding::Utf16, p).unwrap();
+        for item in &items {
+            let Some(CompletionTextEdit::Edit(main)) = &item.text_edit else {
+                panic!("no edit")
+            };
+            for e in item.additional_text_edits.iter().flatten() {
+                let apart = offset(e.range.end) <= offset(main.range.start)
+                    || offset(main.range.end) <= offset(e.range.start);
+                assert!(apart, "{}: {main:?} and {e:?}", item.label);
+            }
+        }
+    }
+
+    /// In a string left open by an escaped quote (the chaos input of
+    /// iteration 11337, seed 77), the word ends before the escape: the item
+    /// leaves it, and the rest of the line stays in the string.
+    #[test]
+    fn a_word_in_an_unclosed_string_ends_at_an_escape() {
+        let marked = "{\n  \"@conte|xt\\\": {\n    \"@vocab\"";
+        assert_eq!(accept(marked, "@context").unwrap(), marked.replace('|', ""));
+        // Inside the escape (iteration 24235, seed 77) nothing is offered:
+        // an item there would take the backslash, and close the string.
+        let (_, items) = items_at("{\n  \"@context\\|\": {\n    \"@vocab\"");
+        assert!(items.is_empty(), "{:?}", items[0].label);
     }
 
     /// A prefix is added only under a name no term of the context has: a

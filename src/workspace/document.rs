@@ -25,11 +25,41 @@ pub(crate) struct Doc {
     pub(super) analyzed: Analyzed,
     /// For a SPARQL document: its parse, until the next edit.
     pub(super) query: Option<Arc<SparqlAnalysis>>,
-    /// A cached copy of an import: the import already contributes its facts.
-    pub(super) cached_import: bool,
+    pub(super) standing: Standing,
     /// For an RDF document: the findings of the checks it keeps between
     /// edits ([`Workspace::diagnostics`](super::Workspace::diagnostics)).
     pub(super) kept: Kept,
+}
+
+/// What an open document is to the workspace.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Standing {
+    /// A document of the workspace: the open text of its file.
+    Workspace,
+    /// A cached copy of an import: the import already contributes its facts.
+    CachedImport,
+    /// A view of a file ([`is_view`](super::uri::is_view)), such as a
+    /// revision in a diff: analyzed alone, and not the file's text.
+    View,
+}
+
+impl Standing {
+    /// Whether the document is registered with the knowledge index (and so
+    /// supersedes the indexed copy of its file, and is a rename target).
+    pub(super) fn registered(self) -> bool {
+        match self {
+            Standing::Workspace => true,
+            Standing::CachedImport | Standing::View => false,
+        }
+    }
+
+    /// Whether the document gets diagnostics.
+    pub(super) fn diagnosed(self) -> bool {
+        match self {
+            Standing::Workspace | Standing::View => true,
+            Standing::CachedImport => false,
+        }
+    }
 }
 
 /// Where an open document's kind comes from.
@@ -274,9 +304,9 @@ pub(super) fn analyze_open(
             }
         }
     })
-    .and_then(|(a, difference)| match doc.cached_import {
-        true => Ok((a, None, difference)),
-        false => facts(&a).map(|f| (a, Some(f), difference)),
+    .and_then(|(a, difference)| match doc.standing.registered() {
+        false => Ok((a, None, difference)),
+        true => facts(&a).map(|f| (a, Some(f), difference)),
     });
     match attempt {
         Ok((a, facts, difference)) => OpenAnalysis {
@@ -288,7 +318,7 @@ pub(super) fn analyze_open(
         },
         Err(msg) => {
             let failed = failed_analysis(uri.to_string(), syntax, external, &msg);
-            let facts = (!doc.cached_import).then(|| DocFacts::new(&failed));
+            let facts = (doc.standing.registered()).then(|| DocFacts::new(&failed));
             OpenAnalysis {
                 analyzed: Analyzed::Failed(Arc::new(failed)),
                 facts,

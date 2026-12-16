@@ -807,11 +807,15 @@ const completionLabels = async (uri, position) => {
   return (Array.isArray(res) ? res : res?.items ?? []).map((i) => i.label)
 }
 
-test("completion in a key offers the context's terms", { timeout: 25_000 }, async () => {
+test("completion in a key offers the context's terms, but not a key the object has", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
-  const labels = await completionLabels(uri, F.inside(F.EDIT_ANN_NAME, 2))
+  const labels = await completionLabels(uri, F.inside(F.EDIT_BOB_NAME, 2))
   assert.ok(labels.includes("name"), labels.slice(0, 30).join(", "))
   assert.ok(labels.includes("knows"), labels.slice(0, 30).join(", "))
+  // Ann has `knows`: a second member of that name would hide the first.
+  const inAnn = await completionLabels(uri, F.inside(F.EDIT_ANN_NAME, 2))
+  assert.ok(inAnn.includes("name"), inAnn.slice(0, 30).join(", "))
+  assert.ok(!inAnn.includes("knows"), inAnn.slice(0, 30).join(", "))
 })
 
 test("completion in a key offers @vocab terms the workspace describes", { timeout: 25_000 }, async () => {
@@ -845,6 +849,17 @@ test("completion in a half-typed key (an unclosed string) offers the context's t
   assert.equal(knows.detail, "http://xmlns.com/foaf/0.1/knows")
   assert.deepEqual(knows.textEdit.range, { start: { line: 3, character: 3 }, end: { line: 3, character: 5 } })
   assert.equal(knows.textEdit.newText, "knows")
+})
+
+test("completion in a key written without quotes before its value replaces the key, not the value", { timeout: 25_000 }, async (t) => {
+  const text = `{"@context":{"name":"http://example.org/name"},na:123}\n`
+  const { uri } = await openScratch(t, text)
+  const at = text.indexOf("na:")
+  const items = await completionItems(uri, { line: 0, character: at + 2 })
+  const name = items.find((i) => i.label === "name")
+  assert.ok(name, items.slice(0, 30).map((i) => i.label).join(", "))
+  assert.deepEqual(name.textEdit.range, { start: { line: 0, character: at }, end: { line: 0, character: at + 2 } })
+  assert.equal(name.textEdit.newText, '"name"')
 })
 
 test("completion in a key offers the terms of a scoped context there only", { timeout: 25_000 }, async (t) => {

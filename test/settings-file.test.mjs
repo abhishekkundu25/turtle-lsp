@@ -57,6 +57,14 @@ test("a setting in turtle-lsp.json changes diagnostics", async () => {
   await done(s, ws)
 })
 
+test("a turtle-lsp.json that starts with a byte order mark is read", async () => {
+  const ws = workspace("\uFEFF" + JSON.stringify({ "lint.undescribedTerms": false }))
+  const { s, diags } = await session(ws)
+  assert.deepEqual(diags, [])
+  assert.deepEqual(s.messages, [])
+  await done(s, ws)
+})
+
 test("the client's settings override turtle-lsp.json", async () => {
   const ws = workspace(JSON.stringify({ turtle: { lint: { undescribedTerms: false } } }))
   const { s, uri, diags } = await session(ws, { lint: { undescribedTerms: true } })

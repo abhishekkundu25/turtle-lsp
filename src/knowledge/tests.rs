@@ -293,6 +293,104 @@ fn external_sources_describe_but_do_not_count_as_workspace() {
     assert!(k.snapshot().is_empty());
 }
 
+/// Of one file the index reads one source: the open buffer, else the disk
+/// copy (the workspace registers one of the two), else an import that the
+/// resolver read from the same file. After every order of up to four of
+/// the steps that set and remove them, the index is the one a new index
+/// with that one source is.
+#[test]
+fn one_file_is_one_source_whatever_the_order_it_was_registered_in() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        SetOpen,
+        SetDisk,
+        AddImport,
+        RemoveWorkspace,
+        RemoveImport,
+    }
+    use Step::*;
+    let none = Arc::new(PrefixMap::default());
+    let (uri, key, other) = ("file:///w/b.ttl", "import:urn:b", "file:///w/other.ttl");
+    let text = |class: &str| format!("<urn:x> a <urn:{class}> ; <urn:p> <urn:{class}Value> .\n");
+    let open = analysis(uri, &text("Open"), &none);
+    let disk = analysis(uri, &text("Disk"), &none);
+    let import = analysis(uri, &text("Import"), &none);
+    // Another file, registered all along: it describes urn:x too.
+    let beside = analysis(other, "<urn:x> a <urn:Beside> .\n", &none);
+    let mut orders: Vec<Vec<Step>> = vec![Vec::new()];
+    for len in 0..4 {
+        for order in orders.clone().iter().filter(|o| o.len() == len) {
+            for step in [SetOpen, SetDisk, AddImport, RemoveWorkspace, RemoveImport] {
+                orders.push(order.iter().copied().chain([step]).collect());
+            }
+        }
+    }
+    assert_eq!(orders.len(), 1 + 5 + 25 + 125 + 625);
+    for order in orders {
+        let mut k = Knowledge::default();
+        k.set(other, Source::Disk, beside.clone());
+        let (mut workspace, mut imported) = (None, false);
+        for step in &order {
+            match step {
+                SetOpen => k.set(uri, Source::Open, open.clone()),
+                SetDisk => k.set(uri, Source::Disk, disk.clone()),
+                AddImport => k.add_external(key, import.clone()),
+                RemoveWorkspace => k.remove(uri),
+                RemoveImport => k.remove_external(key),
+            }
+            match step {
+                SetOpen => workspace = Some((Source::Open, &open)),
+                SetDisk => workspace = Some((Source::Disk, &disk)),
+                AddImport => imported = true,
+                RemoveWorkspace => workspace = None,
+                RemoveImport => imported = false,
+            }
+            // The one source that is read, and an index of it alone.
+            let winner = workspace.or(imported.then_some((Source::External, &import)));
+            let mut fresh = Knowledge::default();
+            fresh.set(other, Source::Disk, beside.clone());
+            match winner {
+                Some((Source::External, a)) => fresh.add_external(key, a.clone()),
+                Some((source, a)) => fresh.set(uri, source, a.clone()),
+                None => {}
+            }
+            let read: Vec<_> = k.docs().filter(|(_, _, a)| a.uri == uri).collect();
+            match (winner, &read[..]) {
+                (None, []) => {}
+                (Some((source, a)), [(_, read, b)]) => {
+                    assert!(source == *read && Arc::ptr_eq(a, b), "{order:?}");
+                }
+                _ => panic!("{order:?} at {step:?}: {} sources", read.len()),
+            }
+            assert_eq!(k.snapshot(), fresh.snapshot(), "{order:?} at {step:?}");
+            let described = |k: &Knowledge| {
+                let found = k.descriptions("urn:x").into_iter();
+                let mut found: Vec<_> = found
+                    .map(|d| (d.source, d.analysis.text.to_string(), d.spans.len()))
+                    .collect();
+                found.sort();
+                found
+            };
+            assert_eq!(described(&k), described(&fresh), "{order:?} at {step:?}");
+            assert_eq!(k.sources().count(), fresh.sources().count());
+            assert_eq!(k.get(uri).is_some(), workspace.is_some());
+            // An import that is held is registered all the same: the
+            // resolver does not add it again.
+            assert_eq!(
+                k.has_external(key, &import),
+                imported,
+                "{order:?} at {step:?}"
+            );
+        }
+        // Removing everything leaves nothing behind.
+        k.remove(uri);
+        k.remove_external(key);
+        k.remove(other);
+        assert!(k.snapshot().is_empty(), "{order:?}: {:?}", k.snapshot());
+        assert!(!k.has_external(key, &import), "{order:?}");
+    }
+}
+
 #[test]
 fn ontologies_describing_a_namespace_include_external_sources() {
     let mut k = Knowledge::default();

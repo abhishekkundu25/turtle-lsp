@@ -10,7 +10,7 @@ use crate::jsonld::rename;
 use crate::jsonld::source::{DefId, Definition, Origin, UseKind};
 use crate::knowledge::{Knowledge, Source};
 use crate::syntax::{Span, Syntax};
-use crate::workspace::{normalize_uri, uri_to_path};
+use crate::workspace::{file_key, normalize_uri, uri_to_path};
 use lsp_types::{Location, TextEdit, Uri};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ pub(crate) fn definition_location(
         Origin::Document => super::loc(a, enc, d.key),
         Origin::Remote(_) => None,
         Origin::File(url) => {
-            let uri = normalize_uri(url);
+            let uri = file_key(url);
             if let Some(file) = k.get(&uri).filter(|f| spells(&f.text)) {
                 return super::loc(file, enc, d.key);
             }
@@ -98,7 +98,7 @@ pub(crate) fn definition_location(
 /// A workspace context file's URI and text, by its URL: its analysis's
 /// text, else its text on disk.
 pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>)> {
-    let uri = normalize_uri(url);
+    let uri = file_key(url);
     if let Some(f) = k.get(&uri) {
         let text = f.text.clone();
         return Some((uri, text));
@@ -262,6 +262,7 @@ pub(crate) fn term_rename(
                 Some(d.key),
             )?;
             out.push_spans(&a.uri, &a.text, enc, edits)?;
+            // The document's own key: a view of a file is not the file.
             (normalize_uri(&a.uri), Vec::new())
         }
         Origin::File(url) => {
@@ -286,7 +287,7 @@ pub(crate) fn term_rename(
     }
     let same = |source: &str, key: Span, term: &str| {
         source.starts_with("file:")
-            && normalize_uri(source) == file_uri
+            && file_key(source) == file_uri
             && key == d.key
             && term == &*d.term
     };
@@ -308,7 +309,7 @@ pub(crate) fn term_rename(
         if !in_scope {
             continue;
         }
-        let in_file = |o: &Origin| matches!(o, Origin::File(u) if normalize_uri(u) == file_uri);
+        let in_file = |o: &Origin| matches!(o, Origin::File(u) if file_key(u) == file_uri);
         let edits = rename::term_edits(&r, &doc.text, Some(dix), id, &in_file, None)
             .map_err(|e| format!("{e} (in {})", super::shown(&doc.uri)))?;
         out.push_spans(&doc.uri, &doc.text, enc, edits)?;
@@ -473,5 +474,33 @@ mod tests {
         for (i, (name, _)) in files.iter().enumerate() {
             assert_eq!(triples(&mut ws, name), before[i], "{name}");
         }
+    }
+
+    /// A view of a context file (a revision in a diff) is not the file: a
+    /// term renamed in the view is renamed there alone. The documents that
+    /// use the file keep the term the file still defines. (The session
+    /// offers no rename in a view; this is the feature below it.)
+    #[test]
+    fn a_rename_in_a_view_of_a_context_file_edits_the_view_alone() {
+        let dir = TempDir::new("view-rename");
+        let ctx = r#"{"@context": {"name": "http://ex.org/name"}}"#;
+        let user = r#"{"@context": "ctx.jsonld", "@id": "http://ex.org/a", "name": "A"}"#;
+        let mut ws = Workspace::new(vec![dir.0.clone()], PrefixMap::default());
+        let uri = |name: &str| path_to_uri(&dir.0.join(name)).unwrap();
+        std::fs::write(dir.0.join("ctx.jsonld"), ctx).unwrap();
+        std::fs::write(dir.0.join("a.jsonld"), user).unwrap();
+        ws.index_paths(Workspace::scan_roots(std::slice::from_ref(&dir.0)));
+        ws.open_doc(uri("a.jsonld"), user.into(), 1);
+        let view = format!("{}?revision=1", uri("ctx.jsonld"));
+        ws.open_doc(view.clone(), ctx.into(), 1);
+        let a = ws.analysis(&view).unwrap();
+        let t = term_at(&a, ctx.find("name").unwrap() as u32 + 1).expect("the term");
+        let changes = term_rename(&a, ws.knowledge(), Encoding::Utf16, t, "label").unwrap();
+        let edited: Vec<&str> = changes.keys().map(|u| u.as_str()).collect();
+        assert_eq!(edited, [view.as_str()]);
+        assert_eq!(
+            apply(ctx, &changes.values().next().unwrap()[..]),
+            r#"{"@context": {"label": "http://ex.org/name"}}"#
+        );
     }
 }

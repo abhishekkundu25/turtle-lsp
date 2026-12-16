@@ -1004,6 +1004,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
         };
         let ex = if def.and_then(|d| d.type_mapping.as_deref()) == Some("@json") {
             // 13.6
+            self.index.json_literal(v.span);
             Ex::One(Item::Value(ValueObject {
                 span: v.span,
                 value: Literal::Json(v),
@@ -1245,6 +1246,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 return Ex::Null;
             };
             let lit = if json_type {
+                self.index.json_literal(value.span);
                 Literal::Json(value)
             } else {
                 match &value.value {

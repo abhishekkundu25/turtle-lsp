@@ -55,6 +55,10 @@ url = "2.5.8"
 mimalloc = { version = "0.1", default-features = false }
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
 
+# Whether the client's process is alive (src/server/client_process.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
 [dev-dependencies]
 oxttl = { version = "0.2.4", features = ["rdf-12"] }
 oxjsonld = { version = "0.2.6", features = ["rdf-12"] }

@@ -121,6 +121,72 @@ fn normalize_uri_is_stable() {
     assert_eq!(normalize_uri("untitled:Untitled-1"), "untitled:Untitled-1");
 }
 
+/// The key of a document: one per file, whatever the spelling of its path,
+/// and one per view of a file (a query, a fragment). Without a root that
+/// has a drive, Windows makes no path of a `file:` URI.
+#[test]
+fn a_document_key_is_one_per_document() {
+    let w = if cfg!(windows) {
+        "file:///C:/w"
+    } else {
+        "file:///w"
+    };
+    let at = |rest: &str| format!("{w}/{rest}");
+    let mut same = vec![
+        // An escaped letter and a plain one.
+        (at("a.ttl"), at("%61.ttl")),
+        (at("a.ttl?revision=1"), at("%61.ttl?revision=1")),
+        (at("a.ttl#top"), at("%61.ttl#top")),
+        (at("a.ttl?r=1#top"), at("%61.ttl?r=1#top")),
+        // VS Code's drive colon.
+        ("file:///c%3A/x/a.ttl".into(), "file:///c:/x/a.ttl".into()),
+        (
+            "file:///c%3A/x/a.ttl?r=1".into(),
+            "file:///c:/x/a.ttl?r=1".into(),
+        ),
+    ];
+    if cfg!(windows) {
+        same.push(("file:///c%3A/x/a.ttl".into(), "file:///C:/x/a.ttl".into()));
+        same.push(("file:///c:/x/a.ttl#f".into(), "file:///C:/x/a.ttl#f".into()));
+    }
+    let different = [
+        (at("a.ttl"), at("b.ttl")),
+        (at("a.ttl?revision=1"), at("a.ttl?revision=2")),
+        (at("a.ttl?revision=1"), at("a.ttl")),
+        (at("a.ttl#one"), at("a.ttl#two")),
+        (at("a.ttl#one"), at("a.ttl")),
+        (at("a.ttl?r=1#one"), at("a.ttl?r=1")),
+        (at("a.ttl?r=1"), at("a.ttl#r=1")),
+        // An escaped `?` is a letter of the file's name.
+        (at("a%3Fr=1.ttl"), at("a?r=1.ttl")),
+        ("untitled:Untitled-1".into(), "untitled:Untitled-2".into()),
+        (
+            "untitled:Untitled-1".into(),
+            "untitled:Untitled-1?r=1".into(),
+        ),
+    ];
+    for (a, b) in &same {
+        assert_eq!(normalize_uri(a), normalize_uri(b), "{a} {b}");
+        assert_eq!(file_key(a), file_key(b), "{a} {b}");
+    }
+    for (a, b) in &different {
+        assert_ne!(normalize_uri(a), normalize_uri(b), "{a} {b}");
+    }
+    for uri in same.iter().chain(&different).flat_map(|(a, b)| [a, b]) {
+        let key = normalize_uri(uri);
+        assert_eq!(normalize_uri(&key), key, "{uri}");
+        // The file a view is of: its key without the query and the fragment.
+        let file = &uri[..uri.find(['?', '#']).unwrap_or(uri.len())];
+        if uri.starts_with("file:") {
+            assert_eq!(file_key(uri), normalize_uri(file), "{uri}");
+            assert_eq!(file_key(&key), file_key(uri), "{uri}");
+            assert_eq!(is_view(&key), file != uri, "{uri}");
+        } else {
+            assert!(!is_view(&key), "{uri}");
+        }
+    }
+}
+
 /// The `url` crate leaves the `[`, `]`, `^` and `|` of a path as they
 /// are, and the protocol's `Uri` refuses them: a file with one in its
 /// name had a URI no location could carry.
@@ -216,8 +282,8 @@ fn cached_imports_are_analyzed_but_not_registered() {
 
     ws.open_doc(cached.clone(), text.into(), 1);
     ws.open_doc(own.clone(), text.into(), 1);
-    assert!(ws.is_cached_import(&cached));
-    assert!(!ws.is_cached_import(&own));
+    assert!(!ws.is_diagnosed(&cached));
+    assert!(ws.is_diagnosed(&own));
     assert!(ws.analysis(&cached).is_some());
     assert!(ws.knowledge().get(&cached).is_none());
     assert!(ws.knowledge().get(&own).is_some());
@@ -227,6 +293,84 @@ fn cached_imports_are_analyzed_but_not_registered() {
     assert!(!ws.disk.contains_key(&cached));
     assert_eq!(ws.knowledge().docs().count(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Decision D1: a `file:` URI with a query or a fragment is a view of a file
+/// (a revision in a diff). It is a document of its own, analyzed and
+/// diagnosed; it adds nothing to the workspace and stands in for no file.
+#[test]
+fn a_view_of_a_file_is_diagnosed_but_not_registered() {
+    let root = TempDir::new("view");
+    let file = uri(&write(&root.0, "a.ttl", "<urn:A> <urn:p> <urn:o> .\n"));
+    let other = uri(&write(&root.0, "other.ttl", "<urn:A> <urn:q> <urn:A> .\n"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(Workspace::scan_roots(&ws.roots.clone()));
+    let settings = crate::settings::Settings::default();
+    for view in [format!("{file}?revision=1"), format!("{file}#top")] {
+        // An older text of the file, with an error of its own.
+        let fx = ws.open_doc(view.clone(), "<urn:A> <urn:p> <urn:old>\n".into(), 1);
+        assert!(!fx.data, "{view}");
+        let a = ws.analysis(&view).unwrap();
+        assert_eq!(a.parsed.triples.len(), 1);
+        assert!(ws.is_diagnosed(&view));
+        let inputs = DiagnosticInputs::new(&settings);
+        let found = ws.diagnostics(&view, &a, Encoding::Utf16, &inputs);
+        assert!(!found.is_empty(), "{view}");
+
+        // The file's indexed copy is still the one the workspace reads.
+        assert!(ws.knowledge().get(&view).is_none());
+        let registered = ws.knowledge().get(&file).unwrap().clone();
+        assert!(Arc::ptr_eq(
+            &registered,
+            ws.indexed_analysis(&file).unwrap()
+        ));
+        assert_eq!(ws.knowledge().docs().count(), 2);
+        assert!(!ws.knowledge().is_described("urn:old"));
+
+        // A rename from another document edits the files, not the view.
+        let mut session = crate::ide::Session::new(&mut ws, Encoding::Utf16, &settings, false);
+        let edit = session.rename(&other, pos(0, 3), "urn:B").unwrap().unwrap();
+        let mut edited: Vec<_> = edit.changes.unwrap().into_keys().collect();
+        edited.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let edited: Vec<_> = edited.iter().map(|u| u.as_str()).collect();
+        assert_eq!(edited, [file.as_str(), other.as_str()]);
+
+        // Closing it indexes nothing and changes no data.
+        let fx = ws.close_doc(&view);
+        assert!(!fx.data, "{view}");
+        assert_eq!((ws.indexed_count(), ws.knowledge().docs().count()), (2, 2));
+        assert!(Arc::ptr_eq(&registered, ws.knowledge().get(&file).unwrap()));
+    }
+}
+
+/// A view is of the kind its file's name gives: the name ends before the
+/// query and the fragment.
+#[test]
+fn a_view_has_the_kind_of_its_file() {
+    for (view, kind) in [
+        (
+            "file:///w/a.jsonld?revision=1",
+            DocKind::Rdf(Syntax::JsonLd),
+        ),
+        ("file:///w/a.trig#top", DocKind::Rdf(Syntax::TriG)),
+        ("file:///w/q.rq?revision=1", DocKind::Sparql),
+        ("file:///w/q.rq#L3", DocKind::Sparql),
+        ("file:///w/a.ttl?name=q.rq", DocKind::Rdf(Syntax::Turtle)),
+        (
+            "file:///w/a.ttl?at=x/y.jsonld",
+            DocKind::Rdf(Syntax::Turtle),
+        ),
+    ] {
+        for id in [None, Some("turtle"), Some("plaintext")] {
+            assert_eq!(DocKind::of(id, view, ""), kind, "{view} {id:?}");
+        }
+    }
+    let mut ws = Workspace::default();
+    let view = "file:///w/ctx.jsonld?revision=1";
+    ws.open_doc(view.into(), CTX.into(), 1);
+    let a = ws.analysis(view).unwrap();
+    assert_eq!(a.parsed.syntax, Syntax::JsonLd);
+    assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
 }
 
 #[test]
@@ -407,6 +551,49 @@ fn sparql_documents_are_recognised_and_never_feed_the_index() {
     ws.close_doc(&rq);
     assert_eq!(ws.knowledge().docs().count(), 1);
     assert!(ws.sparql_documents().is_empty());
+
+    // An open buffer is the one source of its file, whatever its kind: a
+    // SPARQL buffer at the URI of an indexed RDF file masks the copy from
+    // disk (its offsets are not the buffer's), and closing it restores it.
+    let root = TempDir::new("sparql-mask");
+    let saved = uri(&write(&root.0, "saved.ttl", TTL));
+    let query = uri(&write(&root.0, "q.rq", QUERY));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(Workspace::scan_roots(&ws.roots.clone()));
+    assert_eq!(ws.indexed_count(), 1);
+    assert!(ws.knowledge().is_described("http://e.org/A"));
+    // A query file, which the index never held: no data comes or goes.
+    assert!(!ws.open_doc(query.clone(), QUERY.into(), 1).data);
+    assert!(!ws.close_doc(&query).data);
+    assert_eq!(ws.knowledge().docs().count(), 1);
+
+    let fx = ws.open_doc_in(saved.clone(), TTL.into(), 1, Some("sparql"));
+    assert!(fx.data, "the file's triples left the workspace");
+    assert!(ws.is_sparql(&saved) && ws.analysis(&saved).is_none());
+    assert_eq!(ws.indexed_count(), 0);
+    assert_eq!(ws.knowledge().docs().count(), 0);
+    assert!(!ws.knowledge().is_described("http://e.org/A"));
+    let fx = ws.change_doc(&saved, 2, vec![full(QUERY)], Encoding::Utf16);
+    assert!(!fx.data);
+    assert_eq!(ws.knowledge().docs().count(), 0);
+
+    let fx = ws.close_doc(&saved);
+    assert!(fx.data, "the file's triples are back");
+    let restored = ws.indexed_analysis(&saved).unwrap().clone();
+    assert_eq!(&*restored.text, TTL);
+    assert!(Arc::ptr_eq(ws.knowledge().get(&saved).unwrap(), &restored));
+    assert!(ws.knowledge().is_described("http://e.org/A"));
+
+    // An RDF buffer opened again as SPARQL, with no close between.
+    ws.open_doc(saved.clone(), TTL.into(), 1);
+    assert!(ws.knowledge().get(&saved).is_some());
+    assert!(
+        ws.open_doc_in(saved.clone(), QUERY.into(), 2, Some("sparql"))
+            .data
+    );
+    assert_eq!(ws.knowledge().docs().count(), 0);
+    assert!(ws.close_doc(&saved).data);
+    assert_eq!(ws.knowledge().docs().count(), 1);
 }
 
 const TTL: &str = "@prefix ex: <http://e.org/> .\nex:A a ex:B .\n";
@@ -1862,6 +2049,77 @@ fn aliased_spellings_of_a_context_file_reach_its_users() {
     );
     assert!(!ws.context_changed("https://example.org/c%74x.jsonld", true));
     assert!(ws.context_changed(web, true));
+}
+
+/// X-2: on a file system that ignores letter case, `INNER.jsonld` loads the
+/// file `inner.jsonld`. A document that names it so follows the file's
+/// changes, which the watcher reports under the file's own name.
+#[test]
+fn a_context_named_in_another_letter_case_reaches_its_users() {
+    let root = TempDir::new("ctx-case");
+    let ctx = write(&root.0, "inner.jsonld", CTX);
+    if std::fs::read(root.0.join("INNER.jsonld")).is_err() {
+        eprintln!("skipped: this volume tells INNER.jsonld from inner.jsonld");
+        return;
+    }
+    let user = USES_CTX.replace("ctx.jsonld", "INNER.jsonld");
+    let on_disk = write(&root.0, "disk.jsonld", &user);
+    let open = uri(&root.0.join("open.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![on_disk.clone()]);
+    ws.open_doc(open.clone(), user, 1);
+    let triples = |ws: &mut Workspace| {
+        assert_eq!(context_errors(ws, &open), Vec::<String>::new());
+        let indexed = ws.indexed_analysis(&uri(&on_disk)).unwrap().clone();
+        (
+            ws.analysis(&open).unwrap().parsed.triples.len(),
+            indexed.parsed.triples.len(),
+        )
+    };
+    assert_eq!(triples(&mut ws), (1, 1));
+    std::fs::write(&ctx, r#"{"@context": {"name": null}}"#).unwrap();
+    ws.files_changed(&[(ctx.clone(), Change::Changed)]);
+    assert_eq!(triples(&mut ws), (0, 0), "the users read the file again");
+}
+
+/// A context reference with a fragment is its file: the document reads the
+/// open buffer of `ctx.jsonld` and follows its edits.
+#[test]
+fn a_context_reference_with_a_fragment_is_its_file() {
+    let root = TempDir::new("ctx-fragment");
+    let ctx = uri(&write(&root.0, "ctx.jsonld", CTX));
+    let user = uri(&root.0.join("a.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.open_doc(
+        user.clone(),
+        USES_CTX.replace("ctx.jsonld", "ctx.jsonld#x"),
+        1,
+    );
+    let triples = |ws: &mut Workspace| {
+        assert_eq!(context_errors(ws, &user), Vec::<String>::new());
+        ws.analysis(&user).unwrap().parsed.triples.len()
+    };
+    assert_eq!(triples(&mut ws), 1);
+    ws.open_doc(ctx.clone(), r#"{"@context": {"name": null}}"#.into(), 1);
+    assert_eq!(triples(&mut ws), 0);
+    let fx = ws.change_doc(&ctx, 2, vec![full(CTX)], Encoding::Utf16);
+    assert_eq!(fx.dirty, Dirty::AllOpen);
+    assert_eq!(triples(&mut ws), 1);
+    ws.close_doc(&ctx);
+    assert_eq!(triples(&mut ws), 1);
+
+    // A view of the context file is not the file: no document reads it,
+    // and its edits, its save and its close are no change of the context.
+    let view = format!("{ctx}?revision=1");
+    let fx = ws.open_doc(view.clone(), r#"{"@context": {"name": null}}"#.into(), 1);
+    assert_eq!(fx.dirty, Dirty::One(view.clone()));
+    assert_eq!(triples(&mut ws), 1);
+    let fx = ws.change_doc(&view, 2, vec![full("{}")], Encoding::Utf16);
+    assert_eq!(fx.dirty, Dirty::One(view.clone()));
+    for fx in [ws.save_doc(&view), ws.close_doc(&view)] {
+        assert!(!fx.knowledge && fx.reparse.is_empty(), "{fx:?}");
+    }
+    assert_eq!(triples(&mut ws), 1);
 }
 
 #[test]

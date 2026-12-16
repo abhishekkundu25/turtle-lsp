@@ -70,6 +70,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) mod client;
+#[cfg(not(target_arch = "wasm32"))]
+mod client_process;
 mod embedded;
 mod hovers;
 mod index;
@@ -124,6 +126,10 @@ enum Ended {
     ExitWithoutShutdown,
     /// The client closed the connection.
     ClientGone,
+    /// The client's process is gone and its pipe is open
+    /// ([`client_process`]): the reader is blocked on it, so leave it.
+    #[cfg(not(target_arch = "wasm32"))]
+    ClientProcessGone,
     /// `shutdown` came and `exit` did not, within [`EXIT_WAIT`]. The reader
     /// of the connection is blocked on the client's pipe: leave it.
     ShutdownTimedOut,
@@ -168,6 +174,10 @@ pub(crate) struct Server {
     /// Every message read so far, queued as the reader reads them, so that
     /// a batch holds every message that has arrived.
     inbox: Receiver<Message>,
+    /// Gets a message when the client's process is gone
+    /// ([`client_process::watch`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    client_gone: Receiver<()>,
     ws: Workspace,
     enc: Encoding,
     dirty: FxHashSet<String>,
@@ -392,6 +402,8 @@ impl Server {
         let server = Server {
             client: Client::new(sender),
             inbox: never(),
+            #[cfg(not(target_arch = "wasm32"))]
+            client_gone: never(),
             ws,
             enc,
             dirty: FxHashSet::default(),
@@ -460,11 +472,13 @@ pub fn run() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         .build_global();
     let (out, inbox, io) = wire::stdio()?;
     let (id, raw) = wire::initialize_start(&out, &inbox)?;
+    let client_process = raw.get("processId").and_then(Value::as_u64);
 
     let (mut server, result, roots) = Server::configure(out.clone(), raw, Spawn::Thread)?;
     wire::initialize_finish(&out, &inbox, id, result)?;
-    // The server holds the only sender from here (and an extension's
-    // thread while it runs): the writer ends with them.
+    // The server holds a sender from here (and an extension's thread while
+    // it runs), and the connection's reader holds one: the writer ends with
+    // them.
     drop(out);
 
     // Index the workspace in the background. What changes on disk meanwhile
@@ -496,6 +510,7 @@ pub fn run() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     server.index.expect(index_rx);
 
     server.inbox = inbox;
+    server.client_gone = client_process::watch(client_process);
 
     let ended = server.main_loop()?;
     // The writer thread ends only when every sender is gone; joining while the
@@ -506,8 +521,9 @@ pub fn run() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
 }
 
 /// Wait for the connection's threads, unless the client sent `shutdown` and
-/// never `exit`: its reader waits on a pipe that stays open, and the process
-/// ends without it. Whether the session ended cleanly.
+/// never `exit`, or its process is gone: the reader waits on a pipe that
+/// stays open, and the process ends without it. Whether the session ended
+/// cleanly.
 #[cfg(not(target_arch = "wasm32"))]
 fn end_session<E>(
     ended: Ended,
@@ -516,8 +532,9 @@ fn end_session<E>(
 where
     Box<dyn std::error::Error + Send + Sync>: From<E>,
 {
-    if ended != Ended::ShutdownTimedOut {
-        join()?;
+    match ended {
+        Ended::Exit | Ended::ExitWithoutShutdown | Ended::ClientGone => join()?,
+        Ended::ShutdownTimedOut | Ended::ClientProcessGone => {}
     }
     Ok(ended.clean())
 }
@@ -673,6 +690,11 @@ impl Server {
             // of them is reported and the server goes on with the next.
             let first = crossbeam_channel::select! {
                 recv(self.inbox) -> m => match m { Ok(m) => Some(m), Err(_) => return Ok(Ended::ClientGone) },
+                recv(self.client_gone) -> gone => match gone {
+                    Ok(()) => return Ok(Ended::ClientProcessGone),
+                    // The watcher ended without a word: nothing is watched.
+                    Err(_) => { self.client_gone = never(); None }
+                },
                 recv(self.index.rx()) -> got => {
                     let got = self.index.take(got);
                     self.guarded("the initial index", |s| s.index_arrived(got));
@@ -1464,7 +1486,7 @@ impl Server {
 
     /// Diagnostics for `uri`, or the panic message if computing them failed.
     fn diagnostics_for(&mut self, uri: &str) -> Result<Option<Vec<Diagnostic>>, String> {
-        let cached_import = self.ws.is_cached_import(uri);
+        let cached_import = !self.ws.is_diagnosed(uri);
         guard("diagnostics", || {
             let status = |iri: &str| self.imports.statuses().get(iri);
             let imported = |uri: &str| crate::imports::imports_file(self.imports.files(), uri);

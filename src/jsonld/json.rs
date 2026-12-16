@@ -289,9 +289,24 @@ pub(crate) fn lex(text: &str) -> impl Iterator<Item = Lexeme> + '_ {
 /// Parse JSON text (RFC 8259) into a tree of spans, with `json-syntax`
 /// errors for whatever is not JSON. A leading byte order mark is skipped.
 pub fn parse(text: &str) -> JsonDoc {
+    parse_with(text, None)
+}
+
+/// [`parse`] without the inside of the objects `skip` knows: for the offset
+/// of a `{`, it gives where that object ends (after its `}`) when its
+/// members need not be read. Such an object is in the tree with no member.
+/// The end may be that of a later object, when nothing up to it is read.
+/// For a reader of one place of a large text ([`path_to`]) that knows where
+/// the objects of an earlier parse of the same text end.
+pub(crate) fn parse_skipping(text: &str, skip: &dyn Fn(u32) -> Option<u32>) -> JsonDoc {
+    parse_with(text, Some(skip))
+}
+
+fn parse_with(text: &str, skip: Option<&dyn Fn(u32) -> Option<u32>>) -> JsonDoc {
     #[cfg(test)]
     parses::COUNT.with(|c| c.set(c.get() + 1));
     let mut p = Parser::new(text, false);
+    p.skip = skip;
     let t = p.peek();
     let root = match t.kind {
         K::Eof => None,
@@ -326,6 +341,178 @@ pub fn parse(text: &str) -> JsonDoc {
         errors,
         warnings,
     }
+}
+
+/// Where an offset of a parsed text is, from [`path_to`].
+pub(crate) struct Path<'a> {
+    /// The objects around the offset, outermost first.
+    pub(crate) objects: Vec<&'a Object>,
+    /// The members whose values (an object or an array) the offset is
+    /// inside, outermost first.
+    pub(crate) members: Vec<&'a Member>,
+    pub(crate) at: At<'a>,
+}
+
+/// What an offset is in, inside the last of [`Path::objects`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum At<'a> {
+    /// In the key of this member ([`key_word`]); with no member, where a
+    /// key goes: after the `{` or a `,`.
+    Key(Option<&'a Member>),
+    /// In a scalar: the value of `member`, or (`in_array`) an item of the
+    /// array that is its value.
+    Value {
+        member: &'a Member,
+        value: &'a Json,
+        in_array: bool,
+    },
+    Comment,
+    /// At no key and in no value: between tokens where no key goes, in text
+    /// the parser dropped or did not read, or outside the top-level value.
+    Outside,
+}
+
+/// Where `offset` is in `text`, whose parse is `doc`: the one answer to
+/// "what is the cursor in". It is read from the parser's own members, so
+/// half-typed text is read with the parser's recovery (an unquoted key, a
+/// member after a missing comma, an unclosed string that ends at its line).
+/// An offset at the end of a string or of a bare word is in it.
+pub(crate) fn path_to<'a>(doc: &'a JsonDoc, text: &str, offset: u32) -> Path<'a> {
+    let mut path = Path {
+        objects: Vec::new(),
+        members: Vec::new(),
+        at: At::Outside,
+    };
+    // Past the place where the parser stopped (MAX_ERRORS), nothing is read.
+    if doc.errors.len() > MAX_ERRORS && doc.errors.last().is_some_and(|e| e.span.start <= offset) {
+        return path;
+    }
+    // An unclosed object or array runs to the end of the one around it.
+    let holds = |open: Span, close: Option<Span>| {
+        open.start < offset && close.is_none_or(|c| offset <= c.start)
+    };
+    let inside = |v: &Json| match &v.value {
+        Value::Object(o) => holds(o.open, o.close),
+        Value::Array(a) => holds(a.open, a.close),
+        _ => false,
+    };
+    // Whether the offset is in the scalar `v`.
+    let touches = |v: &Json| match v.value {
+        Value::Object(_) | Value::Array(_) => false,
+        Value::String(_) => v.span.start < offset && offset <= v.inner.end,
+        _ => v.span.start < v.span.end && v.span.start <= offset && offset <= v.span.end,
+    };
+    // The first offset that is in a key or value written at `span`: after
+    // the quote of a string, at the start of anything else.
+    let reach = |span: Span, inner: Span| span.start + u32::from(inner.start > span.start);
+    let Some(mut v) = doc.root.as_ref().filter(|v| inside(v)) else {
+        return path;
+    };
+    // The member whose value `v` is.
+    let mut owner: Option<&'a Member> = None;
+    path.at = loop {
+        match &v.value {
+            Value::Object(o) => {
+                path.objects.push(o);
+                let members = &o.members;
+                let n = members.partition_point(|m| reach(m.key_span, m.key_inner) <= offset);
+                let Some(m) = n.checked_sub(1).map(|i| &members[i]) else {
+                    break gap(text, o.open.end, offset, Some(true));
+                };
+                if offset <= key_word(m, text).end {
+                    break At::Key(Some(m));
+                }
+                let value = &m.value;
+                if inside(value) {
+                    path.members.push(m);
+                    (owner, v) = (Some(m), value);
+                } else if touches(value) {
+                    let member = m;
+                    break At::Value {
+                        member,
+                        value,
+                        in_array: false,
+                    };
+                } else if offset <= value.span.start {
+                    break gap(text, m.key_span.end, offset, None);
+                } else {
+                    let end = value.span.end.max(m.key_span.end);
+                    break gap(text, end, offset, Some(false));
+                }
+            }
+            Value::Array(a) => {
+                let n = a
+                    .items
+                    .partition_point(|i| reach(i.span, i.inner) <= offset);
+                let from = match n.checked_sub(1).map(|i| &a.items[i]) {
+                    Some(item) if inside(item) => {
+                        (owner, v) = (None, item);
+                        continue;
+                    }
+                    Some(value) if touches(value) => {
+                        break owner.map_or(At::Outside, |member| At::Value {
+                            member,
+                            value,
+                            in_array: true,
+                        });
+                    }
+                    Some(item) => item.span.end,
+                    None => a.open.end,
+                };
+                break gap(text, from, offset, None);
+            }
+            _ => break At::Outside,
+        }
+    };
+    path
+}
+
+/// What the text from `from` (the end of a token) to `offset` says of
+/// `offset`: in a comment, or where a key goes, or neither. A key goes
+/// after a `,` of an object (`open` is `Some`) and after its `{` with
+/// nothing between (`Some(true)`).
+fn gap(text: &str, from: u32, offset: u32, open: Option<bool>) -> At<'static> {
+    let Some(between) = text.get(from as usize..offset as usize) else {
+        return At::Outside;
+    };
+    // The last token, and the brackets left open: text the parser dropped
+    // (`{ "a": 1, [ 2, |`), where no key goes.
+    let (mut last, mut depth) = (None, 0u32);
+    for l in lex(between) {
+        match l.token.kind {
+            // A line comment, or a block comment left open, takes in the
+            // end of its text too.
+            TokenKind::Comment if !l.closed && l.token.span.end as usize == between.len() => {
+                return At::Comment;
+            }
+            TokenKind::Comment => continue,
+            TokenKind::LBrace | TokenKind::LBracket => depth += 1,
+            TokenKind::RBrace | TokenKind::RBracket => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        last = Some(l.token.kind);
+    }
+    match (open, last) {
+        (Some(_), Some(TokenKind::Comma)) if depth == 0 => At::Key(None),
+        (Some(true), None) => At::Key(None),
+        _ => At::Outside,
+    }
+}
+
+/// The text the key of `m` is written in, without its quotes. An unquoted
+/// key with a `:` and a word that is no JSON value touching it (`foaf:na`,
+/// which the parser reads as the key `foaf` and a value it cannot read) is
+/// one word: all of it. Any other colon is the member's separator.
+pub(crate) fn key_word(m: &Member, text: &str) -> Span {
+    let (key, v) = (m.key_inner, &m.value.span);
+    let b = text.as_bytes();
+    let word = m.key_span.start == key.start
+        && m.value.value == Value::Invalid
+        && (v.start, v.end > v.start) == (key.end + 1, true)
+        && b.get(key.end as usize) == Some(&b':')
+        // Not a value nested too deep.
+        && !matches!(b.get(v.start as usize), Some(b'{' | b'['));
+    Span::new(key.start, if word { v.end } else { key.end })
 }
 
 /// Whether `text` is JSON with no syntax errors: what an `rdf:JSON` literal must be.
@@ -738,6 +925,9 @@ struct Parser<'a> {
     quiet: bool,
     /// [`MAX_ERRORS`] reached: the lexer reports the end of the text.
     stopped: bool,
+    /// [`parse_skipping`]: where the object at an offset ends, when it is
+    /// not read.
+    skip: Option<&'a dyn Fn(u32) -> Option<u32>>,
     depth: u32,
     /// Enclosing arrays and objects, so a closing bracket of the wrong kind
     /// can close the inner container when an outer one matches it.
@@ -756,6 +946,7 @@ impl<'a> Parser<'a> {
             warnings: Vec::new(),
             quiet,
             stopped: false,
+            skip: None,
             depth: 0,
             open_arrays: 0,
             open_objects: 0,
@@ -1159,6 +1350,21 @@ impl<'a> Parser<'a> {
     fn object(&mut self, open: Lexed) -> Json {
         if self.depth >= MAX_DEPTH {
             return self.too_deep(open);
+        }
+        if let Some(end) = self.skip.and_then(|ends| ends(open.start)) {
+            (self.pos, self.peeked) = (end as usize, None);
+            let span = Span::new(open.start, end);
+            let object = Object {
+                members: Vec::new(),
+                duplicates: false,
+                open: open.span(),
+                close: Some(Span::new(end - 1, end)),
+            };
+            return Json {
+                value: Value::Object(object),
+                span,
+                inner: span,
+            };
         }
         self.bump();
         self.depth += 1;

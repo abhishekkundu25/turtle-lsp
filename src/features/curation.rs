@@ -10,6 +10,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::features::diagnostics::Found;
 use crate::features::quickfix::FixData;
 use crate::jsonld::json;
+use crate::jsonld::source::UseRole;
 use crate::knowledge::{Description, Knowledge, Source};
 use crate::syntax::lexer::{self, Kind};
 use crate::syntax::names::shorten;
@@ -183,7 +184,7 @@ impl<'a> Checks<'a> {
     /// else the whole object. Found only for a warning, as most literals
     /// get none.
     fn span(&self, l: &Lit) -> Span {
-        string_token(self.a, l.o_span, l.value).unwrap_or(l.o_span)
+        string_token(self.a, l.o_span).unwrap_or(l.o_span)
     }
 
     fn warning(&self, span: Span, code: &str, message: String) -> Found {
@@ -651,7 +652,7 @@ pub(crate) fn whitespace(a: &Analysis, range: std::ops::Range<usize>) -> Vec<(u3
             (false, true) => "Label ends with whitespace",
             (true, true) => "Label starts and ends with whitespace",
         };
-        let string = string_token(a, t.o_span, value);
+        let string = string_token(a, t.o_span);
         let span = string.unwrap_or(t.o_span);
         if !seen.insert(span) {
             continue;
@@ -686,12 +687,12 @@ pub(crate) fn whitespace(a: &Analysis, range: std::ops::Range<usize>) -> Vec<(u3
 }
 
 /// The span of the quoted string that gives the literal at `o_span` its
-/// `value`: the literal's first token in the Turtle family, the JSON string
-/// itself or a value object's string whose value is `value` in JSON-LD.
-/// `None` for a malformed string or one not found, in RDF/XML, whose text
-/// is XML, not a quoted string, and in OWL Functional syntax and OWL/XML,
-/// which no fix or formatter edits.
-fn string_token(a: &Analysis, o_span: Span, value: &str) -> Option<Span> {
+/// value: the literal's first token in the Turtle family, the JSON string
+/// itself or a value object's `@value` string in JSON-LD. `None` for a
+/// malformed string or one not found, in RDF/XML, whose text is XML, not a
+/// quoted string, and in OWL Functional syntax and OWL/XML, which no fix or
+/// formatter edits.
+fn string_token(a: &Analysis, o_span: Span) -> Option<Span> {
     let text = a.text.get(o_span.start as usize..o_span.end as usize)?;
     let at = |s: Span| Span::new(o_span.start + s.start, o_span.start + s.end);
     match a.parsed.syntax.family() {
@@ -706,29 +707,23 @@ fn string_token(a: &Analysis, o_span: Span, value: &str) -> Option<Span> {
     if text.starts_with('"') {
         return Some(o_span);
     }
-    // A value object: the string after a key at its top level that reads as
-    // `value` (an `@value` key, or an alias of it).
-    let tokens = json::tokens(text);
-    let mut depth = 0usize;
-    for (i, t) in tokens.iter().enumerate() {
-        match t.kind {
-            json::TokenKind::LBrace | json::TokenKind::LBracket => depth += 1,
-            json::TokenKind::RBrace | json::TokenKind::RBracket => depth = depth.saturating_sub(1),
-            json::TokenKind::String
-                if depth == 1
-                    && i > 0
-                    && tokens[i - 1].kind == json::TokenKind::Colon
-                    && serde_json::from_str::<String>(
-                        &text[t.span.start as usize..t.span.end as usize],
-                    )
-                    .is_ok_and(|s| s == value) =>
-            {
-                return Some(at(t.span));
-            }
-            _ => {}
-        }
-    }
-    None
+    // A value object: the string of the member whose key expansion read as
+    // `@value` (the keyword or an alias of it; the last one, as a map reads
+    // duplicates). Another string with the same text is not the label.
+    let uses = &a.source_index.uses;
+    let key = uses[uses.partition_point(|u| u.span.start < o_span.start)..]
+        .iter()
+        .take_while(|u| u.span.start < o_span.end)
+        .filter(|u| u.role == UseRole::Key && u.iri.as_deref() == Some("@value"))
+        .last()?
+        .span;
+    let mut tokens = json::tokens(text)
+        .into_iter()
+        .filter(|t| t.kind != json::TokenKind::Comment)
+        .skip_while(|t| at(t.span).end <= key.start);
+    let (_key, colon, string) = (tokens.next()?, tokens.next()?, tokens.next()?);
+    (colon.kind == json::TokenKind::Colon && string.kind == json::TokenKind::String)
+        .then(|| at(string.span))
 }
 
 /// The string token `token` (quotes included) without the whitespace at
@@ -1068,6 +1063,64 @@ mod tests {
                 .unwrap()
                 .contains(r#""value": "Kreisel","#)
         );
+    }
+
+    /// A value object's label is its `@value` string, whatever other string
+    /// of the object has the same text: the fix trims the label and leaves
+    /// the user's `@index`.
+    #[test]
+    fn a_value_object_is_trimmed_at_its_value_not_its_index() {
+        const LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
+        let text = format!(r#"{{"{LABEL}":{{"@index":" X ","@value":" X "}}}}"#);
+        let found = checked("a.jsonld", &text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        // Where the diagnostic is, by what its fix changes.
+        assert_eq!(
+            found[0].2.as_deref(),
+            Some(&*format!(
+                r#"{{"{LABEL}":{{"@index":" X ","@value":"X"}}}}"#
+            ))
+        );
+
+        // Another string with the label's text, before the label: the object
+        // with it, and the object after every fix. A value that expansion
+        // drops (no language tag has a space) has no label to trim.
+        let context = r#""@context":{"val":"@value"," X ":"http://example.org/T","other":"http://example.org/other"}"#;
+        for (object, fixed) in [
+            (
+                r#"{"@index":" X ","@value":" X "}"#,
+                r#"{"@index":" X ","@value":"X"}"#,
+            ),
+            (
+                r#"{"@language":" X ","@value":" X "}"#,
+                r#"{"@language":" X ","@value":" X "}"#,
+            ),
+            (
+                r#"{"@type":" X ","@value":" X "}"#,
+                r#"{"@type":" X ","@value":"X"}"#,
+            ),
+            (
+                r#"{"@index":" X ","val":" X "}"#,
+                r#"{"@index":" X ","val":"X"}"#,
+            ),
+            (
+                r#"{"@index":" X ","@value":"no","@value":" X "}"#,
+                r#"{"@index":" X ","@value":"no","@value":"X"}"#,
+            ),
+        ] {
+            let doc = |o: &str| format!(r#"{{{context},"other":" X ","{LABEL}":{o}}}"#);
+            let mut text = doc(object);
+            // Fix by fix, as `check --fix` does, until nothing is left.
+            for _ in 0..4 {
+                let found = checked("a.jsonld", &text);
+                assert!(found.len() <= 1, "{object}: {found:?}");
+                match found.into_iter().next().and_then(|f| f.2) {
+                    Some(next) => text = next,
+                    None => break,
+                }
+            }
+            assert_eq!(text, doc(fixed), "{object}");
+        }
     }
 
     // ---- duplicate-label, multiple-labels and the house-style checks ----

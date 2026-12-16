@@ -47,7 +47,8 @@ pub(crate) fn read_settings_file(root: &Path) -> Result<Option<Value>, String> {
     }
     let text =
         String::from_utf8(bytes).map_err(|_| format!("{}: not valid UTF-8", path.display()))?;
-    match serde_json::from_str::<Value>(&text) {
+    // A leading byte order mark is no character of the file.
+    match serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text)) {
         Ok(v @ Value::Object(_)) => Ok(Some(v)),
         Ok(_) => Err(format!("{}: expected a JSON object", path.display())),
         Err(e) => Err(format!("{}: {e}", path.display())),

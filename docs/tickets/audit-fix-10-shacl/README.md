@@ -1,0 +1,228 @@
+# Tickets: audit fix 10, SHACL
+
+Spec: [docs/specs/audit-fix-10-shacl.md](../../specs/audit-fix-10-shacl.md).
+Findings: [all-bugs.tsv](../../audits/2026-12-15/all-bugs.tsv), by
+`audit/report/id`; plan: [ROOT-CAUSE-PLAN.md](../../audits/2026-12-15/ROOT-CAUSE-PLAN.md)
+F9 (old PRs 20 and 21). Lock files in **bold**. Integration branch:
+`fix/audit-10-shacl`, built in PR wave D beside 11 (`parsers`) and 12
+(`imports-and-leftovers`), after waves A to C (PRs 01 to 09) are merged.
+Line numbers (`~:N`) are those of the planning tree (`main` 8d0766c5); the
+earlier waves move some of them.
+
+| # | Ticket | Findings | Status | Blocked by | Files |
+|---|---|---|---|---|---|
+| 01 | [A malformed shape parameter is a failure](01-malformed-parameters.md) | `A1/A4/A4-11` (+dup `A1/S7/S7-9`), `B1/S7/B1-S7-2`, `B1/S7/B1-S7-3`, `A1/A4/A4-03` | todo | — | **`src/shacl/validate.rs`** (`number` ~:530, `Compiler::build` ~:645-726), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (one visibility), **`src/shacl/validate/tests.rs`** |
+| 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | todo | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
+| 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | todo | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
+| 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
+| 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | todo | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
+| 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | todo | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
+| 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
+| 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | todo | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
+| 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | todo | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
+| 10 | [The shape lint knows a path in another file, and reads each file once](10-shape-lint-paths.md) | `A1/S7/S7-7`, `B2/T5/b2-T5-7` | todo | — | **`src/features/shacl_lint.rs`** (~:28-36, ~:60-65, ~:154-179, ~:317-329), `test/shacl-lint.test.mjs` |
+| 11 | [`check` of some files applies the settings to context files](11-context-file-filter.md) | `B2/T5/b2-T5-2` | todo | — | `src/diagnose.rs` (`compose` ~:98-139), **`src/batch.rs`** (`analyse_in` ~:278-292), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`** |
+| 12 | [`check` reports the reasoning findings the editor shows](12-check-reasoning.md) | `B1/S10/S10b-3` | todo | 11 (lock) | **`src/batch.rs`** (~:274, ~:293-297, ~:648-690), `src/reasoning/mod.rs`, `src/reasoning/worker.rs`, `src/server.rs` (`reason` ~:1962-1990), `src/cli/output.rs` (~:365-546), `src/cli/check.rs` (~:122-133), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`**, `test/cli-codes.test.mjs` |
+| 13 | [The "more problems" note takes the severity of what it hides](13-cap-note-severity.md) | `B2/T5/b2-T5-6` | todo | — | `src/features/diagnostics.rs` (`syntax_errors` ~:574-624), `src/owx/mod.rs` (a test text), `test/lsp.test.mjs` |
+| 14 | [The Toolbox SHACL tab says "Incomplete"](14-toolbox-incomplete.md) | `B2/T10/b2-T10-1` | todo | — | `web/app/app.js` (~:355-391, ~:523-551), `web/test/browser.test.mjs`, `web/test/engine.test.mjs` |
+| 15 | [One writer for a literal in Turtle form](15-literal-writer.md) | `A1/S7/S7-10`, `B1/S7/B1-S7-4` | todo | — | `src/syntax/strings.rs`, **`src/features/shacl_validate.rs`** (`term_name` ~:1052-1079), `src/query/render.rs` (~:49-84), **`src/features/completion/ranking.rs`** (~:787-823) |
+| 16 | [SHACL messages on a JSON-LD file use the file's prefixes](16-jsonld-message-prefixes.md) | `B1/S7/B1-S7-8` | todo | 08, 10, 15 (lock) | **`src/features/shacl_validate.rs`** (~:896-906), **`src/features/shacl_lint.rs`** (~:68-71) |
+| 17 | [`$PATH` and subqueries are found in the tokens](17-sparql-tokens.md) | `A1/S7/S7-4` (+dup `A1/A4/A4-09`), `A1/S7/S7-6` | todo | — | `src/shacl/sparql.rs` (~:91-130, ~:355-375), **`src/features/shacl_lint/sparql.rs`** (~:76, ~:162-263), **`src/shacl/validate/tests.rs`**, `test/shacl-sparql-lint.test.mjs` |
+| 18 | [The SHACL blank-node alias exists only in SHACL queries](18-blank-alias.md) | `A1/A1/A1-01` | todo | — | `src/rdf/dataset.rs` (~:34-86), **`src/shacl/validate.rs`** (~:2129, one line), `src/query/tests.rs` |
+| 19 | [SHACL-SPARQL rows and targets: nothing dropped without a word](19-sparql-rows-and-targets.md) | `A1/A4/A4-04`, `B1/S7/B1-S7-7`, `A1/A4/A4-10`, `A1/S7/S7-14` | todo | 15, 02 (lock) | **`src/shacl/validate.rs`** (`ValidationResult` ~:63-86, `Run::sparql` ~:1617-1675, `sparql_target` ~:1796-1844, `focus_nodes` ~:1888-1890), **`src/features/shacl_validate.rs`** (~:381-423, ~:970-1029), **`src/shacl/validate/tests.rs`** |
+| 20 | [An embedded query's prefixes: declared ones win, found by subject](20-embedded-prefixes.md) | `A1/A1/A1-08`, `B2/T4/b2-T4-6` | todo | 17 (lock) | `src/features/embedded.rs` (~:125-289), **`src/features/shacl_lint/sparql.rs`** (~:71), `test/shacl-sparql-editor.test.mjs` |
+| 21 | [Dates, times and durations compare as XSD says](21-xsd-literals.md) | `A1/S7/S7-16`, `A1/A4/A4-18`, `A1/A4/A4-19`, `B1/S7/B1-S7-9` | todo | — | **`src/shacl/literal.rs`** (~:189-258, ~:359-381, ~:417-462), `test/invalid-literal.test.mjs` |
+| 22 | [`sh:pattern` reads a character class as XSD reads it](22-pattern-classes.md) | `A1/S7/S7-8` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`regex` ~:488-528), **`src/shacl/validate/tests.rs`** |
+| 23 | [The SHACL oracles that span tickets](23-oracles.md) | — | todo | 05, 07, 12, 16, 19 | **`src/shacl/validate/tests.rs`**, **`tests/diagnostics_agree.rs`**, `test/shacl-validate.test.mjs`, **`src/features/shacl_validate.rs`** (tests) |
+| 24 | [Close-out, PR 10](24-close-out.md) | — | todo | 01-23 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+
+Sizes (changed source lines, tests not counted): S: 02, 04, 08, 09, 10,
+11, 13, 14, 15, 16, 18, 21, 22. M: 01 (about 150), 03, 05, 06, 07, 12
+(about 120), 17 (about 120, four text scanners deleted), 19, 20. No
+ticket is L. 23 is test code only (about 250 lines); 24 is documents
+only. The largest source file, `src/shacl/validate.rs` (2,244 lines), gets
+about 500 changed lines over ten tickets.
+
+## How the lock files stay apart
+
+- **`src/shacl/validate.rs`** has three lanes, each a chain:
+  - *Compiler lane* (~:212-330 `Component` and `components`, ~:488-533
+    `regex` and `number`, ~:537-897 `Compiler`): 01, then 02
+    (`components` ~:297-305), then 03 (`Component`, `components`,
+    `sparql_constraint`, `component_uses`) beside 04 (`Compiler` field,
+    `qualified` ~:847-891, one call at ~:1500); 22 edits only `regex`
+    (~:488-528), after 01.
+  - *Run lane* (~:940-985 `Run`, ~:1184-1323 `conforms` and `check`,
+    ~:2169-2233 the root loop): 05, then 06.
+  - *SPARQL lane* (~:63-86 `ValidationResult`, ~:1583-1741 `Run::sparql`,
+    ~:1796-1844 `sparql_target`): 19 only. 02 edits `focus_nodes` at
+    ~:1853 and `roots`; 19 edits `focus_nodes` at ~:1888-1890, after 02.
+  - 18 changes one line (~:2129). 07 is last: it cuts ~:2109-2130 out of
+    `report_known` and moves the `Run` initialiser, after 03, 04, 06
+    and 18.
+- **`src/shacl/validate/tests.rs`**: every engine ticket adds tests beside
+  the test its file names; 05 rewrites `shape_checks_stop_at_the_step_budget`
+  and `cancelling_stops_inside_shape_checks`; 06 edits the rows of
+  `every_constraint_loop_is_metered`; 04 adds one field to its
+  `Compiler { .. }` literal (~:1604). 23 adds one new block at the end.
+- **`src/shacl/literal.rs`**: 01 changes the visibility of `integer`
+  (~:114); 21 edits ~:189-258, ~:359-381 and ~:417-462.
+- **`src/features/shacl_validate.rs`**: 19 `ResultKey` and `result_key`
+  (~:381-423) and `component_message` (~:970-1029); 07 `Shared` and
+  `validate_unit` (~:424-536); 08 `Placer::described` (~:866-892); 16
+  `Placer::name` and `path_name` (~:896-906); 15 `term_name`
+  (~:1052-1079). Separate functions; 16 waits for 08 and 15 because its
+  hunk lies between theirs. 23 adds tests only.
+- **`src/features/shacl_lint.rs`**: 10 (~:28-36, ~:60-65, ~:154-179,
+  ~:317-329), then 16 (~:68-71, inside `Ctx`, which 10 changes).
+- **`src/features/shacl_lint/sparql.rs`**: 17 (`unsupported` and its
+  helpers), then 20 (the one call at ~:71).
+- **`src/features/completion/ranking.rs`**: 09 (~:161-246, ~:729-767); 15
+  (~:787-823). Separate hunks.
+- **`src/batch.rs`**: 11 (the context branch of `analyse_in` ~:278-292),
+  then 12 (~:274, ~:293-297, `try_diagnostics` ~:648-654, a new
+  `Input::reasoning`).
+- **`test/cli.test.mjs`**: 08, 11 and 12 each add one test beside the
+  test their file names. **`tests/diagnostics_agree.rs`**: 11, then 12,
+  then 23, new tests only.
+
+### Files shared with PR 11 and PR 12 (same PR wave)
+
+- `src/features/diagnostics.rs`: ticket 13 here (`syntax_errors`
+  ~:574-624); PR 11 ticket 05 (`jsonld_lints` ~:709, one call). Separate
+  functions.
+- `src/batch.rs`: tickets 11 and 12 here (`analyse_in`,
+  `try_diagnostics`); PR 12 ticket 04 (`Input::new` ~:566, one argument)
+  and PR 12 ticket 19 (`Problem::code`, after this PR is merged).
+- `src/server.rs`: ticket 12 here (`reason` ~:1962-1990); PR 12 ticket 04
+  (`sync_imports` ~:1267-1277). Separate functions.
+- `src/cli/output.rs`, `src/cli/check.rs`: ticket 12 here; PR 12 ticket 19
+  only after this PR is merged.
+- `src/features/shacl_validate.rs` (`run` ~:256), `src/shacl/sparql.rs`
+  (~:101-106) and `src/features/shacl_lint/sparql.rs` (~:70-75): PR 12
+  ticket 19 edits them, only after this PR is merged.
+- `test/cli.test.mjs`: tickets 08, 11, 12 here; PR 12 tickets 01, 03, 07,
+  14, 16 (and 19 after the merge) add tests. New tests at separate
+  places.
+- `src/query/tests.rs`: ticket 18 here (a test beside
+  `ask_true_and_false`); PR 11 tickets 08 and 09 (tests beside
+  `update_is_unsupported` and `select_with_aggregates`).
+- `src/owx/mod.rs`: ticket 13 here (the expected text of one test); PR 12
+  ticket 19 (a module comment and a test name), only after this PR is
+  merged.
+- `src/reasoning/worker.rs`: ticket 12 here (one helper); PR 12 ticket 20
+  (tests only, and only if PR 04 moves its ticket 22 there).
+- `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`: the three close-outs.
+  Each adds its own lines under `## Unreleased`; the second and third to
+  merge rebase.
+- Not shared: `src/query/mod.rs` (ticket 18 does not edit it; the plan
+  said it would).
+
+## Ticket waves
+
+At most 8 slices at a time.
+
+1. **A:** 01, 05, 09, 10, 11, 15, 17, 21 (the seams and the lane heads).
+2. **B:** 02 (after 01), 06 (after 05), 08, 12 (after 11), 13, 14, 18, 20
+   (after 17).
+3. **C:** 03 (after 02) beside 04, 16 (after 08, 10, 15), 19 (after 02,
+   15), 22.
+4. **D:** 07 (after 03, 04, 06, 18).
+5. **E:** 23.
+6. **F:** 24, after the full validation.
+
+## Seams this PR builds on
+
+- PR 04 (wave B): tickets 17 and 19 there reshape
+  `src/features/shacl_validate.rs` (results that follow edits,
+  `worker::Latest`); ticket 07 here edits `Shared` and `validate_unit` as
+  PR 04 leaves them. Ticket 19 there is optional and can move to PR 12:
+  then it is built after this PR is merged (as PR 12's ticket 19 is), and
+  no ticket here waits for it. Ticket 04 there makes `shacl.maxTriples: 0` mean "no
+  limit" (decision D4); the tests here use `maxTriples: 1`.
+- PR 07 (wave C): ticket 07 (`Knowledge::term_kind`) edits
+  `src/knowledge/facts.rs`, ticket 08 (`vocab.tsv` datatypes, `S7-15`)
+  edits `src/features/shacl_lint.rs` ~:330-361, tickets 09 and 10 edit
+  other hunks of `ranking.rs` and `render.rs`. Tickets 09, 10 and 15 here
+  rebase on them.
+- PR 08 (wave C): tickets 01 to 03 there edit `fix_all_in` and the
+  filters in `src/batch.rs`; tickets 11 and 12 here edit `analyse_in` and
+  `Input`.
+- PR 02 (wave A): its tickets edit `web/app/app.js`; ticket 14 here
+  rebases.
+- PR 09 (wave C): ticket 07 there adds tests to
+  `test/shacl-sparql-editor.test.mjs` (ticket 20 here adds one more).
+- PR 03 (wave B): `analysis::LineStarts`; the scaling tests here convert
+  positions through it and edit nothing there.
+- TurbOWL: nothing beyond the pinned v0.2.3. turbowl#22 is not needed by
+  any ticket here.
+
+## Open choices local to this PR
+
+Each has a recommendation the ticket is written for.
+
+- **10-A (ticket 03):** `sh:message` order: the shape's, else the
+  constraint's or validator's, else the component's (SHACL 2.1.5). The
+  plan wrote the reverse order.
+- **10-B (ticket 06):** the step budget is an allowance per root focus
+  node; the other option is a global budget that grows with the focus
+  nodes.
+- **10-C (ticket 19):** a computed SPARQL target that is not in the data
+  graph is a failure; validating it is a follow-up (L).
+- **10-D (ticket 12):** `--select` accepts the `turbowl/` prefix; the
+  other option lists the 17 rule codes.
+- **10-E (ticket 22):** XSD class subtraction is translated; the smaller
+  option reports it as unsupported.
+- **10-F (ticket 10):** `shacl-misplaced` waits for the workspace index.
+- **10-G (ticket 19):** `"1"^^xsd:boolean` in `?failure` is true.
+
+## Departures
+
+(none yet)
+
+## Follow-ups
+
+- Graph ids for computed terms, so that a SPARQL target outside the data
+  graph is validated (10-C).
+- A custom component with several parameters that each have several
+  values (ticket 03 keeps the first of each).
+- `Run::instances` walks the class hierarchy itself and
+  `Placer::described` walks all documents for each IRI result (plan P3
+  notes, no audit row).
+- SHACL-AF target types (`sh:SPARQLTargetType`): ticket 19 reports them as
+  not supported.
+- `curation::prefixes_of` reads the compact IRIs a JSON-LD file writes,
+  not its `@context`; a file that declares a prefix and writes full IRIs
+  gets full IRIs in messages (ticket 16).
+- `src/knowledge/facts.rs` ~:411 and ~:611 compare `sh:NodeShape` exactly,
+  so completion facts miss a shape typed through a subclass (the class of
+  `A4-02`, outside its row).
+- `has_shapes` does not see a shapes file whose only typing is through a
+  subclass declared in another file (ticket 02).
+- The lint and the validator differ on `SELECT *` in a subquery that never
+  names `$this` (ticket 17).
+- The validator's own prefix reader has no Turtle fallback, so the editor
+  resolves a name the validator reports as undeclared (ticket 20).
+- `timing_semantic_tokens_of_a_long_query` checks an absolute time; it
+  should check a ratio.
+- A year past `i64` is refused as ill formed; XSD years have no bound.
+- TurbOWL exports no list of its rule codes; an export would let `codes`
+  list them without a copy (10-D).
+
+## Coverage
+
+43 distinct bugs (0 critical, 1 high, 28 medium, 14 low) and 2 merged
+duplicate rows (`A1/S7/S7-9` beside `A1/A4/A4-11`, `A1/A4/A4-09` beside
+`A1/S7/S7-4`), each in exactly one ticket. They are the 25 and 18 bugs of
+old PRs 20 and 21. Checked by a script over `all-bugs.tsv`
+(`python3 -I SP/waveD/coverage.py <tree> 10`; SP is the planning
+scratchpad, and the script goes with the PR description): it reads the
+Findings column above, compares it with the F9 ids of ROOT-CAUSE-PLAN.md
+section 2, asserts the severity split from the TSV, that no id is in two
+tickets or in another PR's README, that each duplicate sits beside its
+primary, that each id is named in its ticket file, and that each ticket
+with findings has a "Red first" line that says it fails on the base.
+
+The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
+`python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
+and the files shared between PRs are in [the map](../audit-fix/README.md).

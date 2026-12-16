@@ -1511,6 +1511,48 @@ scenario("check-cli", "the check command over the shared workspace, SHACL includ
   expect(r.status === 0, `check over the workspace: expected exit 0, got ${r.status}`)
 })
 
+// `format` rewriting every file of a tree, against `format --check` on the
+// same tree. A write is one open, write and rename a file, with no sync
+// (the rename is atomic; a power loss just after the run can lose the new
+// text). The target is a writing run within WRITE_TARGET times the reading
+// run: the row says how far it is, and the run does not fail on it (the
+// files are written one after another; the reading run is parallel).
+const WRITE_TARGET = 3
+scenario("cli-format-write", "format rewriting 2,000 unformatted files, against format --check on the same tree", async () => {
+  const files = scaled(2000)
+  const runs = 5
+  const fill = (ws) => {
+    for (let i = 0; i < files; i++) fs.writeFileSync(path.join(ws, `f${i}.ttl`), `@prefix ex: <http://example.org/> .\nex:s${i} a ex:Thing ; ex:name "Thing ${i}" .\n`)
+  }
+  const format = (ws, extra = []) => {
+    const t = performance.now()
+    const r = spawnSync(serverPath, ["format", "--root", ws, ...extra, ws], { cwd: ws, env: serverEnv(), encoding: "utf8", maxBuffer: 1 << 30, timeout: 100000 })
+    return { ms: performance.now() - t, status: r.status ?? `signal ${r.signal}` }
+  }
+  const spread = (samples) => `${round1(Math.min(...samples))} to ${round1(Math.max(...samples))} ms`
+  const checks = []
+  const writes = []
+  // A new tree for each writing run: the run before left it formatted.
+  for (let i = 0; i < runs; i++) {
+    await withDir("turtle-bench-write-", async (ws) => {
+      fill(ws)
+      const check = format(ws, ["--check"])
+      expect(check.status === 1, `cli-format-write: format --check on unformatted files: expected exit 1, got ${check.status}`)
+      checks.push(check.ms)
+      const write = format(ws)
+      expect(write.status === 0, `cli-format-write: format: expected exit 0, got ${write.status}`)
+      writes.push(write.ms)
+      const after = format(ws, ["--check"])
+      expect(after.status === 0, `cli-format-write: format --check after format: expected exit 0, got ${after.status}`)
+    })
+  }
+  record("format-check-tree", `format --check: ${files} unformatted files`, checks, { notes: `${spread(checks)}` })
+  const ratio = rank(writes, 50) / rank(checks, 50)
+  record("format-write-tree", `format: ${files} unformatted files rewritten`, writes, {
+    notes: `${ratio.toFixed(2)}x format --check (target ${WRITE_TARGET}x); ${spread(writes)}`,
+  })
+})
+
 // Every line uses two prefixes the file never declares: two diagnostics a line,
 // each with the candidates for its declaration looked up.
 scenario("undeclared-prefix", "a 20,000-line file full of undeclared prefixes", async () => {
