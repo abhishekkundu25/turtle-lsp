@@ -2838,12 +2838,11 @@ fn a_recursive_shape_over_cyclic_data_does_not_exhaust_the_budget() {
     assert!(steps.is_empty(), "{steps:?}");
 }
 
-/// The class of S7-1: the statements of a graph with shapes that refer to
-/// each other, in 50 orders, give the same results. The order of the
-/// statements is the order of the root shapes, of a shape's constraints
-/// and of a node's values.
-#[test]
-fn recursive_results_do_not_depend_on_statement_order() {
+/// Shapes that refer to each other, with data: (name, one statement a
+/// line). A contradiction (ex:x conforms to ex:N when it does not conform
+/// to ex:M, which asks for ex:N) has no right answer: it is not in the
+/// list, and its results do depend on the order.
+fn recursive_inputs() -> Vec<(&'static str, Vec<String>)> {
     // ex:D reads ex:B's answer for ex:y from inside the check of ex:x
     // against ex:A, where it is provisional.
     let mut read_inside: Vec<String> = REC1.iter().map(|l| l.to_string()).collect();
@@ -2905,16 +2904,22 @@ fn recursive_results_do_not_depend_on_statement_order() {
             persons.push(format!("ex:p{i} ex:name \"P{i}\" ."));
         }
     }
-    // A contradiction (ex:x conforms to ex:N when it does not conform to
-    // ex:M, which asks for ex:N) has no right answer: it is not in the
-    // list, and its results do depend on the order.
-    for (input, lines) in [
+    vec![
         ("rec1", REC1.map(String::from).to_vec()),
         ("read inside", read_inside),
         ("below the root", below_the_root),
         ("chain", chain),
         ("ring", persons),
-    ] {
+    ]
+}
+
+/// The class of S7-1: the statements of a graph with shapes that refer to
+/// each other, in 50 orders, give the same results. The order of the
+/// statements is the order of the root shapes, of a shape's constraints
+/// and of a node's values.
+#[test]
+fn recursive_results_do_not_depend_on_statement_order() {
+    for (input, lines) in recursive_inputs() {
         let (expected, failures) = named(&lines.join("\n"));
         assert!(failures.is_empty(), "{input}: {failures:?}");
         assert!(!expected.is_empty(), "{input}");
@@ -2938,6 +2943,217 @@ fn recursive_results_do_not_depend_on_statement_order() {
                 expected,
                 "{input}, order {seed}:\n{}",
                 shuffled.join("\n")
+            );
+        }
+    }
+}
+
+/// Inputs with more than one shape, for the order oracle: those of
+/// [`recursive_inputs`], and one each for malformed parameters (01), shape
+/// typing (02), custom components (03), qualified siblings (04), SPARQL
+/// rows (19), the logical constraints and `sh:closed`.
+fn order_inputs() -> Vec<(&'static str, String)> {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+    const OWL: &str = "http://www.w3.org/2002/07/owl#";
+    let mut inputs: Vec<(&'static str, String)> = recursive_inputs()
+        .into_iter()
+        .map(|(name, lines)| (name, lines.join("\n")))
+        .collect();
+    inputs.extend([
+        (
+            "malformed parameters",
+            "ex:S sh:targetNode ex:x ; sh:in \"a\" ; sh:datatype \"xsd:integer\" ; sh:nodeKind sh:Literal .\n\
+             ex:T sh:targetNode ex:x ; sh:property [ sh:path ( ex:p ) ; sh:minCount 1 ] , [ sh:path ex:q ; sh:maxCount -0 ] , [ sh:path ex:q ; sh:minCount 2 , 3 ] .\n\
+             ex:x ex:q 1 , 2 ."
+                .to_string(),
+        ),
+        (
+            "shape typing",
+            format!(
+                "ex:Kind <{RDFS}subClassOf> sh:NodeShape .\n\
+                 ex:K a <{RDFS}Class> , ex:Kind ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n\
+                 ex:L a <{OWL}Class> ; sh:targetNode ex:y ; sh:nodeKind sh:Literal .\n\
+                 ex:M sh:targetClass ex:K ; sh:property [ sh:path ex:q ; sh:maxCount 0 ] .\n\
+                 ex:x a ex:K ; ex:q 1 .\nex:z a ex:L ."
+            ),
+        ),
+        (
+            "custom components",
+            "ex:Limit a sh:ConstraintComponent ; sh:message \"component\" ; sh:parameter [ sh:path ex:limit ] ; sh:validator [ sh:ask \"ASK { FILTER ($value < $limit) }\" ] .\n\
+             ex:S sh:targetNode 5 , 8 ; ex:limit 10 , 3 , 7 .\n\
+             ex:T sh:targetNode 5 ; sh:message \"shape\" ; ex:limit 6 , 4 .\n\
+             sh:ClassConstraintComponent a sh:ConstraintComponent ; sh:parameter [ sh:path sh:class ] ; sh:validator [ sh:ask \"ASK { FILTER (false) }\" ] .\n\
+             ex:U sh:targetNode ex:x ; sh:class ex:C , ex:D .\nex:x a ex:C ."
+                .to_string(),
+        ),
+        (
+            "qualified siblings",
+            "ex:A sh:targetNode ex:x ; sh:property ex:P , ex:PA .\n\
+             ex:B sh:targetNode ex:x ; sh:property ex:P , ex:PB .\n\
+             ex:P sh:path ex:p ; sh:qualifiedValueShape ex:QP ; sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ; sh:qualifiedValueShapesDisjoint true .\n\
+             ex:PA sh:path ex:p ; sh:qualifiedValueShape ex:QA ; sh:qualifiedMinCount 1 .\n\
+             ex:PB sh:path ex:p ; sh:qualifiedValueShape ex:QB .\n\
+             ex:QP sh:nodeKind sh:IRI .\nex:QA sh:hasValue ex:a .\nex:QB sh:hasValue ex:b .\n\
+             ex:x ex:p ex:a , ex:b , ex:c , ex:d ."
+                .to_string(),
+        ),
+        (
+            "SPARQL rows",
+            "ex:S sh:targetNode ex:a , ex:b ; sh:sparql [ sh:select \"SELECT $this ?value WHERE { $this <http://example.com/p> ?value . FILTER (?value > 1) }\" ] , [ sh:message \"has q\" ; sh:select \"SELECT $this WHERE { $this <http://example.com/q> ?o }\" ] .\n\
+             ex:a ex:p 1 , 2 , 3 ; ex:q 1 .\nex:b ex:p 5 ."
+                .to_string(),
+        ),
+        (
+            "logical constraints",
+            "ex:S sh:targetNode ex:a , ex:b ; sh:or ( ex:T1 ex:T2 ) ; sh:xone ( ex:T1 ex:T3 ) ; sh:and ( ex:T2 ex:T3 ) ; sh:not ex:T4 .\n\
+             ex:T1 sh:nodeKind sh:Literal .\nex:T2 sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n\
+             ex:T3 sh:class ex:C .\nex:T4 sh:hasValue ex:b .\nex:a a ex:C ; ex:p 1 .\nex:b ex:p 2 ."
+                .to_string(),
+        ),
+        (
+            "closed",
+            format!(
+                "ex:S sh:targetNode ex:a , ex:b ; sh:closed true ; sh:ignoredProperties ( <{RDF}type> ) ; sh:property [ sh:path ex:p ] .\n\
+                 ex:T sh:targetNode ex:a ; sh:property [ sh:path ex:r ; sh:maxCount 1 ] .\n\
+                 ex:a ex:p 1 ; ex:q 2 ; ex:r 3 , 4 ; a ex:C .\nex:b ex:q 5 ."
+            ),
+        ),
+    ]);
+    inputs
+}
+
+/// `text` (after [`HEAD`]) as one triple a line, every IRI in full and
+/// every blank node by its number: the order of the lines is the order of
+/// the statements and of the values of each parameter.
+fn one_triple_a_line(text: &str) -> Vec<String> {
+    let p = parse(
+        &format!("{HEAD}{text}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{text}: {:?}", p.errors);
+    let node = |n: &crate::syntax::Node| match n {
+        crate::syntax::Node::Iri(i) => format!("<{}>", i.as_str()),
+        crate::syntax::Node::Blank(b) => format!("_:b{}", b.0),
+        crate::syntax::Node::Literal {
+            value,
+            datatype,
+            lang,
+            dir,
+        } => {
+            assert!(dir.is_none());
+            crate::syntax::strings::literal(
+                value,
+                datatype.as_str(),
+                lang.map(|l| l.as_str()),
+                None,
+                &mut |d| format!("<{d}>"),
+            )
+        }
+        crate::syntax::Node::Triple(_) => unreachable!("no triple terms here"),
+    };
+    p.triples
+        .iter()
+        .map(|t| format!("{} <{}> {} .", node(&t.s), t.p.as_str(), node(&t.o)))
+        .collect()
+}
+
+/// What the order may not change: the results (focus node, path, value,
+/// component, messages) and the failures, sorted; a blank node is `_`, as
+/// its number follows the order.
+fn order_view(body: &str) -> (Vec<String>, Vec<String>) {
+    let p = parse(
+        &format!("{HEAD}{body}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let r = bounded_graph(&g);
+    let term = |id: Id| match g.term(id) {
+        Term::Blank(_) => "_".to_string(),
+        t => format!("{t:?}"),
+    };
+    let mut results: Vec<String> = r
+        .results
+        .iter()
+        .map(|x| {
+            let mut messages: Vec<String> = x
+                .computed_messages
+                .iter()
+                .map(|m| m.0.clone())
+                .chain(x.messages.iter().map(|&m| term(m)))
+                .collect();
+            messages.sort();
+            format!(
+                "{} {:?} {:?} {} {messages:?}",
+                term(x.focus),
+                x.path,
+                x.value.map(term),
+                x.component
+            )
+        })
+        .collect();
+    results.sort();
+    let mut failures: Vec<String> = r
+        .failures
+        .iter()
+        .map(|f| format!("{:?} {}", f.kind, f.message))
+        .collect();
+    failures.sort();
+    (results, failures)
+}
+
+/// The report of `g` with the default budget.
+fn bounded_graph(g: &Graph) -> Report {
+    report_over(
+        g,
+        Arc::new(|| false),
+        None,
+        MIN_BATCH,
+        Budget::default(),
+        |_| true,
+        now,
+    )
+    .unwrap()
+}
+
+/// `lines` in the order seed `seed` gives (xorshift64, the same on every
+/// run).
+fn shuffled(lines: &[String], seed: u64) -> Vec<String> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut out = lines.to_vec();
+    for i in (1..out.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.swap(i, (state % (i as u64 + 1)) as usize);
+    }
+    out
+}
+
+/// The order oracle (tickets 01 to 05): every input with more than one
+/// shape, one triple a line, gives the same results and failures in 20
+/// seeded orders of its statements and of the values of each parameter.
+/// `SHACL_SHUFFLE_SEED` replays one seed.
+#[test]
+fn results_do_not_depend_on_the_order_of_statements_or_values() {
+    let seeds: Vec<u64> = match std::env::var("SHACL_SHUFFLE_SEED") {
+        Ok(s) => vec![s.parse().expect("SHACL_SHUFFLE_SEED is a number")],
+        Err(_) => (1..=20).collect(),
+    };
+    for (input, text) in order_inputs() {
+        let lines = one_triple_a_line(&text);
+        let expected = order_view(&lines.join("\n"));
+        assert!(!expected.0.is_empty(), "{input}: no result to compare");
+        for &seed in &seeds {
+            let order = shuffled(&lines, seed);
+            assert_eq!(
+                order_view(&order.join("\n")),
+                expected,
+                "{input}: replay with SHACL_SHUFFLE_SEED={seed}\n{}",
+                order.join("\n")
             );
         }
     }
