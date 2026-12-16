@@ -3020,6 +3020,14 @@ fn order_inputs() -> Vec<(&'static str, String)> {
                 .to_string(),
         ),
         (
+            "an answer that rested on an outer frame (review 2)",
+            "ex:Root sh:targetNode ex:x ; sh:property ex:P ; sh:class ex:Missing .\n\
+             ex:P sh:path ex:p ; sh:node ex:P ; sh:not ex:Root .\n\
+             ex:C sh:targetNode ex:x ; sh:node ex:P .\n\
+             ex:x ex:p ex:x ."
+                .to_string(),
+        ),
+        (
             "closed",
             format!(
                 "ex:S sh:targetNode ex:a , ex:b ; sh:closed true ; sh:ignoredProperties ( <{RDF}type> ) ; sh:property [ sh:path ex:p ] .\n\

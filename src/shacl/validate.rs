@@ -1519,10 +1519,20 @@ impl Run<'_, '_, '_> {
                 self.conforms.remove(&key);
             }
             // It does not conform, whoever asks. Where that is new, the
-            // root focus node is checked again with it known.
-            if verdict == Verdict::Violates && self.asked == 0 {
-                let known = self.conforms.insert((si, focus), (false, false));
-                self.again |= known != Some((false, false));
+            // root focus node is checked again with it known. When it
+            // rested on an outer check still running, that check's failure
+            // withdraws it, as any answer logged since.
+            let key = (si, focus);
+            if verdict == Verdict::Violates
+                && self.asked == 0
+                && !matches!(self.conforms.get(&key), Some((false, _)))
+            {
+                let outer = self.relied & (depth - 1) != 0;
+                self.conforms.insert(key, (false, outer));
+                if outer {
+                    self.provisional.push(key);
+                }
+                self.again = true;
             }
         }
         if self.stack.is_empty() {
