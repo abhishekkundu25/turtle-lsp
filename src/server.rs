@@ -1567,6 +1567,10 @@ impl Server {
         };
         let described = self.ws.knowledge().described_generation();
         let mut result_id = Some(self.refresh.report_id(&version, described));
+        // No counter names the text of a closed query: it has no result ID.
+        if !self.ws.is_open(&uri) && crate::workspace::is_sparql_name(&uri) {
+            result_id = None;
+        }
         if p.previous_result_id.is_some() && p.previous_result_id == result_id {
             return DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
                 related_documents: None,
