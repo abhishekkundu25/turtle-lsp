@@ -17,7 +17,7 @@ earlier waves move some of them.
 | 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | done | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
 | 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | done | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
 | 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | done | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
-| 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
+| 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | done | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
 | 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | done | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
 | 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | done | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
 | 10 | [The shape lint knows a path in another file, and reads each file once](10-shape-lint-paths.md) | `A1/S7/S7-7`, `B2/T5/b2-T5-7` | done | — | **`src/features/shacl_lint.rs`** (~:28-36, ~:60-65, ~:154-179, ~:317-329), `test/shacl-lint.test.mjs` |
@@ -278,6 +278,33 @@ Each has a recommendation the ticket is written for.
   `check` (`check` minus `check --no-shacl`) retires 0.27e9, 0.49e9 and
   0.99e9 instructions for 20,000, 40,000 and 80,000 children. One run on a
   quiet machine is needed before merge.
+- **07:** user story 15 holds for the compile, not for roots times
+  datasets: each dataset still visits every root shape. The S7-12 test
+  therefore puts its N node shapes under one root (`sh:node` to each);
+  with N roots, as the ticket wrote it, the base takes 22 ms for 200 and
+  131 ms for 400 and the fix 4.0 ms and 21.8 ms, still 5.4x (about 0.1 to
+  0.2 µs for each root and dataset). With one root, a compile per dataset
+  takes 25 ms and 143 ms, the reuse under 1 ms for both. The S7-11 test
+  passes at 2,000 and 4,000 with the 5 ms term only (3.7 ms and 9.2 ms,
+  2.5x): `Graph::overlay` copies the base's `blank_base`, one entry per
+  document, for each dataset (overlay time 1, 4, 17 to 74 and 86 to
+  110 ms for 2,000, 4,000, 8,000 and 16,000; `src/rdf/graph.rs` is not
+  this PR's). Both timing tests use the form of ticket 10 (`2.2 * small +
+  0.005`, no floor). The class test is in `src/shacl/validate/tests.rs`,
+  not beside the feature test: it forces the shared compile on each
+  dataset through `report_known` to show that each row changes the
+  shapes. Its rows are the ticket's three and six more: a type that is a
+  subclass of `sh:NodeShape`, `rdfs:subClassOf`, a second value of a
+  custom parameter, a triple of a node that a shape names but that has no
+  triples, `owl:imports` of a `sh:prefixes` node, and a cell of a list
+  named by an IRI; `Added::new` counts the last two too, so a dataset with
+  `owl:imports` or `rdfs:subClassOf` compiles afresh, as every dataset did
+  before. Also added: what each shape reads (`Reaches::known`) is kept
+  with the compile, and a run keeps one list of documents instead of a
+  copy per dataset. `validate_dataset` takes `Option<&Compiled>`: `None`
+  compiles the overlay, as before (the engine tests). The line
+  `Index::new(g, Some(sparql::SHAPES_GRAPH))` of `report_known` is as it
+  was, for ticket 18.
 
 ## Follow-ups
 
@@ -309,6 +336,12 @@ Each has a recommendation the ticket is written for.
   list them without a copy (10-D).
 - A qualified child of several parents builds its own union of their
   sibling lists (ticket 04); only a child of one parent shares the list.
+- A dataset visits every root shape (ticket 07): a lookup from a
+  dataset's nodes and types to the roots that can target them would make
+  roots times datasets linear.
+- `Graph::overlay` copies the base's `blank_base` for each overlay: one
+  entry per shared document, so N documents and N datasets cost N times N
+  (ticket 07 measured it).
 
 ## Coverage
 

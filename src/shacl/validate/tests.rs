@@ -145,7 +145,7 @@ fn the_dataset_scope_is_not_the_public_among() {
     let b = over.iri(Iri::intern("http://example.com/b")).unwrap();
     let exact = validate_report(&over, &|| false, Some(&[x]), |_| true, now).unwrap();
     assert!(exact.results.is_empty(), "{:?}", exact.results);
-    let dataset = validate_dataset(&over, &|| false, &[x], None, |_| true, now).unwrap();
+    let dataset = validate_dataset(&over, None, &|| false, &[x], None, |_| true, now).unwrap();
     let focus: Vec<Id> = dataset.results.iter().map(|r| r.focus).collect();
     assert_eq!(focus, [b]);
 }
@@ -193,7 +193,7 @@ fn dataset_results(shared: &str, dataset: &str) -> (Vec<String>, Vec<String>) {
     mine.dedup();
     let lines = |g: &Graph, among: Option<&[Id]>| -> Vec<String> {
         let r = match among {
-            Some(among) => validate_dataset(g, &|| false, among, None, |_| true, now),
+            Some(among) => validate_dataset(g, None, &|| false, among, None, |_| true, now),
             None => validate_report(g, &|| false, None, |_| true, now),
         }
         .unwrap();
@@ -330,6 +330,120 @@ fn mentioned(g: &Graph) -> Vec<Id> {
     mine
 }
 
+/// A dataset's results and failures as text, sorted.
+fn described(g: &Graph, r: &Report) -> (Vec<String>, Vec<String>) {
+    let name = |id: Id| format!("{:?}", g.term(id));
+    let mut results: Vec<String> = r
+        .results
+        .iter()
+        .map(|x| format!("{} {:?} {}", name(x.focus), x.value.map(name), x.component))
+        .collect();
+    results.sort();
+    let mut failures: Vec<String> = r.failures.iter().map(|f| f.message.clone()).collect();
+    failures.sort();
+    (results, failures)
+}
+
+/// S7-12: a dataset's results with the shared graph's compiled shapes are
+/// those of a compile of the shared graph and the dataset, whatever the
+/// dataset adds. Each row but the first adds something that changes the
+/// shapes: with the shared compile forced on it, its results differ.
+#[test]
+fn a_reused_compile_gives_the_results_of_a_full_compile() {
+    const LIMIT: &str = "ex:Limit a sh:ConstraintComponent ; sh:parameter [ sh:path ex:limit ] ; sh:validator [ sh:ask \"ASK { FILTER ($value < $limit) }\" ] .\n";
+    const K: &str = "ex:K a <http://www.w3.org/2000/01/rdf-schema#Class> ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\nex:x a ex:K .\n";
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "no shape triple",
+            "ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n".into(),
+            "ex:a a ex:C .".into(),
+        ),
+        ("a sh:NodeShape", K.into(), "ex:K a sh:NodeShape .".into()),
+        (
+            "a sh:ConstraintComponent",
+            "ex:Limit sh:parameter [ sh:path ex:limit ] ; sh:validator [ sh:ask \"ASK { FILTER ($value < $limit) }\" ] .\nex:S sh:targetNode 5 ; ex:limit 3 .\n".into(),
+            "ex:Limit a sh:ConstraintComponent .".into(),
+        ),
+        (
+            "a subclass of sh:NodeShape",
+            format!("ex:Kind <http://www.w3.org/2000/01/rdf-schema#subClassOf> sh:NodeShape .\n{K}"),
+            "ex:K a ex:Kind .".into(),
+        ),
+        (
+            "rdfs:subClassOf",
+            format!("ex:K a ex:Kind .\n{K}"),
+            "ex:Kind <http://www.w3.org/2000/01/rdf-schema#subClassOf> sh:NodeShape .".into(),
+        ),
+        (
+            "a second parameter value",
+            format!("{LIMIT}ex:S sh:targetNode 5 ; ex:limit 10 .\n"),
+            "ex:S ex:limit 3 .".into(),
+        ),
+        (
+            "a value of a shape without triples",
+            format!("{LIMIT}ex:S sh:targetNode 5 ; sh:node ex:T .\n"),
+            "ex:T ex:limit 3 .".into(),
+        ),
+        (
+            "owl:imports of prefixes",
+            "ex:S sh:targetNode ex:x ; sh:sparql [ sh:prefixes ex:P ; sh:select \"SELECT $this WHERE { $this foo:p ?o }\" ] .\nex:Q sh:declare [ sh:prefix \"foo\" ; sh:namespace \"http://example.com/\" ] .\nex:x ex:p 1 .\n".into(),
+            "ex:P <http://www.w3.org/2002/07/owl#imports> ex:Q .".into(),
+        ),
+        (
+            "an IRI list",
+            "ex:S sh:targetNode ex:x ; sh:in ex:L .\n".into(),
+            "ex:L <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ex:x ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .".into(),
+        ),
+    ];
+    for (row, shared, data) in rows {
+        let doc = |text: &str| {
+            let p = parse(
+                &format!("{HEAD}{text}"),
+                &PrefixMap::default(),
+                Syntax::Turtle,
+            );
+            assert!(p.errors.is_empty(), "{row}: {:?}", p.errors);
+            p
+        };
+        let (shared, data) = (doc(&shared), doc(&data));
+        let base = Arc::new(Graph::new(&[&shared.triples]));
+        let over = Graph::overlay(&base, &data.triples);
+        let among = mentioned(&over);
+        let compiled = compile(&base);
+        let reused = validate_dataset(
+            &over,
+            Some(&compiled),
+            &|| false,
+            &among,
+            None,
+            |_| true,
+            now,
+        )
+        .unwrap();
+        let full = validate_dataset(&over, None, &|| false, &among, None, |_| true, now).unwrap();
+        assert_eq!(described(&over, &reused), described(&over, &full), "{row}");
+        let stale = report_known(
+            &over,
+            &compiled,
+            Arc::new(|| false),
+            Focus::Dataset(Added::new(&over, &compiled, &among)),
+            MIN_BATCH,
+            Budget::default(),
+            None,
+            |_| true,
+            now,
+        )
+        .unwrap();
+        let changes = described(&over, &stale) != described(&over, &full);
+        assert_eq!(
+            changes,
+            row != "no shape triple",
+            "{row}: {:?}",
+            described(&over, &full)
+        );
+    }
+}
+
 /// The walk back from a dataset's nodes polls the cancel check: a cancel
 /// stops it within a poll's rows, not at the end of a node's rows.
 #[test]
@@ -338,7 +452,15 @@ fn a_cancel_stops_the_walk_back_from_a_dataset() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let report = validate_dataset(&over, &|| true, &mentioned(&over), None, |_| true, now);
+    let report = validate_dataset(
+        &over,
+        None,
+        &|| true,
+        &mentioned(&over),
+        None,
+        |_| true,
+        now,
+    );
     let read = ROWS_WALKED.get();
     assert!(read <= POLL_EVERY as usize, "{read} rows read");
     assert!(report.is_none());
@@ -362,7 +484,16 @@ fn a_walk_past_its_rows_validates_every_focus_node() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let r = validate_dataset(&over, &|| false, &mentioned(&over), None, |_| true, now).unwrap();
+    let r = validate_dataset(
+        &over,
+        None,
+        &|| false,
+        &mentioned(&over),
+        None,
+        |_| true,
+        now,
+    )
+    .unwrap();
     assert!(ROWS_WALKED.get() <= READ_CAP + 1, "{}", ROWS_WALKED.get());
     let focus: Vec<_> = r.results.iter().map(|r| over.term(r.focus)).collect();
     assert_eq!(
@@ -399,7 +530,15 @@ fn a_cancel_stops_the_walk_on_rowless_frontier_nodes() {
     let base = Arc::new(Graph::new(&[&shared.triples]));
     let over = Graph::overlay(&base, &data.triples);
     ROWS_WALKED.set(0);
-    let report = validate_dataset(&over, &|| true, &mentioned(&over), None, |_| true, now);
+    let report = validate_dataset(
+        &over,
+        None,
+        &|| true,
+        &mentioned(&over),
+        None,
+        |_| true,
+        now,
+    );
     assert!(report.is_none());
     assert_eq!(ROWS_WALKED.get(), 0, "stopped before reaching ex:x's rows");
 }
@@ -910,6 +1049,7 @@ fn known_sparql_results_do_not_use_up_a_datasets_row_room() {
     let known = |r: &ValidationResult| known_values.contains(&r.value);
     let ds = validate_dataset(
         &over,
+        None,
         &|| false,
         &mentioned(&over),
         Some(&known),
@@ -927,6 +1067,7 @@ fn known_sparql_results_do_not_use_up_a_datasets_row_room() {
     let over_more = Graph::overlay(&base, &more_data.triples);
     let ds_capped = validate_dataset(
         &over_more,
+        None,
         &|| false,
         &mentioned(&over_more),
         Some(&known),

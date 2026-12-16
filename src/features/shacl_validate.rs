@@ -42,8 +42,8 @@ use crate::jsonld::json;
 use crate::knowledge::Source;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::shacl::sparql::{Cancel, TIMED_OUT};
-use crate::shacl::validate::validate_dataset;
-use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult, validate_report};
+use crate::shacl::validate::{Compiled, compile, validate_compiled, validate_dataset};
+use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult};
 use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, XSD};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lsp_types::*;
@@ -241,6 +241,11 @@ fn crashed(job: &Job, panic: &(dyn std::any::Any + Send)) -> ByUri {
         .collect()
 }
 
+/// Whether `d` is a workspace document that declares shapes.
+fn shaped(d: &&(Source, Arc<Analysis>)) -> bool {
+    d.0 != Source::External && has_shapes(&d.1)
+}
+
 /// Whether `a` declares shapes validation would act on (a target, or a
 /// typed shape; see [`crate::shacl::validate::acts_on`]). A few hash lookups.
 pub(crate) fn has_shapes(a: &Analysis) -> bool {
@@ -276,10 +281,12 @@ where
     // The shared graph, its results placed in the Turtle documents.
     let mut shared_results = SharedResults::default();
     let mut spent = 0;
+    let mut unit = Vec::with_capacity(shared.docs.len() + 1);
     validate_unit(
         job,
         &shared,
         None,
+        &mut unit,
         &mut spent,
         soften,
         cancelled,
@@ -293,6 +300,7 @@ where
             job,
             &shared,
             Some(d),
+            &mut unit,
             &mut spent,
             soften,
             cancelled,
@@ -434,17 +442,28 @@ struct Shared<'j> {
     docs: Vec<&'j (Source, Arc<Analysis>)>,
     /// Their triples.
     total: u64,
+    /// A workspace document among them declares shapes.
+    shaped: bool,
     graph: std::cell::OnceCell<Arc<Graph<'j>>>,
+    /// The shapes of the graph, compiled once for every unit.
+    compiled: std::cell::OnceCell<Compiled>,
 }
 
 impl<'j> Shared<'j> {
     fn new(docs: Vec<&'j (Source, Arc<Analysis>)>) -> Shared<'j> {
         let total = docs.iter().map(|d| d.1.parsed.triples.len() as u64).sum();
+        let shaped = docs.iter().any(shaped);
         Shared {
             docs,
             total,
+            shaped,
             graph: std::cell::OnceCell::new(),
+            compiled: std::cell::OnceCell::new(),
         }
+    }
+
+    fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| compile(self.graph()))
     }
 
     fn graph(&self) -> &Arc<Graph<'j>> {
@@ -477,26 +496,30 @@ struct SharedResults<'j> {
 /// node can have a result on a shared node it does not reach: that one is
 /// placed on the focus node); without, results are added to `shared_results`. The run reads at most [`Job::max_triples`] triples in
 /// all: the shared ones, and each dataset validated, counted in `spent`.
+/// `unit` is room for the unit's documents, kept from one unit to the next.
 /// `None` when cancelled.
 #[allow(clippy::too_many_arguments)]
 fn validate_unit<'j>(
     job: &Job,
     shared: &Shared<'j>,
     dataset: Option<&'j (Source, Arc<Analysis>)>,
+    unit: &mut Vec<&'j (Source, Arc<Analysis>)>,
     spent: &mut u64,
     soften: Option<&Soften>,
     cancelled: &Cancel,
     shared_results: &mut SharedResults<'j>,
     out: &mut ByUri,
 ) -> Option<()> {
-    let workspace = |s: Source| s != Source::External;
-    let shaped = |(s, a): &&&(Source, Arc<Analysis>)| workspace(*s) && has_shapes(a);
-    // The dataset is the last document, as in the graph.
-    let mut docs = shared.docs.clone();
-    docs.extend(dataset);
-    if !docs.iter().any(|d| shaped(&d)) {
+    if !shared.shaped && !dataset.is_some_and(|d| shaped(&d)) {
         return Some(());
     }
+    // The dataset is the last document, as in the graph.
+    if unit.len() < shared.docs.len() {
+        unit.clone_from(&shared.docs);
+    }
+    unit.truncate(shared.docs.len());
+    unit.extend(dataset);
+    let docs: &[_] = unit;
     let own = dataset.map_or(0, |d| d.1.parsed.triples.len() as u64);
     let total = shared.total + *spent + own;
     if total > job.max_triples {
@@ -530,13 +553,27 @@ fn validate_unit<'j>(
             mine.sort_unstable();
             mine.dedup();
             let known =
-                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, &docs, r));
+                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, docs, r));
             let known: Option<&dyn Fn(&ValidationResult) -> bool> =
                 shared_results.complete.then_some(&known);
-            validate_dataset(g, &forward(cancelled), &mine, known, json::valid, elapsed)?
+            validate_dataset(
+                g,
+                Some(shared.compiled()),
+                &forward(cancelled),
+                &mine,
+                known,
+                json::valid,
+                elapsed,
+            )?
         }
         None => {
-            let report = validate_report(g, &forward(cancelled), None, json::valid, elapsed)?;
+            let report = validate_compiled(
+                g,
+                shared.compiled(),
+                &forward(cancelled),
+                json::valid,
+                elapsed,
+            )?;
             shared_results.complete =
                 !report.capped && !report.failures.iter().any(|f| f.kind == FailureKind::Cut);
             report
@@ -544,7 +581,7 @@ fn validate_unit<'j>(
     };
     let mut place = Placer {
         g,
-        docs: &docs,
+        docs,
         enc: job.enc,
         prefixes: FxHashMap::default(),
         rows: FxHashMap::default(),
@@ -556,7 +593,7 @@ fn validate_unit<'j>(
         if i % PLACED_PER_POLL == 0 && cancelled() {
             return None;
         }
-        let key = result_key(g, &docs, r);
+        let key = result_key(g, docs, r);
         if dataset.is_some() {
             if shared_results.keys.contains(&key) {
                 continue;
@@ -1753,6 +1790,33 @@ mod tests {
         assert_eq!(d[0].range.start.line, 2);
     }
 
+    /// A shared shape that cannot be compiled is told once, in its file,
+    /// however many datasets reuse the compile.
+    #[test]
+    fn a_shared_compile_failure_is_shown_once() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:P ; sh:pattern \"^\\\\i$\" ; sh:nodeKind sh:IRI .\n"
+            ),
+        );
+        let mut docs = vec![shapes];
+        for d in 0..3 {
+            docs.push(analysis(
+                &format!("file:///w/d{d}.trig"),
+                &format!("{HEAD}ex:g {{ ex:d{d} a ex:P ; ex:q 1 . }}\n"),
+            ));
+        }
+        let out = run(&job(docs, 1000), &|| false).unwrap();
+        let told: Vec<&Diagnostic> = out
+            .values()
+            .flatten()
+            .filter(|d| d.message.contains("sh:pattern"))
+            .collect();
+        assert_eq!(told.len(), 1, "{out:#?}");
+        assert!(out["file:///w/shapes.ttl"].contains(told[0]));
+    }
+
     /// A7-2: a dataset that changes a shared node's values two steps away
     /// makes a violation on it. It is shown in the dataset, on the node it
     /// mentions that reached the focus node, with the focus node beside.
@@ -2162,6 +2226,74 @@ mod tests {
         assert_eq!(indexed, shared + own);
         assert!(indexed <= 2 * shared, "{indexed} vs {shared}");
         assert_eq!(out.len(), 200);
+    }
+
+    /// The best of three runs over `docs`, in seconds.
+    fn best_run(docs: &[(Source, Arc<Analysis>)]) -> f64 {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run(&job(docs.to_vec(), 100_000_000), &|| false).unwrap();
+                start.elapsed().as_secs_f64()
+            })
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// S7-12: each dataset compiled every shared shape again: N datasets
+    /// and N node shapes under one root cost N times N shape compiles (a
+    /// compile per dataset: 25 ms for 200, 143 ms for 400). Twice of both
+    /// take at most 2.2 times
+    /// the time plus 5 ms. The shapes hang under one root: each dataset
+    /// still visits every root (a follow-up), so N roots stay N times N.
+    #[test]
+    fn timing_datasets_do_not_recompile_the_shared_shapes() {
+        let docs = |n: usize| {
+            let mut shapes = format!("{HEAD}ex:R sh:targetClass ex:C .\n");
+            for k in 0..n {
+                shapes.push_str(&format!(
+                    "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:p{k} ; sh:minCount 1 ] .\n"
+                ));
+            }
+            let mut docs = vec![analysis("file:///w/shapes.ttl", &shapes)];
+            for d in 0..n {
+                docs.push(analysis(
+                    &format!("file:///w/d{d:04}.nt"),
+                    &format!("<http://example.com/d{d}> <http://example.com/q> \"x\" .\n"),
+                ));
+            }
+            docs
+        };
+        let (small, large) = (best_run(&docs(200)), best_run(&docs(400)));
+        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+    }
+
+    /// S7-11: each dataset asked every shared document whether it has
+    /// shapes, and the only one that has sorts last: N documents and N
+    /// datasets cost N times N lookups (base: 64 ms for 2,000, 458 ms for
+    /// 4,000). Twice of both take at most 2.2 times the time plus 5 ms.
+    #[test]
+    fn timing_datasets_do_not_ask_every_shared_document_for_shapes() {
+        let docs = |n: usize| {
+            let mut docs = vec![analysis(
+                "file:///w/z-shapes.ttl",
+                &format!(
+                    "{HEAD}ex:A sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\nex:B sh:targetNode ex:b ; sh:nodeKind sh:IRI .\nex:D sh:targetSubjectsOf ex:r ; sh:property [ sh:path ex:r ; sh:maxCount 1 ] .\n"
+                ),
+            )];
+            for i in 0..n {
+                docs.push(analysis(
+                    &format!("file:///w/a{i:05}.ttl"),
+                    &format!("{HEAD}ex:a{i} ex:q {i} .\n"),
+                ));
+                docs.push(analysis(
+                    &format!("file:///w/d{i:05}.nt"),
+                    &format!("<http://example.com/d{i}> <http://example.com/q> \"x\" .\n"),
+                ));
+            }
+            docs
+        };
+        let (small, large) = (best_run(&docs(2_000)), best_run(&docs(4_000)));
+        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
     }
 
     /// A dataset's focus nodes are found among the nodes it mentions, not by

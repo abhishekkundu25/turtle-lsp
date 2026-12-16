@@ -2251,32 +2251,131 @@ enum Focus<'a> {
     /// Only these nodes (sorted); the targets are found among them
     /// ([`validate_report`]).
     Only(&'a [Id]),
-    /// A dataset read over a shared graph ([`Graph::overlay`]) and the nodes
-    /// its own triples mention (sorted): the results the dataset can change.
-    /// A shape's focus nodes are those nodes and the ones a walk back along
-    /// its paths from them reaches ([`Report::reached_from`]); a shape that
+    /// A dataset read over a shared graph ([`Graph::overlay`]), and what it
+    /// adds: the results the dataset can change. A shape's focus nodes are
+    /// the nodes its own triples mention and the ones a walk back along its
+    /// paths from them reaches ([`Report::reached_from`]); a shape that
     /// reads the graph without such a bound, or one the dataset changes
     /// everywhere, validates every focus node (the `scope` module says
     /// which).
-    Dataset(&'a [Id]),
+    Dataset(Added<'a>),
+}
+
+/// The shapes of a graph compiled: the model, the compiled shapes, the
+/// roots and what could not be compiled. Compiled once for a shared graph,
+/// it serves each dataset read over it that adds no shape triple
+/// ([`validate_dataset`]).
+pub(crate) struct Compiled {
+    model: Shapes,
+    shapes: Vec<Shape>,
+    /// The root shapes, in order: compiled, and their node.
+    roots: Vec<(ShapeIx, Id)>,
+    /// The nodes compiled as shapes.
+    index: FxHashMap<Id, ShapeIx>,
+    failures: Vec<Failure>,
+    uses_sparql: bool,
+    /// What each shape reads, as runs over datasets found it.
+    reach: std::cell::RefCell<scope::Known>,
+}
+
+impl Compiled {
+    /// Whether `node` is a shape: of the model, or compiled as one.
+    fn is_shape(&self, node: Id) -> bool {
+        self.model.get(node).is_some() || self.index.contains_key(&node)
+    }
+}
+
+/// The shapes of `g`, compiled.
+pub(crate) fn compile(g: &Graph) -> Compiled {
+    let model = Shapes::new(g);
+    let mut comp = Compiler {
+        g,
+        model: &model,
+        shapes: Vec::new(),
+        index: FxHashMap::default(),
+        pending: Vec::new(),
+        components: components(g),
+        failures: Vec::new(),
+        qualified: FxHashMap::default(),
+    };
+    let roots: Vec<(ShapeIx, Id)> = roots(g, &model)
+        .into_iter()
+        .map(|s| (comp.shape(s.node), s.node))
+        .collect();
+    comp.build_pending();
+    let Compiler {
+        shapes,
+        index,
+        failures,
+        ..
+    } = comp;
+    let uses_sparql = model.shapes.iter().any(|s| !s.sparql_targets.is_empty())
+        || shapes
+            .iter()
+            .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
+    Compiled {
+        model,
+        shapes,
+        roots,
+        index,
+        failures,
+        uses_sparql,
+        reach: std::cell::RefCell::default(),
+    }
+}
+
+/// [`validate_report`] of every focus node, with the shapes of `g`
+/// compiled already.
+pub(crate) fn validate_compiled(
+    g: &Graph,
+    compiled: &Compiled,
+    cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(
+        g,
+        compiled,
+        Arc::new(cancelled.clone()),
+        Focus::All,
+        MIN_BATCH,
+        Budget::default(),
+        None,
+        json,
+        now,
+    )
 }
 
 /// The results a dataset read over a shared graph ([`Graph::overlay`]) can
 /// change ([`Focus::Dataset`]), `among` being the nodes it mentions, leaving
 /// out the results `known` names (those the shared graph's run found): they
-/// do not count toward the result limit.
+/// do not count toward the result limit. The shapes are those `shared`
+/// compiled from the shared graph, unless the dataset adds a shape triple
+/// or a subclass (or there is no `shared`): then they are compiled again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_dataset(
     g: &Graph,
+    shared: Option<&Compiled>,
     cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
     among: &[Id],
     known: Option<&dyn Fn(&ValidationResult) -> bool>,
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
+    let fresh;
+    let (compiled, added) = match shared.map(|c| (c, Added::new(g, c, among))) {
+        Some((c, added)) if !added.changes_shapes() => (c, added),
+        _ => {
+            fresh = compile(g);
+            let added = Added::new(g, &fresh, among);
+            (&fresh, added)
+        }
+    };
     report_known(
         g,
+        compiled,
         Arc::new(cancelled.clone()),
-        Focus::Dataset(among),
+        Focus::Dataset(added),
         MIN_BATCH,
         Budget::default(),
         known,
@@ -2296,12 +2395,23 @@ fn report_over(
     now: fn() -> Duration,
 ) -> Option<Report> {
     let focus = among.map_or(Focus::All, Focus::Only);
-    report_known(g, cancel, focus, min_batch, budget, None, json, now)
+    report_known(
+        g,
+        &compile(g),
+        cancel,
+        focus,
+        min_batch,
+        budget,
+        None,
+        json,
+        now,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report_known(
     g: &Graph,
+    compiled: &Compiled,
     cancel: Cancel,
     focus: Focus<'_>,
     min_batch: usize,
@@ -2310,32 +2420,13 @@ fn report_known(
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
-    let model = Shapes::new(g);
-    let mut comp = Compiler {
-        g,
-        model: &model,
-        shapes: Vec::new(),
-        index: FxHashMap::default(),
-        pending: Vec::new(),
-        components: components(g),
-        failures: Vec::new(),
-        qualified: FxHashMap::default(),
-    };
-    let roots: Vec<(ShapeIx, &model::Shape)> = roots(g, &model)
-        .into_iter()
-        .map(|s| (comp.shape(s.node), s))
-        .collect();
-    comp.build_pending();
-    let shapes = comp.shapes;
-    let uses_sparql = model.shapes.iter().any(|s| !s.sparql_targets.is_empty())
-        || shapes
-            .iter()
-            .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
+    let shapes = &compiled.shapes;
+    let uses_sparql = compiled.uses_sparql;
     let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)));
     let ev = sparql::Engine::new(cancel.clone(), now);
     let mut run = Run {
         g,
-        shapes: &shapes,
+        shapes,
         stack: Vec::new(),
         relied: 0,
         assumed: 0,
@@ -2359,7 +2450,7 @@ fn report_known(
         exhausted: false,
         cut: false,
         unknowns: 0,
-        failures: comp.failures,
+        failures: compiled.failures.clone(),
         min_batch,
         among: None,
         batch: Vec::new(),
@@ -2368,7 +2459,7 @@ fn report_known(
         json,
     };
     let added = match focus {
-        Focus::Dataset(nodes) => Some(Added::new(g, &model, nodes)),
+        Focus::Dataset(added) => Some(added),
         Focus::All | Focus::Only(_) => None,
     };
     let only: Option<Rc<[Id]>> = match focus {
@@ -2376,10 +2467,12 @@ fn report_known(
         Focus::All | Focus::Dataset(_) => None,
     };
     let mut reaches = Reaches::default();
+    reaches.known = compiled.reach.take();
     let mut reached_from = FxHashMap::default();
     let mut out = Vec::new();
     let mut capped = false;
-    'shapes: for (si, root) in roots {
+    'shapes: for &(si, node) in &compiled.roots {
+        let root = compiled.model.get(node).expect("a root is a shape");
         // Every node conforms, or every check is unknown (and the failure
         // that says why is already recorded): no focus node is looked for.
         let shape = &shapes[si as usize];
@@ -2450,6 +2543,7 @@ fn report_known(
     if run.stopped {
         return None;
     }
+    compiled.reach.replace(reaches.known);
     out.truncate(budget.results);
     let mut failures = run.failures;
     failures.dedup();
