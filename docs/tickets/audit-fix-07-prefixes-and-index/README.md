@@ -20,7 +20,7 @@ class test the ticket or the oracle ticket names.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [The shortener finds a prefix by lookup](01-shortener-index.md) | `B2/T2/T2-14` | todo | — | **`src/syntax/names.rs`** (~:105-138) |
+| 01 | [The shortener finds a prefix by lookup](01-shortener-index.md) | `B2/T2/T2-14` | done | — | **`src/syntax/names.rs`** (~:105-138) |
 | 02 | [A pass over a query keeps one scope](02-scope-sweep.md) | `A1/S2/S2-1`, `A1/A1/A1-11`, `B2/T1/b2-T1-7` | todo | 01 | **`src/features/prefixes.rs`** (~:17-145), **`src/sparql/features/diagnostics.rs`** (~:95-115), **`src/sparql/features/actions.rs`** (~:196-210, ~:296-316), **`src/sparql/features/rename.rs`** (~:299-322) |
 | 03 | [One iterator finds the runs of directives](03-directive-runs.md) | `A1/S8/S8-6`, `A1/A4/A4-15`, `B2/T3/b2-T3-11`, `B2/T3/b2-T3-9` | todo | — | **`src/features/prefixes.rs`** (new function after ~:495), **`src/features/refactor.rs`** (~:573-616), **`src/features/symbols.rs`** (~:36-49, ~:336-352), `test/display.test.mjs` |
 | 04 | [The declaration keyword is found by search, and the message uses it](04-declaration-keyword.md) | `A1/S1/S1-5`, `A1/S8/S8-10` | todo | — | **`src/features/prefixes.rs`** (~:386-397), **`src/features/diagnostics.rs`** (~:652) |
