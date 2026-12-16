@@ -592,3 +592,29 @@ fn an_index_property_of_a_context_file_is_renamed_there() {
     assert_eq!(w.text("ctx.jsonld"), ctx.replace("/role", "/part"));
     w.assert_graph("a.jsonld", &graph("part").each_ref().map(String::as_str));
 }
+
+/// An `@index` value written as a term follows the term's definition: it
+/// stays the term.
+#[test]
+fn an_index_value_written_as_a_term_stays_the_term() {
+    let ctx = r#"{"@context": {"role": "http://example.org/role", "by": {"@id": "http://example.org/by", "@container": "@index", "@index": "role"}}}"#;
+    let doc = r#"{"@context": "ctx.jsonld", "@id": "http://example.org/a", "by": {"chair": {"@id": "http://example.org/b"}}}"#;
+    let v = "<http://example.org/role> a <http://example.org/P> .\n";
+    let mut w = Workspace::new(
+        "index-as-term",
+        &[("ctx.jsonld", ctx), ("a.jsonld", doc), ("v.ttl", v)],
+    );
+    let outcome = w.rename("v.ttl", "example.org/role", 12, "http://example.org/part");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["ctx.jsonld".into(), "v.ttl".into()])
+    );
+    assert_eq!(w.text("ctx.jsonld"), ctx.replace("/role", "/part"));
+    w.assert_graph(
+        "a.jsonld",
+        &[
+            "<http://example.org/a> <http://example.org/by> <http://example.org/b> .",
+            "<http://example.org/b> <http://example.org/part> \"chair\" .",
+        ],
+    );
+}

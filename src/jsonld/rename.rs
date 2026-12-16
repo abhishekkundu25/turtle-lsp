@@ -182,13 +182,14 @@ pub(crate) fn iri_edits(
 /// The `@index` values of the definitions of `ix`'s text that give the
 /// property `old` and that no map of the text uses (a map records its use
 /// there): those of a context file read as its own document. Each with the
-/// context it is read in.
+/// context it is read in. A value that is a term is not one: it follows
+/// the term's definition.
 pub(crate) fn unused_index_values<'i>(
     text: &str,
     ix: &'i SourceIndex,
     old: &str,
 ) -> Vec<(Span, &'i ActiveContext)> {
-    let index = |c: &&ContextString| c.role == ContextRole::Index;
+    let index = |c: &&ContextString| c.role == ContextRole::Index && c.term.is_none();
     (ix.context_strings.iter().filter(index))
         .filter(|c| ix.use_at(c.span.start).is_none())
         .filter_map(|c| Some((c.span, ix.context_at(c.span.start)?)))
