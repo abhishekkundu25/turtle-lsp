@@ -368,7 +368,9 @@ fn named(text: &str, parsed: &Parsed, old: &str) -> bool {
             .checked_sub(local.len())
             .filter(|_| old.ends_with(local))
     };
-    (locals.iter().filter_map(|l| rest(l))).any(|cut| cuts.contains(&cut))
+    cuts.sort_unstable();
+    cuts.dedup();
+    (locals.iter().filter_map(|l| rest(l))).any(|cut| cuts.binary_search(&cut).is_ok())
 }
 
 /// Whether `text` may spell `old`, over-counting: the IRI itself, its
@@ -401,6 +403,35 @@ fn spells(text: &str, old: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review finding 10 (4): the check of a broken Functional text looked
+    /// each name's cut up in every namespace the text wrote: N full IRIs
+    /// that start the old IRI and N names cost N times N.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_broken_functional_text_is_read_in_linear_time() {
+        let old = "http://o.example/Foo";
+        let seconds = |n: usize| {
+            let text = format!(
+                "Ontology(\n{}{})\n",
+                "<http://o.example/F> ".repeat(n),
+                "x:Foo ".repeat(n)
+            );
+            let parsed = crate::ofn::parse(&text, Some(URI));
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                assert!(!named(&text, &parsed, old));
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            best
+        };
+        let (small, large) = (seconds(20_000), seconds(40_000));
+        assert!(
+            large <= 2.5 * small + 0.005,
+            "20,000 names took {small:.4} s, 40,000 took {large:.4} s"
+        );
+    }
 
     const URI: &str = "file:///w/onto.ofn";
     const EX: &str = "http://example.org/";
