@@ -680,6 +680,196 @@ public class IdeFeaturesTest extends UsefulTestCase {
         }
     }
 
+    /**
+     * A Query Results run whose server lookup the test holds: the lookups,
+     * the commands a fake server was sent, and the pages made.
+     */
+    private static final class HeldRun implements AutoCloseable {
+        final Supplier<ResultsView> savedViews = QueryResults.views;
+        final java.util.function.Function<com.intellij.openapi.project.Project,
+                CompletableFuture<org.eclipse.lsp4j.services.LanguageServer>> savedServers = QueryResults.servers;
+        final List<RecordingView> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final List<CompletableFuture<org.eclipse.lsp4j.services.LanguageServer>> lookups =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        final List<CompletableFuture<Object>> sent = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final org.eclipse.lsp4j.services.LanguageServer server = fakeServer(sent);
+        final com.intellij.openapi.project.Project project;
+        final String uri;
+
+        HeldRun(com.intellij.openapi.project.Project project, String name) {
+            this.project = project;
+            this.uri = "file:///turtle-lsp-test/" + name;
+            QueryResults.views = () -> {
+                RecordingView v = new RecordingView();
+                made.add(v);
+                return v;
+            };
+            QueryResults.servers = p -> {
+                CompletableFuture<org.eclipse.lsp4j.services.LanguageServer> f = new CompletableFuture<>();
+                lookups.add(f);
+                return f;
+            };
+        }
+
+        void run(String reasoning) {
+            QueryResults.getInstance(project).run(uri, reasoning);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        }
+
+        /** Every lookup not done finds the fake server. */
+        void lookupDone() {
+            for (var f : lookups) f.complete(server);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        }
+
+        /** Every command not done is answered with a result named after it. */
+        void answer() {
+            for (int i = 0; i < sent.size(); i++) sent.get(i).complete(result("command-" + i));
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        }
+
+        /** Closes the query's tab, as its close button does. */
+        void closeTab() {
+            var window = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(QueryResults.TOOL_WINDOW);
+            var content = window == null ? null : window.getContentManager().findContent(uri.substring(uri.lastIndexOf('/') + 1));
+            if (content != null) window.getContentManager().removeContent(content, true);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        }
+
+        @Override
+        public void close() {
+            closeTab();
+            QueryResults.views = savedViews;
+            QueryResults.servers = savedServers;
+        }
+
+        static java.util.Map<String, Object> result(String name) {
+            return java.util.Map.of("name", name, "answer", java.util.Map.of("kind", "ask", "value", true));
+        }
+    }
+
+    /** A language server that records each command it is sent and answers when the test says. */
+    private static org.eclipse.lsp4j.services.LanguageServer fakeServer(List<CompletableFuture<Object>> sent) {
+        var workspace = new org.eclipse.lsp4j.services.WorkspaceService() {
+            @Override
+            public CompletableFuture<Object> executeCommand(org.eclipse.lsp4j.ExecuteCommandParams params) {
+                CompletableFuture<Object> f = new CompletableFuture<>();
+                sent.add(f);
+                return f;
+            }
+
+            @Override
+            public void didChangeConfiguration(org.eclipse.lsp4j.DidChangeConfigurationParams params) {}
+
+            @Override
+            public void didChangeWatchedFiles(org.eclipse.lsp4j.DidChangeWatchedFilesParams params) {}
+        };
+        return new org.eclipse.lsp4j.services.LanguageServer() {
+            @Override
+            public CompletableFuture<org.eclipse.lsp4j.InitializeResult> initialize(org.eclipse.lsp4j.InitializeParams params) {
+                return new CompletableFuture<>();
+            }
+
+            @Override
+            public CompletableFuture<Object> shutdown() {
+                return new CompletableFuture<>();
+            }
+
+            @Override
+            public void exit() {}
+
+            @Override
+            public org.eclipse.lsp4j.services.TextDocumentService getTextDocumentService() {
+                return null;
+            }
+
+            @Override
+            public org.eclipse.lsp4j.services.WorkspaceService getWorkspaceService() {
+                return workspace;
+            }
+        };
+    }
+
+    /** A tab closed while the server is looked up sends no command. */
+    public void testAClosedResultsTabStartsNoQuery() {
+        try (HeldRun held = new HeldRun(fixture.getProject(), "closed.rq")) {
+            held.run(null);
+            assertEquals(1, held.lookups.size());
+            held.closeTab();
+            held.lookupDone();
+            assertEquals("commands sent for a closed tab", 0, held.sent.size());
+        }
+    }
+
+    /** Two runs of one query whose first lookup ends last: one command, for the second run. */
+    public void testAnOlderLookupDoesNotStartOverANewerRun() {
+        try (HeldRun held = new HeldRun(fixture.getProject(), "older.rq")) {
+            held.run(null);
+            held.run("off");
+            assertEquals(2, held.lookups.size());
+            held.lookups.get(1).complete(held.server);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            held.lookups.get(0).complete(held.server);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            assertEquals("commands sent", 1, held.sent.size());
+            held.answer();
+            RecordingView view = held.made.get(0);
+            assertEquals(1, view.done().size());
+            // Shown, so it is the second run's: an older run's answer is not.
+            assertEquals("command-0", view.done().get(0).getAsJsonObject("result").get("name").getAsString());
+        }
+    }
+
+    /**
+     * For the events lookup done, answer arrived, rerun and tab closed, in
+     * every order: each command sent is shown in a live tab or cancelled, and
+     * a closed tab's page is shown nothing more.
+     */
+    public void testEveryOrderOfLookupAnswerAndCloseLeavesNoOrphanRun() {
+        List<List<Character>> orders = new java.util.ArrayList<>();
+        permutations(new java.util.ArrayList<>(List.of('L', 'A', 'R', 'C')), 0, orders);
+        assertEquals(24, orders.size());
+        for (List<Character> order : orders) {
+            try (HeldRun held = new HeldRun(fixture.getProject(), "order-" + order.stream()
+                    .map(String::valueOf).reduce("", String::concat) + ".rq")) {
+                held.run(null);
+                for (char event : order) {
+                    switch (event) {
+                        case 'L' -> held.lookupDone();
+                        case 'A' -> held.answer();
+                        case 'R' -> held.run("off");
+                        default -> held.closeTab();
+                    }
+                }
+                // Then everything left settles.
+                held.lookupDone();
+                held.answer();
+                for (int i = 0; i < held.sent.size(); i++) {
+                    String name = "command-" + i;
+                    boolean shown = held.made.stream().anyMatch(v -> !v.disposed && v.done().stream()
+                            .anyMatch(d -> name.equals(d.getAsJsonObject("result").get("name").getAsString())));
+                    assertTrue(order + ": " + name + " is neither shown in a live tab nor cancelled",
+                            shown || held.sent.get(i).isCancelled());
+                }
+                for (RecordingView v : held.made) {
+                    if (v.disposed) assertEquals(order + ": shown after close", v.shownAtDispose, v.shown.size());
+                }
+            }
+        }
+    }
+
+    private static void permutations(List<Character> items, int k, List<List<Character>> out) {
+        if (k == items.size()) {
+            out.add(List.copyOf(items));
+            return;
+        }
+        for (int i = k; i < items.size(); i++) {
+            java.util.Collections.swap(items, k, i);
+            permutations(items, k + 1, out);
+            java.util.Collections.swap(items, k, i);
+        }
+    }
+
     /** A Query Results page that records what it is shown and posts what a test gives it. */
     private static final class RecordingView implements ResultsView {
         final List<com.google.gson.JsonObject> shown = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -708,8 +898,15 @@ public class IdeFeaturesTest extends UsefulTestCase {
             handler = h;
         }
 
+        /** Closed, and how many views it had been shown then. */
+        volatile boolean disposed;
+        volatile int shownAtDispose;
+
         @Override
-        public void dispose() {}
+        public void dispose() {
+            shownAtDispose = shown.size();
+            disposed = true;
+        }
     }
 
     /** Project settings in {@code turtle-lsp.json} load at startup and reload on change. */

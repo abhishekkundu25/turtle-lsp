@@ -39,10 +39,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.eclipse.lsp4j.ExecuteCommandParams;
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode;
+import org.eclipse.lsp4j.services.LanguageServer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -79,6 +81,11 @@ public final class QueryResults implements Disposable {
             return null;
         }
     }
+
+    /** Looks the running server up ({@code null} when it is not running). The tests hold the lookup. */
+    static volatile Function<Project, CompletableFuture<@Nullable LanguageServer>> servers = project ->
+            LanguageServerManager.getInstance(project).getLanguageServer(TurtleLanguageServerFactory.SERVER_ID)
+                    .thenApply(ls -> ls == null ? null : ls.getServer());
 
     /** The panel can be shown: the client declares {@link #CAPABILITY}. */
     static boolean available() {
@@ -117,21 +124,26 @@ public final class QueryResults implements Disposable {
             args.add(options);
         }
         ExecuteCommandParams params = new ExecuteCommandParams(RUN_QUERY, args);
-        LanguageServerManager.getInstance(project)
-                .getLanguageServer(TurtleLanguageServerFactory.SERVER_ID)
-                .thenCompose(ls -> {
-                    if (ls == null) {
-                        return CompletableFuture.failedFuture(new IllegalStateException("turtle-lsp is not running."));
-                    }
-                    CompletableFuture<Object> request = ls.getServer().getWorkspaceService().executeCommand(params);
-                    panel.pending = request;
-                    return request;
-                })
-                .whenComplete((answer, err) -> ApplicationManager.getApplication().invokeLater(() -> {
-                    if (panel.disposed) return;
-                    if (err != null) panel.fail(run, err);
-                    else panel.finish(run, answer);
-                }, project.getDisposed()));
+        // Back on the EDT, "still wanted" (the tab open, no newer run), the send
+        // and the record of the request are one step: dispose cannot come between.
+        servers.apply(project).whenComplete((ls, err) -> later(() -> {
+            if (panel.disposed || run != panel.runs) return;
+            if (err != null || ls == null) {
+                panel.fail(run, err != null ? err : new IllegalStateException("turtle-lsp is not running."));
+                return;
+            }
+            CompletableFuture<Object> request = ls.getWorkspaceService().executeCommand(params);
+            panel.pending = request;
+            request.whenComplete((answer, failure) -> later(() -> {
+                if (panel.disposed) return;
+                if (failure != null) panel.fail(run, failure);
+                else panel.finish(run, answer);
+            }));
+        }));
+    }
+
+    private void later(Runnable r) {
+        ApplicationManager.getApplication().invokeLater(r, project.getDisposed());
     }
 
     /** One spelling of a document's URI: its file's, when the IDE has it. */
@@ -191,7 +203,7 @@ public final class QueryResults implements Disposable {
         /** The reasoning of the last run started: the Inferred choice until its result comes back. */
         @Nullable String reasoning;
         int runs;
-        volatile @Nullable CompletableFuture<Object> pending;
+        @Nullable CompletableFuture<Object> pending;
         boolean disposed;
 
         Panel(String uri, ResultsView view, Content content) {
@@ -202,8 +214,9 @@ public final class QueryResults implements Disposable {
             view.onMessage(this::receive);
         }
 
-        /** A run starts: "Running…" over the last result. Returns the run's number. */
+        /** A run starts: "Running…" over the last result, the run before cancelled. Returns the run's number. */
         int start(@Nullable String reasoning) {
+            if (pending != null) pending.cancel(true);
             this.reasoning = reasoning;
             show(phase("running"));
             if (runs > 0) reveal();
@@ -325,8 +338,7 @@ public final class QueryResults implements Disposable {
         public void dispose() {
             disposed = true;
             panels.remove(key(uri), this);
-            CompletableFuture<Object> p = pending;
-            if (p != null) p.cancel(true);
+            if (pending != null) pending.cancel(true);
         }
     }
 
