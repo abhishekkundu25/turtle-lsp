@@ -16,12 +16,16 @@
 //! is unknown, when something it needs could not be checked (a [`Failure`]
 //! says what). `sh:not`, `sh:node`, `sh:and`, `sh:or`, `sh:xone` and the
 //! qualified counts read an unknown answer three ways and report nothing
-//! it leaves open; only a known answer is cached.
+//! it leaves open; a known answer is kept, an unknown one only for the root
+//! focus node being validated.
 //!
 //! Choices where the spec leaves room:
 //! - a recursive shape reference (the same shape on the same focus node
-//!   while it is being checked) conforms; a nesting deeper than 64 shapes is
-//!   cut short and reported as a [`Failure`], and is unknown;
+//!   while it is being checked) conforms. An answer that rested on one is
+//!   provisional: when the check it took to conform does not, the answer is
+//!   dropped, and a root focus node is then checked again, so the results
+//!   do not depend on the order of the shapes. A nesting deeper than 64
+//!   shapes is cut short and reported as a [`Failure`], and is unknown;
 //! - a shape whose `sh:path` is ill-formed (including one nested deeper than
 //!   64 levels, one that contains itself, and one too large: see
 //!   [`model::path`]) checks nothing and is unknown, with a [`Failure`] that
@@ -988,12 +992,27 @@ struct Run<'r, 'g, 'a> {
     g: &'g Graph<'a>,
     shapes: &'r [Shape],
     stack: Vec<(ShapeIx, Id)>,
+    /// The checks on `stack` (a bit each, by depth) that a recursive
+    /// reference was answered "conforms" for while they run.
+    relied: u128,
+    /// Times an answer rested on such a reference, or on a provisional one.
+    assumed: u64,
+    /// The root check violated after it relied on itself: what it found
+    /// while it was taken to conform is not all.
+    again: bool,
     /// The root shape being validated: steps spent outside its checks
     /// (finding its focus nodes) count for it.
     root: ShapeIx,
     /// A class and its subclasses, by class.
     subclasses: FxHashMap<Id, Rc<FxHashSet<Id>>>,
-    conforms: FxHashMap<(ShapeIx, Id), bool>,
+    /// The known answers, each with whether it is provisional: it rested
+    /// on a check still running, and leaves when that check does not
+    /// conform. `provisional` lists those, in the order found.
+    conforms: FxHashMap<(ShapeIx, Id), (bool, bool)>,
+    provisional: Vec<(ShapeIx, Id)>,
+    /// The pairs whose answer was unknown, for one root focus node: asked
+    /// again there, they are unknown at once.
+    unknown: FxHashSet<(ShapeIx, Id)>,
     /// The values along a path from a node, by path (the address of the
     /// [`Path`] in its shape), node and direction. Closures and sequences
     /// nested in other paths ask for the same ones over and over.
@@ -1229,23 +1248,39 @@ impl Run<'_, '_, '_> {
     }
 
     /// Whether `focus` conforms to shape `si`, `None` when that is unknown.
-    /// Only a known answer is kept.
+    /// A known answer is kept; an unknown one only for the root focus node
+    /// being validated, where it counts as unknown each time.
     fn conforms(&mut self, si: ShapeIx, focus: Id) -> Option<bool> {
-        if let Some(&c) = self.conforms.get(&(si, focus)) {
+        let key = (si, focus);
+        if let Some(&(c, provisional)) = self.conforms.get(&key) {
+            self.assumed += u64::from(provisional);
             return Some(c);
         }
+        if self.unknown.contains(&key) {
+            self.unknowns += 1;
+            return None;
+        }
         let mut tmp = Vec::new();
-        let recursive = self.stack.contains(&(si, focus));
+        let recursive = self.stack.contains(&key);
+        let assumed = self.assumed;
         let answer = match self.check(si, focus, &mut Sink::new(&mut tmp, 1)) {
             Verdict::Conforms => Some(true),
             Verdict::Violates => Some(false),
             Verdict::Unknown => None,
         };
-        // A recursive reference conforms only while the outer check runs.
-        if let Some(ok) = answer
-            && !recursive
-        {
-            self.conforms.insert((si, focus), ok);
+        match answer {
+            // A recursive reference conforms only while the outer check runs.
+            Some(_) if recursive => {}
+            Some(ok) => {
+                let provisional = self.assumed != assumed;
+                self.conforms.insert(key, (ok, provisional));
+                if provisional {
+                    self.provisional.push(key);
+                }
+            }
+            None => {
+                self.unknown.insert(key);
+            }
         }
         answer
     }
@@ -1318,14 +1353,19 @@ impl Run<'_, '_, '_> {
         if self.halted() {
             return Verdict::Unknown;
         }
-        // Checks the depth limit cut are never cached, so shape-valued
-        // constraints met again and again can make checks exponential
-        // without a path step: each check is a step.
+        // Shape-valued constraints that check a shape directly
+        // (`sh:property`) keep no answer, so they can make checks
+        // exponential without a path step: each check is a step.
         self.spend(1, si);
         if self.halted() {
             return Verdict::Unknown;
         }
-        if shape.deactivated || self.stack.contains(&(si, focus)) {
+        if shape.deactivated {
+            return Verdict::Conforms;
+        }
+        if let Some(outer) = self.stack.iter().position(|&at| at == (si, focus)) {
+            self.relied |= 1 << outer;
+            self.assumed += 1;
             return Verdict::Conforms;
         }
         if self.stack.len() > MAX_DEPTH {
@@ -1344,6 +1384,7 @@ impl Run<'_, '_, '_> {
             self.unknowns += 1;
         }
         let taken = sink.taken();
+        let logged = self.provisional.len();
         self.stack.push((si, focus));
         let values = Values::new(match &shape.path {
             None => Rc::from([focus]),
@@ -1356,7 +1397,10 @@ impl Run<'_, '_, '_> {
             }
         }
         self.stack.pop();
-        if self.halted() {
+        let depth = 1 << self.stack.len();
+        let relied = self.relied & depth != 0;
+        self.relied &= !depth;
+        let verdict = if self.halted() {
             Verdict::Unknown
         } else if sink.taken() > taken {
             // Known, whatever else was unknown.
@@ -1366,7 +1410,50 @@ impl Run<'_, '_, '_> {
             Verdict::Unknown
         } else {
             Verdict::Conforms
+        };
+        // The answers found since then took it to conform.
+        if relied && verdict != Verdict::Conforms {
+            for key in self.provisional.drain(logged..) {
+                self.conforms.remove(&key);
+            }
         }
+        if self.stack.is_empty() {
+            // The checks the others rested on conform: they stay.
+            for key in std::mem::take(&mut self.provisional) {
+                if let Some(answer) = self.conforms.get_mut(&key) {
+                    answer.1 = false;
+                }
+            }
+            self.again = relied && verdict == Verdict::Violates;
+        }
+        verdict
+    }
+
+    /// Validate root focus node `focus` against root shape `si`: its
+    /// results go to `out`, at most `room` of them, without those `known`
+    /// names. Whether there are more.
+    fn validate(
+        &mut self,
+        si: ShapeIx,
+        focus: Id,
+        out: &mut Vec<ValidationResult>,
+        room: usize,
+        known: Option<&dyn Fn(&ValidationResult) -> bool>,
+    ) -> bool {
+        crate::rdf::graph::clear_small(&mut self.unknown);
+        let before = out.len();
+        let mut sink = Sink::new(out, room).known(known);
+        self.check(si, focus, &mut sink);
+        if !self.again {
+            return sink.full();
+        }
+        // It does not conform, whoever asks: with that known, the checks
+        // that asked give their true answers.
+        self.conforms.insert((si, focus), (false, false));
+        out.truncate(before);
+        let mut sink = Sink::new(out, room).known(known);
+        self.check(si, focus, &mut sink);
+        sink.full()
     }
 
     fn constraint(
@@ -2179,9 +2266,14 @@ fn report_known(
         g,
         shapes: &shapes,
         stack: Vec::new(),
+        relied: 0,
+        assumed: 0,
+        again: false,
         root: 0,
         subclasses: FxHashMap::default(),
         conforms: FxHashMap::default(),
+        provisional: Vec::new(),
+        unknown: FxHashSet::default(),
         memo: FxHashMap::default(),
         memo_ids: 0,
         ix: ix.as_ref(),
@@ -2254,9 +2346,7 @@ fn report_known(
             let before = out.len();
             // Room for one more result than the budget keeps, to tell that
             // there are more. A known result takes none.
-            let mut sink = Sink::new(&mut out, budget.results + 1 - before).known(known);
-            run.check(si, focus, &mut sink);
-            capped = sink.full();
+            capped = run.validate(si, focus, &mut out, budget.results + 1 - before, known);
             if run.stopped {
                 return None;
             }

@@ -15,7 +15,7 @@ earlier waves move some of them.
 | 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | todo | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
 | 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | todo | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
 | 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
-| 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | todo | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
+| 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | done | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
 | 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | todo | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
 | 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
 | 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | todo | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
@@ -191,6 +191,26 @@ Each has a recommendation the ticket is written for.
   `sh:class` that is no IRI, a range bound that is no literal, `sh:not`,
   `sh:node` or `sh:property` with a literal. `sh:hasValue` has no wrong
   kind. `vocab::PARAMS` is `pub(super)` for the table test.
+- **05:** the mechanism taken is the provisional log, with two parts the
+  ticket did not name. The log alone gives 2 results for `rec1` in both
+  orders, or 2 and 3: the root check of `ex:x` has then already read
+  "conforms" for `ex:y`. So (a) each check on the stack has a "relied on"
+  flag, and only a check that was relied on withdraws the answers logged
+  since its push; (b) a root focus node that relied on itself and then
+  violated is checked a second time, with its "does not conform" kept:
+  that gives the 3 results both ways. A read of a provisional answer
+  makes the reader provisional too (the fourth input of the class test).
+  The unknown set is not cut back with the log: an unknown answer only
+  hides results, for one root focus node, and its failure is reported.
+  Rewritten tests: `shape_checks_stop_at_the_step_budget` and
+  `cancelling_stops_inside_shape_checks` keep their assertions on a
+  `sh:property` ladder (direct checks keep no answer, so it still
+  doubles); the new `a_node_ladder_ends_at_the_depth_limit_not_at_the_step_budget`
+  asserts what the `sh:node` ladder does now: no false `sh:not` result, a
+  depth failure, no "steps" failure with 1,000 steps. The class test uses
+  a chain and a ring inside the depth limit: at the limit the results
+  still depend on which constraint comes first (as before; the pinned
+  `the_depth_limit_is_reported_and_never_cached` says so).
 
 ## Follow-ups
 

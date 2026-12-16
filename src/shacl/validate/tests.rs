@@ -2029,50 +2029,55 @@ fn deep_chain(targets: &str) -> String {
     data
 }
 
+/// The results of `body` as "focus value component", sorted, and its
+/// failures.
+fn named(body: &str) -> (Vec<String>, Vec<Failure>) {
+    let p = parse(
+        &format!("{HEAD}{body}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let g = Graph::new(&[&p.triples]);
+    let r = report_over(
+        &g,
+        Arc::new(|| false),
+        None,
+        MIN_BATCH,
+        Budget::default(),
+        |_| true,
+        now,
+    )
+    .unwrap();
+    let name = |id: Id| match g.term(id) {
+        Term::Iri(i) => i
+            .as_str()
+            .trim_start_matches("http://example.com/")
+            .to_string(),
+        _ => "_".into(),
+    };
+    let mut found: Vec<String> = r
+        .results
+        .iter()
+        .map(|x| {
+            let component = x
+                .component
+                .as_str()
+                .trim_start_matches(crate::shacl::SH)
+                .to_string();
+            format!("{} {:?} {component}", name(x.focus), x.value.map(name))
+        })
+        .collect();
+    found.sort();
+    (found, r.failures)
+}
+
 /// Past 64 nested shapes a check is cut short. It used to count as
 /// conforming, silently and for good: the answer for a node depended on
 /// which nodes were checked before it.
 #[test]
 fn the_depth_limit_is_reported_and_never_cached() {
-    let run = |targets: &str| {
-        let p = parse(
-            &format!("{HEAD}{}", deep_chain(targets)),
-            &PrefixMap::default(),
-            Syntax::Turtle,
-        );
-        let g = Graph::new(&[&p.triples]);
-        let r = report_over(
-            &g,
-            Arc::new(|| false),
-            None,
-            MIN_BATCH,
-            Budget::default(),
-            |_| true,
-            now,
-        )
-        .unwrap();
-        let name = |id: Id| match g.term(id) {
-            Term::Iri(i) => i
-                .as_str()
-                .trim_start_matches("http://example.com/")
-                .to_string(),
-            _ => "_".into(),
-        };
-        let mut found: Vec<String> = r
-            .results
-            .iter()
-            .map(|x| {
-                let component = x
-                    .component
-                    .as_str()
-                    .trim_start_matches(crate::shacl::SH)
-                    .to_string();
-                format!("{} {:?} {component}", name(x.focus), x.value.map(name))
-            })
-            .collect();
-        found.sort();
-        (found, r.failures)
-    };
+    let run = |targets: &str| named(&deep_chain(targets));
     let at20 = |found: &[String]| -> Vec<String> {
         found
             .iter()
@@ -2105,11 +2110,167 @@ fn the_depth_limit_is_reported_and_never_cached() {
     assert!(forward.iter().all(|f| backward.contains(f)), "{backward:?}");
 }
 
+/// The shapes and data of the audit's `rec1`, a statement a line: ex:A
+/// and ex:B refer to each other, ex:x fails ex:A for want of a name, and
+/// ex:C asks ex:B about ex:y.
+const REC1: [&str; 9] = [
+    "ex:A sh:targetNode ex:x .",
+    "ex:A sh:property ex:Ap .",
+    "ex:Ap sh:path ex:p ; sh:node ex:B .",
+    "ex:A sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
+    "ex:C sh:targetNode ex:y .",
+    "ex:C sh:node ex:B .",
+    "ex:B sh:property [ sh:path ex:q ; sh:node ex:A ] .",
+    "ex:x ex:p ex:y .",
+    "ex:y ex:q ex:x .",
+];
+
+/// S7-1: ex:B's answer for ex:y, found while ex:x was assumed to conform
+/// to ex:A, was kept when ex:x then failed, so ex:C read a stale "conforms"
+/// when ex:A came first: 1 result, and 3 with ex:C first. ex:x has no
+/// name, so ex:y fails ex:B, whoever asks and whenever.
+#[test]
+fn recursive_shapes_give_the_same_results_in_any_order() {
+    let a_first = REC1.join("\n");
+    let mut lines = REC1;
+    lines.rotate_left(4);
+    let c_first = lines.join("\n");
+    let expected = [
+        "x None MinCountConstraintComponent",
+        "x Some(\"y\") NodeConstraintComponent",
+        "y Some(\"y\") NodeConstraintComponent",
+    ];
+    for body in [a_first, c_first] {
+        let (found, failures) = named(&body);
+        assert_eq!(found, expected, "{body}");
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+}
+
+/// `n` persons in a ring, each with a name and three friends, under a
+/// shape that asks every friend to be a person too; then an organisation
+/// with no name.
+fn ring(n: usize) -> String {
+    let mut body = String::from(
+        "ex:PersonShape sh:targetClass ex:Person ; sh:property [ sh:path ex:name ; sh:minCount 1 ] , [ sh:path ex:knows ; sh:node ex:PersonShape ] .\nex:OrgShape sh:targetNode ex:o1 ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n",
+    );
+    for i in 0..n {
+        let (a, b, c) = ((i + 1) % n, (i * 7 + 3) % n, (i * 13 + 5) % n);
+        body.push_str(&format!(
+            "ex:p{i} a ex:Person ; ex:name \"P{i}\" ; ex:knows ex:p{a} , ex:p{b} , ex:p{c} .\n"
+        ));
+    }
+    body
+}
+
+/// B1-S7-1: past the depth limit every nested answer is unknown and none
+/// was kept, so 600 persons who know each other repeated the same walks
+/// until the 40 million steps were gone, and the shape after them was not
+/// validated.
+#[test]
+fn a_recursive_shape_over_cyclic_data_does_not_exhaust_the_budget() {
+    let (found, failures) = named(&ring(600));
+    assert_eq!(found, ["o1 None MinCountConstraintComponent"]);
+    let steps: Vec<_> = failures
+        .iter()
+        .filter(|f| f.message.contains("steps"))
+        .collect();
+    assert!(steps.is_empty(), "{steps:?}");
+}
+
+/// The class of S7-1: the statements of a graph with shapes that refer to
+/// each other, in 50 orders, give the same results. The order of the
+/// statements is the order of the root shapes, of a shape's constraints
+/// and of a node's values.
+#[test]
+fn recursive_results_do_not_depend_on_statement_order() {
+    // ex:D reads ex:B's answer for ex:y from inside the check of ex:x
+    // against ex:A, where it is provisional.
+    let mut read_inside: Vec<String> = REC1.iter().map(|l| l.to_string()).collect();
+    read_inside.extend(
+        [
+            "ex:A sh:property [ sh:path ex:r ; sh:node ex:D ] .",
+            "ex:D sh:property [ sh:path ex:s ; sh:node ex:B ] .",
+            "ex:E sh:targetNode ex:w ; sh:node ex:D .",
+            "ex:x ex:r ex:w .",
+            "ex:w ex:s ex:y .",
+        ]
+        .map(String::from),
+    );
+    // A chain short enough for the depth limit whichever constraint comes
+    // first; ex:n12 has no ex:ok.
+    let mut chain: Vec<String> = vec![
+        "ex:S sh:targetNode ex:n0 , ex:n5 , ex:n11 , ex:n20 , ex:n25 .".into(),
+        "ex:S sh:property [ sh:path ex:ok ; sh:minCount 1 ] .".into(),
+        "ex:S sh:property [ sh:path ex:next ; sh:node ex:S ] .".into(),
+        "ex:n28 ex:ok true .".into(),
+    ];
+    for i in 0..28 {
+        chain.push(format!("ex:n{i} ex:next ex:n{} .", i + 1));
+        if i != 12 {
+            chain.push(format!("ex:n{i} ex:ok true ."));
+        }
+    }
+    // A ring short enough for the depth limit; three persons have no name.
+    let mut persons: Vec<String> = vec![
+        "ex:PersonShape sh:targetClass ex:Person .".into(),
+        "ex:PersonShape sh:property [ sh:path ex:name ; sh:minCount 1 ] .".into(),
+        "ex:PersonShape sh:property [ sh:path ex:knows ; sh:node ex:PersonShape ] .".into(),
+    ];
+    for i in 0..20 {
+        persons.push(format!("ex:p{i} a ex:Person ."));
+        persons.push(format!(
+            "ex:p{i} ex:knows ex:p{} .",
+            (i + 1) % 10 + 10 * (i / 10)
+        ));
+        if i % 4 == 1 {
+            persons.push(format!("ex:p{i} ex:knows ex:p{} .", (i * 7 + 3) % 20));
+        }
+        if ![3, 4, 13].contains(&i) {
+            persons.push(format!("ex:p{i} ex:name \"P{i}\" ."));
+        }
+    }
+    for (input, lines) in [
+        ("rec1", REC1.map(String::from).to_vec()),
+        ("read inside", read_inside),
+        ("chain", chain),
+        ("ring", persons),
+    ] {
+        let (expected, failures) = named(&lines.join("\n"));
+        assert!(failures.is_empty(), "{input}: {failures:?}");
+        assert!(!expected.is_empty(), "{input}");
+        // xorshift64: the same orders on every run.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for seed in 0..50 {
+            let mut shuffled = lines.clone();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, next(i + 1));
+            }
+            let (found, failures) = named(&shuffled.join("\n"));
+            assert!(failures.is_empty(), "{input} {seed}: {failures:?}");
+            assert_eq!(
+                found,
+                expected,
+                "{input}, order {seed}:\n{}",
+                shuffled.join("\n")
+            );
+        }
+    }
+}
+
 /// ex:x against `sh:not ex:S1`, where ex:S1 to ex:S2999 and ex:T1 to
-/// ex:T2999 are a `sh:node` ladder: ex:Si and ex:Ti each have both ex:Si+1
-/// and ex:Ti+1 as sh:node. Past 64 levels nothing is cached, so the checks
-/// double with every level and no path step is ever taken.
-fn doubled_node_chain(
+/// ex:T2999 are a ladder of `rung` (`sh:node` or `sh:property`): ex:Si and
+/// ex:Ti each have both ex:Si+1 and ex:Ti+1 as its value. No path step is
+/// ever taken. The checks double with every level, unless an answer is
+/// kept for each shape.
+fn ladder(
+    rung: &str,
     budget: Budget,
     cancel: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Option<Report> {
@@ -2117,26 +2278,21 @@ fn doubled_node_chain(
     for i in 1..3_000 {
         let j = i + 1;
         body.push_str(&format!(
-            "ex:S{i} sh:node ex:S{j} , ex:T{j} .\nex:T{i} sh:node ex:S{j} , ex:T{j} .\n"
+            "ex:S{i} {rung} ex:S{j} , ex:T{j} .\nex:T{i} {rung} ex:S{j} , ex:T{j} .\n"
         ));
     }
-    let p = parse(
-        &format!("{HEAD}{body}"),
-        &PrefixMap::default(),
-        Syntax::Turtle,
-    );
-    assert!(p.errors.is_empty(), "{:?}", p.errors);
-    let g = Graph::new(&[&p.triples]);
-    report_over(&g, Arc::new(cancel), None, MIN_BATCH, budget, |_| true, now)
+    bounded(&body, budget, cancel)
 }
 
+/// A `sh:property` ladder checks its shapes directly and keeps no answer:
+/// its checks are polled.
 #[test]
 fn cancelling_stops_inside_shape_checks() {
     let polls = Arc::new(AtomicUsize::new(0));
     let counted = polls.clone();
     // The poll before the focus node, two more, then the fourth stops.
     let cancel = move || counted.fetch_add(1, Ordering::Relaxed) >= 3;
-    assert!(doubled_node_chain(Budget::default(), cancel).is_none());
+    assert!(ladder("sh:property", Budget::default(), cancel).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 4);
 }
 
@@ -2152,7 +2308,7 @@ fn shape_checks_stop_at_the_step_budget() {
         steps: 100_000,
         ..Budget::default()
     };
-    let r = doubled_node_chain(budget, cancel).unwrap();
+    let r = ladder("sh:property", budget, cancel).unwrap();
     // sh:not over a check the budget cut short would say ex:x conforms
     // to ex:S1: a false violation.
     assert!(r.results.is_empty(), "{:?}", r.results);
@@ -2164,6 +2320,30 @@ fn shape_checks_stop_at_the_step_budget() {
         polls.load(Ordering::Relaxed) as u64,
         1 + 2 * budget.steps / POLL_EVERY
     );
+}
+
+/// A `sh:node` ladder asks whether ex:x conforms, and past the depth limit
+/// no answer was kept: the checks doubled with every level until the step
+/// budget ended the validation. The unknown answer is kept for the focus
+/// node, so each shape down to the limit is checked once.
+#[test]
+fn a_node_ladder_ends_at_the_depth_limit_not_at_the_step_budget() {
+    let budget = Budget {
+        steps: 1_000,
+        ..Budget::default()
+    };
+    let r = ladder("sh:node", budget, || false).unwrap();
+    // sh:not over a check the depth limit cut short says nothing.
+    assert!(r.results.is_empty(), "{:?}", r.results);
+    assert!(!cut_by_steps(&r), "{:?}", r.failures);
+    assert!(
+        r.failures
+            .iter()
+            .all(|f| f.kind == FailureKind::Cut && f.message.contains("64")),
+        "{:?}",
+        r.failures
+    );
+    assert!(!r.failures.is_empty());
 }
 
 #[test]
