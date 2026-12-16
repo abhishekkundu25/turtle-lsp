@@ -1157,6 +1157,12 @@ fn place_at(a: &Analysis, offset: u32) -> Option<Place> {
     let mut aside: Option<Kind> = None;
     for t in &toks[walk] {
         let level = levels.last_mut().expect("the statement's level");
+        // The reifier after `~` is optional: what may follow it ends it.
+        let ends = matches!(t.kind, Kind::Semicolon | Kind::Comma | Kind::LAnnotation)
+            || matches!(t.kind, Kind::RParen | Kind::RTriple | Kind::RTripleTerm);
+        if ends && aside == Some(Kind::Tilde) {
+            aside = None;
+        }
         match t.kind {
             Kind::Comment | Kind::LangTag => {}
             Kind::Caret2 | Kind::Tilde | Kind::Graph => aside = Some(t.kind),
@@ -1189,7 +1195,8 @@ fn place_at(a: &Analysis, offset: u32) -> Option<Place> {
     let level = levels.last().expect("the statement's level");
     let slot = match (aside, level.open, level.at) {
         (Some(Kind::Caret2), ..) => Slot::Datatype,
-        (Some(Kind::Graph), ..) => Slot::Subject,
+        // A graph name or a reifier: an IRI or a blank node.
+        (Some(Kind::Graph | Kind::Tilde), ..) => Slot::Subject,
         (Some(_), ..) | (_, Kind::LParen, _) => Slot::Object,
         (_, _, 3) => return None,
         (_, _, 0) => Slot::Subject,
@@ -1709,10 +1716,12 @@ pub(crate) mod tests {
         assert!(!labels.contains(&"OPTIONAL"), "{labels:?}");
     }
 
-    /// The labels offered at the `|` of `marked`, a document at `uri`.
+    /// The labels offered at the `|` of `marked`, a document at `uri`, or
+    /// at its `‸` where a `|` is the text's (`{|`).
     fn labels_in(uri: &str, marked: &str) -> Vec<String> {
-        let at = marked.find('|').expect("a cursor");
-        let text = marked.replacen('|', "", 1);
+        let mark = if marked.contains('‸') { '‸' } else { '|' };
+        let at = marked.find(mark).expect("a cursor");
+        let text = marked.replacen(mark, "", 1);
         let a = Arc::new(Analysis::new(uri.into(), &text, Arc::default(), true));
         let mut k = Knowledge::default();
         k.set(uri, Source::Open, a.clone());
@@ -1869,6 +1878,56 @@ pub(crate) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Neon review: the reifier after `~` is optional. What may come
+    /// instead (`;`, `,`, `{|`, a closing bracket) ends the wait for it,
+    /// and a reifier is an IRI or a blank node, never a boolean.
+    #[test]
+    fn a_reifier_is_optional() {
+        let ex = "@prefix ex: <http://example.org/> .\n";
+        let ttl = "file:///w/doc.ttl";
+        let rows: &[(String, &[&str], &[&str])] = &[
+            (format!("{ex}ex:s ex:p ex:o ~ {{| ‸ |}}"), &["a"], &["true"]),
+            (
+                format!("{ex}ex:s ex:p ex:o ~ {{| ex:q ‸ |}}"),
+                &["true"],
+                &["a"],
+            ),
+            (format!("{ex}ex:s ex:p ex:o ~ ; ‸"), &["a"], &["true"]),
+            (format!("{ex}ex:s ex:p ex:o ~ , ‸"), &["true"], &["a"]),
+            (
+                format!("{ex}<< ex:a ex:b ex:c ~ >> ‸"),
+                &["a"],
+                &["true", "@prefix"],
+            ),
+            (
+                format!("{ex}ex:s ex:p ex:o ~ ‸"),
+                &["ex:"],
+                &["true", "false", "a", "@prefix"],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (marked, want, not) in rows {
+            let labels = labels_in(ttl, marked);
+            let has = |w: &&&str| labels.iter().any(|l| l == **w);
+            let missing: Vec<_> = want.iter().filter(|w| !has(w)).collect();
+            let offered: Vec<_> = not.iter().filter(has).collect();
+            if !missing.is_empty() || !offered.is_empty() {
+                wrong.push(format!(
+                    "{marked:?}: missing {missing:?}, offered {offered:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // The reader refuses a boolean as a reifier.
+        let a = Analysis::new(
+            ttl.into(),
+            &format!("{ex}ex:s ex:p ex:o ~ true ."),
+            Arc::default(),
+            true,
+        );
+        assert!(!a.parsed.errors.is_empty());
     }
 
     /// The slot is read from the statement that holds the cursor: twice
