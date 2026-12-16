@@ -128,10 +128,13 @@ labels a query has used to the pass and the pattern they belong to.
 - `GroupGraphPattern` closes the label scope at both of its braces, also
   the braces of an `EXISTS` group, which do not end the basic graph pattern
   around them. `ASK { _:b :p ?x FILTER EXISTS { ?x :q 1 } _:b :q 2 }` was
-  an error. `ExistsFunc` and `NotExistsFunc` now save the labels the open
-  pattern used before the group (`Exists_open`) and give them back to it
-  after the group (`Exists_close`). A label used both inside the group and
-  outside it is still an error. Neither action fails.
+  an error. `ExistsFunc` and `NotExistsFunc` now set aside the labels the
+  open pattern used before the group (`Exists_open`, onto
+  `ParserState::exists_outer_bnodes`, where `BlankNode` still refuses
+  them) and give them back to it after the group (`Exists_close`), each a
+  move of the set, so a pattern with many labels and many `EXISTS` stays
+  linear. A label used both inside the group and outside it is still an
+  error. Neither action fails.
 - The tests are `a_blank_node_label_does_not_hide_the_expected_tokens` and
   `a_blank_node_label_on_both_sides_of_filter_exists_is_one_pattern` in
   `src/sparql/tests.rs`, and the DAWG `syn-blabel-cross-*` tests

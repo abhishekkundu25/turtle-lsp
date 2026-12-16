@@ -1,6 +1,6 @@
 --- a/lib/spargebra/src/parser.rs
 +++ b/lib/spargebra/src/parser.rs
-@@ -1259,10 +1259,9 @@
+@@ -1263,10 +1263,9 @@
  
          rule GroupClause() -> (Vec<Variable>, Vec<(Expression,Variable)>) = i("GROUP") _ i("BY") _ c:GroupCondition_item()+ {
              let mut projections: Vec<(Expression,Variable)> = Vec::new();
