@@ -164,6 +164,92 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **A SHACL parameter that cannot be read is a `shacl-failure`, and a
+  path that cannot be read is a `shacl-invalid-path`.** The validator
+  dropped such a parameter without a word, or read it as another one.
+  `sh:maxCount -0` and a count past 2^64 turned the constraint off; they
+  are now zero and the largest count. A count that is no integer (`1.0`,
+  `"five"`) is a failure. `sh:in "a"` (not a list) made every value a
+  violation. `sh:nodeKind sh:NodeShape`, `sh:datatype "xsd:integer"`,
+  `sh:closed "true"`, a literal `sh:qualifiedValueShape` and a literal
+  member of `sh:and`, `sh:or` or `sh:xone` were dropped. Each is now one
+  `shacl-failure` warning on its triple, and the shape is not fully
+  validated. A path list of one member, a list that does not end, or a
+  path node with two operators was checked as another path and gave data
+  violations. It is now a `shacl-invalid-path` error, as other paths that
+  cannot be read already were.
+  <!-- A1/A4/A4-11, A1/S7/S7-9, B1/S7/B1-S7-2, B1/S7/B1-S7-3, A1/A4/A4-03 -->
+- **A class with an explicit target gets no implicit class target unless
+  it is typed as a shape.** An `owl:Class` or `rdfs:Class` with, for
+  example, `sh:targetNode` and a constraint, but no `sh:NodeShape` or
+  `sh:PropertyShape` type, also validated every instance of the class. As
+  SHACL says, the implicit class target needs a node that is a class and
+  a shape by its type.
+  <!-- A1/S7/S7-3 -->
+- **A SHACL result's message is the shape's `sh:message`, else the SPARQL
+  constraint's or validator's, else the component's** (SHACL 2.1.5). A
+  SPARQL constraint with no `sh:message` did not use the shape's, and the
+  `sh:message` of a SPARQL-based component was never used. A SPARQL
+  constraint with its own message, under a shape with one too, now gives
+  the shape's message; it gave the constraint's.
+  <!-- B1/S7/B1-S7-6, A1/S7/S7-5 -->
+- **The SHACL step budget no longer stops a large valid workspace.** Since
+  0.22.0 each shape check counted as one step of the 40 million that one
+  validation has. A million valid nodes with 45 property shapes used them
+  up: validation stopped with a `shacl-failure`, and the shapes after it
+  were not validated. Shape checks now count per focus node of a shape
+  with a target: each focus node has its own 40 million. A focus node
+  that uses them up is a `shacl-failure` warning on its shape, which
+  stops there; the next shape is validated. Property path steps and the
+  constraints that can cost more than their values keep the one budget of
+  the validation. On the million nodes, validation now reports the one
+  violation the data has.
+  <!-- B1/S7/B1-S7-5 -->
+- **`check` reports the reasoning findings the editor shows.** With
+  `reasoning.diagnostics` on, the editor showed `turbowl/…` errors and
+  `check` passed with exit 0. `check` now runs TurbOWL once over the
+  workspace when the settings ask for its findings, and reports them with
+  their `turbowl/<rule>` codes. A reasoning run cut short by
+  `reasoning.maxTriples` or by its time limit is one `reasoning-skipped`
+  warning, as a skipped SHACL run is `shacl-skipped`: `--min-severity`
+  does not hide it, and it is on the same file in every `check` of the
+  workspace. `--select` and `--ignore` take any `turbowl/` code, and
+  `codes` lists `reasoning-skipped`, `turbowl/more` and
+  `turbowl/internal`. With `reasoning.diagnostics` off, `check` does no
+  reasoning, as before.
+  <!-- B1/S10/S10b-3 -->
+- **The note at the end of a long list of syntax problems has the
+  severity of what it hides**, and says how many it hides: "500 more
+  syntax problems are not shown". Past the first 1,000 problems, a
+  document with only warnings got the error "More than 1000 syntax
+  errors". `check` reports every problem, as before.
+  <!-- B2/T5/b2-T5-6 -->
+- **A SHACL-SPARQL target that selects nodes outside the data graph, or a
+  `sh:target` with no query, is a `shacl-failure`.** The nodes outside
+  the graph were dropped without a word, and a target with no `sh:select`
+  of its own (a SHACL-AF target type) selected nothing. The failure says
+  how many nodes were not validated.
+  <!-- A1/A4/A4-10, A1/S7/S7-14 -->
+- **SHACL compiles many qualified sibling shapes in linear time.** Each
+  qualified child with `sh:qualifiedValueShapesDisjoint true` walked
+  every property shape of every parent again, so the compile was cubic:
+  0.14 s for 1,600 children, 0.85 s for 3,200. The siblings of a parent
+  are now found once. On 3,000 qualified children, `check` retires 35
+  times fewer instructions than before (0.44e9, not 15.3e9).
+  <!-- A1/A4/A4-12 -->
+- **SHACL compiles the shared shapes once for all TriG and N-Triples
+  datasets.** Each dataset file built the shape model and compiled every
+  shared shape again, and asked every shared document whether it has
+  shapes. A dataset now reuses the shared compile unless it adds a shape
+  triple. On 400 TriG datasets over 300 shared shapes, `check` retires
+  2.9 times fewer instructions (0.93e9, not 2.70e9).
+  <!-- A1/S7/S7-11, A1/S7/S7-12 -->
+- **SHACL validation with no recursive shape does less work.** A check
+  reads one stop flag in place of three, and the order check of
+  recursive shapes runs only while a check rests on a recursive
+  reference. On 20,000 nodes against 300 property shapes, `check`
+  retires 2.8% fewer instructions; on 64,000 nodes against 45 property
+  shapes, 1.2% fewer.
 
 ### Fixed
 
@@ -679,6 +765,105 @@
 - **OWL Functional documents (`.ofn`) have the graph entries** in the
   editor title and the Explorer of VS Code.
   <!-- B2/T8/b2-T8-18 -->
+- **A shape typed with a subclass of `sh:NodeShape` or `sh:PropertyShape`
+  is a shape.** Shape typing read only the two classes themselves, so
+  such a shape was not validated, and a class typed so got no implicit
+  class target.
+  <!-- A1/A4/A4-02 -->
+- **A Core component that `shacl.ttl` or DASH declares with a SPARQL
+  validator reports each violation once.** The validator ran beside the
+  built-in check, one query per value, so every Core violation was shown
+  twice. The validators of components in the `sh:` namespace are now
+  skipped.
+  <!-- A1/S7/S7-2 -->
+- **A custom SHACL component checks every value of its parameter.** It
+  checked only the first value, by triple order.
+  <!-- A1/A4/A4-01 -->
+- **A recursive shape gives the same results whatever the order of the
+  shapes.** An answer that rested on the shape being valid while it was
+  being checked is withdrawn when that check fails, and the focus node is
+  checked again until no new check fails.
+  <!-- A1/S7/S7-1 -->
+- **A recursive shape over cyclic data no longer uses up the step
+  budget.** On a few hundred persons who know each other in a cycle, the
+  validation walked the cycle again for each check, ran out of steps
+  (8.9 s in a test of 600 persons) and left the shapes after it
+  unvalidated. Each focus node now walks it once: the same test takes
+  0.06 s and reports its violation.
+  <!-- B1/S7/B1-S7-1 -->
+- **A SHACL result on a literal focus node is shown on the literal in the
+  data file.** It was shown on the constraint in the shapes file, so
+  `check data.ttl` passed. A list cell of a shape (`sh:in ( "BAD" )`) does
+  not take the result.
+  <!-- A1/S7/S7-13 -->
+- **Completion reads SHACL shapes as the validator does.** A shape with
+  `sh:deactivated true` no longer labels a property "required". A
+  sequence path completes also when its property shape has its own
+  statement. The path is read once, when the document is indexed, not
+  again from the shape's statement for each property at each request.
+  <!-- B2/T2/T2-08, B2/T2/T2-09, B2/T2/T2-13 -->
+- **No `shacl-misplaced` "this is a node shape" warning for a property
+  shape whose `sh:path` is in another file.** The shape lint now reads
+  each file once: it read a whole file again for each property shape
+  with no local path, so thousands of them took quadratic time.
+  <!-- A1/S7/S7-7, B2/T5/b2-T5-7 -->
+- **`check` of some files applies the settings to the files it reads as
+  context.** A context file's `shacl-skipped` was reported even when
+  `lint.ignore` named it, so `check data.ttl` could exit 1 where
+  `check .` exited 0.
+  <!-- B2/T5/b2-T5-2 -->
+- **The Toolbox SHACL tab says "Incomplete" when a shape could not be
+  checked**, and lists what was not checked. It said the data conforms
+  when a path could not be read, a query failed or timed out, or the run
+  was skipped.
+  <!-- B2/T10/b2-T10-1 -->
+- **SHACL messages write a literal as Turtle reads it.**
+  `"1"^^xsd:decimal` was written `1`, which Turtle reads as an integer,
+  and text in Thai or with a combining accent showed Rust escapes
+  (`\u{e31}`). Query results and completion write literals by the same
+  rule; `+.5` as an `xsd:decimal` is now written bare in both.
+  <!-- A1/S7/S7-10, B1/S7/B1-S7-4 -->
+- **SHACL messages on a JSON-LD file use the file's prefixes.** They
+  wrote every IRI in full. The shape lint's messages do too.
+  <!-- B1/S7/B1-S7-8 -->
+- **SHACL-SPARQL replaces `?PATH` as it replaces `$PATH`, and neither
+  inside a string or a comment.**
+  <!-- A1/S7/S7-4, A1/A4/A4-09 -->
+- **The "subquery drops `$this`" warning is on the subquery that drops
+  it.** The lint counted the word `SELECT` in the text, so the warning
+  could be at another subquery, or missing.
+  <!-- A1/S7/S7-6 -->
+- **A query reads an IRI that starts with `urn:x-shacl:blank:` as an
+  ordinary IRI.** The validator's private name for a blank node also
+  changed the answers of `query`, ▶ Run query and `turtle/query`.
+  <!-- A1/A1/A1-01 -->
+- **A string `"true"` in a SHACL-SPARQL `?failure` no longer hides a
+  violation.** Only the boolean `true` (and `"1"^^xsd:boolean`) makes
+  the row a failure.
+  <!-- A1/A4/A4-04 -->
+- **A computed `?value` of a SHACL-SPARQL constraint is in the message**,
+  such as a count or a built string, and two results with different
+  values are two results. It was dropped, and the message began with a
+  space.
+  <!-- B1/S7/B1-S7-7 -->
+- **Hover and highlighting in a SHACL query use the prefixes the shapes
+  declare, before the file's own.** When one `sh:prefixes` source was
+  declared nowhere, the file's `@prefix` lines won over the declared
+  ones, and a `@prefix` after the query counted. Highlighting many
+  queries that each have their own prefix node now takes time in
+  proportion to their number; it was quadratic.
+  <!-- A1/A1/A1-08, B2/T4/b2-T4-6 -->
+- **SHACL compares dates, times and durations as XSD says.** A year past
+  about 2.5e16 compared in the wrong order. Fraction digits past the ninth
+  were dropped, so instants a tenth of a nanosecond apart were equal and
+  `24:00:00.0000000001` was midnight. An `xsd:time` of `24:00:00` is
+  `00:00:00`. A duration such as `PT1.S` or `PT.5S` is ill-formed.
+  <!-- A1/S7/S7-16, A1/A4/A4-18, A1/A4/A4-19, B1/S7/B1-S7-9 -->
+- **`sh:pattern` reads a character class as XSD reads it.** The XSD
+  subtraction `[a-z-[aeiou]]` was read as a union, and `&&`, `~~` and
+  `--` in a class were the `regex` crate's set operators. A range that
+  starts at an escaped `-`, as in `[\--9]`, is a range.
+  <!-- A1/S7/S7-8 -->
 
 ## 0.26.0 — 2026-12-13
 
