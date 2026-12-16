@@ -242,6 +242,14 @@ Lane 03b (tickets 06 to 11, 13 and 14):
   workspace-diagnostics pass); `TURTLE_LSP_BIN` names another binary.
 - **10.** `Workspace::stale` is the one writer of the set; `edited` calls it
   after an open or a change (no line inside `change_doc`).
+  The ticket's timing test (double the files, at most 2.2 times the time)
+  gave 3.66 on the macOS job of CI for work that is linear: by count, and
+  by processor time from 8,000 to 64,000 files (1.8 to 2.3 per doubling).
+  It is now `a_clean_check_looks_at_each_file_once`, which counts the
+  documents that `knowledge()` looks at (`KNOWLEDGE_LOOKS`; 251,000 for
+  500 files with the old scan, 500 now), and
+  `timing_a_clean_check_of_40000_files_is_quick`, a wide budget by the
+  clock for any other quadratic part.
 - **11, controls.** One fix disabled in the working tree at a time, default
   run (`REPLAY_SEED=1592591121 REPLAY_ITERS=2000`): the random test fails
   at the sequence named (`REPLAY_ONLY`), and the fixed case of the finding
@@ -249,10 +257,13 @@ Lane 03b (tickets 06 to 11, 13 and 14):
   The numbers are those of the generator after the review of the PR (it
   publishes diagnostics between events, works in `sub/` in half of the
   sequences, and asks at the end what a new file in each folder would
-  read).
+  read) and after the failure of the Windows job of CI (its clock does not
+  move: every write has one modification time, and the texts are no
+  longer padded to lengths that differ, so a file's stamp says nothing of
+  what it holds).
   - 07: a folder named as a file, 21; its prefix file, 954; its context
     file, 81.
-  - 08: closed files read the live prefixes, 100; an entry that a lookup
+  - 08: closed files read the live prefixes, 82; an entry that a lookup
     read counts as announced, 122; the disk event of an open `prefixes.ttl`
     is skipped, 43.
   - 06: the merge does not compare prefixes, 158; nor contexts, 231.
@@ -265,6 +276,21 @@ Lane 03b (tickets 06 to 11, 13 and 14):
     `REPLAY_SEED=6 REPLAY_ITERS=20000 REPLAY_ONLY=16783`); the fixed case
     `a_deleted_folder_forgets_which_prefix_file_served_it` holds it in
     every run.
+  - The Windows job of CI, sequence 186 of the default run (a
+    `prefixes.ttl` saved, then written again with other text of the same
+    length within one tick of the clock; `prefix_file_announced` compared
+    the modification time and the length): with an announced state trusted
+    without reading the file, the default run fails at sequence 2. On
+    macOS, whose clock counts nanoseconds, the sequence of CI passed
+    before the fix.
+  - Found by the still clock: a `prefixes.ttl` deleted and made again as
+    it was, with a document below analyzed in between
+    (`search_prefix_file` voids the announced state of a file it walks
+    past). With that disabled the default run passes; the generator
+    reaches it about once in 10,000 sequences
+    (`REPLAY_SEED=3 REPLAY_ITERS=40000 REPLAY_ONLY=2572`), and the fixed
+    case `a_prefix_file_gone_and_back_as_it_was_reaches_what_was_read_meanwhile`
+    fails.
   - `A1/A5/A5-2` and `A1/A5/A5-6` are rules that a fresh workspace shares,
     so the random test cannot see them: their fixed cases assert the rule
     itself and fail with the fix disabled.
