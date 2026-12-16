@@ -280,6 +280,21 @@ same places in under 3 s). Where the ticket leaves room:
   completion? That needs the embedded query to read an open literal up to
   the end of the text or the cursor; it is not built.
 
+## Follow-ups
+
+From the Neon re-check of the review fixes; not regressions, so not in
+this PR:
+
+- SPARQL: `spaced` runs only before a name character, so an item written
+  before a `-` that a prefixed name takes in is joined to it
+  (`ex:Pump-1` reads as one name). Wrong on `main` too.
+- OWL Functional: the `rdf:langString` filter at a literal's datatype
+  reads the `^^` just before the word, so with a comment between them
+  (`"1"^^ # c` then `rdf:lang|`) the item is still offered.
+- The oracle: Turtle's `true` and `false` are keyword items, so property
+  3 reads their errors only within them; one written where the token
+  after the cursor already fills the slot is not caught.
+
 ## Validation (17 December 2026)
 
 The checks ran on `1cb2b527` (ticket 11 and `origin/main` 7d408706 merged
