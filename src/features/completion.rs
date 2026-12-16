@@ -392,15 +392,7 @@ fn declaration(
 ) -> CompletionResponse {
     let mut cands = Vec::new();
     match d {
-        InDirective::Name => {
-            let name = typed.strip_suffix(':').unwrap_or(typed);
-            prefix_candidates(&mut cands, name, prefixes, "@prefix", true);
-            for c in &mut cands {
-                if let Some((_, ns)) = c.import.take() {
-                    c.detail = ns;
-                }
-            }
-        }
+        InDirective::Name => prefix_names(&mut cands, typed, prefixes),
         InDirective::Namespace(p) => {
             if let Some(v) = VOCABS.by_prefix(p) {
                 cands.push(Candidate::plain(
@@ -673,6 +665,20 @@ pub(crate) fn prefix_candidates(
                     4,
                 )
             });
+        }
+    }
+}
+
+/// The prefix names that match `typed` (its `:` aside), for the name of a
+/// prefix declaration: those in scope and the well-known ones, which
+/// declare nothing.
+pub(crate) fn prefix_names(cands: &mut Vec<Candidate>, typed: &str, prefixes: &PrefixMap) {
+    let from = cands.len();
+    let name = typed.strip_suffix(':').unwrap_or(typed);
+    prefix_candidates(cands, name, prefixes, "", true);
+    for c in &mut cands[from..] {
+        if let Some((_, ns)) = c.import.take() {
+            c.detail = ns;
         }
     }
 }

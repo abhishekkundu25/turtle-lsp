@@ -39,6 +39,18 @@ test("a keyword being typed is completed, whatever its case", async () => {
   has(await q.complete(`${EX}sel`), "SELECT")
 })
 
+test("a multiword keyword is not written twice", async () => {
+  for (const [text, want] of [
+    ["SELECT * { ?s ?p ?o } ORD BY ?s", "SELECT * { ?s ?p ?o } ORDER BY ?s"],
+    ["SELECT * { ?s ?p ?o } ORD # by\n  BY ?s", "SELECT * { ?s ?p ?o } ORDER # by\n  BY ?s"],
+  ]) {
+    const res = await q.complete(text, "ORD")
+    const item = itemsOf(res).find((i) => i.label === "ORDER BY")
+    assert.ok(item, show(res))
+    assert.equal(apply(text, [item.textEdit, ...(item.additionalTextEdits ?? [])]), want)
+  }
+})
+
 test("graph pattern keywords are offered inside a group, solution modifiers are not", async () => {
   const text = `${EX}SELECT * WHERE {\n  ?s ex:name ?o .\n  \n}\n`
   const res = await q.complete(text, "?o .\n  ")

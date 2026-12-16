@@ -121,12 +121,20 @@ pub(crate) fn completion_at(
             t.kind == TokenKind::Var,
         ),
         None => {
+            // `$` starts a variable; so does `?`, but where it is the path
+            // modifier of the term before it.
             let sigil = offset > 0
-                && matches!(text.as_bytes()[offset - 1], b'?' | b'$')
-                && !text[..offset - 1]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| is_pn_chars(c) || matches!(c, ':' | ')' | '>'));
+                && match text.as_bytes()[offset - 1] {
+                    b'$' => true,
+                    b'?' => {
+                        let after_term = text[..offset - 1]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| is_pn_chars(c) || matches!(c, ':' | ')' | '>'));
+                        !after_term || !modifies_a_path(q.doc.structure(), offset as u32)
+                    }
+                    _ => false,
+                };
             let next = toks.get(i).filter(|t| {
                 !sigil
                     && t.span.start as usize == offset
@@ -146,9 +154,17 @@ pub(crate) fn completion_at(
     let mut incomplete = true;
     let mut ranked = ranking::Ranking::default();
     let mut slot = Slot::Object;
+    // On the label of a `PREFIX` line: the prefix names, and no term.
+    let label = toks[..toks.partition_point(|t| t.span.end as usize <= start)]
+        .iter()
+        .rev()
+        .find(|t| t.kind != TokenKind::Comment)
+        .is_some_and(|p| keyword_of(q, p) == Some("PREFIX"));
 
     if sigil {
         variables(&mut cands, st, typed, Span::new(start as u32, end as u32));
+    } else if label {
+        rdf::prefix_names(&mut cands, typed, &prefixes);
     } else if let Some((pfx, local)) = typed.split_once(':') {
         let ctx = context(q, start as u32);
         if let Context::Group(s, _) = ctx {
@@ -199,11 +215,26 @@ pub(crate) fn completion_at(
     incomplete |= rdf::finish(&mut cands, ranked, slot, typed, k, &prefixes, None);
     let nl = crate::syntax::names::newline(q.text());
     let tails = Tails::default();
-    let items = rdf::items(cands, replace, &prefixes, "PREFIX", |p, ns| {
+    let mut items = rdf::items(cands, replace, &prefixes, "PREFIX", |p, ns| {
         let mut e = add_prefix(q, enc, p, ns, &tails)?;
         e.new_text = e.new_text.replace('\n', nl);
         Some(e)
     });
+    // A keyword of two words before its own second word writes its first;
+    // what stands between them stays.
+    let after = &toks[toks.partition_point(|t| (t.span.start as usize) < end)..];
+    if let Some(next) = after.iter().find(|t| t.kind != TokenKind::Comment) {
+        let word = next.text(text);
+        for item in &mut items {
+            if let (Some((first, second)), Some(CompletionTextEdit::Edit(e))) =
+                (item.label.split_once(' '), &mut item.text_edit)
+                && item.kind == Some(CompletionItemKind::KEYWORD)
+                && second.eq_ignore_ascii_case(word)
+            {
+                e.new_text = first.to_string();
+            }
+        }
+    }
     Some(CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
         items,
@@ -264,6 +295,14 @@ fn variables(cands: &mut Vec<Candidate>, st: &Structure, typed: &str, at: Span) 
             0,
         ));
     }
+}
+
+/// Whether the `?` that ends at `at` is the path modifier of a predicate
+/// whose object follows it.
+fn modifies_a_path(st: &Structure, at: u32) -> bool {
+    st.triples.iter().any(|t| {
+        t.predicate.is_some_and(|p| p.end == at) && t.object.is_some_and(|o| o.start >= at)
+    })
 }
 
 fn starts_with_ignore_case(word: &str, typed: &str) -> bool {
@@ -979,6 +1018,95 @@ mod tests {
         ));
         has(&got, &["?name"]);
         lacks(&got, &["?na", "?person"]);
+    }
+
+    /// Story 34: each keyword of two words the module offers, accepted
+    /// before its own second word, writes its first word only.
+    #[test]
+    fn a_multiword_keyword_before_its_second_word_writes_its_first() {
+        let words: Vec<&str> = [UPDATE_FORMS, MODIFIERS, EXPRESSION]
+            .concat()
+            .into_iter()
+            .filter(|w| w.contains(' '))
+            .collect();
+        assert_eq!(words.len(), 7, "{words:?}");
+        let mut wrong = Vec::new();
+        for word in words {
+            let (first, second) = word.split_once(' ').unwrap();
+            let typed = &first[..first.len() - 1];
+            let (before, after) = match second {
+                "BY" => ("SELECT ?s WHERE { ?s ?p ?o } ", format!(" {second} ?s")),
+                "DATA" => ("", format!(" {second} {{ <urn:a> <urn:b> <urn:c> }}")),
+                "WHERE" => ("", format!(" {second} {{ ?s ?p ?o }}")),
+                "EXISTS" => (
+                    "SELECT * WHERE { ?s ?p ?o FILTER(",
+                    format!(" {second} {{ ?s ?p ?o }}) }}"),
+                ),
+                "IN" => (
+                    "SELECT * WHERE { ?s ?p ?o FILTER(?o ",
+                    format!(" {second} (<urn:a>)) }}"),
+                ),
+                other => panic!("no case for {other}"),
+            };
+            let marked = format!("{before}{typed}|{after}");
+            let want = format!("{before}{first}{after}");
+            let got = accepted(&marked, word);
+            let doc = crate::sparql::Document::parse(&got, &PrefixMap::default(), None);
+            if got != want || doc.has_errors() {
+                wrong.push(format!("{word}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // A comment and a line break between the two words stay.
+        let marked = "SELECT ?s WHERE { ?s ?p ?o } ORD| # by\n BY ?s";
+        assert_eq!(
+            accepted(marked, "ORDER BY"),
+            "SELECT ?s WHERE { ?s ?p ?o } ORDER # by\n BY ?s"
+        );
+        // Before another word, both words.
+        let marked = "SELECT ?s WHERE { ?s ?p ?o } ORD| LIMIT 1";
+        assert_eq!(
+            accepted(marked, "ORDER BY"),
+            "SELECT ?s WHERE { ?s ?p ?o } ORDER BY LIMIT 1"
+        );
+    }
+
+    /// Story 35: on the label of a `PREFIX` line, prefix names; no term,
+    /// and no second declaration.
+    #[test]
+    fn a_prefix_label_offers_names_and_no_declaration() {
+        for marked in [
+            "PREFIX foa|: <http://xmlns.com/foaf/0.1/>\nSELECT * WHERE { ?s foaf:name ?o }",
+            "PREFIX foaf:| <http://example.org/>\nSELECT * WHERE { ?s foaf:name ?o }",
+        ] {
+            let items = items(marked);
+            let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+            assert!(labels.contains(&"foaf:"), "{marked:?}: {labels:?}");
+            for i in &items {
+                assert!(i.additional_text_edits.is_none(), "{marked:?}: {i:?}");
+                assert!(i.label.ends_with(':'), "{marked:?}: {labels:?}");
+            }
+        }
+    }
+
+    /// Story 36: `$` after an IRI starts a variable; so does `?`, but where
+    /// it is the path modifier of a predicate with its object after it.
+    #[test]
+    fn a_variable_is_offered_after_an_adjacent_iri() {
+        has(&offered("SELECT ?price WHERE { <urn:s>$| }"), &["$price"]);
+        has(&offered("SELECT ?price WHERE { <urn:s>?| }"), &["?price"]);
+        has(
+            &offered("SELECT ?price WHERE { <urn:s> <urn:p>?| }"),
+            &["?price"],
+        );
+        has(
+            &offered("SELECT ?price WHERE { <urn:s> <urn:p>$| }"),
+            &["$price"],
+        );
+        lacks(
+            &offered("SELECT ?price WHERE { <urn:s> <urn:p>?| <urn:o> }"),
+            &["?price"],
+        );
     }
 
     #[test]
