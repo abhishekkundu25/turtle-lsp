@@ -536,6 +536,7 @@ fn fix_all_in(
                     taken += 1;
                     kept.push((kind, n, at));
                 }
+                Added::Shared => kept.push((kind, n, at)),
                 Added::Waits => waiting += 1,
                 Added::Nothing => {}
             }
@@ -592,8 +593,10 @@ enum Added {
     /// An edit of it meets an edit of another fix: the next round offers
     /// it again, for the text this round leaves.
     Waits,
-    /// It changes nothing: it writes the text that is there, or only edits
-    /// another fix of the round makes too.
+    /// Another fix of the round makes the edits it needs: they go in once,
+    /// and it counts as taken for the next round, not as applied.
+    Shared,
+    /// It changes nothing: it writes the text that is there.
     Nothing,
 }
 
@@ -638,7 +641,7 @@ impl<'a> EditTransaction<'a> {
                 && Syntax::by_content(&self.files[i].uri)
                 && self.taken[i].range(..SNIFF_BYTES).next().is_some()
         };
-        let mut new = Vec::new();
+        let (mut new, mut shared) = (Vec::new(), false);
         for (i, s, e, text) in edits {
             if self.files[i].text.get(s..e) == Some(text.as_str()) {
                 continue;
@@ -652,6 +655,7 @@ impl<'a> EditTransaction<'a> {
             let there = met.map_or(&[][..], |(_, there)| there);
             if at_start && there.iter().any(|(te, t)| *te == e && *t == text) {
                 // Another fix makes this edit already.
+                shared = true;
                 continue;
             }
             let stacks = at_start
@@ -664,7 +668,11 @@ impl<'a> EditTransaction<'a> {
             new.push((i, s, e, text));
         }
         if new.is_empty() {
-            return Added::Nothing;
+            return if shared {
+                Added::Shared
+            } else {
+                Added::Nothing
+            };
         }
         for (i, s, e, text) in new {
             self.taken[i].entry(s).or_default().push((e, text));
@@ -1365,6 +1373,22 @@ mod tests {
         NOTE_FIX.set(false);
         assert_eq!((out.applied, out.left), (1, 1));
         assert_eq!(out.files[0].text, format!("# note\n{text}"));
+        // Two such findings make the same edit: it goes in once, and the
+        // second is not taken alone in the next round.
+        let two = format!("{text}{}", text.replace("/a>", "/b>"));
+        NOTE_FIX.set(true);
+        let out = fix_all_in(
+            &[file("a.ttl", &two)],
+            &Settings::default(),
+            false,
+            None,
+            &|_| true,
+        );
+        NOTE_FIX.set(false);
+        assert_eq!(
+            (out.applied, out.left, out.files[0].text.as_str()),
+            (1, 2, format!("# note\n{two}").as_str())
+        );
     }
 
     /// Fix twice equals fix once where the parser's recovery makes a
