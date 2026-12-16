@@ -241,17 +241,18 @@ dofile(os.getenv("BUILD_LUA"))`,
 test("build.lua asks for the win32-arm64 zip on Windows ARM64, however the machine name is cased", { skip }, async () => {
   const dir = checkout("win-arm")
   const tools = toolbox("tools-win-arm")
-  for (const machine of ["ARM64", "arm64"]) {
-    fs.writeFileSync(
-      path.join(home, "as-windows-arm.lua"),
-      `vim.uv.os_uname = function() return { sysname = "Windows_NT", machine = ${JSON.stringify(machine)} } end
+  fs.writeFileSync(
+    path.join(home, "as-windows-arm.lua"),
+    `vim.uv.os_uname = function() return { sysname = "Windows_NT", machine = os.getenv("FAKE_MACHINE") } end
 local has = vim.fn.has
 vim.fn.has = function(f) if f == "win32" then return 1 end return has(f) end
 dofile(os.getenv("BUILD_LUA"))`,
-    )
+  )
+  for (const machine of ["ARM64", "arm64"]) {
     requests.length = 0
     const r = await nvim(["-l", path.join(home, "as-windows-arm.lua")], {
       PATH: tools,
+      FAKE_MACHINE: machine,
       BUILD_LUA: path.join(dir, "build.lua"),
       TURTLE_LSP_RELEASE_URL: `${base}/gone`,
     })
