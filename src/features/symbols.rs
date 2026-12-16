@@ -775,6 +775,44 @@ mod tests {
         );
     }
 
+    /// An empty nested `@graph`, first or last in its parent's, stays
+    /// inside the parent in the outline when the statements are sorted.
+    #[test]
+    fn an_empty_nested_graph_stays_inside_its_parent_in_the_outline() {
+        let outline = |items: &str| -> Vec<(String, Vec<String>)> {
+            let text = format!(
+                r#"{{"@context": {{"ex": "http://example.org/"}}, "@id": "ex:g", "@graph": [{items}], "ex:p": {{"@id": "ex:x", "ex:k": 2}}, "ex:q": {{"@id": "ex:y", "ex:k": 3}}}}"#
+            );
+            let a = Analysis::with_syntax(
+                "file:///t/doc.jsonld".into(),
+                &text,
+                Arc::default(),
+                true,
+                Syntax::JsonLd,
+            );
+            document_symbols(&a, Encoding::Utf16)
+                .into_iter()
+                .map(|s| {
+                    let children = s.children.iter().flatten().map(|c| c.name.clone());
+                    (s.name, children.collect())
+                })
+                .collect()
+        };
+        let empty = r#"{"@id": "ex:empty", "@graph": []}"#;
+        let node = r#"{"@id": "ex:a", "ex:k": 1}"#;
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for items in [format!("{empty}, {node}"), format!("{node}, {empty}")] {
+            let got = outline(&items);
+            assert_eq!(got.len(), 3, "{items}: {got:?}");
+            assert_eq!(got[0], ("ex:g".into(), s(&["ex:a"])), "{items}: {got:?}");
+            assert_eq!(
+                (got[1].clone(), got[2].clone()),
+                (("ex:x".into(), s(&[])), ("ex:y".into(), s(&[]))),
+                "{items}: {got:?}"
+            );
+        }
+    }
+
     /// An RDF/XML document's outline names each subject by its IRI, not by
     /// the XML tag its span covers; its folds are on its lines.
     #[test]

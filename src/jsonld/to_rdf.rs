@@ -134,12 +134,19 @@ fn sort_statements(out: &mut Parsed) {
         t.statement = new_index[t.statement as usize];
     }
     // A graph's statements were pushed together, from its `@graph` items,
-    // which are together in the text: they stay together.
+    // which are together in the text: they stay together. An empty graph
+    // sits where its text does.
     for g in &mut out.graphs {
         let moved = new_index[g.statements.start as usize..g.statements.end as usize].iter();
-        if let (Some(&from), Some(&to)) = (moved.clone().min(), moved.max()) {
-            g.statements = from..to + 1;
-        }
+        g.statements = match (moved.clone().min(), moved.max()) {
+            (Some(&from), Some(&to)) => from..to + 1,
+            _ => {
+                let at = out
+                    .statements
+                    .partition_point(|s| s.span.start < g.span.start);
+                at as u32..at as u32
+            }
+        };
     }
 }
 
