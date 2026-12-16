@@ -358,8 +358,12 @@ pub(crate) struct Scanner<'a> {
     /// The entity declarations read, in order: name, its span, replacement
     /// text.
     declared: Vec<(&'a str, Span, Box<str>)>,
-    /// The external entities declared, not read ([`Entity::external`]).
+    /// The external entities declared, not read ([`Entity::external`]), at
+    /// most [`MAX_ENTITIES`].
     external: Vec<&'a str>,
+    /// The names of the entities declared, of both kinds: the first
+    /// declaration of a name binds (XML 1.0, 4.2).
+    bound: rustc_hash::FxHashSet<&'a str>,
     /// The steps of expansion taken, and the most allowed: see
     /// [`EXPANSION_PER_BYTE`].
     expanded: usize,
@@ -847,6 +851,7 @@ impl<'a> Scanner<'a> {
             doctypes: 0,
             declared: Vec::new(),
             external: Vec::new(),
+            bound: Default::default(),
             expanded: 0,
             budget: text.len().saturating_mul(EXPANSION_PER_BYTE) + MIN_EXPANSION,
             over_budget: false,
@@ -1583,14 +1588,12 @@ impl<'a> Scanner<'a> {
             _ => {
                 // Not read: reported where it is used. The first declaration
                 // binds (XML 1.0, 4.2), external or not.
-                if !parameter
-                    && !name.is_empty()
-                    && self.prolog
-                    && self.doctypes <= 1
-                    && !self.declared.iter().any(|d| d.0 == name)
-                    && !self.external.contains(&name)
-                {
-                    self.external.push(name);
+                if !parameter && !name.is_empty() && self.prolog && self.doctypes <= 1 {
+                    if self.external.len() >= MAX_ENTITIES {
+                        self.too_many(name_span);
+                    } else if self.bound.insert(name) {
+                        self.external.push(name);
+                    }
                 }
                 self.skip_decl();
                 return;
@@ -1610,19 +1613,23 @@ impl<'a> Scanner<'a> {
         if parameter || name.is_empty() || !self.prolog || self.doctypes > 1 {
             return;
         }
-        if self.declared.iter().any(|d| d.0 == name) || self.external.contains(&name) {
-            // The first declaration binds (XML 1.0, 4.2).
+        if self.declared.len() >= MAX_ENTITIES {
+            self.too_many(name_span);
             return;
         }
-        if self.declared.len() >= MAX_ENTITIES {
-            self.error(
-                name_span,
-                format!("more than {MAX_ENTITIES} entities are declared: this one is not read"),
-            );
+        if !self.bound.insert(name) {
+            // The first declaration binds (XML 1.0, 4.2).
             return;
         }
         let value = self.entity_value(from, to);
         self.declared.push((name, name_span, value));
+    }
+
+    fn too_many(&mut self, name_span: Span) {
+        self.error(
+            name_span,
+            format!("more than {MAX_ENTITIES} entities are declared: this one is not read"),
+        );
     }
 
     /// The replacement text of the entity value `from..to` (XML 1.0, 4.5):
@@ -2633,6 +2640,36 @@ mod tests {
             let (ev, _) = events(&t);
             assert!(ev.len() <= t.len() * 2 + 2, "{t:?}");
         }
+    }
+
+    /// Many external entity declarations, of one name each, are read in
+    /// time linear in their number: past [`MAX_ENTITIES`] of them each is
+    /// refused at once, and a name is looked up in a set. N and 2N: at
+    /// most 2.2 times the time, the fastest of five reads each.
+    #[test]
+    fn timing_many_external_entity_declarations_read_in_linear_time() {
+        let make = |n: usize| {
+            let decls: String = (0..n)
+                .map(|i| format!("<!ENTITY e{i} SYSTEM \"x\">"))
+                .collect();
+            format!("<!DOCTYPE r [{decls}]><r/>")
+        };
+        let time = |text: &str| {
+            let t = Instant::now();
+            drop(events(text));
+            t.elapsed()
+        };
+        let (small_text, big_text) = (make(10_000), make(20_000));
+        let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+        for _ in 0..5 {
+            small = small.min(time(&small_text));
+            big = big.min(time(&big_text));
+        }
+        eprintln!("external declarations: {small:?} at 10,000, {big:?} at 20,000");
+        assert!(
+            big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
+            "{big:?} at 20,000, {small:?} at 10,000"
+        );
     }
 
     /// A run of references to a markup entity is read in time linear in

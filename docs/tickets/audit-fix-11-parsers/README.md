@@ -375,6 +375,10 @@ of `check` is a follow-up, not part of A2-14.
   with a list of name characters (`['-' | '0' ..= '9' | …] or ['_']`).
   Not landed, as some messages get worse. Next: leave the name characters
   out of `describe`, and find why the call's `(` is the furthest failure.
+- RDF/XML: the silence after a triple term past 128 levels is cleared
+  only when the whole nest of triple terms closes (`Grammar::too_deep`); an
+  empty `parseType="Triple"` later in the same outer triple term is not
+  reported. A per-term flag would report it (review 11, re-check).
 
 ## Coverage
 
