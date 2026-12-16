@@ -24,7 +24,8 @@ edits `Cargo.toml` or the lock files. If turbowl#22 is not released when
 this PR's other tickets are done, the close-out moves it.
 
 **Blocked by:** the release of turbowl#22 (outside this repository).
-**Status:** todo. **Size:** S (the pin, and a test).
+**Status:** moved to PR 12, where ticket 20 holds it (turbowl#22 is not
+released). **Size:** S (the pin, and a test).
 
 Files: `Cargo.toml` (~:50), `Cargo.lock`, `web/engine/Cargo.lock`, `src/reasoning/worker.rs` (tests ~:1055-1135), `test/query-lsp.test.mjs`.
 

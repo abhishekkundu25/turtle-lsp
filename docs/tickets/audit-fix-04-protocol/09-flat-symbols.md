@@ -10,7 +10,7 @@ flattened in `ide::display` into `SymbolInformation` (name, kind, location
 with the document's URI and the symbol's range, the parent's name as
 `containerName`) and answered as `Flat`.
 
-**Blocked by:** 08 (`ClientCaps`). **Status:** todo. **Size:** S (about 40
+**Blocked by:** 08 (`ClientCaps`). **Status:** done (1c1aaf38). **Size:** S (about 40
 lines).
 
 Files: `src/server/caps.rs` (one field), `src/server.rs` (the `DocumentSymbolRequest` arm ~:1748-1754), `src/ide/display.rs` (~:51-57), `src/server/tests.rs`.

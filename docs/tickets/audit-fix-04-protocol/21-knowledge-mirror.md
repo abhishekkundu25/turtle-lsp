@@ -20,7 +20,7 @@ PR 12 unchanged.
 
 **Blocked by:** none. It moves ~:299-333 of
 `src/server/workspace_diagnostics.rs` and changes the one call at ~:285; 19
-comes after it. **Status:** todo. **Size:** S to M (about
+comes after it. **Status:** done (b1e6052a). **Size:** S to M (about
 40 lines moved, about 30 changed in `graph.rs`).
 
 Files: `src/knowledge/mirror.rs` (new), `src/knowledge.rs` (one `mod` line), `src/server/workspace_diagnostics.rs` (~:285, ~:299-333), `src/extensions/graph.rs` (~:55-96), `src/extensions/mod.rs` (the kept mirror), `test/graph.test.mjs`.

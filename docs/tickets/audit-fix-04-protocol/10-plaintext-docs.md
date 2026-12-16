@@ -14,7 +14,7 @@ conversion is at the two exits, where `ide::Session` hands the answer out
 ticks, link syntax reduced to its text and URL).
 
 **Blocked by:** 08 (`ClientCaps`), 09 (lock only: adjacent functions of
-`src/ide/display.rs`). **Status:** todo. **Size:** M (about 100
+`src/ide/display.rs`). **Status:** done (22d521db, 17a7e2a1). **Size:** M (about 100
 lines: one plain-text function and two call sites). The reason for M is the
 conversion function; it is new code with no second use today.
 

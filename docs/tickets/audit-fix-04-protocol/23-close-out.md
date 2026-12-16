@@ -31,7 +31,7 @@ this ticket edits them.
   status, the decisions as decided.
 
 **Blocked by:** 01 to 18 and 20; 19, 21 and 22 each done here or moved to
-PR 12 (this README says which). **Status:** todo. **Size:**
+PR 12 (this README says which). **Status:** done (the close-out commit). **Size:**
 documents only.
 
 Files: `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `editors/vscode/schemas/turtle-lsp.schema.json`, `docs/specs/audit-fix-04-protocol.md`, this README.

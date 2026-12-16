@@ -18,7 +18,7 @@ by the rescan that is still on.
 (lock only: `src/server/caps.rs` and the capability matrix test, which 09,
 10 and 11 extend one after the other).
 `register_watchers` is also edited by `audit-fix-03` (the glob, one line at
-~:1588). **Status:** todo. **Size:** S (about 20 lines).
+~:1588). **Status:** done (084efd96, 31103809). **Size:** S (about 20 lines).
 
 Files: `src/server/caps.rs`, `src/server.rs` (~:384-385, the `Response` arm ~:1004-1013, `register_watchers` ~:1606-1607), `test/sparql-navigation.test.mjs`, `src/server/review_tests.rs`.
 

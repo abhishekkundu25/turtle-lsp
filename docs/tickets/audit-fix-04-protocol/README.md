@@ -8,29 +8,29 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A query run publishes its file only when the server accepts it](01-run-query-publish.md) | `A1/A1/A1-14`, `A1/A1/A1-17` | done | — | **`src/extensions/run_query.rs`**, **`src/server/tests.rs`** |
-| 02 | [A cancel stops the request before it, and shutdown answers every run](02-cancel-order-and-shutdown.md) | `B2/T6/b2-T6-9`, `B2/T6/b2-T6-10` | done | 01 (lock) | **`src/server.rs`** (`cancelled`, `step`, `shutdown`), **`src/extensions/run_query.rs`**, **`src/server/tests.rs`**, **`test/query-lsp.test.mjs`** |
-| 03 | [The newest thing the client said about its settings wins](03-config-answers.md) | `A1/S10/S10-3` (+dup `A1/A5/A5-3`), `B1/S10/S10b-7` | done | — | **`src/server/layers.rs`**, **`src/server.rs`** (the `Response` arm), **`tests/server_lifecycle.rs`** |
-| 04 | [`maxTriples: 0` means no limit](04-zero-is-no-limit.md) | `B1/S9/B1-S9-2` | done | — (decision D4) | `src/settings.rs`, **`editors/vscode/package.json`** (~:279), `test/settings-file.test.mjs`, **`test/shacl-validate.test.mjs`** |
-| 05 | [The manifest offers a setting only where the server reads it](05-settings-scope-window.md) | `B2/T8/b2-T8-9` | done | 04 (lock); decision D5 | **`editors/vscode/package.json`** (13 `scope` lines), **`editors/vscode/test/manifest.test.mjs`** |
-| 06 | [The browser reads turtle-lsp.json with the server's own reader](06-browser-settings-file.md) | `B2/T8/b2-T8-11`, `B2/T8/b2-T8-6` | done | 03 (lock), 04; `audit-fix-02/08-host-recovery` (and `13-worker-host`, if it was built) | **`src/server/layers.rs`**, `src/server/embedded.rs`, **`src/server.rs`** (`reload_settings_file`), `src/lib.rs`, `web/engine/src/api.rs`, `editors/vscode/src/web/handler.ts`, **`editors/vscode/src/web/extension.ts`** (`settingsFileLayer`), `editors/vscode/src/client.ts`, `editors/vscode/src/activate.ts`, `editors/vscode/test/configuration.test.mjs`, `web/test/engine.test.mjs`, **`tests/server_lifecycle.rs`** |
-| 07 | [VS Code for the Web shows Run query](07-web-run-query.md) | `B2/T8/b2-T8-1` | done | — | **`editors/vscode/src/web/extension.ts`** (~:1-19, ~:164-171), **`editors/vscode/package.json`** (~:84), **`editors/vscode/test/manifest.test.mjs`**, `editors/vscode/test/web/suite.mjs` |
-| 08 | [The client's capabilities are read once, into one value](08-client-caps.md) | `B2/T6/b2-T6-5`, `B2/T6/b2-T6-4` | done | — | **`src/server/caps.rs`** (new), **`src/server.rs`** (`configure`, `capabilities`, `session`, the code-action arm), `src/server/registrations.rs`, **`src/server/tests.rs`** |
-| 09 | [A client that takes flat document symbols gets them](09-flat-symbols.md) | `B2/T6/b2-T6-3` | done | 08 | **`src/server/caps.rs`**, **`src/server.rs`** (the symbol arm), **`src/ide/display.rs`**, **`src/server/tests.rs`** |
-| 10 | [Hover and completion documentation in the format the client reads](10-plaintext-docs.md) | `B2/T6/b2-T6-6` | done | 08, 09 (lock) | **`src/server/caps.rs`**, **`src/server.rs`** (`session`), `src/ide/mod.rs`, **`src/ide/display.rs`**, `src/ide/edit.rs`, **`src/server/tests.rs`** |
-| 11 | [The server rescans for queries until the client confirms its watchers](11-watcher-registration.md) | `B2/T6/b2-T6-1` | done | 08, 03 (lock), 10 (lock) | **`src/server/caps.rs`**, **`src/server.rs`** (~:384, the `Response` arm, `register_watchers`), `test/sparql-navigation.test.mjs`, `src/server/review_tests.rs` |
-| 12 | [Unrelated requests do not postpone a cross-file refresh](12-debounce-on-transition.md) | `B2/T6/b2-T6-14` | done | — | **`src/server/refresh.rs`**, **`src/server.rs`** (`check_described`), **`tests/server_lifecycle.rs`** |
-| 13 | [What other documents display has its own change channel](13-display-channel.md) | `A1/A5/A5-4`, `B2/T4/b2-T4-K1` | done | 12 | **`src/knowledge.rs`**, **`src/knowledge/update.rs`**, **`src/server/refresh.rs`**, **`src/server.rs`** (~:910-932), **`src/knowledge/tests.rs`**, `test/display.test.mjs` |
-| 14 | [A changed query refreshes the reference lenses it changes](14-lens-channel.md) | `B2/T6/b2-T6-2` | done | 13, 17 (lock) | **`src/server/refresh.rs`**, **`src/server.rs`** (open, change, close, watched files), `test/lens.test.mjs` |
-| 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | done | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
-| 16 | [A result ID of a closed file names the text on disk](16-result-ids.md) | `A1/A5/A5-11` | done | — | **`src/server.rs`** (~:1540), **`src/server/tests.rs`** |
-| 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | done | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
-| 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | done | 12-17 | `tests/refresh_oracle.rs` (new) |
-| 19 | [One "newest job wins" worker](19-worker-latest.md) | — (plan items O2, O7) | todo | 17, 21 (lock) | `src/worker.rs`, **`src/features/shacl_validate.rs`**, **`src/server/shacl.rs`**, **`src/reasoning/worker.rs`**, `src/reasoning/diagnostics.rs`, **`src/server/reasoning.rs`**, **`src/server/workspace_diagnostics.rs`** |
-| 20 | [The main loop does not wait for a proof, or validate after a query edit](20-main-loop-leftovers.md) | — (plan items P8, P6) | done | — | `src/features/hover.rs`, **`src/ide/display.rs`** (~:32-50), **`src/server.rs`** (~:768, ~:1057-1060, the hover arm), **`src/server/tests.rs`**, `test/reasoning-hover.test.mjs` |
-| 21 | [One mirror of the index for worker threads](21-knowledge-mirror.md) | — (issue #71) | done | — | `src/knowledge/mirror.rs` (new), **`src/knowledge.rs`** (one `mod` line), **`src/server/workspace_diagnostics.rs`** (~:285, ~:299-333), `src/extensions/graph.rs`, `src/extensions/mod.rs`, `test/graph.test.mjs` |
-| 22 | [A reasoning run stops inside a round](22-in-round-cancel.md) | — (needs turbowl#22; can move to PR 12) | todo | the release of turbowl#22 | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, **`src/reasoning/worker.rs`** (tests), **`test/query-lsp.test.mjs`** |
-| 23 | [Close-out, PR 04](23-close-out.md) | — | todo | 01-18, 20; 19, 21 and 22 each done or moved to PR 12 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `editors/vscode/schemas/turtle-lsp.schema.json`, the spec, this README |
+| 01 | [A query run publishes its file only when the server accepts it](01-run-query-publish.md) | `A1/A1/A1-14`, `A1/A1/A1-17` | done (c443caba) | — | **`src/extensions/run_query.rs`**, **`src/server/tests.rs`** |
+| 02 | [A cancel stops the request before it, and shutdown answers every run](02-cancel-order-and-shutdown.md) | `B2/T6/b2-T6-9`, `B2/T6/b2-T6-10` | done (ac311884) | 01 (lock) | **`src/server.rs`** (`cancelled`, `step`, `shutdown`), **`src/extensions/run_query.rs`**, **`src/server/tests.rs`**, **`test/query-lsp.test.mjs`** |
+| 03 | [The newest thing the client said about its settings wins](03-config-answers.md) | `A1/S10/S10-3` (+dup `A1/A5/A5-3`), `B1/S10/S10b-7` | done (5119d944) | — | **`src/server/layers.rs`**, **`src/server.rs`** (the `Response` arm), **`tests/server_lifecycle.rs`** |
+| 04 | [`maxTriples: 0` means no limit](04-zero-is-no-limit.md) | `B1/S9/B1-S9-2` | done (3703d6b7) | — (decision D4) | `src/settings.rs`, **`editors/vscode/package.json`** (~:279), `test/settings-file.test.mjs`, **`test/shacl-validate.test.mjs`** |
+| 05 | [The manifest offers a setting only where the server reads it](05-settings-scope-window.md) | `B2/T8/b2-T8-9` | done (43bc0169) | 04 (lock); decision D5 | **`editors/vscode/package.json`** (13 `scope` lines), **`editors/vscode/test/manifest.test.mjs`** |
+| 06 | [The browser reads turtle-lsp.json with the server's own reader](06-browser-settings-file.md) | `B2/T8/b2-T8-11`, `B2/T8/b2-T8-6` | done (e9a5998f, c468c675) | 03 (lock), 04; `audit-fix-02/08-host-recovery` (and `13-worker-host`, if it was built) | **`src/server/layers.rs`**, `src/server/embedded.rs`, **`src/server.rs`** (`reload_settings_file`), `src/lib.rs`, `web/engine/src/api.rs`, `editors/vscode/src/web/handler.ts`, **`editors/vscode/src/web/extension.ts`** (`settingsFileLayer`), `editors/vscode/src/client.ts`, `editors/vscode/src/activate.ts`, `editors/vscode/test/configuration.test.mjs`, `web/test/engine.test.mjs`, **`tests/server_lifecycle.rs`** |
+| 07 | [VS Code for the Web shows Run query](07-web-run-query.md) | `B2/T8/b2-T8-1` | done (f0df0f16) | — | **`editors/vscode/src/web/extension.ts`** (~:1-19, ~:164-171), **`editors/vscode/package.json`** (~:84), **`editors/vscode/test/manifest.test.mjs`**, `editors/vscode/test/web/suite.mjs` |
+| 08 | [The client's capabilities are read once, into one value](08-client-caps.md) | `B2/T6/b2-T6-5`, `B2/T6/b2-T6-4` | done (f8cd0ffd, 99fa67c7, 39729658) | — | **`src/server/caps.rs`** (new), **`src/server.rs`** (`configure`, `capabilities`, `session`, the code-action arm), `src/server/registrations.rs`, **`src/server/tests.rs`** |
+| 09 | [A client that takes flat document symbols gets them](09-flat-symbols.md) | `B2/T6/b2-T6-3` | done (1c1aaf38) | 08 | **`src/server/caps.rs`**, **`src/server.rs`** (the symbol arm), **`src/ide/display.rs`**, **`src/server/tests.rs`** |
+| 10 | [Hover and completion documentation in the format the client reads](10-plaintext-docs.md) | `B2/T6/b2-T6-6` | done (22d521db, 17a7e2a1) | 08, 09 (lock) | **`src/server/caps.rs`**, **`src/server.rs`** (`session`), `src/ide/mod.rs`, **`src/ide/display.rs`**, `src/ide/edit.rs`, **`src/server/tests.rs`** |
+| 11 | [The server rescans for queries until the client confirms its watchers](11-watcher-registration.md) | `B2/T6/b2-T6-1` | done (084efd96, 31103809) | 08, 03 (lock), 10 (lock) | **`src/server/caps.rs`**, **`src/server.rs`** (~:384, the `Response` arm, `register_watchers`), `test/sparql-navigation.test.mjs`, `src/server/review_tests.rs` |
+| 12 | [Unrelated requests do not postpone a cross-file refresh](12-debounce-on-transition.md) | `B2/T6/b2-T6-14` | done (a639827e, bc515d6b) | — | **`src/server/refresh.rs`**, **`src/server.rs`** (`check_described`), **`tests/server_lifecycle.rs`** |
+| 13 | [What other documents display has its own change channel](13-display-channel.md) | `A1/A5/A5-4`, `B2/T4/b2-T4-K1` | done (86250ae1, 1f6aa3bb) | 12 | **`src/knowledge.rs`**, **`src/knowledge/update.rs`**, **`src/server/refresh.rs`**, **`src/server.rs`** (~:910-932), **`src/knowledge/tests.rs`**, `test/display.test.mjs` |
+| 14 | [A changed query refreshes the reference lenses it changes](14-lens-channel.md) | `B2/T6/b2-T6-2` | done (361142dd) | 13, 17 (lock) | **`src/server/refresh.rs`**, **`src/server.rs`** (open, change, close, watched files), `test/lens.test.mjs` |
+| 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | done (b08c9daa, 24f6c2f8) | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
+| 16 | [A result ID of a closed file names the text on disk](16-result-ids.md) | `A1/A5/A5-11` | done (c20201f8) | — | **`src/server.rs`** (~:1540), **`src/server/tests.rs`** |
+| 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | done (5b3a1303) | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
+| 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | done (c32f279e, 183e3ddb, 524a9993) | 12-17 | `tests/refresh_oracle.rs` (new) |
+| 19 | [One "newest job wins" worker](19-worker-latest.md) | — (plan items O2, O7) | moved to PR 12 (decision 04-D) | 17, 21 (lock) | `src/worker.rs`, **`src/features/shacl_validate.rs`**, **`src/server/shacl.rs`**, **`src/reasoning/worker.rs`**, `src/reasoning/diagnostics.rs`, **`src/server/reasoning.rs`**, **`src/server/workspace_diagnostics.rs`** |
+| 20 | [The main loop does not wait for a proof, or validate after a query edit](20-main-loop-leftovers.md) | — (plan items P8, P6) | done (07e02a0b) | — | `src/features/hover.rs`, **`src/ide/display.rs`** (~:32-50), **`src/server.rs`** (~:768, ~:1057-1060, the hover arm), **`src/server/tests.rs`**, `test/reasoning-hover.test.mjs` |
+| 21 | [One mirror of the index for worker threads](21-knowledge-mirror.md) | — (issue #71) | done (b1e6052a) | — | `src/knowledge/mirror.rs` (new), **`src/knowledge.rs`** (one `mod` line), **`src/server/workspace_diagnostics.rs`** (~:285, ~:299-333), `src/extensions/graph.rs`, `src/extensions/mod.rs`, `test/graph.test.mjs` |
+| 22 | [A reasoning run stops inside a round](22-in-round-cancel.md) | — (needs turbowl#22; can move to PR 12) | moved to PR 12 (its ticket 20); waits for turbowl#22 | the release of turbowl#22 | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, **`src/reasoning/worker.rs`** (tests), **`test/query-lsp.test.mjs`** |
+| 23 | [Close-out, PR 04](23-close-out.md) | — | done (this close-out) | 01-18, 20; 19, 21 and 22 each done or moved to PR 12 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `editors/vscode/schemas/turtle-lsp.schema.json`, the spec, this README |
 
 Sizes (source lines only): S: 01, 02, 03, 04, 05, 07, 09, 11, 12, 14, 16,
 20, 22. S to M: 08, 21. M: 06 (the engine gets a file layer; about 60 lines
@@ -41,7 +41,18 @@ L. 18 is test code only (about 350 lines).
 
 Tickets 19, 20, 21 and 22 close no row of the TSV. 19 and 21 are
 deduplication the plan lists for this PR; 20 is two performance items; 22
-waits for TurbOWL. 19, 21 and 22 block nothing and can move to PR 12.
+waits for TurbOWL. 21 and 20 are done here. 19 and 22 moved to PR 12:
+
+- **19** (`worker::Latest`) closes no finding and was not started. The
+  maintainer moved it under decision 04-D. It is listed in
+  [PR 12's README](../audit-fix-12-imports-and-leftovers/README.md) as a
+  carried ticket, with its file here unchanged. It edits
+  `src/features/shacl_validate.rs`, `src/server/shacl.rs` and
+  `src/reasoning/worker.rs`, which PR 10 edits, so it is built there after
+  PR 10 is merged.
+- **22** (in-round cancel) waits for the release of turbowl#22, which has
+  not come. PR 12's ticket 20 is its placeholder already; this ticket goes
+  there unchanged.
 
 ## How the lock files stay apart
 
@@ -103,7 +114,7 @@ READMEs (`$SP/waveb/check2.py`). The numbers are ticket numbers.
 | `src/server.rs` | see "How the lock files stay apart" | 04: the version part of the result ID in `pull_diagnostics` (~:1538-1539) and 14: one line there (~:1543), on both sides of ticket 16's ~:1540; 12: `WATCHED_FILES` (~:98-102) and the glob line of `register_watchers` (~:1588, 18 lines above ticket 11's ~:1606); 07: `watched_files_changed` (another line than ticket 14's call); 06: `reindexed`, `merge_index`; 09: `reindex_in_background`, a new `settle_cross_file`, and one call in the rename, references, definition, type-definition, implementation, workspace-symbol and type-hierarchy arms of `request` (this PR edits the symbol, code-action and hover arms) | — |
 | `src/server/workspace_diagnostics.rs` | 21: `Mirror` (~:285, ~:299-333); 19: the loop and `State` (~:70-84, ~:208-297) | 14: `wsdiag_closed` (~:475-505) | — |
 | `src/ide/mod.rs` | 10: one builder flag on `Session` | 14: `Session::find` (~:118-125) | — |
-| `src/workspace.rs`, `src/workspace/document.rs` | 17: the composed edit of a batch, and one accessor | 04: `change_doc` and the revision count (the same function and struct); 08, 09, 10, 11: other parts of `src/workspace.rs` | — |
+| `src/workspace.rs`, `src/workspace/document.rs` | Planned: 17, the composed edit of a batch, and one accessor. Built: 17 touches neither (Departures); 11 edits the doc comment of `set_rescan_sparql` in `src/workspace.rs` and adds `stop_rescanning_sparql` to `src/workspace/sparql_files.rs` | 04: `change_doc` and the revision count (the same function and struct); 08, 09, 10, 11: other parts of `src/workspace.rs` | — |
 | `src/server/tests.rs`, `src/server/review_tests.rs` | 01, 02, 08, 09, 10, 11, 16, 17, 20: new tests | 09, 06: new tests | — |
 | `editors/vscode/package.json` | 07: ~:84; 04: ~:279; 05: the 13 `scope` lines | 15: the two graph menu `when` clauses (~:433, ~:440) | — |
 | `editors/vscode/test/manifest.test.mjs` | 05: ~:75-91 and a test near ~:235; 07: ~:210-220 | 15: new tests at the end | — |
@@ -116,7 +127,8 @@ READMEs (`$SP/waveb/check2.py`). The numbers are ticket numbers.
 
 Where hunks touch, and who rebases: `pull_diagnostics` (ticket 16 here,
 between two single-line edits of PR 03); `change_doc` and `document.rs`
-(ticket 17 here, ticket 04 of PR 03); `ClientSetup` in `activate.ts`
+(planned for ticket 17 here, which in the end does not touch them; ticket
+04 of PR 03); `ClientSetup` in `activate.ts`
 (~:15-30: ticket 06 here removes `baseSettings`; PR 05 changes one field's
 type and adds one); `activate` in `web/extension.ts` (~:149-178: ticket 07
 here deletes ~:164-171; PR 05 edits ~:153-161). The PR that merges second
@@ -134,42 +146,82 @@ The machine has 12 cores; each wave runs at most 8 slices.
 4. **D:** 11, 18.
 5. **E:** 23, after the full validation.
 
-Ticket 22 is in no wave: it starts when turbowl#22 is released, alone, or
-moves to PR 12.
+Ticket 22 is in no wave: it moved to PR 12 (its ticket 20), as did 19,
+which was not started.
 
 ## Decisions and open choices in the tickets
 
-Decisions of ROOT-CAUSE-PLAN.md section 6 (not yet approved): **D4** in
-ticket 04 (recommended: `0` is no limit) and **D5** in ticket 05
-(recommended: window scope). Each ticket says what changes with the other
-answer.
+Decided: every decision and open choice took its recommended answer,
+except 04-D, which moved ticket 19 to PR 12. Decisions of
+ROOT-CAUSE-PLAN.md section 6: **D4** in ticket 04 (`0` is no limit) and
+**D5** in ticket 05 (window scope).
 
-Open choices that are local to this PR (each has a recommendation the
-ticket is written for):
+Open choices that are local to this PR, as the tickets were written:
 
 - **04-A (ticket 17):** stored SHACL and reasoning results move with the
-  text; the smaller option leaves them out until the next run.
+  text; the smaller option leaves them out until the next run. Taken, by
+  another mechanism than the ticket's (Departures, 17), which the
+  maintainer accepted.
 - **04-B (ticket 06):** the engine reads `turtle-lsp.json`; the smaller
   option is a four-line union in the TypeScript copy.
 - **04-C (ticket 08):** a client without code-action literals gets no code
   actions; command delivery is a follow-up.
 - **04-D (ticket 19):** `worker::Latest` is built here; it can move to
-  PR 12.
+  PR 12. Moved to PR 12.
 
 ## Departures
 
+- **01:** the run's temporary file is `<stem>.<pid>.<n>.md.tmp` (the
+  process ID and a count of the process's runs) in place of `<stem>.<run
+  id>.md.tmp`: the name is the run's own also when two servers share the
+  cache folder. To test the module, `Client::new`, `Progress::new`
+  and `wire::memory` / `Outbox` became `pub(crate)`.
+- **06:** the engine gets the file's text, not the parsed object: the
+  engine op `lsp_settings_file` passes it to
+  `Embedded::set_settings_file(Option<String>)`, so the server parses it
+  with its own reader (byte order mark, size limit, the same warnings) and
+  the TypeScript side reads no key. Reloads run one at a time, and on a
+  start the file goes before the workspace's files (`c468c675`), so the
+  files are not analysed twice.
+- **08 and 09:** 04-C and the flat symbols made 14 Node files red at
+  first (63 tests): no test client declared `codeActionLiteralSupport` or
+  `hierarchicalDocumentSymbolSupport`. `99fa67c7` makes the test clients
+  declare them, as VS Code and Neovim do, under the caller's own entries
+  (`test/lsp-client.mjs` `startServer`, `web/test/lsp.test.mjs`,
+  `editors/vscode/test/web-worker.test.mjs`), and so does the Toolbox's
+  `initialize` (`web/app/editor.js`), whose outline and quick fixes would
+  have gone otherwise. None of these files is in the tickets' lists.
+- **10:** the first converter followed CommonMark's flanking rules and
+  took 242 source lines, about twice the estimate. `17a7e2a1` replaced it
+  with one that drops only the marks the hover and completion builders
+  write: 113 source lines for the ticket (`src/ide/plain.rs` has 46). Names
+  with `_` or `*` stay as they are, because the builders write no emphasis
+  there.
+- **11:** a query file made between the last folder listing and the
+  client's Ok to the watchers' registration was never found. `31103809`
+  lists the folders once more when the Ok comes
+  (`Workspace::stop_rescanning_sparql`, `src/workspace/sparql_files.rs`,
+  not in the ticket's file list).
+- **12:** the control test leaves 75 ms to spare, not 20 ms, so it holds on
+  a loaded machine (`bc515d6b`).
 - **13:** a label or definition entry also carries a 32-bit hash of its
   text as written (`Keyed::exact`; the entry stays 24 bytes), because the
   text key folds letter case and outer white space: without it `Apple` to
   `apple` moves no channel. The diff is the scan `counts::repost` already
-  makes (`src/knowledge/counts.rs`, not in the ticket's file list).
+  makes (`src/knowledge/counts.rs`, not in the ticket's file list). A
+  comment carries no hash (`1f6aa3bb`): no other document shows one.
 - **15:** the subjects are not listed in `Changes.iris` but in a list of
   their own, `Changes.links`: the shape lint and the SKOS checks are not
   kept between edits, and an IRI in `iris` makes every open document run its
   label checks in full on the keystroke. A subject's super terms are in the
   diff too (`is_known_class` reads `in_class_hierarchy`), and a prefix is
   listed also when the number of files of its most used namespace changes
-  (the fix's title states it).
+  (the fix's title states it). Because a type change now moves the
+  described generation, the existing test
+  `described_generation_moves_only_when_the_described_set_does`
+  (`src/knowledge/tests.rs`) was changed to expect it. The link summary skips the predicates that
+  feed an index and hashes with one multiplication (`24f6c2f8`), so a
+  labelled vocabulary's facts cost what they did before it.
 - **16:** the line "a closed `.rq` file pulled twice gets no `unchanged`
   answer" is not asserted: at this base a closed query still has a `disk`
   result ID, and `audit-fix-03` ticket 14 removes it. The class test
@@ -181,7 +233,8 @@ ticket is written for):
   workspace. Each document's results keep the text they are placed on and
   their bytes in it (`src/server/results.rs`, new); when the document is
   diagnosed on another text, they move by the difference of the two texts
-  (what both start with and end with). `src/workspace.rs` and
+  (what both start with and end with). The maintainer accepted this
+  mechanism and its cost. `src/workspace.rs` and
   `src/workspace/document.rs` are not touched. What changes against the
   ticket: a full-text `didChange` leaves out only the results in the part
   that changed; a result that lands after an edit made during its run, a
@@ -210,6 +263,12 @@ ticket is written for):
   workspace/inlayHint/refresh came"); with the links and the prefix
   majority of ticket 15 not listed, sequences 10, 16, 25, 31, 46, 69, 100
   and 179 fail ("unchanged, but the report changed").
+- **20:** on threads every hover with a proof search is held at once,
+  also one whose proofs would have come within the old 200 ms wait. A
+  second hover then answers the first as cancelled, as it did for a long
+  search. When the hold cannot start, the hover is answered at once
+  without the proofs.
+- **19 and 22:** moved to PR 12 (see the notes under the table).
 - **21:** the move alone. On `main` (a workspace of 100 files and 20,000
   triples, best of five, machine under load): a `turtle/graph` request with
   the default parameters takes 194 ms the first time and 111 to 199 ms
@@ -217,7 +276,10 @@ ticket is written for):
   the index is at most the 3.5 ms, under 2% of a default request and
   inside its noise, so the budget "at most half the time of the first" has
   nothing to gain from a kept mirror: none is kept, and no test of that
-  budget is added. `Mirror` is in `src/knowledge/mirror.rs`; the graph
+  budget is added. The graph's test of its own copy was rewritten as
+  `a_synced_mirror_answers_what_the_index_answers` (`src/extensions/graph.rs`),
+  against the spec's line that a refactor's tests stay green without
+  edits: the code it tested (`rebuild`) is deleted. `Mirror` is in `src/knowledge/mirror.rs`; the graph
   request syncs a new one in place of `rebuild`, which is deleted.
 
 ## Follow-ups
@@ -225,7 +287,23 @@ ticket is written for):
 - A reference lens of one RDF document counts the uses in the others, and
   an edit that adds or drops such a use asks for no lens refresh (found
   while writing the oracle of ticket 18, which does not require it). The
-  display channel could carry a change of an IRI's reference count.
+  display channel could carry a change of an IRI's reference count. The
+  maintainer made it a follow-up.
+- Benchmark rows for the maintainer's run: the lanes' A/B runs through
+  stdio were bimodal on the loaded machine and did not resolve. Rows to
+  read: `big-labels` and `big-vocab` (tickets 13 and 15), the hover row of
+  `requests-100k` (20), and the `…-typing` rows of `shacl` and
+  `trig-shacl` (17; lane 04a's keystroke with 1,000 stored violations is
+  its own script, not a bench row). In-process figures of lane 04a (`Embedded`, 600
+  keystrokes, rounds alternated with the base built from `1e30d463`):
+  a 5,000-subject document, minimum 3.340 ms on the base and 3.308 ms on
+  the branch, labelled 5.025 ms and 5.011 ms; 1,000 stored SHACL results,
+  minimum 2.236 ms and 2.156 ms (p10 2.306 ms both). The knowledge facts of
+  a 2.4 MB labelled vocabulary take 1.44 ms, as before ticket 15.
+- A deleted folder of `.rq` files sends no lens refresh: the watcher's
+  event names the folder, not the queries in it (ticket 14).
+- Ticket 19 (`worker::Latest`) and ticket 22 (in-round cancel) are in
+  PR 12 (see the notes under the table).
 - `relatedInformation` locations of SHACL results and reasoning findings,
   and the line numbers written in a reasoning message, stay where the run
   put them until the next run (ticket 17 moves the ranges only).
@@ -236,7 +314,7 @@ ticket is written for):
 - Per-folder settings in a multi-root workspace (D5's other answer).
 - Code actions as commands for clients without literal support (04-C).
 - `imports::worker` on `worker::Latest` (it needs a debounce and a merge of
-  superseded jobs).
+  superseded jobs), with ticket 19 in PR 12.
 - The stale-action half of `B2/T5/b2-T5-3`: an action built for an old
   diagnostic is checked again when served (`features::quickfix`); the plan
   places the verified quick fixes in PR 08.
@@ -244,6 +322,36 @@ ticket is written for):
   for old PRs 10 and 27): it is PR 12's, with the hygiene pass.
 - One `apply_limit_option` helper for the five limits in `src/settings.rs`:
   ticket 04 changes two arms and tests all five; the helper removes little.
+
+## Validation (16 December 2026)
+
+The checks ran on `31103809` (the last code commit; the close-out changes
+documents only, and the VS Code tests and both coverage scripts ran again
+on its documents), one at a time, each test run under `timeout 120`.
+Native builds were release builds without LTO, as in CI's test jobs. The
+machine's load average was 2 to 4.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| Library unit tests (`--skip timing_`) | 1,737 passed |
+| `timing_` tests, one thread | 65 passed |
+| Public interface (`--doc`) | 1 passed. It lists `server::Embedded`, and so `set_settings_file`, a public method of it, but not the method by name: a `use` line cannot name an inherent method, so the close-out's line "the list holds `Embedded::set_settings_file`" cannot hold as written |
+| `tests/`: `chaos`, `server_lifecycle`, `diagnostics_agree`, `format`, `refresh_oracle` | 71, 11, 2, 17 and 10 passed; `refresh_oracle` in 11 s |
+| `npm run test:latency` | 13 passed |
+| 30 Node files, one at a time: the 11 the tickets touched (`display`, `knowledge`, `lens`, `lint`, `query-lsp`, `reasoning-hover`, `reasoning`, `settings-file`, `shacl-lint`, `shacl-validate`, `sparql-navigation`), `graph` and `workspace-diagnostics`, and the 17 others that ask for code actions or document symbols | 489 passed |
+| `node web/build.mjs` | Passed: engine 3.7 MB gzipped of 3.9 MB |
+| `web/test/*.test.mjs`, one file at a time, `editor.test.mjs` in three parts by test name (15, 15 and 14 of its 44 tests) | 23 files, 360 passed |
+| VS Code: `npm run build` and the 11 Node test files | 150 passed |
+| VS Code for the Web (`npm run test:web`, Google Chrome) | 14 of 14 checks passed, Run query among them. VS Code for the Web was copied from another worktree's `.vscode-test/web`, not downloaded |
+| `python3 -I docs/audits/2026-12-15/coverage.py`, and the Coverage script below | Both passed: 24 bugs, 2 high, 17 medium and 5 low; with ticket 19 in PR 12 (no findings) every open bug is still in one ticket. Each of the 24 IDs is under Unreleased in `CHANGELOG.md` once, each duplicate beside its primary |
+| Processes and temporary files after the runs | No `turtle-lsp` or browser process of these runs left, and no test folder of them in the system temp folder |
+| `bench/perf.mjs` against `main` | Not run here: the maintainer runs it |
+
+Nothing failed. Earlier, in lane 04b,
+`timing_typing_in_the_middle_of_a_big_file_is_spliced` failed once in the
+parallel `--lib` run at load 25; alone it passed three times of three on
+the base and on the branch: a flake under load.
 
 ## Coverage
 

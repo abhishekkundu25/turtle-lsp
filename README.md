@@ -79,8 +79,8 @@ but the shape checks (mistakes in the shapes themselves) do not run on them.
 - **OWL Functional syntax (`.ofn`, or a `.owl` that holds it)**: the OBO edit files ROBOT and Protégé write are read as RDF/XML files are: their axioms become RDF triples by the W3C mapping, so their terms count in other files, and hover, definition, references, the outline, `query`, SHACL and reasoning see them. Each error is at its exact span (`ofn-syntax`), in the editors and in `check`. Completion offers the keywords and terms the grammar takes at the cursor. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes Functional syntax. See [OWL Functional syntax](#owl-functional-syntax-ofn).
 - **OWL/XML (`.owx`, or a `.owl` that holds it)**: read as Functional syntax is, by the same W3C mapping, so the same features see it. Errors are at their exact spans (`xml-syntax`, `owx-syntax`), and an axiom with an error is left out. Completion offers the elements the schema takes at the cursor and the IRIs of the element's kind, and a term of a well-known prefix the file does not declare yet adds its `<Prefix>` element. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes OWL/XML. See [OWL/XML](#owlxml-owx).
 - **Conformance**: W3C Turtle, TriG, N-Triples and N-Quads test suites, RDF 1.1 and 1.2: 1137/1137 pass (`tests/w3c_conformance.rs`); W3C SPARQL 1.1 and 1.2 syntax suites: 425/426 (`tests/w3c_sparql.rs`); W3C SPARQL 1.1 query evaluation through the query engine: 176 of the 183 tests in scope (`tests/w3c_sparql_eval.rs`); W3C JSON-LD 1.1 toRdf, expand and remote-doc suites: every test in scope but two (`tests/w3c_jsonld.rs`, see [JSON-LD](#json-ld)); W3C RDF/XML suite: 166/166 (`src/rdfxml/grammar.rs`); the Functional-Syntax inputs of the approved W3C OWL 2 test cases: 78/78 parse with no error (`src/ofn/tests.rs`), and the 57 of them with an RDF/XML text of the same ontology give its graph, but for 6 where the two texts differ (`tests/ofn_oracle.rs`).
-- **SHACL validation**: on save, and about a second after you stop typing, the workspace is validated against its SHACL shapes in the background (Turtle files together; each TriG or N-Triples dataset with them, never merged with another dataset) (SHACL Core and SHACL-SPARQL; W3C suites 98/98 and 23/23, `tests/w3c_shacl.rs`). Results appear on the offending triple, with the shape as related information. Settings `turtle.shacl.enabled`, `turtle.shacl.maxTriples` (default 2,000,000: the most triples one run validates, the shared triples and every dataset together) and `turtle.shacl.onType` (validate while typing; on by default). What validation could not check is reported, not passed over: a failed SHACL-SPARQL query or a check cut short is a `shacl-failure` warning, and a shape whose `sh:path` cannot be read is a `shacl-invalid-path` error.
-- **Reasoning** (on by default, with TurbOWL's default rules; `turtle.reasoning.rules` = `off` turns it off): TurbOWL, an OWL 2 RL reasoner, works out what the workspace and its imports imply, in the background after open, save and a pause in typing. Hover on a resource lists its inferred types under "Inferred", each with its proof: one W3C rule per step, each triple it rests on a link to its line. With `turtle.reasoning.diagnostics` on (off by default, since SHACL shapes often check the same rules), TurbOWL's findings, such as a member of two disjoint classes, are diagnostics on the term at fault, each triple of the proof a link to its line (`turbowl/<rule>`). `default` runs TurbOWL's default rules; `complete` runs every W3C OWL 2 RL rule and is slower. `turtle.reasoning.maxTriples` (default 2,000,000) is the most triples a run reads; past it, reasoning is skipped with a note. It also bounds the inferred triples read for hover: past it, hover says the list may be incomplete. An edit stops the run going on, and a run stops after 10 s; either way hover keeps the last result, and a stop at the time limit is reported (once as a message, then in the log) until a run finishes. Edits to SPARQL files do not rerun reasoning.
+- **SHACL validation**: on save, and about a second after you stop typing, the workspace is validated against its SHACL shapes in the background (Turtle files together; each TriG or N-Triples dataset with them, never merged with another dataset) (SHACL Core and SHACL-SPARQL; W3C suites 98/98 and 23/23, `tests/w3c_shacl.rs`). Results appear on the offending triple, with the shape as related information. Settings `turtle.shacl.enabled`, `turtle.shacl.maxTriples` (default 2,000,000: the most triples one run validates, the shared triples and every dataset together; `0` for no limit) and `turtle.shacl.onType` (validate while typing; on by default). What validation could not check is reported, not passed over: a failed SHACL-SPARQL query or a check cut short is a `shacl-failure` warning, and a shape whose `sh:path` cannot be read is a `shacl-invalid-path` error.
+- **Reasoning** (on by default, with TurbOWL's default rules; `turtle.reasoning.rules` = `off` turns it off): TurbOWL, an OWL 2 RL reasoner, works out what the workspace and its imports imply, in the background after open, save and a pause in typing. Hover on a resource lists its inferred types under "Inferred", each with its proof: one W3C rule per step, each triple it rests on a link to its line. With `turtle.reasoning.diagnostics` on (off by default, since SHACL shapes often check the same rules), TurbOWL's findings, such as a member of two disjoint classes, are diagnostics on the term at fault, each triple of the proof a link to its line (`turbowl/<rule>`). `default` runs TurbOWL's default rules; `complete` runs every W3C OWL 2 RL rule and is slower. `turtle.reasoning.maxTriples` (default 2,000,000; `0` for no limit) is the most triples a run reads; past it, reasoning is skipped with a note. It also bounds the inferred triples read for hover: past it, hover says the list may be incomplete. An edit stops the run going on, and a run stops after 10 s; either way hover keeps the last result, and a stop at the time limit is reported (once as a message, then in the log) until a run finishes. Edits to SPARQL files do not rerun reasoning.
 
 ## Tested against the real world
 
@@ -985,6 +985,11 @@ printer and the reader, so this checks breadth, not conformance.
   `SHA256SUMS`) and put `turtle-lsp` on your `PATH`. Point your editor's LSP
   client at it (it speaks LSP over stdio). The same binary is the command-line
   checker and formatter; see [Check from the command line](#check-from-the-command-line).
+  The server answers in the forms your client declares in `initialize`:
+  without `codeActionLiteralSupport` it offers no code actions (quick fixes
+  need it); without `hierarchicalDocumentSymbolSupport` the outline is a
+  flat list; and when the client lists hover or completion documentation
+  formats without `markdown`, the documentation is plain text.
 - **From source:** `cargo build --release --locked` (binary:
   `target/release/turtle-lsp`). It needs Rust 1.91 or newer; with rustup,
   `rust-toolchain.toml` picks the compiler CI uses. The release profile
@@ -1162,9 +1167,9 @@ Settings: `turtle.server.path` (use another binary), `turtle.prefixes`
 (prefixes for every file), `turtle.trace.server` (log LSP traffic), and the
 server settings `turtle.inlayHints.labels`, `turtle.shacl.enabled`,
 `turtle.shacl.maxTriples` (the most triples one SHACL run validates: the
-shared triples and every dataset together), `turtle.shacl.onType`,
+shared triples and every dataset together; `0` for no limit), `turtle.shacl.onType`,
 `turtle.reasoning.rules` (`off`, `default` or `complete`; `default` by default),
-`turtle.reasoning.maxTriples` (the most triples one reasoning run reads),
+`turtle.reasoning.maxTriples` (the most triples one reasoning run reads; `0` for no limit),
 `turtle.reasoning.diagnostics` (TurbOWL's findings as diagnostics; off by default),
 `turtle.lint.undescribedTerms`, `turtle.lint.ignore` (codes never to
 report), `turtle.lint.enable` (off-by-default checks to switch on),
@@ -1182,6 +1187,10 @@ re-runs no reasoning, validation or check. Suggestions pop up while
 typing in Turtle and TriG strings, for the SPARQL queries of SHACL shapes
 (`editor.quickSuggestions` for `[turtle]` and `[trig]`; set it back in
 your settings to turn that off).
+
+The server settings apply to the whole window: the server keeps one set
+for its session. In a multi-root workspace, VS Code offers them in your
+user and workspace settings, not per folder.
 
 The extension sends the server only the settings you set, so a key you
 leave unset comes from [`turtle-lsp.json`](#settings-file-turtle-lspjson)
@@ -1210,8 +1219,10 @@ file system API (on github.dev, the repository's files).
 
 The language features work as on the desktop, including cross-file
 features over those files, problems in files that are not open,
-`prefixes.ttl`, `turtle-lsp.json` at the root of the first folder, SHACL
-validation, the workspace graph and the Query Results panel. These do not:
+`prefixes.ttl`, `turtle-lsp.json` at the root of the first folder (read by
+the engine, with the same limits and warnings as on the desktop), SHACL
+validation, the workspace graph, and ▶ Run query with the Query Results
+panel. These do not:
 
 - `owl:imports` are not fetched; a web import stays unresolved, as offline.
 - At most 2,000 files and 50 MB of RDF are read; past either limit the

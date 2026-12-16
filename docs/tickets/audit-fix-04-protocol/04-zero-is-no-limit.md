@@ -17,7 +17,7 @@ reported, as a value over the maximum is). The fields stay `u64`; no
 no code changes: the three documents are corrected in the close-out, and
 this ticket keeps only its tests, with the expectation turned round.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 10 lines, and
+**Blocked by:** none. **Status:** done (3703d6b7). **Size:** S (about 10 lines, and
 one description line in the manifest).
 
 Files: `src/settings.rs` (~:63-75 the `Layer` doc, ~:332-339, ~:349-360, tests ~:500-570), `editors/vscode/package.json` (~:279, the description of `turtle.reasoning.maxTriples`), `test/settings-file.test.mjs`, `test/shacl-validate.test.mjs`.

@@ -33,7 +33,8 @@ maintainer wants the PR smaller, move it to PR 12 unchanged.
 the two outcomes) and 21 (lock: the `Mirror::sync` call inside the
 workspace-diagnostics loop). `src/server/workspace_diagnostics.rs` is also edited by
 `audit-fix-03` (`wsdiag_closed`, ~:475-505; other functions). **Status:**
-todo. **Size:** M by what is new (about 130 lines added), L by the count of
+moved to PR 12 (decision 04-D: it closes no finding and was not started; see
+the README). **Size:** M by what is new (about 130 lines added), L by the count of
 changed lines (about 200 more are deleted; the net change is negative). It
 is one ticket because the three loops must move to the one type together;
 each caller moves in its own commit.
