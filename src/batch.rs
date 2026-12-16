@@ -213,7 +213,9 @@ pub struct Fix {
     /// Preferred and neither a term rename ([`RENAME_CODES`]), a new
     /// literal value ([`VALUE_CODES`]) nor a new prefix for names already
     /// written ([`REBIND_CODES`]): applying it does not change what the data
-    /// means.
+    /// means. A prefix added to a JSON-LD `@context` is not safe: in a valid
+    /// document the compact IRIs that use it already name another IRI.
+    /// `check --fix` applies only safe fixes unless `--unsafe-fixes`.
     pub(crate) safe: bool,
     /// The edits per file, in input order of the files: the file's index in
     /// the input, its name, and its edits. Files are told apart by index; two
@@ -248,6 +250,7 @@ pub struct FixOutcome {
     /// How many fixes were still offered when the run stopped: those that
     /// were applied once and did not remove their diagnostic (they are not
     /// applied again), and those a stop at [`MAX_FIX_ROUNDS`] left.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) left: usize,
 }
 
@@ -432,7 +435,7 @@ fn query_in(
 
 /// Apply every preferred fix, round after round, until none is left; unsafe
 /// ones only with `include_unsafe`. A fix with an edit that overlaps or
-/// abuts one another fix of the round takes waits for the next round,
+/// abuts an edit another fix of the round took waits for the next round,
 /// analysed afresh: each fix's edits keep token boundaries only against the
 /// text it was computed on. Whole lines inserted at one offset (prefix
 /// declarations) go in together, in the order of their diagnostics. After

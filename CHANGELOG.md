@@ -164,6 +164,49 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **`check --fix` fixes only what the run reports.** `--select`,
+  `--ignore` and `--min-severity` now limit the fixes as they limit the
+  report. `check --fix --ignore unused-prefix` removed the unused prefixes
+  all the same, and `--unsafe-fixes --ignore unknown-term` still renamed
+  terms.
+  <!-- B1/S10/S10b-2 -->
+- **A prefix added to a JSON-LD `@context` is an unsafe fix.** A plain
+  `check --fix` no longer adds it. In a valid document, a compact IRI whose
+  prefix the context does not define is an IRI with the prefix as its
+  scheme, and the new prefix gives it another IRI. Use
+  `check --fix --unsafe-fixes`, or the quick fix in the editor.
+  <!-- B1/S10/S10b-8 -->
+- **`check --fix` applies every fix that does not conflict in one round.**
+  Two prefix declarations at one place counted as a clash, so a file with
+  more than 20 undeclared prefixes kept some of them after the run, with no
+  message. A Turtle, TriG or SPARQL file now gets all its declarations in
+  one run. A JSON-LD `@context` still takes one new member per round, so a
+  context with more than 20 undefined prefixes stops at the round limit.
+  When a run ends with fixes still offered, it says so on stderr:
+  `3 fixable problems left; run check --fix again`.
+  <!-- A1/S10/S10-2 -->
+- **`check --fix` with many fixes takes time in proportion to the file.**
+  Each fix was compared with every other fix of its round, and each edit
+  moved the rest of the file. `check --fix --unsafe-fixes` on 40,000
+  labels with spaces at the ends took about 3.3 s, and now takes about
+  0.4 s.
+  <!-- B2/T3/b2-T3-12 -->
+- **SPARQL quick fixes cost the same for each diagnostic.** The fixes of a
+  query rebuilt the query's findings and "Add all missing prefixes" for
+  each diagnostic. `check --format json` on a query with 20,000 findings
+  took about 14 s, and now takes about 0.3 s.
+  <!-- B2/T3/b2-T3-10 -->
+- **The import quick fixes of a document take time in proportion to its
+  imports.** Each unresolved import searched the triples from the start.
+  The fixes of 8,000 unresolved imports took 2.3 s, and now take a few
+  milliseconds.
+  <!-- B2/T7/b2-T7-14 -->
+- **A JSON-LD rename takes time in proportion to the uses in a file.** Each
+  edit was compared with every edit before it. A rename of a term with
+  20,000 uses in one file took 0.24 s, and now takes 8 ms. A rename that
+  would write two texts at one place is refused; it kept the first one
+  without a word.
+  <!-- A1/A2/A2-15, A1/S3/S3-08 -->
 
 ### Fixed
 
@@ -679,6 +722,45 @@
 - **OWL Functional documents (`.ofn`) have the graph entries** in the
   editor title and the Explorer of VS Code.
   <!-- B2/T8/b2-T8-18 -->
+- **`check --fix` no longer adds the same prefix to a JSON-LD `@context`
+  on every run** when a context of the document did not load (a remote
+  context, offline) or has an error. Each run added it 20 times. Such a
+  document now gets no `jsonld-undefined-prefix` warnings: the context
+  that is not applied may define the prefix. A fix whose problem is still
+  there after it is applied is not applied again in that run, and the run
+  counts it as left.
+  <!-- B1/S10/S10b-1 -->
+- **A quick fix needs the problem it was made for, in the text as it is
+  now.** A `label-whitespace` fix sent after an edit trimmed a literal that
+  was no longer a label. A SPARQL spelling fix sent after its `PREFIX` line
+  changed rewrote a term of the new namespace. Both now do nothing.
+  <!-- A1/A4/A4-13, A1/A1/A1-13 -->
+- **A JSON-LD spelling fix writes a name that reads back as the suggested
+  term.** It could write a key that its object already had, which hid one
+  of the two values, or a word that another term of the context defines.
+  Where the short name does not read back, the fix writes the full IRI;
+  where the key is taken, no fix is offered.
+  <!-- B2/T3/b2-T3-1, B2/T3/b2-T3-2 -->
+- **A spelling fix under a prefix whose namespace holds the start of the
+  local name** no longer writes that start again. With `f:` bound to
+  `…/foaf/0.1/na`, the fix of `f:mee` wrote `f:name`, another IRI; it now
+  writes `f:me`.
+  <!-- B2/T3/b2-T3-3 -->
+- **A fix never makes Turtle in a `.rdf` or `.owl` file read as RDF/XML.**
+  Removing the last unused prefix (the quick fix, Organise prefixes or
+  `check --fix`) could leave the file starting with `<`, which is read as
+  XML. Such a fix is not offered. In `check --fix`, two fixes that do it
+  together go in separate rounds, and the second is checked on the new
+  text.
+  <!-- B2/T3/b2-T3-6 -->
+- **Extract prefix does nothing when its IRIs are gone** by the time the
+  editor resolves it. It inserted a declaration that nothing used.
+  <!-- B2/T3/b2-T3-7 -->
+- **A SPARQL `PREFIX` line is never added after a use of its prefix.** In
+  a text with no operation, a prologue keyword can follow a use (`foaf:x`
+  then `VERSION "1.2"`). The fix put the line there, where it declares
+  nothing. `check --fix` added such lines and removed them as unused,
+  round after round, and left two of them.
 
 ## 0.26.0 — 2026-12-13
 

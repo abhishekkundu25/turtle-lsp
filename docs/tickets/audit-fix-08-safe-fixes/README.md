@@ -29,7 +29,7 @@ class test the ticket or the oracle ticket names.
 | 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | done | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
 | 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | done | — | `src/imports/mod.rs` (~:613-640) |
 | 09 | [The fix oracle](09-fix-oracle.md) | — | done | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
-| 10 | [Close-out, PR 08](10-close-out.md) | — | todo | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+| 10 | [Close-out, PR 08](10-close-out.md) | — | done | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 M, 02 S, 03 S, 04 M,
 05 M, 06 S, 07 S, 08 S, 09 tests only, 10 docs only. No L ticket.
@@ -270,6 +270,111 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   use (`no_declaration_is_added_after_its_use`, chaos seed 1592590353,
   iterations 1071 and 1783). Its other findings (seeds 11 and 22) were in
   02's progress rule, fixed there.
+
+## Validation (17 December 2026)
+
+The checks ran on the merge of `main` into this branch (`4cc3169e`) with
+the close-out's one source change (a `cfg_attr` on `FixOutcome::left` and
+doc comments in `src/batch.rs`). They ran one at a time, each test run
+under `timeout 120`. Native test builds were release builds without LTO,
+as in CI's test jobs. Other agents' builds loaded the machine: the load
+average was 21 to 55 on 12 cores.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed, again after the source change |
+| Library unit tests (`--skip timing_`) | 1,814 passed, again after the source change. Among them `a_clean_check_looks_at_each_file_once`, which `main` brought in the merge |
+| `timing_` tests, one thread | 73 passed, `timing_a_clean_check_of_40000_files_is_quick` of `main` among them. Run alone three times later, at load 35, `timing_independent_label_fixes_scale_linearly` failed twice (ratios 4.27 and 2.84 against 2.2) and passed once. See "Timing under load" below |
+| Public interface (`--doc`) | 1 passed, again after the source change |
+| The 25 files of `tests/`, one at a time | 161 passed, 1 failed: `chaos` 71 (with the "fix twice" assertion), `fix_oracle` 3, `corpus_edits` 4, `refresh_oracle` 10, `server_lifecycle` 11, `format` 19, and the others. `vocabulary::three_corpus_files_get_only_the_listed_unknown_terms` fails the same way on `main`: the local `test/corpus/brick.ttl` is of 18 October, and the list in the test is of Brick 1.5.0 (9 December). It reports `rdf:Class`, `unit:CentiM_H20_4DEG_C` and `unit:Kilo-FT3`, which the list does not have. `check --select unknown-term` gives the same output for that file from both binaries |
+| The 69 Node files of `npm run test:node`, one at a time | 1,021 passed, 3 skipped (`real`: no private fixtures; `versions`: no `RELEASE_TAG`; a Windows-only `nvim-plugin` case), and the one pending (`todo`) test of `invalid-literal` still pending |
+| `npm run test:latency` | 13 passed |
+| `node web/build.mjs`, `web/test/engine.test.mjs` | 46 passed. The warning "field `left` is never read" is gone. Four other dead-code warnings remain, in `src/server.rs` and `src/server/hovers.rs`, which this PR does not change |
+| VS Code: `npm run build` and its Node test files | 194 passed |
+| `python3 -I docs/audits/2026-12-15/coverage.py`, and the Coverage script below | Both passed: 15 bugs (5 high, 10 medium) and 1 duplicate. Each ID is under Unreleased in `CHANGELOG.md` once, the duplicate beside its primary |
+| The tests that read these documents, on the final files: `test/versions.test.mjs`, `test/release-targets.test.mjs` | 16 passed, 1 skipped (`RELEASE_TAG` not set) |
+| Processes and files after the runs | No server of these runs left running, no tracked file changed by a run |
+
+**Timing under load.** The fix round itself is linear: in a release build
+with LTO, `check --fix --unsafe-fixes` on 20,000, 40,000 and 80,000
+labels with spaces took 130, 240 and 910 ms (median of three). A plain
+`--fix` on the same files, which analyses them once and has no safe fix
+to apply, took 120, 240 and 780 ms. So the growth above 40,000 labels (1.6 MB) is in
+the analysis, as the 01 departure says, not in the fixer.
+`timing_independent_label_fixes_scale_linearly` has no counterpart on
+`main` (ticket 01 added it).
+
+**Before and after** (the figures of the CHANGELOG lines). Labels and
+SPARQL: the release binaries with LTO of `main` and of this branch,
+alternated, five runs each, median, at load 40 to 50.
+`check --fix --unsafe-fixes` on 40,000 labels with spaces: `main` 3,252
+ms, this branch 416 ms. `check --format json` on a query with 20,000
+findings (10,000 lines): `main` 13,989 ms, this branch 332 ms. Import
+quick fixes and JSON-LD rename: "before" is the red run of tickets 08 and
+07 on the base (a release build without LTO of `int/wave-b`, load above
+40); "after" is the same `timing_` test on this branch, which prints its
+figures in a copy of the tree: 8,000 imports 2.331 s before, 1 to 3 ms
+after; 20,000 uses 0.243 s before, 8 ms after.
+
+**Benchmark.** `node bench/perf.mjs --only
+check-cli,undeclared-prefix,cli-format-write`, with the release profile
+(fat LTO) of `origin/main` (`7d408706`), of this branch (`4cc3169e`), and
+a second copy of the `main` binary as a control (an A/A run). Each binary
+ran once first to warm up. Then 8 rounds, the order of the three
+rotated each round. The figures are the minimum and the median of the
+rounds' p50, in ms. Load average 43 to 55.
+
+| Row | `main` min / median | branch min / median | control min / median | branch / `main` | control / `main` |
+|---|---|---|---|---|---|
+| `check-workspace` (202 files, 180,000 triples, 1 shape) | 125.7 / 135.9 | 123.8 / 159.8 | 127.0 / 155.8 | 1.18 | 1.15 |
+| `format-check-tree` (2,000 unformatted files) | 75.8 / 127.3 | 77.1 / 157.1 | 101.5 / 159.0 | 1.23 | 1.25 |
+| `format-write-tree` (2,000 files rewritten) | 573.9 / 948.3 | 529.1 / 1321.2 | 639.9 / 1305.4 | 1.39 | 1.38 |
+| `prefix-open` (20,000 lines) | 206.2 / 302.1 | 227.1 / 428.4 | 202.8 / 321.4 | 1.42 | 1.06 |
+| `prefix-keystroke` (20,000 lines) | 191.4 / 244.2 | 224.2 / 347.0 | 216.1 / 321.5 | 1.42 | 1.32 |
+| `check-prefix` (20,000 lines) | 87.0 / 91.6 | 90.5 / 96.6 | 86.0 / 94.8 | 1.05 | 1.03 |
+
+`prefix-open` was 1.42 against 1.06 for the control, so
+`undeclared-prefix` ran again alone, 12 rounds, rotated, load 46 to 55:
+
+| Row | `main` min / median | branch min / median | control min / median | branch / `main` | control / `main` |
+|---|---|---|---|---|---|
+| `prefix-open` | 217.7 / 261.4 | 158.3 / 262.6 | 189.7 / 321.4 | 1.00 | 1.23 |
+| `prefix-keystroke` | 159.5 / 269.1 | 220.9 / 260.4 | 193.7 / 304.4 | 0.97 | 1.13 |
+| `check-prefix` | 72.9 / 88.8 | 76.8 / 89.5 | 78.5 / 91.9 | 1.01 | 1.03 |
+
+No row is a regression: in each, the gap between the branch and `main` is
+no bigger than the gap between the control and `main`. The first
+`prefix-open` figure was noise: with 12 rounds it is 1.00.
+
+## Open points for the maintainer
+
+The PR ships with these three behaviours. Each one needs a decision; none
+is done as a follow-up yet.
+
+- **(a) The round cap: fix twice is not always fix once.** `check --fix`
+  stops after `MAX_FIX_ROUNDS` (20) rounds. Inserts at one offset that are
+  not whole lines take one round each (01, the departure "inserts at one
+  offset"). So with `--unsafe-fixes`, a JSON-LD `@context` with more than
+  20 undefined prefixes stops at the cap. The run says
+  `N fixable problems left; run check --fix again`, and a second run
+  applies more. The fix oracle and the chaos assertion allow this case
+  only (09, "the round cap"). The choices: keep it; make inserts into one
+  JSON-LD context compose, so that they go in one round; or raise the cap.
+- **(b) Any JSON-LD context error hides every `jsonld-undefined-prefix`
+  warning of the document.** Ticket 02 sets `SourceIndex::context_failed`
+  on each context error, not only when a remote context does not load,
+  because an invalid context is dropped whole too. A document with one bad
+  term definition in its context gets no undefined-prefix warning and no
+  fix. Revisit this when PR 11 merges: its ticket 03 keeps the good
+  definitions of a context with one bad one. Then set the flag only where
+  a context is dropped whole.
+- **(c) The progress test uses a fix source that exists only in tests.**
+  No real fix leaves its diagnostic in place after ticket 02. So
+  `a_fix_whose_diagnostic_stays_is_applied_once` takes a fix that
+  `#[cfg(test)] tests::with_test_fixes` gives to `invalid-literal`
+  (called from `batch::Input::fixes`). The choices: keep the hook; or
+  delete the test and the hook, and let the fix oracle and the chaos
+  assertion cover the rule.
 
 ## Coverage
 
