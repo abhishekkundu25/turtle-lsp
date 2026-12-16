@@ -74,12 +74,11 @@ pub(crate) fn plan(
     let prefixes = in_scope(parsed);
     let mut edits = Vec::with_capacity(uses.len());
     for (span, form) in uses {
-        let edit =
-            written(parsed.syntax, text, span, form, new, &prefixes).map_err(|reason| Refusal {
-                line: line(text, span.start),
-                column: None,
-                reason,
-            })?;
+        let edit = written(parsed, text, span, form, new, &prefixes).map_err(|reason| Refusal {
+            line: line(text, span.start),
+            column: None,
+            reason,
+        })?;
         edits.push(edit);
     }
     edits.sort_by_key(|(s, _)| (s.start, s.end));
@@ -182,19 +181,22 @@ fn in_scope(parsed: &Parsed) -> PrefixMap {
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of `text` in `syntax`, with `prefixes` in scope; `Err` with why
-/// no text names `new` there.
+/// `form`) of `text`, parsed as `parsed`, with `prefixes` in scope; `Err`
+/// with why no text names `new` there.
 fn written(
-    syntax: Syntax,
+    parsed: &Parsed,
     text: &str,
     span: Span,
     form: Form,
     new: &str,
     prefixes: &PrefixMap,
 ) -> Result<(Span, String), String> {
-    match syntax {
+    match parsed.syntax {
         Syntax::OwlFunctional => functional(text, span, form, new, prefixes),
-        Syntax::OwlXml => owx::written(text, span, form, new, prefixes),
+        Syntax::OwlXml => {
+            let document = parsed.document_base.as_deref();
+            owx::written(text, document, span, form, new, prefixes)
+        }
         Syntax::Turtle
         | Syntax::TriG
         | Syntax::NTriples

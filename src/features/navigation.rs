@@ -8,9 +8,10 @@ use crate::analysis::{Analysis, Encoding, LineStarts, SparqlAnalysis};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
 use crate::rdfxml::rename as rdfxml_rename;
-use crate::syntax::names::is_pn_prefix;
+use crate::syntax::names::{is_pn_local, is_pn_prefix};
 use crate::syntax::{
-    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError, token_iri,
+    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError, has_scheme,
+    token_iri,
 };
 use crate::workspace::{PREFIX_FILE, as_uri, uri_to_path};
 use lsp_types::*;
@@ -984,8 +985,20 @@ pub(crate) fn renamed_iri_at(
             };
             renamed_iri_in(old, new_name, &prefixes, Some(k))
         }
-        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            renamed_iri_in(old, new_name, &Scope::at(a, offset), Some(k))
+        Syntax::JsonLd => renamed_iri_in(old, new_name, &Scope::at(a, offset), Some(k)),
+        // A relative `<…>`, as prepareRename shows a relative use, is read
+        // against the document's base.
+        Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+            let base = a
+                .parsed
+                .base
+                .as_deref()
+                .or(a.parsed.document_base.as_deref());
+            let relative = new_name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
+            let relative = relative.filter(|n| !n.trim().is_empty() && !has_scheme(n));
+            let resolved = relative.and_then(|_| token_iri(new_name, &PrefixMap::default(), base));
+            let new_name = resolved.map_or_else(|| new_name.to_string(), |iri| format!("<{iri}>"));
+            renamed_iri_in(old, &new_name, &Scope::at(a, offset), Some(k))
         }
     }
 }
@@ -1164,13 +1177,48 @@ pub(crate) fn rename_term(
             .collect();
         uses.sort_by_key(|(s, _)| s.start);
         uses.dedup_by_key(|(s, _)| *s);
-        // Each prefixed name is written with the prefixes in scope at it.
+        // Each use as it is written: a prefixed name with its own prefix
+        // when that still covers the new IRI, else with the prefixes in
+        // scope at it; a relative IRI relative to the document's base.
         let mut scope = Sweep::new(other);
+        let base = (other.parsed.base.as_deref())
+            .or(other.parsed.document_base.as_deref())
+            .and_then(|b| oxiri::Iri::parse(b.to_string()).ok());
         let mut reps = Vec::new();
         for (span, form) in uses {
+            let written = &other.text[span.start as usize..span.end as usize];
             let text = match form {
-                Form::Iri => format!("<{new_iri}>"),
-                _ => scope.at(span.start).write(new_iri),
+                Form::PName { prefix_len } => {
+                    let own = &written[..prefix_len as usize];
+                    let scope = scope.at(span.start);
+                    let local =
+                        |ns: &String| new_iri.strip_prefix(ns.as_str()).filter(|l| is_pn_local(l));
+                    match scope.get(own).filter(|ns| !ns.is_empty()).and_then(local) {
+                        Some(local) => format!("{own}:{local}"),
+                        None => scope.write(new_iri),
+                    }
+                }
+                _ => {
+                    let raw = written.trim_start_matches('<').trim_end_matches('>');
+                    if has_scheme(raw) {
+                        format!("<{new_iri}>")
+                    } else {
+                        let relative = base.as_ref().and_then(|b| relative(b, raw, new_iri));
+                        let Some(r) = relative else {
+                            return Err(refused(
+                                &other.uri,
+                                rdfxml_rename::Refusal {
+                                    line: rdfxml_rename::line(&other.text, span.start),
+                                    column: None,
+                                    reason: format!(
+                                        "<{raw}> is written relative to the document's base, which <{new_iri}> is not under: write it in full first"
+                                    ),
+                                },
+                            ));
+                        };
+                        format!("<{r}>")
+                    }
+                }
             };
             reps.push((span, text));
         }
@@ -1185,6 +1233,19 @@ pub(crate) fn rename_term(
     }
     changes.extend(planned_changes);
     Ok(())
+}
+
+/// The relative reference to write for `new` where `raw` resolved against
+/// `base`: what `new` adds to the text the resolved `raw` adds `raw` to,
+/// when that is relative, not empty, and resolves to `new` from `base`.
+pub(crate) fn relative(base: &oxiri::Iri<String>, raw: &str, new: &str) -> Option<String> {
+    let old = base.resolve(&oxiri::IriRef::parse(raw).ok()?).ok()?;
+    let head = old.as_str().strip_suffix(raw)?;
+    let r = new
+        .strip_prefix(head)
+        .filter(|r| !r.is_empty() && !has_scheme(r))?;
+    let resolved = base.resolve(&oxiri::IriRef::parse(r).ok()?).ok()?;
+    (resolved.as_str() == new).then(|| r.to_string())
 }
 
 /// The documents a term rename of `old` reads (imports left out), each
@@ -1525,6 +1586,27 @@ mod tests {
                 assert!(err.contains(file) && err.contains(line), "{old}: {err}");
             }
         }
+    }
+
+    /// B1/S8/B8: a use keeps the prefix it is written with when that
+    /// prefix still covers the new IRI: of two names for one namespace,
+    /// and of two nested namespaces, the one the use has.
+    #[test]
+    fn a_renamed_name_keeps_its_prefix() {
+        let text = "@prefix o: <http://www.w3.org/ns/org#> .\n@prefix org: <http://www.w3.org/ns/org#> .\norg:Role a o:Class .\n";
+        let iri = "http://www.w3.org/ns/org#";
+        let role = (&*format!("{iri}Role"), &*format!("{iri}Position"));
+        assert_eq!(
+            renamed(text, "", "", role),
+            text.replace("org:Role", "org:Position")
+        );
+        let text = "@prefix e: <http://e.example/> .\n@prefix et: <http://e.example/Th> .\ne:Thing e:p et:ing .\n";
+        let thing = ("http://e.example/Thing", "http://e.example/Thingy");
+        // Both uses name it: each keeps its own prefix.
+        let both = text
+            .replace("e:Thing ", "e:Thingy ")
+            .replace("et:ing ", "et:ingy ");
+        assert_eq!(renamed(text, "", "", thing), both);
     }
 
     #[test]

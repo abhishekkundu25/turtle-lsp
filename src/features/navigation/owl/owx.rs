@@ -5,11 +5,11 @@
 //!
 //! A full IRI is written as the new IRI, escaped for where it stands (an
 //! attribute value between its quotes, element text, a CDATA section); a
-//! relative one stays relative to the `xml:base` in scope when the new IRI
+//! relative one stays relative to the base in scope when the new IRI
 //! starts with the same text the old one adds the reference to, else it is
-//! written in full. The `xml:base` comes from the text: an `xml:base` the
-//! text does not resolve to an absolute IRI without the document's URL
-//! counts as none. An abbreviated IRI keeps its prefix, else takes another
+//! written in full. The base is the `xml:base` in scope, resolved as the
+//! reader resolves it, else the document's URL. An abbreviated IRI keeps
+//! its prefix, else takes another
 //! declared one (the longest namespace first), else becomes an `IRI`
 //! attribute; an `<AbbreviatedIRI>` element with no prefix that covers the
 //! new IRI is not rewritten.
@@ -18,6 +18,7 @@
 //! value or text that spells the old IRI only through a reference, or in
 //! pieces.
 
+use crate::features::navigation::relative;
 use crate::rdfxml::rename::escaped;
 use crate::rdfxml::xml::{Event, Prolog, Refs, Scanner, XML_NS};
 use crate::syntax::names::is_pn_local;
@@ -103,10 +104,11 @@ pub(super) fn spells(text: &str, old: &str) -> bool {
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of OWL/XML `text`, with the declared prefixes `prefixes`; `Err`
-/// with why no text names `new` there.
+/// `form`) of OWL/XML `text` (at URL `document`), with the declared
+/// prefixes `prefixes`; `Err` with why no text names `new` there.
 pub(super) fn written(
     text: &str,
+    document: Option<&str>,
     span: Span,
     form: Form,
     new: &str,
@@ -118,7 +120,7 @@ pub(super) fn written(
         Form::Iri => {
             let place = place()?;
             let value = (!has_scheme(raw))
-                .then(|| base_at(text, span.start))
+                .then(|| base_at(text, span.start, document))
                 .flatten()
                 .and_then(|base| relative(&base, raw, new));
             Ok((span, place.written(value.as_deref().unwrap_or(new))))
@@ -173,32 +175,20 @@ fn attribute_start(text: &str, span: Span) -> Option<u32> {
     name.ends_with(WHITE).then_some(name.len() as u32)
 }
 
-/// The relative reference to write for `new` where `raw` resolved against
-/// `base`: what `new` adds to the text the resolved `raw` adds `raw` to,
-/// when that is relative, not empty, and resolves to `new` from `base`.
-fn relative(base: &oxiri::Iri<String>, raw: &str, new: &str) -> Option<String> {
-    let old = base.resolve(&oxiri::IriRef::parse(raw).ok()?).ok()?;
-    let head = old.as_str().strip_suffix(raw)?;
-    let r = new
-        .strip_prefix(head)
-        .filter(|r| !r.is_empty() && !has_scheme(r))?;
-    let resolved = base.resolve(&oxiri::IriRef::parse(r).ok()?).ok()?;
-    (resolved.as_str() == new).then(|| r.to_string())
-}
-
 /// The base in scope at `offset` of OWL/XML `text` (the element whose tag
-/// or content holds it, and the elements around it): the nearest
-/// `xml:base`, resolved against the one outside it, when it resolves to
-/// an absolute IRI without the document's URL: a relative `xml:base` with
-/// no base outside it that the text gives counts as none.
-fn base_at(text: &str, offset: u32) -> Option<oxiri::Iri<String>> {
+/// or content holds it, and the elements around it), as the reader
+/// resolves: the nearest `xml:base`, resolved against the one outside it,
+/// the outermost against the document's URL `document`; the URL where no
+/// `xml:base` is.
+fn base_at(text: &str, offset: u32, document: Option<&str>) -> Option<oxiri::Iri<String>> {
+    let url = document.and_then(|d| oxiri::Iri::parse(d.to_string()).ok());
     if !text.contains("xml:base") {
-        return None;
+        return url;
     }
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
     let mut depth = 0u32;
-    let mut scopes: Vec<(u32, Option<oxiri::Iri<String>>)> = Vec::new();
+    let mut scopes: Vec<(u32, Option<oxiri::Iri<String>>)> = vec![(0, url)];
     loop {
         match scanner.next() {
             Event::Start(tag) => {
@@ -215,8 +205,8 @@ fn base_at(text: &str, offset: u32) -> Option<oxiri::Iri<String>> {
                     let value: &str = &a.value.text;
                     let resolved = oxiri::IriRef::parse(value).ok().and_then(|r| match outer {
                         Some(o) => o.resolve(&r).ok(),
-                        // An absolute IRI, its dot segments removed as
-                        // resolving it against the document's URL would.
+                        // With no URL: an absolute IRI, its dot segments
+                        // removed as resolving it would.
                         None => oxiri::Iri::parse(value).ok()?.resolve(&r).ok(),
                     });
                     scopes.push((depth, resolved));
@@ -411,12 +401,21 @@ mod tests {
         );
     }
 
+    /// S6-5: with no `xml:base`, a relative IRI is read against the
+    /// document's URL, and stays relative to it: the file does not take
+    /// the path it has on this machine. A new IRI the URL does not cover is
+    /// written in full.
     #[test]
-    fn a_relative_iri_with_no_base_in_the_text_is_written_in_full() {
-        // The document's URL is the base: the text does not say it.
-        let text = doc("<Declaration><Class IRI=\"A\"/></Declaration>");
+    fn a_relative_iri_without_xml_base_stays_relative() {
+        let text = doc(
+            "<Declaration><Class IRI=\"#A\"/></Declaration>\n<Declaration><Class IRI=\"A\"/></Declaration>",
+        );
+        let out = renamed_ok(&text, "file:///w/onto.owx#A", "file:///w/onto.owx#Z");
+        assert_eq!(out, text.replace("\"#A\"", "\"#Z\""));
         let out = renamed_ok(&text, "file:///w/A", "file:///w/Z");
-        assert_eq!(out, text.replace("IRI=\"A\"", "IRI=\"file:///w/Z\""));
+        assert_eq!(out, text.replace("IRI=\"A\"", "IRI=\"Z\""));
+        let out = renamed_ok(&text, "file:///w/A", &ex("Z"));
+        assert_eq!(out, text.replace("IRI=\"A\"", &format!("IRI=\"{EX}Z\"")));
     }
 
     #[test]

@@ -346,3 +346,49 @@ fn a_shared_prefix_is_not_renamed_to_a_name_another_served_file_uses() {
         Outcome::Edited(vec![])
     );
 }
+
+/// B1/S8/B1: `<#a>` names an IRI relative to the file's URL. Renamed, it
+/// stays relative: the file never takes the path it has on this machine,
+/// and a rename back gives the first text. A new IRI outside that base is
+/// refused, not written in full.
+#[test]
+fn a_relative_iri_stays_relative() {
+    let text = "<#a> <#p> <other.ttl#b> .\n";
+    let mut w = Workspace::new("relative", &[("a.ttl", text)]);
+    let outcome = w.rename("a.ttl", "<#a>", 2, "new");
+    assert_eq!(outcome.edited("a relative IRI"), ["a.ttl"]);
+    assert_eq!(w.text("a.ttl"), "<#new> <#p> <other.ttl#b> .\n");
+    w.assert_graph(
+        "a.ttl",
+        &["<ROOT/a.ttl#new> <ROOT/a.ttl#p> <ROOT/other.ttl#b> ."],
+    );
+    let outcome = w.rename("a.ttl", "<other.ttl#b>", 11, "c");
+    assert_eq!(outcome.edited("a relative IRI"), ["a.ttl"]);
+    assert_eq!(w.text("a.ttl"), "<#new> <#p> <other.ttl#c> .\n");
+    w.rename("a.ttl", "<#new>", 2, "a").edited("back");
+    w.rename("a.ttl", "<other.ttl#c>", 11, "b").edited("back");
+    assert_eq!(w.text("a.ttl"), text);
+    // A relative new name, as prepareRename shows the use, is read where
+    // the use is.
+    w.rename("a.ttl", "<#a>", 2, "<#x>")
+        .edited("a relative new name");
+    assert_eq!(w.text("a.ttl"), "<#x> <#p> <other.ttl#b> .\n");
+    w.rename("a.ttl", "<#x>", 2, "<#a>").edited("back");
+    let message = w
+        .rename("a.ttl", "<#a>", 2, "http://example.org/x")
+        .refusal("outside the base");
+    names_file_and_line(&message, "a.ttl");
+}
+
+/// A1/S6/S6-5: in OWL/XML with no `xml:base`, `IRI="#A"` is read against
+/// the file's URL and stays relative to it.
+#[test]
+fn a_relative_owl_xml_iri_without_xml_base_stays_relative() {
+    let owx = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n<Declaration><Class IRI=\"#A\"/></Declaration>\n</Ontology>\n";
+    let mut w = Workspace::new("relative-owx", &[("o.owx", owx)]);
+    let outcome = w.rename("o.owx", "#A", 1, "Z");
+    assert_eq!(outcome.edited("a relative OWL/XML IRI"), ["o.owx"]);
+    assert_eq!(w.text("o.owx"), owx.replace("\"#A\"", "\"#Z\""));
+    w.rename("o.owx", "#Z", 1, "A").edited("back");
+    assert_eq!(w.text("o.owx"), owx);
+}
