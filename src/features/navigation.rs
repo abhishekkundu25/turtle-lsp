@@ -1117,9 +1117,10 @@ fn declares(before: &[crate::syntax::lexer::Token]) -> bool {
 /// one IRI or prefixed-name token there, and the tokens around it are as
 /// they were. The lexer reads no state from one token to the next, and
 /// none reads past a blank; so the text must lex alone as that one token,
-/// and stand where a token ends before it (a blank, `(`, `[`, `{`, `,`,
-/// `;`, `^^`, or an IRI for an IRI) and where one starts after it (a blank,
-/// `;`, `,`, `)`, `]`, `}`, a `.` before a blank, or anything after `>`).
+/// and stand where a token ends before it (a blank; `(`, `[`, `{`, `,` or
+/// `;` that no backslash escapes; `^^`; or an IRI for an IRI) and where one
+/// starts after it (a blank, `;`, `,`, `)`, `]`, `}`, a `.` before a blank,
+/// or anything after `>`).
 fn one_token(a: &Analysis, start: usize, end: usize, text: &str) -> bool {
     let tokens = a.parsed.syntax.tokens(text);
     let [t] = tokens.as_slice() else {
@@ -1134,7 +1135,8 @@ fn one_token(a: &Analysis, start: usize, end: usize, text: &str) -> bool {
     let iri = t.kind == LexKind::Iri;
     let opens = (iri && a.text[start..].starts_with('<'))
         || blank(before.chars().next_back())
-        || before.ends_with(['(', '[', '{', ',', ';'])
+        || (before.ends_with(['(', '[', '{', ',', ';'])
+            && !before[..before.len() - 1].ends_with('\\'))
         || before.ends_with("^^");
     let next = rest.chars().next();
     let closes = iri
@@ -1867,6 +1869,13 @@ mod tests {
                 ("ex:old", "ex:new"),
             ],
             "a prefix declaration",
+        );
+        // A delimiter a backslash escapes is part of the name before it.
+        let escaped = format!("{HEAD}ex:s ex:p\\;<http://example.org/old> .\n");
+        refused(
+            &escaped,
+            &[("<http://example.org/old>", "ex:new")],
+            "after an escaped delimiter",
         );
         let glued = format!("{HEAD}ex:s ex:p <http://example.org/old>.ex:t ex:p ex:o .\n");
         refused(
