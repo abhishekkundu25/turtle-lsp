@@ -51,12 +51,17 @@ struct Client {
 
 impl Client {
     fn start(root: Option<&Path>, options: Value) -> Client {
+        Client::with(root, options, json!({}))
+    }
+
+    /// A client that declares `capabilities`.
+    fn with(root: Option<&Path>, options: Value, capabilities: Value) -> Client {
         let folders = root.map_or(json!([]), |r| json!([{"uri": uri(r), "name": "w"}]));
         let params = json!({
             "processId": null,
             "rootUri": root.map(uri),
             "workspaceFolders": folders,
-            "capabilities": {},
+            "capabilities": capabilities,
             "initializationOptions": options,
         });
         let (server, sent) = Embedded::start(params).unwrap();
@@ -332,6 +337,104 @@ fn settings_layer_in_order_and_the_client_section_has_the_last_word() {
     // A notification without the section leaves the settings as they are.
     client.notify("workspace/didChangeConfiguration", json!({"settings": {}}));
     assert_eq!(lines(&mut client), unset);
+}
+
+/// A client that answers `workspace/configuration`, and how it asks to be
+/// asked: a `didChangeConfiguration` without the section.
+fn pulling(dir: &Dir, options: Value) -> Client {
+    Client::with(
+        Some(&dir.0),
+        options,
+        json!({"workspace": {"configuration": true}}),
+    )
+}
+
+impl Client {
+    /// Signal that the settings changed: the id of the
+    /// `workspace/configuration` request the server sends.
+    fn signal(&mut self) -> lsp_server::RequestId {
+        let sent = self.notify("workspace/didChangeConfiguration", json!({"settings": {}}));
+        sent.into_iter()
+            .find_map(|m| match m {
+                Message::Request(r) if r.method == "workspace/configuration" => Some(r.id),
+                _ => None,
+            })
+            .expect("a workspace/configuration request")
+    }
+
+    /// Answer request `id` with `items`.
+    fn answer(&mut self, id: lsp_server::RequestId, items: Value) {
+        self.handle(vec![Message::Response(lsp_server::Response::new_ok(
+            id, items,
+        ))]);
+    }
+
+    /// The lines of `path`'s text formatted.
+    fn formatted_lines(&mut self, path: &Path) -> usize {
+        let r = self.ask(
+            "textDocument/formatting",
+            json!({"textDocument": {"uri": uri(path)}, "options": {"tabSize": 2, "insertSpaces": true}}),
+        );
+        r[0]["newText"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .lines()
+            .count()
+    }
+}
+
+/// The answer to a `workspace/configuration` request sent before the client
+/// pushed a newer section is late: the pushed section stays in force.
+#[test]
+fn a_late_configuration_answer_does_not_undo_a_newer_push() {
+    let dir = Dir::new("late-answer");
+    let file = dir.write("a.ttl", "");
+    let long = "@prefix ex: <http://e.org/> .\nex:s ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7, ex:o8 .\n";
+    let mut client = pulling(&dir, Value::Null);
+    client.open(&file, long);
+    let wide = client.formatted_lines(&file);
+    let asked = client.signal();
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"format": {"lineWidth": 400}}}}),
+    );
+    client.answer(asked, json!([{"format": {"lineWidth": 30}}]));
+    assert_eq!(client.formatted_lines(&file), wide, "the pushed width");
+}
+
+/// A client asked for its section that answers `null` has none any more:
+/// what it set before is gone.
+#[test]
+fn a_null_configuration_answer_clears_the_section() {
+    let dir = Dir::new("null-answer");
+    let file = dir.write("a.ttl", "");
+    let mut client = pulling(&dir, Value::Null);
+    let codes = |sent: &[Message]| -> Vec<String> {
+        let diagnostics = sent
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                    Some(n.params["diagnostics"].clone())
+                }
+                _ => None,
+            })
+            .expect("diagnostics published");
+        diagnostics
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = client.open(&file, "@prefix un: <http://example.org/unused#> .\n");
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+    let asked = client.signal();
+    client.answer(asked, json!([{"lint": {"ignore": ["unused-prefix"]}}]));
+    assert_eq!(codes(&client.sent), Vec::<String>::new());
+    let asked = client.signal();
+    client.answer(asked, json!([null]));
+    assert_eq!(codes(&client.sent), ["unused-prefix"]);
 }
 
 #[test]

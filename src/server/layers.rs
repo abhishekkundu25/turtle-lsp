@@ -99,14 +99,16 @@ impl Layers {
     }
 
     /// The client's `turtle` configuration section changed. It replaces
-    /// `initializationOptions` as well as the previous section. False when
-    /// there is no section (Null), and nothing changed.
+    /// `initializationOptions` as well as the previous section, and the
+    /// answer to a request sent before it. False when there is no section
+    /// (Null), and nothing changed.
     pub(super) fn set_config(&mut self, section: Value) -> bool {
         if section.is_null() {
             return false;
         }
         self.init_options = Value::Null;
         self.config = section;
+        self.config_request = None;
         true
     }
 
@@ -133,14 +135,21 @@ impl Layers {
         self.config_request = Some(id);
     }
 
-    /// The client answered request `id`: whether it is the pending
-    /// `workspace/configuration` request (which is no longer pending).
-    pub(super) fn config_answered(&mut self, id: &RequestId) -> bool {
+    /// The client answered request `id` with `item`, the first item of the
+    /// result (None for an error): whether the layers changed. Only the
+    /// pending `workspace/configuration` request counts. Its section
+    /// replaces the last one, as [`Layers::set_config`]; `null` says the
+    /// client has none, and clears it (not `initializationOptions`).
+    pub(super) fn answered(&mut self, id: &RequestId, item: Option<Value>) -> bool {
         if self.config_request.as_ref() != Some(id) {
             return false;
         }
         self.config_request = None;
-        true
+        match item {
+            None => false,
+            Some(Value::Null) => !std::mem::take(&mut self.config).is_null(),
+            Some(section) => self.set_config(section),
+        }
     }
 
     /// The settings recomputed from the layers, when they differ from the
@@ -302,8 +311,80 @@ mod tests {
             }
             other => panic!("{other:?}"),
         };
-        assert!(!l.config_answered(&RequestId::from(99)));
-        assert!(l.config_answered(&id));
-        assert!(!l.config_answered(&id), "answered once");
+        let item = || Some(json!({}));
+        assert!(!l.answered(&RequestId::from(99), item()));
+        assert!(l.answered(&id, item()));
+        assert!(!l.answered(&id, item()), "answered once");
+    }
+
+    /// Whatever order the client pushes its section, is asked for it and
+    /// answers, the newest thing it said is in force: a push over an earlier
+    /// request's answer, the answer to the last request over older ones,
+    /// and `null` as "no section". `initializationOptions` (width 80) count
+    /// until the client sends a section; the default width is 100.
+    #[test]
+    fn the_last_word_of_the_client_wins_in_every_order() {
+        #[derive(Clone, Copy)]
+        enum Event {
+            /// `didChangeConfiguration` with the section, of this width.
+            Push(u32),
+            /// `didChangeConfiguration` with `turtle: null`.
+            PushNull,
+            /// The server asks (a `didChangeConfiguration` without the key).
+            Ask,
+            /// Request `n` (counted from 0) answered with this width.
+            Answer(usize, u32),
+            /// Request `n` answered `[null]`.
+            AnswerNull(usize),
+            /// Request `n` answered with an error.
+            Error(usize),
+        }
+        use Event::*;
+        let table: &[(&[Event], u32)] = &[
+            (&[], 80),
+            (&[Push(400)], 400),
+            (&[PushNull], 80),
+            (&[Push(400), PushNull], 400),
+            (&[Ask, Answer(0, 300)], 300),
+            (&[Ask, Push(400), Answer(0, 300)], 400),
+            (&[Ask, Push(400), AnswerNull(0)], 400),
+            (&[Ask, Push(400), Ask, Answer(1, 300)], 300),
+            (&[Ask, AnswerNull(0)], 80),
+            (&[Push(400), Ask, AnswerNull(0)], 100),
+            (&[Ask, Answer(0, 300), Ask, AnswerNull(1)], 100),
+            (&[Ask, Ask, Answer(0, 300), Answer(1, 200)], 200),
+            (&[Ask, Ask, Answer(1, 200), Answer(0, 300)], 200),
+            (&[Ask, Error(0)], 80),
+            (&[Ask, Answer(0, 300), Ask, Error(1)], 300),
+            (&[Ask, Answer(0, 300), Answer(0, 200)], 300),
+        ];
+        let (tx, _rx) = crate::server::wire::memory();
+        let mut client = Client::new(tx);
+        let width = |w: u32| json!({"format": {"lineWidth": w}});
+        for (row, (events, expected)) in table.iter().enumerate() {
+            let mut l = Layers::new((Value::Null, None), width(80), true);
+            let mut asked = Vec::new();
+            for e in *events {
+                let changed = match *e {
+                    Push(w) => l.set_config(width(w)),
+                    PushNull => l.set_config(Value::Null),
+                    Ask => {
+                        l.request_config(&mut client);
+                        asked.push(RequestId::from(format!(
+                            "turtle-{}",
+                            client.next_number() - 1
+                        )));
+                        false
+                    }
+                    Answer(n, w) => l.answered(&asked[n], Some(width(w))),
+                    AnswerNull(n) => l.answered(&asked[n], Some(Value::Null)),
+                    Error(n) => l.answered(&asked[n], None),
+                };
+                if let Some(change) = changed.then(|| l.relayer()).flatten() {
+                    l.commit(change);
+                }
+            }
+            assert_eq!(l.settings().format_line_width, *expected, "row {row}");
+        }
     }
 }

@@ -1039,11 +1039,10 @@ impl Server {
             Message::Response(r) => {
                 self.progress
                     .accepted(&self.client, &r.id, r.response_result.is_ok());
-                if self.layers.config_answered(&r.id) {
-                    // One item per requested section: [turtle].
-                    if let Some(section) = r.response_result.ok().and_then(|v| v.get(0).cloned()) {
-                        let _ = guard("workspace/configuration", || self.set_config(section));
-                    }
+                // One item per requested section: [turtle].
+                let item = (r.response_result.ok()).and_then(|mut v| v.get_mut(0).map(Value::take));
+                if self.layers.answered(&r.id, item) {
+                    let _ = guard("workspace/configuration", || self.relayer_settings());
                 }
             }
         }
