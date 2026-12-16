@@ -695,12 +695,15 @@ public class IdeFeaturesTest extends UsefulTestCase {
         final org.eclipse.lsp4j.services.LanguageServer server = fakeServer(sent);
         final com.intellij.openapi.project.Project project;
         final String uri;
+        /** Pages that record only the phase they are shown. */
+        boolean light;
 
         HeldRun(com.intellij.openapi.project.Project project, String name) {
             this.project = project;
             this.uri = "file:///turtle-lsp-test/" + name;
             QueryResults.views = () -> {
                 RecordingView v = new RecordingView();
+                v.light = light;
                 made.add(v);
                 return v;
             };
@@ -725,7 +728,11 @@ public class IdeFeaturesTest extends UsefulTestCase {
         /** Every command not done is answered with a result named after it. */
         void answer() {
             for (int i = 0; i < sent.size(); i++) sent.get(i).complete(result("command-" + i));
-            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            // An answer is read on a pooled thread, then shown on the EDT.
+            for (int i = 0; i < 5; i++) {
+                sleep(20);
+                PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            }
         }
 
         /** Closes the query's tab, as its close button does. */
@@ -743,8 +750,15 @@ public class IdeFeaturesTest extends UsefulTestCase {
             QueryResults.servers = savedServers;
         }
 
+        /** A result object, as LSP4IJ hands it over (Gson's maps keep the server's order). */
         static java.util.Map<String, Object> result(String name) {
-            return java.util.Map.of("name", name, "answer", java.util.Map.of("kind", "ask", "value", true));
+            var answer = new java.util.LinkedHashMap<String, Object>();
+            answer.put("kind", "ask");
+            answer.put("boolean", true);
+            var result = new java.util.LinkedHashMap<String, Object>();
+            result.put("name", name);
+            result.put("answer", answer);
+            return result;
         }
     }
 
@@ -816,7 +830,12 @@ public class IdeFeaturesTest extends UsefulTestCase {
             RecordingView view = held.made.get(0);
             assertEquals(1, view.done().size());
             // Shown, so it is the second run's: an older run's answer is not.
-            assertEquals("command-0", view.done().get(0).getAsJsonObject("result").get("name").getAsString());
+            assertEquals("{\"phase\":\"done\",\"result\":{\"name\":\"command-0\",\"answer\":{\"kind\":\"ask\",\"boolean\":true}}}",
+                    view.done().get(0).toString());
+            // A rerun shows the last result while it runs.
+            held.run("complete");
+            assertEquals("{\"phase\":\"running\",\"reasoning\":\"complete\",\"result\":{\"name\":\"command-0\",\"answer\":{\"kind\":\"ask\",\"boolean\":true}}}",
+                    view.shown.get(view.shown.size() - 1).toString());
         }
     }
 
@@ -858,6 +877,114 @@ public class IdeFeaturesTest extends UsefulTestCase {
         }
     }
 
+    /** A select answer of {@code rows} rows, as LSP4IJ hands it over: Gson's maps, lists and doubles. */
+    private static Object largeAnswer(int rows) {
+        StringBuilder b = new StringBuilder("{\"name\":\"large.rq\",\"files\":1,\"elapsedMs\":5,\"answer\":{\"kind\":\"select\",")
+                .append("\"head\":{\"vars\":[\"s\",\"n\"]},\"results\":{\"bindings\":[");
+        for (int i = 0; i < rows; i++) {
+            if (i > 0) b.append(',');
+            b.append("{\"s\":{\"type\":\"uri\",\"value\":\"http://example.org/item").append(i)
+                    .append("\"},\"n\":{\"type\":\"literal\",\"value\":\"Item ").append(i).append("\"}}");
+        }
+        return new com.google.gson.Gson().fromJson(b.append("]}}}").toString(), Object.class);
+    }
+
+    /**
+     * The longest wait, in ms, of a no-op posted to the EDT every 10 ms from
+     * another thread, while this thread (the EDT) dispatches events until
+     * {@code done}.
+     */
+    private static long longestEdtWait(BooleanSupplier done) {
+        var longest = new java.util.concurrent.atomic.AtomicLong();
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread poster = new Thread(() -> {
+            while (!stop.get()) {
+                long posted = System.nanoTime();
+                var ran = new java.util.concurrent.CountDownLatch(1);
+                com.intellij.openapi.application.ApplicationManager.getApplication()
+                        .invokeLater(ran::countDown, com.intellij.openapi.application.ModalityState.any());
+                try {
+                    while (!ran.await(50, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        if (stop.get()) return;
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                }
+                longest.accumulateAndGet((System.nanoTime() - posted) / 1_000_000, Math::max);
+                sleep(10);
+            }
+        });
+        poster.start();
+        try {
+            long end = System.nanoTime() + 30_000_000_000L;
+            while (!done.getAsBoolean()) {
+                assertTrue("not done in 30 s", System.nanoTime() < end);
+                PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+                sleep(1);
+            }
+            // The poster's last no-op runs too.
+            sleep(30);
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        } finally {
+            stop.set(true);
+            try {
+                poster.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return longest.get();
+    }
+
+    /** A result of 100,000 rows: the EDT never waits more than 100 ms while it is shown. */
+    public void testALargeResultKeepsTheUiResponsive() {
+        Object raw = largeAnswer(100_000);
+        try (HeldRun held = new HeldRun(fixture.getProject(), "large.rq")) {
+            held.light = true;
+            held.run(null);
+            held.lookupDone();
+            assertEquals(1, held.sent.size());
+            RecordingView view = held.made.get(0);
+            CompletableFuture.runAsync(() -> held.sent.get(0).complete(raw));
+            long worst = longestEdtWait(() -> view.phases.contains("done"));
+            System.out.println("turtle-lsp test: longest EDT wait while a 100,000-row result is shown: " + worst + " ms");
+            assertTrue("the EDT waited " + worst + " ms", worst <= 100);
+        }
+    }
+
+    /** An export of a 100,000-row result is written whole, and the EDT never waits more than 100 ms meanwhile. */
+    public void testAnExportOfALargeResultIsWrittenWhole() throws Exception {
+        Object raw = largeAnswer(100_000);
+        StringBuilder csv = new StringBuilder("s,n\r\n");
+        for (int i = 0; i < 100_000; i++) csv.append("http://example.org/item").append(i).append(",Item ").append(i).append("\r\n");
+        String text = csv.toString();
+        Path out = Files.createTempDirectory("turtle-lsp-export").resolve("large.csv");
+        var saved = QueryResults.saver;
+        QueryResults.saver = (project, dir, name, format) -> new com.intellij.openapi.vfs.VirtualFileWrapper(out.toFile());
+        try (HeldRun held = new HeldRun(fixture.getProject(), "export.rq")) {
+            held.light = true;
+            held.run(null);
+            held.lookupDone();
+            CompletableFuture.runAsync(() -> held.sent.get(0).complete(raw));
+            RecordingView view = held.made.get(0);
+            assertTrue(waitUntil(() -> view.phases.contains("done"), 30_000));
+            com.google.gson.JsonObject export = new com.google.gson.JsonObject();
+            export.addProperty("type", "export");
+            export.addProperty("format", "csv");
+            export.addProperty("text", text);
+            view.post(export.toString());
+            int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+            long worst = longestEdtWait(() -> Files.isRegularFile(out) && out.toFile().length() == bytes);
+            System.out.println("turtle-lsp test: longest EDT wait while a 100,000-row result is exported: " + worst + " ms");
+            assertEquals(text, Files.readString(out, StandardCharsets.UTF_8));
+            assertTrue("the EDT waited " + worst + " ms", worst <= 100);
+        } finally {
+            QueryResults.saver = saved;
+            Files.deleteIfExists(out);
+            Files.deleteIfExists(out.getParent());
+        }
+    }
+
     private static void permutations(List<Character> items, int k, List<List<Character>> out) {
         if (k == items.size()) {
             out.add(List.copyOf(items));
@@ -888,9 +1015,19 @@ public class IdeFeaturesTest extends UsefulTestCase {
             return new javax.swing.JPanel();
         }
 
+        /** The phase of each view shown. */
+        final List<String> phases = new java.util.concurrent.CopyOnWriteArrayList<>();
+        /** Records only the phases, and the length of the script JcefResultsView makes of the view. */
+        boolean light;
+        volatile long length;
+
         @Override
-        public void show(@org.jetbrains.annotations.NotNull com.google.gson.JsonObject view) {
-            shown.add(view.deepCopy());
+        public void show(@org.jetbrains.annotations.NotNull String view) {
+            var phase = java.util.regex.Pattern.compile("^\\{\"phase\":\"(\\w+)\"").matcher(view);
+            assertTrue(view.length() > 200 ? view.substring(0, 200) : view, phase.find());
+            phases.add(phase.group(1));
+            if (light) length = ("window.__turtleShow && window.__turtleShow(" + view + ")").length();
+            else shown.add(com.google.gson.JsonParser.parseString(view).getAsJsonObject());
         }
 
         @Override

@@ -25,6 +25,7 @@ import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.ui.content.Content;
 import com.intellij.ui.content.ContentFactory;
 import com.intellij.ui.jcef.JBCefApp;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.redhat.devtools.lsp4ij.LSPIJUtils;
 import com.redhat.devtools.lsp4ij.LanguageServerManager;
 import java.awt.datatransfer.StringSelection;
@@ -134,7 +135,8 @@ public final class QueryResults implements Disposable {
             }
             CompletableFuture<Object> request = ls.getWorkspaceService().executeCommand(params);
             panel.pending = request;
-            request.whenComplete((answer, failure) -> later(() -> {
+            // Read and written as text once, off the EDT: a result can be large.
+            request.thenApplyAsync(Answer::read, AppExecutorUtil.getAppExecutorService()).whenComplete((answer, failure) -> later(() -> {
                 if (panel.disposed) return;
                 if (failure != null) panel.fail(run, failure);
                 else panel.finish(run, answer);
@@ -145,6 +147,23 @@ public final class QueryResults implements Disposable {
     private void later(Runnable r) {
         ApplicationManager.getApplication().invokeLater(r, project.getDisposed());
     }
+
+    /** The server's answer, read: whether the run was cancelled, and a result's name and JSON text. */
+    private record Answer(boolean cancelled, @Nullable String name, @Nullable String result) {
+        static Answer read(@Nullable Object raw) {
+            if (!(json(raw) instanceof JsonObject o)) return new Answer(false, null, null);
+            return new Answer(isTrue(o.get("cancelled")), string(o, "name"), o.has("answer") ? o.toString() : null);
+        }
+    }
+
+    /** Asks where an export goes: {@code null} when the user cancels. The tests answer it. */
+    interface Saver {
+        @Nullable VirtualFileWrapper save(@NotNull Project project, @Nullable VirtualFile dir, @NotNull String name, @NotNull String format);
+    }
+
+    static volatile Saver saver = (project, dir, name, format) -> FileChooserFactory.getInstance()
+            .createSaveFileDialog(new FileSaverDescriptor("Export Query Results", "", format), project)
+            .save(dir, name);
 
     /** One spelling of a document's URI: its file's, when the IDE has it. */
     private static String key(String uri) {
@@ -196,10 +215,12 @@ public final class QueryResults implements Disposable {
         final String uri;
         final ResultsView view;
         final Content content;
-        /** The last result shown, as the server answered it. */
-        @Nullable JsonObject result;
-        /** What the page shows: {@code {phase, result?, reasoning?, message?}}. */
-        JsonObject shown = phase("running");
+        /** The last result shown, as the server answered it (JSON text), and its name. */
+        @Nullable String result;
+        @Nullable String resultName;
+        /** What the page shows, {@code {phase, reasoning?, message?, result?}} as text, and its phase. */
+        String shown = view("running", null);
+        String shownPhase = "running";
         /** The reasoning of the last run started: the Inferred choice until its result comes back. */
         @Nullable String reasoning;
         int runs;
@@ -218,34 +239,30 @@ public final class QueryResults implements Disposable {
         int start(@Nullable String reasoning) {
             if (pending != null) pending.cancel(true);
             this.reasoning = reasoning;
-            show(phase("running"));
+            show("running", null);
             if (runs > 0) reveal();
             return ++runs;
         }
 
-        void finish(int run, @Nullable Object raw) {
+        void finish(int run, Answer answer) {
             if (run != runs) return;
-            JsonObject answer = json(raw) instanceof JsonObject o ? o : null;
-            if (answer != null && isTrue(answer.get("cancelled"))) {
-                show(phase("cancelled"));
+            if (answer.cancelled()) {
+                show("cancelled", null);
                 return;
             }
             // The run number already rejects older runs' answers; the server writes
             // the URI in its own spelling, so it is not compared.
-            if (answer != null && answer.has("answer")) {
-                result = answer;
-                JsonElement name = answer.get("name");
-                if (name != null && name.isJsonPrimitive()) content.setDisplayName(name.getAsString());
-                JsonObject done = new JsonObject();
-                done.addProperty("phase", "done");
-                done.add("result", answer);
-                show(done);
+            if (answer.result() != null) {
+                result = answer.result();
+                resultName = answer.name();
+                if (resultName != null) content.setDisplayName(resultName);
+                show("done", null);
                 return;
             }
             // Not a result: a server without the result object answers its summary
             // and opens the Markdown document, so a new tab closes; an older one
             // goes back to its last result.
-            if (result != null) show(doneWithLast());
+            if (result != null) show("done", null);
             else toolWindow().getContentManager().removeContent(content, true);
         }
 
@@ -254,37 +271,34 @@ public final class QueryResults implements Disposable {
             Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
             if (cause instanceof ResponseErrorException e
                     && e.getResponseError().getCode() == ResponseErrorCode.RequestCancelled.getValue()) {
-                show(phase("cancelled"));
+                show("cancelled", null);
                 return;
             }
             if (cause instanceof java.util.concurrent.CancellationException) {
-                show(phase("cancelled"));
+                show("cancelled", null);
                 return;
             }
-            JsonObject failed = phase("failed");
-            failed.addProperty("message", Objects.requireNonNullElse(cause.getMessage(), cause.toString()));
-            show(failed);
+            show("failed", Objects.requireNonNullElse(cause.getMessage(), cause.toString()));
         }
 
-        private JsonObject doneWithLast() {
-            JsonObject done = new JsonObject();
-            done.addProperty("phase", "done");
-            done.add("result", result);
-            return done;
-        }
-
-        /** A view of {@code phase} over the last result, with the run's reasoning. */
-        private JsonObject phase(String phase) {
+        /**
+         * A view of {@code phase} over the last result, with the run's reasoning
+         * until a result is done. The result's text is put in as it is: the EDT
+         * does not read or write it again.
+         */
+        private String view(String phase, @Nullable String message) {
             JsonObject v = new JsonObject();
             v.addProperty("phase", phase);
-            if (result != null) v.add("result", result);
-            if (reasoning != null) v.addProperty("reasoning", reasoning);
-            return v;
+            if (reasoning != null && !"done".equals(phase)) v.addProperty("reasoning", reasoning);
+            if (message != null) v.addProperty("message", message);
+            String head = v.toString();
+            return result == null ? head : head.substring(0, head.length() - 1) + ",\"result\":" + result + "}";
         }
 
-        private void show(JsonObject v) {
-            shown = v;
-            if (!disposed) view.show(v);
+        private void show(String phase, @Nullable String message) {
+            shown = view(phase, message);
+            shownPhase = phase;
+            if (!disposed) view.show(shown);
         }
 
         private void reveal() {
@@ -305,7 +319,7 @@ public final class QueryResults implements Disposable {
                 }
                 case "copy" -> {
                     String text = string(m, "text");
-                    if (text == null || !"done".equals(string(shown, "phase"))) return;
+                    if (text == null || !"done".equals(shownPhase)) return;
                     CopyPasteManager.getInstance().setContents(new StringSelection(text));
                     StatusBar.Info.set("Query results copied", project);
                 }
@@ -316,22 +330,23 @@ public final class QueryResults implements Disposable {
 
         private void exportAs(@Nullable String format, @Nullable String text) {
             if (text == null || !("csv".equals(format) || "json".equals(format))) return;
-            if (!"done".equals(string(shown, "phase")) || result == null) return;
-            String name = Objects.requireNonNullElse(string(result, "name"), "results");
-            String stem = name.replaceFirst("\\.[^.]*$", "");
+            if (!"done".equals(shownPhase) || result == null) return;
+            String stem = Objects.requireNonNullElse(resultName, "results").replaceFirst("\\.[^.]*$", "");
             VirtualFile query = LSPIJUtils.findResourceFor(uri);
             VirtualFile dir = query == null ? null : query.getParent();
-            var dialog = FileChooserFactory.getInstance().createSaveFileDialog(
-                    new FileSaverDescriptor("Export Query Results", "", format), project);
-            VirtualFileWrapper target = dialog.save(dir, stem + "." + format);
+            VirtualFileWrapper target = saver.save(project, dir, stem + "." + format, format);
             if (target == null) return;
-            try {
-                Files.writeString(target.getFile().toPath(), text, StandardCharsets.UTF_8);
-                target.getVirtualFile(true);
-                StatusBar.Info.set("Query results exported to " + target.getFile().getName(), project);
-            } catch (IOException e) {
-                Messages.showErrorDialog(project, "The query results were not exported: " + e.getMessage(), TOOL_WINDOW);
-            }
+            // Written off the EDT: a large result takes a while.
+            ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                try {
+                    Files.writeString(target.getFile().toPath(), text, StandardCharsets.UTF_8);
+                    target.getVirtualFile(true);
+                    later(() -> StatusBar.Info.set("Query results exported to " + target.getFile().getName(), project));
+                } catch (IOException e) {
+                    later(() -> Messages.showErrorDialog(
+                            project, "The query results were not exported: " + e.getMessage(), TOOL_WINDOW));
+                }
+            });
         }
 
         @Override
