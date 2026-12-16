@@ -2208,7 +2208,7 @@ fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
         threaded.handle(open.clone()).unwrap();
         threaded.step(None).unwrap();
         let sent: Vec<Message> = host.try_iter().collect();
-        let on_disk = seen(&mut threaded, &sent, &uri, &format!("{}/", dir.display()));
+        let on_disk = seen(&mut threaded, &sent, &uri, &format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR));
 
         // Embedded, the file handed over.
         let mut e = embedded();
