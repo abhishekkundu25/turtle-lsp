@@ -128,6 +128,7 @@ enum Ended {
     ClientGone,
     /// The client's process is gone and its pipe is open
     /// ([`client_process`]): the reader is blocked on it, so leave it.
+    #[cfg(not(target_arch = "wasm32"))]
     ClientProcessGone,
     /// `shutdown` came and `exit` did not, within [`EXIT_WAIT`]. The reader
     /// of the connection is blocked on the client's pipe: leave it.
