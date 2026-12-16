@@ -160,12 +160,13 @@ pub fn document_symbols(a: &Analysis, enc: Encoding) -> Vec<DocumentSymbol> {
         return out;
     }
     // TriG graph blocks are containers for the subjects inside them.
-    let mut next = 0;
+    let (mut next, mut inside) = (0, 0);
     for g in &a.parsed.graphs {
         let (from, to) = (g.statements.start as usize, g.statements.end as usize);
-        if from < next {
+        if from < next || g.span.start < inside {
             continue; // nested inside the previous graph
         }
+        inside = g.span.end;
         out.extend(statements[next.min(from)..from].iter().filter_map(subject));
         let name_span = g
             .name_span
@@ -811,6 +812,23 @@ mod tests {
                 "{items}: {got:?}"
             );
         }
+        // Last in its parent, with nothing after the parent: the statements
+        // are already in text order, and the empty graph is still nested.
+        let text = format!(
+            r#"{{"@context": {{"ex": "http://example.org/"}}, "@id": "ex:g", "@graph": [{node}, {empty}]}}"#
+        );
+        let a = Analysis::with_syntax(
+            "file:///t/doc.jsonld".into(),
+            &text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let top: Vec<String> = document_symbols(&a, Encoding::Utf16)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(top, s(&["ex:g"]), "{text}");
     }
 
     /// An RDF/XML document's outline names each subject by its IRI, not by
