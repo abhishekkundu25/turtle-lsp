@@ -50,7 +50,7 @@ const UPDATE_FORMS: &[&str] = &[
 ];
 const PROLOGUE: &[&str] = &["PREFIX", "BASE"];
 const PATTERN: &[&str] = &[
-    "OPTIONAL", "FILTER", "BIND", "VALUES", "MINUS", "GRAPH", "SERVICE", "UNION", "LATERAL",
+    "OPTIONAL", "FILTER", "BIND", "VALUES", "MINUS", "GRAPH", "SERVICE", "LATERAL",
 ];
 const MODIFIERS: &[&str] = &[
     "GROUP BY", "HAVING", "ORDER BY", "LIMIT", "OFFSET", "VALUES",
@@ -462,6 +462,17 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
                 let mut w = PATTERN.to_vec();
                 if prev.is_some_and(|p| is_punct(q, p, "{")) {
                     w.push("SELECT");
+                }
+                // `UNION` follows a group of its own (`{ }`, or one after
+                // `UNION`), not `OPTIONAL { }` or `GRAPH ?g { }`.
+                let closes = |p: &Token| {
+                    st.groups.iter().any(|g| {
+                        g.close == Some(p.span)
+                            && matches!(g.kind, GroupKind::Group | GroupKind::Union)
+                    })
+                };
+                if prev.is_some_and(closes) {
+                    w.push("UNION");
                 }
                 w
             }
@@ -914,6 +925,28 @@ mod tests {
         }
         let o = offered("SELECT (STR(|?o) AS ?n) WHERE { ?s ?p ?o }");
         assert!(o.iter().any(|l| l == "SUM"), "{o:?}");
+    }
+
+    /// Oracle finding S5: `UNION` follows a group `{ }` of its own, and
+    /// nothing else (not `OPTIONAL { }`, not a triple, not the `{`).
+    #[test]
+    fn union_follows_a_group() {
+        for text in [
+            "SELECT * WHERE { | ?s ?p ?o }",
+            "SELECT * WHERE { ?s ?p ?o . | }",
+            "SELECT * WHERE { OPTIONAL { ?s ?p ?o } | }",
+            "SELECT * WHERE { GRAPH ?g { ?s ?p ?o } | }",
+        ] {
+            let o = offered(text);
+            assert!(!o.iter().any(|l| l == "UNION"), "{text}: {o:?}");
+        }
+        for text in [
+            "SELECT * WHERE { { ?s ?p ?o } | }",
+            "SELECT * WHERE { { ?s ?p ?o } UNION { ?s ?p ?o } | }",
+        ] {
+            let o = offered(text);
+            assert!(o.iter().any(|l| l == "UNION"), "{text}: {o:?}");
+        }
     }
 
     #[test]
