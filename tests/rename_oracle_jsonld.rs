@@ -182,3 +182,29 @@ fn the_prepared_name_sent_back_is_a_no_op() {
         assert!(!w.text("query.rq").contains("people/people"), "{name}");
     }
 }
+
+/// b2-T1-1: a JSON-LD literal takes datatype `urn:t` from its term's
+/// `@type`, with no reference of its own: the document is visited all the
+/// same, and the rename is refused there, or the graph after reads
+/// `urn:u` in every file.
+#[test]
+fn a_datatype_from_a_coercion_is_seen() {
+    let mut w = Workspace::new(
+        "coerced-datatype",
+        &[
+            (
+                "d.jsonld",
+                r#"{"@context":{"p":{"@id":"urn:p","@type":"urn:t"}},"@id":"urn:s","p":"hi"}"#,
+            ),
+            ("v.ttl", "<urn:t> a <urn:Datatype> .\n"),
+        ],
+    );
+    w.assert_graph("d.jsonld", &["<urn:s> <urn:p> \"hi\"^^<urn:t> ."]);
+    match w.rename("v.ttl", "urn:t", 1, "urn:u") {
+        Outcome::Refused(message) => assert!(message.contains("d.jsonld"), "{message}"),
+        Outcome::Edited(_) => {
+            w.assert_graph("d.jsonld", &["<urn:s> <urn:p> \"hi\"^^<urn:u> ."]);
+            w.assert_graph("v.ttl", &[&format!("<urn:u> {RDF_TYPE} <urn:Datatype> .")]);
+        }
+    }
+}

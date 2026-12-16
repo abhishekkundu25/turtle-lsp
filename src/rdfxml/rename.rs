@@ -283,6 +283,7 @@ pub(crate) fn plan(
         &after,
         &reparsed,
         Effect::Maps(old, Iri::intern(new)),
+        &|_, _| false,
     )?;
     Ok(edits)
 }
@@ -416,21 +417,36 @@ impl Effect {
 /// `effect`, triple for triple in the same order (an edit moves no
 /// statement). Else the line of the first triple that differs, or of the
 /// first one that only one of the two texts gives; an edit writes no line
-/// break, so a line of either text is the same line. Every rename is
-/// checked with this: the RDF/XML and OWL planners check their own
-/// document, `features::navigation::verified` the others.
+/// break, so a line of either text is the same line. A literal that only
+/// its value tells apart is kept when `rewritten` holds for the index of
+/// its triple and its value after (a query in a string, renamed inside).
+/// Every rename is checked with this: the RDF/XML and OWL planners check
+/// their own document, `features::navigation::verified` the others.
 pub(crate) fn kept(
     text: &str,
     parsed: &Parsed,
     after: &str,
     reparsed: &Parsed,
     effect: Effect,
+    rewritten: &dyn Fn(usize, &str) -> bool,
 ) -> Result<(), Refusal> {
-    let changed = parsed
-        .triples
-        .iter()
-        .zip(&reparsed.triples)
-        .position(|(before, after)| !effect.triple(before, after));
+    let same = |i: usize, before: &Triple, after: &Triple| {
+        effect.triple(before, after)
+            || match (&before.o, &after.o) {
+                (Node::Literal { value: was, .. }, Node::Literal { value: now, .. })
+                    if was != now =>
+                {
+                    let mut like = before.clone();
+                    if let Node::Literal { value, .. } = &mut like.o {
+                        value.clone_from(now);
+                    }
+                    effect.triple(&like, after) && rewritten(i, now)
+                }
+                _ => false,
+            }
+    };
+    let changed = (parsed.triples.iter().zip(&reparsed.triples).enumerate())
+        .position(|(i, (before, after))| !same(i, before, after));
     if changed.is_none() && parsed.triples.len() == reparsed.triples.len() {
         return Ok(());
     }

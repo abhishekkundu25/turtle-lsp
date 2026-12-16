@@ -2,19 +2,20 @@
 //! Cursor on the prefix part of `ex:a` (or a prefix declaration) works on the
 //! prefix instead.
 
-use super::prefixes::{Binding, Scope, Sweep, binding, uses_of};
+use super::embedded;
+use super::prefixes::{Binding, Scope, Sweep, binding, recovered_names, uses_of};
 use crate::analysis::{Analysis, Encoding, LineStarts, SparqlAnalysis};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
 use crate::rdfxml::rename as rdfxml_rename;
 use crate::syntax::names::is_pn_prefix;
 use crate::syntax::{
-    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError,
+    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError, token_iri,
 };
 use crate::workspace::{PREFIX_FILE, as_uri, uri_to_path};
 use lsp_types::*;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -382,6 +383,22 @@ pub(crate) fn term_references<K: IriKey + ?Sized>(
             if (include_decl || !r.role.is_definition()) && seen.insert(r.span) {
                 out.push(here.at(enc, r.span));
             }
+        }
+    }
+    // The uses in the queries of the shapes, which no reference records.
+    let Some(iri) = iri.iri_key() else {
+        return out;
+    };
+    let shapes = k
+        .docs()
+        .filter(|(_, src, d)| *src != Source::External && embedded::has_queries(d));
+    for (_, _, d) in shapes {
+        if let Some(here) = DocLocs::new(d) {
+            out.extend(
+                embedded::uses(d, k, &iri)
+                    .into_iter()
+                    .map(|s| here.at(enc, s)),
+            );
         }
     }
     out
@@ -771,7 +788,8 @@ pub(crate) fn edited(text: &str, enc: Encoding, edits: &[TextEdit]) -> Result<St
 /// must read after it as before, under `effect`, with no syntax error it
 /// did not have. An RDF document is parsed again, with the JSON-LD contexts
 /// `loader` gives (the edited ones among them), and its triples compared
-/// ([`rdfxml_rename::kept`]); a query by its terms and variables
+/// ([`rdfxml_rename::kept`]; a query literal of a shape as a query,
+/// [`embedded::query_kept`]); a query by its terms and variables
 /// ([`crate::sparql::features::kept_query`]). The documents are read at the
 /// same time. `Err` refuses the whole rename, with the file, the line and
 /// the reason of the first document (in the order of `docs`) that would say
@@ -793,9 +811,11 @@ pub(crate) fn verified(
                         crate::jsonld::parse_document_with(after, Some(&a.uri), loader, cache)
                             .parsed
                     }
+                    // The graph and the errors, as the full parse has them.
                     syntax
                     @ (Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads) => {
-                        crate::syntax::parse_with_base(after, external, syntax, Some(&a.uri))
+                        let n = a.parsed.triples.len();
+                        Parsed::graph_only(after, external, syntax, Some(&a.uri), n).0
                     }
                 };
                 let error = new_error(&a.parsed, &reparsed).map(|e| rdfxml_rename::Refusal {
@@ -806,7 +826,10 @@ pub(crate) fn verified(
                         e.message()
                     ),
                 });
-                let kept = || rdfxml_rename::kept(&a.text, &a.parsed, after, &reparsed, effect);
+                // A query of a shape is renamed inside its string.
+                let query = |i, now: &str| embedded::query_kept(a, i, now, effect);
+                let kept =
+                    || rdfxml_rename::kept(&a.text, &a.parsed, after, &reparsed, effect, &query);
                 (&a.uri, error.map_or_else(kept, Err))
             }
             Renamed::Sparql(q, after, external) => (
@@ -1002,25 +1025,30 @@ fn checked_iri(iri: String) -> Result<String, String> {
 }
 
 /// Adds to `changes` the edits that rename IRI `old` to `new_iri` in the
-/// workspace's RDF documents (imports left out): each use keeps its form, a
-/// prefixed name when a prefix of its document shortens the new IRI. A
-/// JSON-LD document writes each use in its own form, never in angle
-/// brackets ([`jsonld::iri_rename`]). An RDF/XML document that uses `old`
-/// is edited by [`crate::rdfxml::rename::plan`]: with [`RdfXml::Edit`],
-/// every use there or none. Such a document uses every IRI its triples
-/// name, including the vocabulary a production implies (`rdf:type`,
-/// `rdf:first`, `xsd:string`) and the names read from an entity reference,
-/// which share its span and have no reference of their own
-/// ([`rdfxml_names`]). Every OWL Functional and OWL/XML document is
-/// planned by [`owl::plan`], every use there or none, which refuses one
+/// workspace's RDF documents (imports left out), those [`Visited`] lists:
+/// each use keeps its form, a prefixed name when a prefix of its document
+/// shortens the new IRI. A JSON-LD document writes each use in its own
+/// form, never in angle brackets ([`jsonld::iri_rename`]). An RDF/XML
+/// document that uses `old` is edited by [`crate::rdfxml::rename::plan`]:
+/// with [`RdfXml::Edit`], every use there or none. Such a document uses
+/// every IRI its triples name, including the vocabulary a production
+/// implies (`rdf:type`, `rdf:first`, `xsd:string`) and the names read from
+/// an entity reference, which share its span and have no reference of
+/// their own ([`rdfxml_names`]). Every OWL Functional and OWL/XML document
+/// is planned by [`owl::plan`], every use there or none, which refuses one
 /// whose triples name `old` with no text of their own and one with a
-/// syntax error whose text may spell it. `Err` (the whole rename refused,
-/// with nothing added to `changes`) when one RDF/XML or OWL document cannot
-/// be edited so (the first, by URI, with the line and the reason), when an
-/// RDF/XML one uses `old` at all with [`RdfXml::Refuse`], and when a
-/// JSON-LD use cannot be rewritten: renaming the other uses would leave a
-/// workspace that disagrees with itself. An anchored use ([`Form::Anchor`]) of a Turtle-family document
-/// is left as it is: its text is not the IRI.
+/// syntax error whose text may spell it. A Turtle-family document renames
+/// the uses of the statements error recovery skipped too
+/// ([`recovered_uses`]), and a Turtle or TriG document those of the
+/// queries of its shapes ([`embedded::term_rename`]). `Err` (the whole
+/// rename refused) when one RDF/XML or OWL document cannot be edited so
+/// (the first, by URI, with the line and the reason), when an RDF/XML one
+/// uses `old` at all with [`RdfXml::Refuse`], when a JSON-LD use cannot be
+/// rewritten, when a Turtle-family document names `old` with no text
+/// ([`textless`]), and when a query cannot take its edits: renaming the
+/// other uses would leave a workspace that disagrees with itself. An
+/// anchored use ([`Form::Anchor`]) of a Turtle-family document is left as
+/// it is: its text is not the IRI.
 pub(crate) fn rename_term(
     k: &Knowledge,
     enc: Encoding,
@@ -1029,69 +1057,31 @@ pub(crate) fn rename_term(
     rdfxml: RdfXml,
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
-    let (mut jsonld_docs, mut turtle_docs, mut rdfxml_docs) = (Vec::new(), Vec::new(), Vec::new());
-    for (_, _, other) in k
-        .docs_referencing(old)
-        .filter(|(_, src, _)| *src != Source::External)
-    {
-        match other.parsed.syntax {
-            Syntax::RdfXml => rdfxml_docs.push(other),
-            // Every OWL document is planned, below.
-            Syntax::OwlFunctional | Syntax::OwlXml => {}
-            Syntax::JsonLd => jsonld_docs.push(other),
-            Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-                turtle_docs.push(other)
-            }
-        }
-    }
-    if let Some(old) = Iri::get(old) {
-        rdfxml_docs.extend(
-            k.docs()
-                .filter(|(_, src, d)| *src != Source::External && rdfxml_names(d, old))
-                .map(|(_, _, d)| &**d),
-        );
-    }
-    // A document the grammar may not read in full refuses a rename of an
-    // IRI its text may spell, though no use of it is read there.
-    let mut blocked = FxHashMap::default();
-    for (_, _, d) in k
-        .docs()
-        .filter(|(_, src, d)| *src != Source::External && d.parsed.syntax == Syntax::RdfXml)
-    {
-        if let Some(r) = rdfxml_rename::blocked(&d.text, &d.parsed, old) {
-            blocked.insert(d.uri.as_str(), r);
-            rdfxml_docs.push(&**d);
-        }
-    }
-    rdfxml_docs.sort_by(|x, y| x.uri.cmp(&y.uri));
-    rdfxml_docs.dedup_by(|x, y| x.uri == y.uri);
+    let Visited {
+        turtle,
+        jsonld,
+        rdfxml: rdfxml_docs,
+        owl,
+    } = visited(k, old);
     if rdfxml == RdfXml::Refuse
-        && let Some(d) = rdfxml_docs.first()
+        && let Some((d, _)) = rdfxml_docs.first()
     {
         return Err(not_edited(d));
     }
     // Every RDF/XML and OWL document is planned before anything is
     // written.
-    let mut planned = rdfxml_docs;
-    planned.extend(
-        k.docs()
-            .filter(|(_, src, d)| {
-                *src != Source::External
-                    && matches!(d.parsed.syntax, Syntax::OwlFunctional | Syntax::OwlXml)
-            })
-            .map(|(_, _, d)| &**d),
-    );
-    planned.sort_by(|x, y| x.uri.cmp(&y.uri));
+    let mut planned: Vec<(&Analysis, Option<rdfxml_rename::Refusal>)> = rdfxml_docs;
+    planned.extend(owl.into_iter().map(|d| (d, None)));
+    planned.sort_by(|x, y| x.0.uri.cmp(&y.0.uri));
     let mut planned_changes = Vec::new();
-    for d in planned {
-        let edits = if d.parsed.syntax == Syntax::RdfXml {
-            match (blocked.remove(d.uri.as_str()), Iri::get(old)) {
-                (Some(r), _) => Err(r),
-                (None, Some(old)) => rdfxml_rename::plan(&d.text, &d.parsed, old, new_iri),
-                (None, None) => Ok(Vec::new()),
+    for (d, blocked) in planned {
+        let edits = match (d.parsed.syntax, blocked, Iri::get(old)) {
+            (Syntax::RdfXml, Some(r), _) => Err(r),
+            (Syntax::RdfXml, None, Some(old)) => {
+                rdfxml_rename::plan(&d.text, &d.parsed, old, new_iri)
             }
-        } else {
-            owl::plan(&d.text, &d.parsed, Iri::intern(old), new_iri)
+            (Syntax::RdfXml, None, None) => Ok(Vec::new()),
+            _ => owl::plan(&d.text, &d.parsed, Iri::intern(old), new_iri),
         }
         .map_err(|r| refused(&d.uri, r))?;
         if !edits.is_empty() {
@@ -1108,16 +1098,20 @@ pub(crate) fn rename_term(
     let mut jsonld_changes = jsonld::Changes {
         by_uri: std::mem::take(changes),
     };
-    let refused = jsonld_docs
+    let refused_here = jsonld
         .into_iter()
         .try_for_each(|other| jsonld::iri_rename(other, k, enc, old, new_iri, &mut jsonld_changes));
     *changes = jsonld_changes.by_uri;
-    refused?;
-    for other in turtle_docs {
+    refused_here?;
+    for other in turtle {
+        if let Some(r) = textless(other, old) {
+            return Err(refused(&other.uri, r));
+        }
         let mut uses: Vec<(Span, Form)> = other
             .refs_of(old)
-            .filter(|r| !matches!(r.form, Form::A | Form::Anchor))
+            .filter(|r| r.form != Form::Anchor)
             .map(|r| (r.span, r.form))
+            .chain(recovered_uses(other, old))
             .collect();
         uses.sort_by_key(|(s, _)| s.start);
         uses.dedup_by_key(|(s, _)| *s);
@@ -1132,11 +1126,175 @@ pub(crate) fn rename_term(
             reps.push((span, text));
         }
         if !reps.is_empty() {
-            changes.insert(edited_uri(&other.uri)?, text_edits(other, enc, reps));
+            let uri = edited_uri(&other.uri)?;
+            changes
+                .entry(uri)
+                .or_default()
+                .extend(text_edits(other, enc, reps));
         }
+        embedded::term_rename(other, k, enc, old, new_iri, changes)?;
     }
     changes.extend(planned_changes);
     Ok(())
+}
+
+/// The documents a term rename of `old` reads (imports left out), each
+/// once, by how they are edited.
+struct Visited<'k> {
+    /// Turtle, TriG, N-Triples and N-Quads, by URI.
+    turtle: Vec<&'k Analysis>,
+    /// JSON-LD, by URI.
+    jsonld: Vec<&'k Analysis>,
+    /// RDF/XML, by URI, with why one a syntax error may hide a use of
+    /// `old` in is refused ([`rdfxml_rename::blocked`]).
+    rdfxml: Vec<(&'k Analysis, Option<rdfxml_rename::Refusal>)>,
+    /// Every OWL Functional and OWL/XML document, planned by [`owl::plan`].
+    owl: Vec<&'k Analysis>,
+}
+
+/// The one selection of the documents a term rename of `old` reads: those
+/// that reference it, and those that name it where no reference is
+/// recorded. These are an RDF/XML document whose triples name it
+/// ([`rdfxml_names`]) or whose broken text may spell it, every OWL
+/// document, a JSON-LD document with a literal of datatype `old` (which a
+/// term's `@type` gives without a reference), a Turtle-family document
+/// whose skipped statements name it ([`recovered_uses`]) or with a literal
+/// whose datatype `old` is implied ([`textless`]), and a Turtle or TriG
+/// document whose shapes hold queries ([`embedded::term_rename`]).
+fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
+    let iri = Iri::get(old);
+    let referencing: FxHashSet<&str> = k
+        .docs_referencing(old)
+        .map(|(_, _, d)| d.uri.as_str())
+        .collect();
+    let typed = |d: &Analysis| iri.is_some_and(|i| has_datatype(d, i));
+    let mut v = Visited {
+        turtle: Vec::new(),
+        jsonld: Vec::new(),
+        rdfxml: Vec::new(),
+        owl: Vec::new(),
+    };
+    for (_, src, d) in k.docs() {
+        if src == Source::External {
+            continue;
+        }
+        let d = &**d;
+        let referenced = referencing.contains(d.uri.as_str());
+        match d.parsed.syntax {
+            Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+                if referenced
+                    || (implied_datatype(old) && typed(d))
+                    || !recovered_uses(d, old).is_empty()
+                    || embedded::has_queries(d)
+                {
+                    v.turtle.push(d);
+                }
+            }
+            Syntax::JsonLd => {
+                if referenced || typed(d) {
+                    v.jsonld.push(d);
+                }
+            }
+            Syntax::RdfXml => {
+                let blocked = rdfxml_rename::blocked(&d.text, &d.parsed, old);
+                if referenced || blocked.is_some() || iri.is_some_and(|i| rdfxml_names(d, i)) {
+                    v.rdfxml.push((d, blocked));
+                }
+            }
+            Syntax::OwlFunctional | Syntax::OwlXml => v.owl.push(d),
+        }
+    }
+    v.turtle.sort_by(|x, y| x.uri.cmp(&y.uri));
+    v.jsonld.sort_by(|x, y| x.uri.cmp(&y.uri));
+    v.rdfxml.sort_by(|x, y| x.0.uri.cmp(&y.0.uri));
+    v
+}
+
+/// Whether a triple of `a` has a literal of datatype `iri`.
+fn has_datatype(a: &Analysis, iri: Iri) -> bool {
+    let typed = |n: &Node| matches!(n, Node::Literal { datatype, .. } if *datatype == iri);
+    a.parsed.triples.iter().any(|t| typed(&t.o))
+}
+
+/// Whether a Turtle-family text can give a literal datatype `iri` without
+/// writing it: a plain string, a language-tagged one, a number or a
+/// boolean.
+fn implied_datatype(iri: &str) -> bool {
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    match (iri.strip_prefix(XSD), iri.strip_prefix(RDF)) {
+        (Some(local), _) => ["string", "integer", "decimal", "double", "boolean"].contains(&local),
+        (_, Some(local)) => ["langString", "dirLangString"].contains(&local),
+        _ => false,
+    }
+}
+
+/// Why a rename cannot edit Turtle-family document `a`, which names `old`
+/// with no text a rename could change: the keyword `a` for `rdf:type`, or
+/// a literal whose datatype `old` is implied, not written. The first such
+/// place.
+fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
+    let keyword = a.refs_of(old).filter(|r| r.form == Form::A);
+    let keyword = keyword.map(|r| r.span.start).min().map(|at| {
+        (
+            at,
+            format!("`a` here means <{old}>, with no text a rename could change"),
+        )
+    });
+    let literal = Iri::get(old).filter(|_| implied_datatype(old)).and_then(|iri| {
+        let written: Vec<u32> = a.refs_of(old).map(|r| r.span.start).collect();
+        let implied = |t: &&crate::syntax::Triple| {
+            matches!(&t.o, Node::Literal { datatype, .. } if *datatype == iri)
+                && !written.iter().any(|w| t.o_span.contains(*w))
+        };
+        let at = a.parsed.triples.iter().filter(implied).map(|t| t.o_span.start).min()?;
+        Some((
+            at,
+            format!("the literal here has the datatype <{old}> without writing it, so a rename cannot change it"),
+        ))
+    });
+    let (at, reason) = match (keyword, literal) {
+        (Some(x), Some(y)) => x.min(y),
+        (x, y) => x.or(y)?,
+    };
+    Some(rdfxml_rename::Refusal {
+        line: rdfxml_rename::line(&a.text, at),
+        column: None,
+        reason,
+    })
+}
+
+/// The uses of IRI `old` in the statements of `a` that error recovery
+/// skipped, which record no reference ([`recovered_names`]): each
+/// prefixed name read with the prefixes in scope at it, each IRI with the
+/// base of the document.
+fn recovered_uses(a: &Analysis, old: &str) -> Vec<(Span, Form)> {
+    let mut out = Vec::new();
+    let mut scope = Sweep::new(a);
+    let base = a
+        .parsed
+        .base
+        .as_deref()
+        .or(a.parsed.document_base.as_deref());
+    recovered_names(a, |span, prefix| {
+        let text = &a.text[span.start as usize..span.end as usize];
+        // A cheap test first: the local part of `old` ends the token.
+        let local = old.rsplit(['#', '/', ':']).next().unwrap_or(old);
+        let tail = text.trim_end_matches('>');
+        if !local.is_empty() && !tail.ends_with(local) && !tail.contains('\\') {
+            return;
+        }
+        let form = match prefix {
+            Some(p) => Form::PName {
+                prefix_len: p.len() as u32,
+            },
+            None => Form::Iri,
+        };
+        if token_iri(text, scope.at(span.start), base).as_deref() == Some(old) {
+            out.push((span, form));
+        }
+    });
+    out
 }
 
 /// Whether `a` is an RDF/XML document whose triples name `iri`
@@ -1261,6 +1419,62 @@ mod tests {
             "ex:.b",
         ] {
             assert!(renamed_iri(old, name, &prefixes).is_ok(), "{name}");
+        }
+    }
+
+    /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a
+    /// number its datatype, with no text a rename could change. Renaming
+    /// such an IRI from a use written out is refused at the first place
+    /// that names it so, in a file that writes it too and in one that does
+    /// not.
+    #[test]
+    fn a_term_named_without_text_refuses_the_rename() {
+        const HEAD: &str = "@prefix ex: <http://example.org/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        let rdf_type = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+        let xsd = |l: &str| format!("http://www.w3.org/2001/XMLSchema#{l}");
+        let cases = [
+            (
+                rdf_type.to_string(),
+                "ex:t rdf:type ex:C .",
+                "ex:s a ex:C .",
+            ),
+            (
+                xsd("string"),
+                "ex:t ex:p \"x\"^^xsd:string .",
+                "ex:s ex:p \"1\" .",
+            ),
+            (
+                xsd("integer"),
+                "ex:t ex:p \"1\"^^xsd:integer .",
+                "ex:s ex:p 1 .",
+            ),
+        ];
+        for (old, written, implied) in &cases {
+            for (a_text, b_text) in [
+                (format!("{HEAD}{written}\n"), format!("{HEAD}{implied}\n")),
+                (
+                    format!("{HEAD}{written}\n{implied}\n"),
+                    format!("{HEAD}ex:z ex:q ex:r .\n"),
+                ),
+            ] {
+                let mut k = Knowledge::default();
+                for (name, text) in [("a.ttl", &a_text), ("b.ttl", &b_text)] {
+                    let uri = format!("file:///w/{name}");
+                    let a = Analysis::new(uri.clone(), text, Arc::default(), true);
+                    k.set(&uri, Source::Open, Arc::new(a));
+                }
+                let mut changes = HashMap::new();
+                let new = "http://example.org/new";
+                let got = rename_term(&k, Encoding::Utf8, old, new, RdfXml::Edit, &mut changes);
+                let err = got.expect_err(&format!("{old} renamed:\n{a_text}{b_text}"));
+                let file = if b_text.contains(implied) {
+                    "b.ttl"
+                } else {
+                    "a.ttl"
+                };
+                let line = if file == "b.ttl" { "line 4" } else { "line 5" };
+                assert!(err.contains(file) && err.contains(line), "{old}: {err}");
+            }
         }
     }
 

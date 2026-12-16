@@ -110,6 +110,7 @@ pub(crate) fn plan(
         &after,
         &reparsed,
         Effect::Maps(old, Iri::intern(new)),
+        &|_, _| false,
     )?;
     Ok(edits)
 }

@@ -1384,6 +1384,14 @@ fn merged(n: &Node, (from, to): (Iri, Iri)) -> Node {
 fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
     let node = |n: &Node| merge.map_or_else(|| n.clone(), |m| merged(n, m));
     let iri = |i: Iri| merge.map_or(i, |(from, to)| if i == from { to } else { i });
+    // A term rename renames a SHACL query inside its string, which this
+    // oracle does not read as SPARQL: the value of such a literal is left
+    // out (the server checks the query itself).
+    let query = |p: Iri| {
+        let local = p.as_str().strip_prefix("http://www.w3.org/ns/shacl#");
+        merge.is_some()
+            && local.is_some_and(|l| ["select", "ask", "construct", "update"].contains(&l))
+    };
     let mut v: Vec<String> = p
         .triples
         .iter()
@@ -1392,7 +1400,13 @@ fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
                 GraphName::Iri(i) => GraphName::Iri(iri(i)),
                 g => g,
             });
-            format!("{:?} {:?} {:?} {:?}", node(&t.s), iri(t.p), node(&t.o), g)
+            let o = match &t.o {
+                Node::Literal { datatype, lang, .. } if query(iri(t.p)) => {
+                    format!("query literal {datatype:?} {lang:?}")
+                }
+                o => format!("{:?}", node(o)),
+            };
+            format!("{:?} {:?} {o} {:?}", node(&t.s), iri(t.p), g)
         })
         .collect();
     v.sort();

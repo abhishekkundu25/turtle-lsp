@@ -120,3 +120,26 @@ test("a new name with a well-known prefix that is not declared is refused", asyn
     assert.equal(renamedText(text, await rename(newName), uri), text.replaceAll("ex:label", written), newName)
   }
 })
+
+// B1/S8/B3: Find References on a term lists its uses in the queries of the
+// shapes, at their place in the Turtle text.
+test("references list the uses in embedded queries", async () => {
+  const text = `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:P sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/" ] .
+ex:S sh:sparql [ sh:prefixes ex:P ; sh:select """SELECT $this WHERE { $this ex:price ?v }""" ] .
+ex:a ex:price 1 .
+`
+  const uri = await open(text)
+  const refs = await s.request("textDocument/references", {
+    textDocument: { uri },
+    position: positionOf(text, "ex:a ex:price", 9),
+    context: { includeDeclaration: true },
+  })
+  const at = (needle, from) => {
+    const p = positionOf(text, needle, from)
+    return `${p.line}:${p.character}`
+  }
+  const got = refs.filter((l) => l.uri === uri).map((l) => `${l.range.start.line}:${l.range.start.character}`)
+  assert.deepEqual(got.sort(), [at("$this ex:price", 6), at("ex:a ex:price", 5)].sort())
+})

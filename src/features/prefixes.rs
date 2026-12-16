@@ -231,7 +231,7 @@ pub(crate) fn used_names(a: &Analysis) -> FxHashSet<&str> {
         }
     }
     recovered_names(a, |_, n| {
-        if declared.contains(n) {
+        if let Some(n) = n.filter(|n| declared.contains(n)) {
             used.insert(n);
         }
     });
@@ -250,7 +250,7 @@ pub(crate) fn uses_of(a: &Analysis, name: &str) -> Vec<Span> {
         .map(|u| u.span)
         .collect();
     let recovered = recovered_names(a, |span, n| {
-        if n == name {
+        if n == Some(name) {
             spans.push(span);
         }
     });
@@ -261,12 +261,16 @@ pub(crate) fn uses_of(a: &Analysis, name: &str) -> Vec<Span> {
     spans
 }
 
-/// After a syntax error, calls `f` with each prefixed-name token of `a`
-/// but a declaration's own name, and its prefix: a statement skipped by
-/// error recovery records no uses, but its prefixed names are among these.
+/// After a syntax error, calls `f` with each prefixed-name and IRI token
+/// of `a` but those of a declaration (a prefix's name and IRI, a base IRI),
+/// with its prefix for a prefixed name: a statement skipped by error
+/// recovery records no uses or references, but its names are among these.
 /// Without a syntax error nothing is skipped, the recorded uses are all of
 /// them, and `f` is never called: false.
-fn recovered_names<'a>(a: &'a Analysis, mut f: impl FnMut(Span, &'a str)) -> bool {
+pub(crate) fn recovered_names<'a>(
+    a: &'a Analysis,
+    mut f: impl FnMut(Span, Option<&'a str>),
+) -> bool {
     if !a
         .parsed
         .errors
@@ -275,17 +279,27 @@ fn recovered_names<'a>(a: &'a Analysis, mut f: impl FnMut(Span, &'a str)) -> boo
     {
         return false;
     }
-    let names: FxHashSet<u32> = a
-        .parsed
-        .prefixes
-        .iter()
-        .map(|p| p.name_span.start)
-        .collect();
+    // The two tokens before, comments left out.
+    let mut before = [Kind::Comment; 2];
     for t in a.tokens_or_lexed().iter() {
-        if t.kind == Kind::PName && !names.contains(&t.start) {
-            let text = &a.text[t.start as usize..t.end as usize];
-            let prefix = text.split(':').next().unwrap_or(text);
-            f(Span::new(t.start, t.end), prefix);
+        let declared = match before {
+            [_, Kind::PrefixDirective | Kind::SparqlPrefix] => t.kind == Kind::PName,
+            [Kind::PrefixDirective | Kind::SparqlPrefix, Kind::PName]
+            | [_, Kind::BaseDirective | Kind::SparqlBase] => t.kind == Kind::Iri,
+            _ => false,
+        };
+        let span = Span::new(t.start, t.end);
+        match t.kind {
+            _ if declared => {}
+            Kind::PName => {
+                let text = &a.text[t.start as usize..t.end as usize];
+                f(span, Some(text.split(':').next().unwrap_or(text)));
+            }
+            Kind::Iri => f(span, None),
+            _ => {}
+        }
+        if t.kind != Kind::Comment {
+            before = [before[1], t.kind];
         }
     }
     true

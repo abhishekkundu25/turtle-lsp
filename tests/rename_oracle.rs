@@ -269,3 +269,52 @@ fn an_attlist_example_in_a_comment_blocks_no_rename() {
     w.assert_graph("b.rdf", &[&format!("<urn:s> {RDF_TYPE} <urn:Bar> .")]);
     w.assert_graph("a.ttl", &[&format!("<urn:Bar> {RDF_TYPE} <urn:Class> .")]);
 }
+
+/// B1/S8/B2: a statement that error recovery skipped records no use, but
+/// its names are the term's all the same: every one of them is renamed,
+/// prefixed names and full IRIs, and the graph the file gives is the one
+/// before with the new name.
+#[test]
+fn a_use_in_a_skipped_statement_is_renamed() {
+    let head = "@prefix ex: <http://example.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+    let a = format!("{head}ex:Pump a ex:Class .\n");
+    let b = format!(
+        "{head}ex:Big rdfs:subClassOf ex:Pump .\nex:x ex:p ex:o ,, ex:Pump ; rdfs:seeAlso <http://example.org/Pump> .\nex:y a ex:Pump .\n"
+    );
+    let mut w = Workspace::new("skipped", &[("a.ttl", &a), ("b.ttl", &b)]);
+    let mut expected: Vec<String> = (w.graph("b.ttl").iter())
+        .map(|l| l.replace("Pump", "Motor"))
+        .collect();
+    expected.sort();
+    let outcome = w.rename("a.ttl", "ex:Pump", 3, "Motor");
+    assert_eq!(
+        outcome.edited("uses in a skipped statement"),
+        ["a.ttl", "b.ttl"]
+    );
+    let text = w.text("b.ttl");
+    assert!(!text.contains("Pump"), "a use is left:\n{text}");
+    assert_eq!(text, b.replace("Pump", "Motor"));
+    let mut got = w.graph("b.ttl");
+    got.sort();
+    assert_eq!(got, expected);
+}
+
+/// B1/S8/B3: the query of a shape in a closed file names the term only in
+/// its string: the rename reaches it, and the query reads the new IRI.
+#[test]
+fn a_query_of_a_closed_shapes_file_is_renamed() {
+    let shapes = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.org/> .\nex:P sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/\" ] .\nex:S sh:sparql [ sh:prefixes ex:P ; sh:select \"SELECT $this WHERE { $this ex:price ?v }\" ] .\n";
+    let mut w = Workspace::new(
+        "closed-shapes",
+        &[
+            (
+                "a.ttl",
+                "@prefix ex: <http://example.org/> .\nex:a ex:price 1 .\n",
+            ),
+            ("shapes.ttl", shapes),
+        ],
+    );
+    let outcome = w.rename("a.ttl", "ex:price", 3, "cost");
+    assert_eq!(outcome.edited("a use in a query"), ["a.ttl", "shapes.ttl"]);
+    assert_eq!(w.text("shapes.ttl"), shapes.replace("ex:price", "ex:cost"));
+}

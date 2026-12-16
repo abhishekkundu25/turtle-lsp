@@ -1937,6 +1937,28 @@ pub(crate) fn has_scheme(s: &str) -> bool {
         })
 }
 
+/// The IRI a prefixed-name or IRI token `token` of a Turtle-family text
+/// names, read as the parser reads it: a prefixed name with `prefixes`, an
+/// IRI against `base` (which removes its dot segments). `None` when its
+/// prefix is not in `prefixes` or it cannot be resolved.
+pub(crate) fn token_iri(token: &str, prefixes: &PrefixMap, base: Option<&str>) -> Option<String> {
+    if let Some(raw) = token.strip_prefix('<') {
+        let raw = raw.strip_suffix('>').unwrap_or(raw);
+        let raw = unescape_iri(raw);
+        let dots = raw.contains("/.") || raw.contains(":.");
+        if has_scheme(&raw) && (!dots || base.is_none()) {
+            return Some(raw);
+        }
+        let base = oxiri::Iri::parse(base?).ok()?;
+        let iri = oxiri::IriRef::parse(raw.as_str()).ok()?;
+        return Some(base.resolve(&iri).ok()?.into_inner());
+    }
+    let (prefix, local) = token.split_once(':')?;
+    let mut iri = prefixes.get(prefix)?.clone();
+    unescape_local(local, &mut iri);
+    Some(iri)
+}
+
 /// Append `local` to `out` with backslash escapes removed.
 fn unescape_local(local: &str, out: &mut String) {
     if !local.contains('\\') {
