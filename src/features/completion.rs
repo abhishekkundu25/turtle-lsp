@@ -374,6 +374,37 @@ pub(crate) fn namespace_terms_where(
     fits: Fits,
     valid_local: &dyn Fn(&str) -> bool,
 ) -> Vec<Candidate> {
+    let terms = k.terms_in(ns);
+    namespace_terms_of(
+        k,
+        ns,
+        terms,
+        local,
+        slot,
+        label,
+        import,
+        best,
+        fits,
+        valid_local,
+    )
+}
+
+/// [`namespace_terms_where`] with `terms`, the workspace's terms of `ns`
+/// ([`Knowledge::terms_in`]), asked for before: with those of other
+/// namespaces ([`Knowledge::terms_by_namespace`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn namespace_terms_of(
+    k: &Knowledge,
+    ns: &str,
+    terms: Vec<Iri>,
+    local: &str,
+    slot: Slot,
+    label: &dyn Fn(&str) -> String,
+    import: Option<(String, String)>,
+    best: Option<Best>,
+    fits: Fits,
+    valid_local: &dyn Fn(&str) -> bool,
+) -> Vec<Candidate> {
     let mut cands = Vec::new();
     let mut seen: FxHashSet<String> = FxHashSet::default();
     if let Some(v) = VOCABS.by_namespace(ns) {
@@ -409,7 +440,7 @@ pub(crate) fn namespace_terms_where(
     let best = best.filter(|_| label("zz") == format!("{affix}zz"));
     let lower = best.map(|b| lower_typed(b.typed)).unwrap_or_default();
     let mut rows = Vec::new();
-    for iri in k.terms_in(ns) {
+    for iri in terms {
         let Some(l) = iri.as_str().strip_prefix(ns) else {
             continue;
         };

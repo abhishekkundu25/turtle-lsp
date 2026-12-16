@@ -595,6 +595,83 @@ fn the_term_rule() {
     assert!(!k.is_term("http://ex.org/c2"));
 }
 
+/// A1/A3/A3-13: a local name may hold a colon, which the index cuts
+/// the namespace at (`…/Part:` for `…/Part:1`); the terms of `…/` still
+/// hold it, and not a term past another `/`.
+#[test]
+fn terms_in_finds_local_names_with_a_colon() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "<http://ex.org/Part:1> a owl:Class .\nex:b a owl:Class .\n<http://ex.org/x/y:z> a owl:Class .\n<http://ex.org/a:b:c> a owl:Class .\n",
+    );
+    let mut got = names(k.terms_in("http://ex.org/"));
+    got.sort();
+    for want in ["ex:Part:1", "ex:b", "ex:a:b:c"] {
+        assert!(got.iter().any(|g| g == want), "{want} not in {got:?}");
+    }
+    assert!(!got.iter().any(|g| g == "ex:x/y:z"), "{got:?}");
+}
+
+/// A1/A3/A3-10: the terms of several namespaces asked at once are those
+/// each would get alone, and those are the index's terms that start with
+/// the namespace (and leave a local name without `#` or `/` when the
+/// namespace ends at a delimiter).
+#[test]
+fn the_terms_of_several_namespaces_are_each_ones_terms() {
+    let mut k = Knowledge::default();
+    let mut body = String::new();
+    for i in 0..30 {
+        for t in [
+            format!("<http://purl.obolibrary.org/obo/GO_{i:04}>"),
+            format!("<http://purl.obolibrary.org/obo/CHEBI_{i}>"),
+            format!("<http://purl.obolibrary.org/obo/GO_{i}/sub>"),
+            format!("<http://ex.org/P{i}:{i}>"),
+            format!("<urn:x:{i}:y>"),
+            format!("ex:t{i}"),
+        ] {
+            body.push_str(&format!("{t} a owl:Class .\n"));
+        }
+    }
+    put_ttl(&mut k, "a", &body);
+    let all: Vec<Iri> = k
+        .namespaces
+        .values()
+        .flat_map(|n| n.terms.iter().copied())
+        .collect();
+    let nss = [
+        "http://purl.obolibrary.org/obo/GO_",
+        "http://purl.obolibrary.org/obo/GO_00",
+        "http://purl.obolibrary.org/obo/CHEBI_",
+        "http://purl.obolibrary.org/obo/",
+        "http://ex.org/",
+        "http://ex.org/P1",
+        "urn:x:",
+        "urn:x:1:",
+        "http://nowhere.org/",
+    ];
+    let sorted = |mut v: Vec<Iri>| {
+        v.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        v
+    };
+    let together = k.terms_by_namespace(&nss);
+    for (ns, got) in nss.iter().zip(together) {
+        let delimited = ns.ends_with(['#', '/', ':']);
+        let want: Vec<Iri> = all
+            .iter()
+            .copied()
+            .filter(|t| {
+                t.len() > ns.len()
+                    && t.starts_with(ns)
+                    && (!delimited || !t[ns.len()..].contains(['#', '/']))
+            })
+            .collect();
+        assert_eq!(sorted(got), sorted(want.clone()), "{ns}");
+        assert_eq!(sorted(k.terms_in(ns)), sorted(want), "{ns}");
+    }
+}
+
 #[test]
 fn a_keystroke_in_a_comment_leaves_the_index_untouched() {
     let mut k = Knowledge::default();

@@ -32,13 +32,14 @@
 
 use super::{
     Best, Candidate, LIMIT, Slot, finish, fuzzy, items, local_name_candidates, local_of,
-    namespace_terms, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
+    namespace_terms_of, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
 use crate::ofn::expected::{self, Header, Iris};
 use crate::ofn::signature::Entity;
 use crate::ofn::tree::Keyword;
+use crate::syntax::names::is_pn_local;
 use crate::syntax::{Iri, PrefixMap};
 use crate::vocab::TermKind;
 use lsp_types::*;
@@ -136,13 +137,28 @@ pub(super) fn terms(
     if *iris != Iris::None {
         // The well-known prefixes once something is typed, as in Turtle.
         prefix_candidates(extras, typed, prefixes, DIRECTIVE, false);
+        // The terms of the declared namespaces, read in one pass.
         let mut seen = FxHashSet::default();
-        for (p, ns) in prefixes.iter() {
-            if seen.insert(ns.as_str()) {
-                let label = |l: &str| format!("{p}:{l}");
-                let terms = namespace_terms(k, ns, typed, slot, &label, None, Some(best), &fits);
-                cands.extend(terms);
-            }
+        let named: Vec<(&str, &str)> = prefixes
+            .iter()
+            .map(|(p, ns)| (p.as_str(), ns.as_str()))
+            .filter(|(_, ns)| seen.insert(*ns))
+            .collect();
+        let nss: Vec<&str> = named.iter().map(|(_, ns)| *ns).collect();
+        for ((p, ns), terms) in named.iter().zip(k.terms_by_namespace(&nss)) {
+            let label = |l: &str| format!("{p}:{l}");
+            cands.extend(namespace_terms_of(
+                k,
+                ns,
+                terms,
+                typed,
+                slot,
+                &label,
+                None,
+                Some(best),
+                &fits,
+                &is_pn_local,
+            ));
         }
         local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
         // A term of a namespace in scope is found twice: keep the first.
@@ -779,6 +795,50 @@ mod tests {
         let labels = super::tests::at(&onto("ClassAssertion(:Pump |)"), &others).labels();
         assert!(labels.iter().any(|l| l == ":t1"), "{labels:?}");
         assert!(!labels.iter().any(|l| l == ":Valve"), "{labels:?}");
+    }
+
+    /// A1/A3/A3-10: with P OBO-style prefixes (`…/obo/P{i}_`) over N terms
+    /// of `…/obo/`, a bare slot reads the terms once, not once per
+    /// prefix: P and N doubled (P = 150, N = 6,000) take about twice the
+    /// time. The best of seven runs each, at most 2.2 times plus a
+    /// millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_completion_with_many_obo_prefixes_is_linear() {
+        let time = |p: usize, n: usize| {
+            let mut text = String::new();
+            for i in 0..p {
+                text.push_str(&format!(
+                    "Prefix(p{i}:=<http://purl.obolibrary.org/obo/P{i}_>)\n"
+                ));
+            }
+            text.push_str("Ontology(<http://example.org/o>\n");
+            for j in 0..n {
+                text.push_str(&format!("Declaration(Class(p{}:{j}))\n", j % p));
+            }
+            text.push_str("SubClassOf(p0:0 zz)\n)\n");
+            let cursor = text.find(" zz)").unwrap() + 3;
+            let a = Arc::new(Analysis::new(URI.into(), &text, Arc::default(), true));
+            let mut k = Knowledge::default();
+            k.set(URI, Source::Open, a.clone());
+            let at = At {
+                pos: a.position(Encoding::Utf16, cursor as u32),
+                a,
+                k,
+            };
+            let run = || {
+                let start = std::time::Instant::now();
+                let list = at.list(false);
+                (start.elapsed(), list.items.len())
+            };
+            let (took, _) = (0..7).map(|_| run()).min().unwrap();
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(150, 6_000), time(300, 12_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "150 prefixes, 6,000 terms {small:.2} ms; 300 and 12,000 {large:.2} ms"
+        );
     }
 
     /// A Functional document of about `bytes` bytes in the shape OWL API
