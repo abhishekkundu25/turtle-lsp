@@ -8,7 +8,7 @@
 #[path = "support/rename.rs"]
 mod rename;
 
-use rename::{Outcome, Workspace};
+use rename::{Outcome, Place, Workspace};
 
 #[test]
 fn a_term_rename_across_two_files_keeps_both_graphs() {
@@ -406,5 +406,389 @@ fn an_undeclared_prefix_of_an_update_is_renamed_where_it_is_undeclared() {
     assert_eq!(
         w.text("u.ru"),
         "INSERT DATA { local:a local:p 1 } ;\nPREFIX ex: <urn:x:>\nINSERT DATA { ex:b ex:p 2 }\n"
+    );
+}
+
+// ---- ticket 15: the rename oracle over a workspace of every syntax ----
+
+const ONTO: &str = "http://example.org/onto#";
+
+/// One small graph in the eight RDF syntaxes (`prefixes.ttl` gives `ex:`,
+/// `owl:` and `sh:`; a JSON-LD file reads a `file:` context, another uses
+/// `@vocab`), a SHACL shape with a query, and two queries.
+fn every_syntax() -> Vec<(&'static str, String)> {
+    let files = [
+        (
+            "prefixes.ttl",
+            "@prefix ex: <http://example.org/onto#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
+        ),
+        (
+            "a.ttl",
+            "@prefix l: <http://example.org/onto#> .\nl:Pump a owl:Class .\nex:flow a owl:DatatypeProperty .\nex:p1 a l:Pump ; ex:flow \"3\"^^ex:litres .\n<#p2> a l:Pump ; ex:flow \"8\"^^ex:litres .\n",
+        ),
+        (
+            "b.trig",
+            "ex:g { ex:p3 a ex:Pump ; ex:flow \"4\"^^ex:litres . }\n",
+        ),
+        (
+            "c.nt",
+            "<http://example.org/onto#p4> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/onto#Pump> .\n<http://example.org/onto#p4> <http://example.org/onto#flow> \"5\"^^<http://example.org/onto#litres> .\n",
+        ),
+        (
+            "d.nq",
+            "<http://example.org/onto#p5> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/onto#Pump> <http://example.org/onto#g2> .\n",
+        ),
+        (
+            "ctx.jsonld",
+            r#"{"@context":{"ex":"http://example.org/onto#","Pump":"ex:Pump","flow":{"@id":"ex:flow","@type":"ex:litres"}}}"#,
+        ),
+        (
+            "e.jsonld",
+            r#"{"@context":"ctx.jsonld","@id":"ex:p6","@type":"Pump","flow":"6"}"#,
+        ),
+        // A term by `@vocab`, with a value type: a rename of `flow` to
+        // `rate` would give the type to the other node's `rate` (b2-T1-8).
+        (
+            "k.jsonld",
+            r#"{"@context":{"@vocab":"http://example.org/onto#","flow":{"@type":"@id"}},"@graph":[{"@id":"http://example.org/onto#k1","flow":"http://example.org/onto#x"},{"@id":"http://example.org/onto#k2","rate":"y"}]}"#,
+        ),
+        (
+            "f.rdf",
+            "<?xml version=\"1.0\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/onto#\">\n  <ex:Pump rdf:about=\"http://example.org/onto#p7\">\n    <ex:flow rdf:datatype=\"http://example.org/onto#litres\">7</ex:flow>\n  </ex:Pump>\n</rdf:RDF>\n",
+        ),
+        (
+            "g.ofn",
+            "Prefix(ex:=<http://example.org/onto#>)\nOntology(<http://example.org/onto>\nDeclaration(Class(ex:Pump))\nClassAssertion(ex:Pump ex:p8)\nDataPropertyAssertion(ex:flow ex:p8 \"8\"^^ex:litres)\n)\n",
+        ),
+        (
+            "h.owx",
+            "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/onto2\">\n<Prefix name=\"ex\" IRI=\"http://example.org/onto#\"/>\n<Declaration><Class abbreviatedIRI=\"ex:Pump\"/></Declaration>\n<ClassAssertion><Class abbreviatedIRI=\"ex:Pump\"/><NamedIndividual abbreviatedIRI=\"ex:p9\"/></ClassAssertion>\n<DataPropertyAssertion><DataProperty abbreviatedIRI=\"ex:flow\"/><NamedIndividual abbreviatedIRI=\"ex:p9\"/><Literal datatypeIRI=\"http://example.org/onto#litres\">9</Literal></DataPropertyAssertion>\n</Ontology>\n",
+        ),
+        (
+            "shapes.ttl",
+            "ex:P sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.org/onto#\" ] .\nex:S a sh:NodeShape ; sh:targetClass ex:Pump ;\n  sh:sparql [ sh:prefixes ex:P ; sh:select \"SELECT $this WHERE { $this ex:flow ?v . FILTER (?v < 0) }\" ] .\n",
+        ),
+        ("q1.rq", "SELECT ?p WHERE { ?p a ex:Pump ; ex:flow ?f }\n"),
+        (
+            "q2.rq",
+            "PREFIX o: <http://example.org/onto#>\nSELECT ?x WHERE { ?x o:flow ?v . FILTER (?v > 1) }\n",
+        ),
+    ];
+    files.iter().map(|(n, t)| (*n, t.to_string())).collect()
+}
+
+/// What a target's rename does to the graphs: its IRI (as the graph lines
+/// write it, `ROOT` for the folder) reads as the new one, or nothing.
+#[derive(Clone, Copy)]
+enum Effect<'a> {
+    Term(&'a str),
+    Same,
+}
+
+/// A row of the table: a target, where a rename of it starts, the name it
+/// is renamed back with, and the new names, each with the IRI it gives a
+/// term (`None` for the others) and whether it clashes with a name in use.
+struct Row<'a> {
+    what: &'a str,
+    effect: Effect<'a>,
+    back: &'a str,
+    /// The file, the text the rename starts in and how far into it, and
+    /// the name to rename back with when it is not the row's.
+    starts: &'a [(&'a str, &'a str, usize, Option<&'a str>)],
+    names: &'a [(&'a str, Option<&'a str>, bool)],
+}
+
+/// A SHACL query as the IRIs it names: each prefixed name written as the
+/// IRI it reads with the prefixes the shapes declare (`ex:`), every other
+/// token as written. A rename writes a query's names in their own form.
+fn query_terms(query: &str) -> String {
+    use turtle_lsp::sparql::lexer::{TokenKind, tokenize};
+    let token = |t: &turtle_lsp::sparql::lexer::Token| {
+        let text = &query[t.span.start as usize..t.span.end as usize];
+        match (t.kind, text.strip_prefix("ex:")) {
+            (TokenKind::PName, Some(local)) => format!("<{ONTO}{local}>"),
+            _ => text.to_string(),
+        }
+    };
+    tokenize(query)
+        .iter()
+        .map(token)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The graph lines of every RDF file with every blank node one label (a
+/// rename moves lines, and with them the numbers of the labels), and each
+/// SHACL query as the IRIs it names ([`query_terms`]).
+fn graphs_of(w: &Workspace) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut graphs = w.graphs();
+    for lines in graphs.values_mut() {
+        for line in lines.iter_mut() {
+            const SELECT: &str = "<http://www.w3.org/ns/shacl#select> \"";
+            if let Some(i) = line.find(SELECT).map(|i| i + SELECT.len())
+                && let Some(j) = line.rfind("\" .")
+            {
+                *line = format!("{}{}{}", &line[..i], query_terms(&line[i..j]), &line[j..]);
+            }
+            let mut out = String::new();
+            let mut rest = line.as_str();
+            while let Some(i) = rest.find("_:b") {
+                out.push_str(&rest[..i + 3]);
+                rest = rest[i + 3..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            out.push_str(rest);
+            *line = out;
+        }
+        lines.sort();
+    }
+    graphs
+}
+
+/// Ticket 15: every row of the table, from every place it starts, to
+/// every new name, keeps the five properties of a rename: an edit gives
+/// every document the graph it had under the effect, with no new error;
+/// a refusal changes no file (the harness checks); renaming back from the
+/// same place gives the first texts; the prepared name sent back changes
+/// no graph (the harness checks); and the references after are those
+/// before, moved by the edits. The outcomes are counted per syntax, and
+/// each RDF syntax has a file that an edit reached and the graph check
+/// read.
+#[test]
+fn every_rename_in_a_workspace_of_every_syntax_keeps_the_graph() {
+    let onto = |l: &str| format!("{ONTO}{l}");
+    let (pump, flow, litres) = (onto("Pump"), onto("flow"), onto("litres"));
+    let engine = onto("Engine");
+    let motor = onto("Motor");
+    let rate = onto("rate");
+    let volume = onto("volume");
+    let units = onto("units");
+    let rows = [
+        Row {
+            what: "a class",
+            effect: Effect::Term(&pump),
+            back: "<http://example.org/onto#Pump>",
+            starts: &[
+                ("a.ttl", "l:Pump", 3, None),
+                ("b.trig", "ex:Pump", 3, None),
+                ("c.nt", "onto#Pump>", 6, None),
+                ("d.nq", "onto#Pump>", 6, None),
+                ("f.rdf", "ex:Pump", 4, None),
+                ("g.ofn", "ex:Pump))", 4, None),
+                ("h.owx", "ex:Pump\"/></Declaration", 4, None),
+                ("shapes.ttl", "ex:Pump ;", 4, None),
+                ("q1.rq", "ex:Pump", 4, None),
+            ],
+            names: &[
+                ("ex:Engine", Some(&engine), false),
+                ("<http://example.org/onto#Motor>", Some(&motor), false),
+                (
+                    "<http://other.example/Pump>",
+                    Some("http://other.example/Pump"),
+                    false,
+                ),
+                ("ex:flow", Some(&flow), true),
+            ],
+        },
+        Row {
+            what: "a property",
+            effect: Effect::Term(&flow),
+            back: "<http://example.org/onto#flow>",
+            starts: &[
+                ("a.ttl", "ex:flow a", 4, None),
+                ("b.trig", "ex:flow", 4, None),
+                ("c.nt", "onto#flow>", 6, None),
+                ("f.rdf", "ex:flow rdf", 4, None),
+                ("g.ofn", "ex:flow ex:p8", 4, None),
+                ("h.owx", "ex:flow\"", 4, None),
+                ("q1.rq", "ex:flow", 4, None),
+                ("q2.rq", "o:flow", 3, None),
+                ("shapes.ttl", "ex:flow ?v", 4, None),
+            ],
+            names: &[
+                ("ex:rate", Some(&rate), false),
+                ("<http://example.org/onto#volume>", Some(&volume), false),
+                ("ex:Pump", Some(&pump), true),
+            ],
+        },
+        Row {
+            what: "a datatype",
+            effect: Effect::Term(&litres),
+            back: "<http://example.org/onto#litres>",
+            starts: &[
+                ("a.ttl", "ex:litres", 4, None),
+                ("b.trig", "ex:litres", 4, None),
+                ("g.ofn", "ex:litres", 4, None),
+            ],
+            names: &[("ex:units", Some(&units), false)],
+        },
+        Row {
+            what: "an individual with a relative IRI",
+            effect: Effect::Term("ROOT/a.ttl#p2"),
+            back: "<#p2>",
+            starts: &[("a.ttl", "<#p2>", 3, None)],
+            names: &[
+                ("p2b", Some("ROOT/a.ttl#p2b"), false),
+                ("<#p22>", Some("ROOT/a.ttl#p22"), false),
+                (
+                    "<http://other.example/p2>",
+                    Some("http://other.example/p2"),
+                    false,
+                ),
+            ],
+        },
+        Row {
+            what: "a shared prefix",
+            effect: Effect::Same,
+            back: "ex",
+            starts: &[
+                ("prefixes.ttl", "ex:", 1, None),
+                ("b.trig", "ex:g", 1, None),
+                ("shapes.ttl", "ex:P", 1, None),
+                ("q1.rq", "ex:Pump", 1, None),
+            ],
+            names: &[("eg", None, false), ("owl", None, true), ("l", None, true)],
+        },
+        Row {
+            what: "a local prefix",
+            effect: Effect::Same,
+            back: "l",
+            starts: &[
+                ("a.ttl", "l:Pump", 0, None),
+                ("q2.rq", "o:flow", 0, Some("o")),
+            ],
+            names: &[("loc", None, false), ("ex", None, true)],
+        },
+        Row {
+            what: "a JSON-LD term",
+            effect: Effect::Same,
+            back: "Pump",
+            starts: &[
+                ("e.jsonld", "\"Pump\"", 2, None),
+                ("ctx.jsonld", "\"Pump\"", 2, None),
+            ],
+            names: &[("Machine", None, false), ("flow", None, true)],
+        },
+        Row {
+            what: "a SPARQL variable",
+            effect: Effect::Same,
+            back: "p",
+            starts: &[("q1.rq", "?p", 1, None), ("q2.rq", "?x", 1, Some("x"))],
+            names: &[("pump", None, false), ("v", None, true)],
+        },
+    ];
+    let files = every_syntax();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let syntax = |name: &str| name.rsplit('.').next().unwrap().to_string();
+    let mut counts: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut checked: std::collections::BTreeSet<String> = Default::default();
+    let mut case = 0;
+    for row in &rows {
+        for &(file, needle, delta, back) in row.starts {
+            for &(new_name, new_iri, clash) in row.names {
+                case += 1;
+                let what = format!("{} from {file} to {new_name}", row.what);
+                let mut w = Workspace::new(&format!("every-{case}"), &files);
+                let texts = w.texts();
+                let graphs = graphs_of(&w);
+                let start: Place = w.place(file, needle, delta);
+                let references = w.references(&start);
+                let outcome = w.rename_at(&start, new_name);
+                let count = counts.entry(syntax(file)).or_default();
+                let changed = match outcome {
+                    Outcome::Refused(message) => {
+                        eprintln!("REFUSED {what}: {message}");
+                        count.1 += 1;
+                        assert_eq!(w.texts(), texts, "{what}: a refusal changed a file");
+                        continue;
+                    }
+                    Outcome::Edited(changed) => changed,
+                };
+                count.0 += 1;
+                // 1: every graph as before under the effect, no new error.
+                let mut expected = graphs.clone();
+                if let (Effect::Term(old), Some(new)) = (row.effect, new_iri) {
+                    let (old, new) = (format!("<{old}>"), format!("<{new}>"));
+                    for lines in expected.values_mut() {
+                        for line in lines.iter_mut() {
+                            *line = line.replace(&old, &new);
+                        }
+                        lines.sort();
+                    }
+                }
+                let after = graphs_of(&w);
+                for (name, lines) in &expected {
+                    assert_eq!(&after[name], lines, "{what}: the graph of {name}");
+                }
+                checked.extend(changed.iter().map(|n| syntax(n)));
+                if clash {
+                    continue;
+                }
+                // 5: the references list what the rename edits, and after
+                // it are those before, moved by the edits.
+                let outside = w.edits_outside(&references);
+                assert!(
+                    outside.is_empty(),
+                    "{what}: edits no reference lists: {outside:?}"
+                );
+                let moved = w.moved_place(&start);
+                assert_eq!(
+                    w.references(&moved),
+                    w.moved_references(&references),
+                    "{what}: the references"
+                );
+                // 3: back from the same place, the first texts.
+                w.rename_at(&moved, back.unwrap_or(row.back))
+                    .edited(&format!("{what}, back"));
+                assert_eq!(w.texts(), texts, "{what}: renamed back");
+            }
+        }
+    }
+    eprintln!("renames by the syntax they start in (edited, refused): {counts:?}");
+    eprintln!("syntaxes an edit reached: {checked:?}");
+    for ext in ["ttl", "trig", "nt", "nq", "jsonld", "rdf", "ofn", "owx"] {
+        assert!(checked.contains(ext), "no edit reached a .{ext} file");
+    }
+}
+
+/// Ticket 15, the scaling the budgets name: a term rename that edits two
+/// files costs what those files cost, not what the files beside them do:
+/// with twice the unrelated files, no more than about twice the time.
+#[test]
+fn a_term_rename_scales_with_the_files_it_edits() {
+    let seconds = |n: usize| {
+        let head = "@prefix ex: <http://example.org/> .\n";
+        let mut files = vec![
+            ("a.ttl".to_string(), format!("{head}ex:old a ex:C .\n")),
+            ("b.ttl".to_string(), format!("{head}ex:s ex:p ex:old .\n")),
+        ];
+        let body: String = (0..50)
+            .map(|i| format!("ex:s{i} ex:p ex:o{i} .\n"))
+            .collect();
+        files.extend((0..n).map(|i| (format!("u{i}.ttl"), format!("{head}{body}"))));
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        let mut w = Workspace::new(&format!("scaling-{n}"), &files);
+        w.open("a.ttl");
+        let place = w.place("a.ttl", "ex:old", 4);
+        let params = serde_json::json!({
+            "textDocument": {"uri": w.uri("a.ttl")},
+            "position": {"line": place.line, "character": place.character},
+            "newName": "ex:new",
+        });
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let answer = w.ask("textDocument/rename", params.clone()).unwrap();
+            best = best.min(t.elapsed().as_secs_f64());
+            assert_eq!(answer["changes"].as_object().map(|c| c.len()), Some(2));
+        }
+        best
+    };
+    let (small, large) = (seconds(100), seconds(200));
+    assert!(
+        large <= 2.2 * small + 0.002,
+        "beside 100 files {small:.4} s, beside 200 {large:.4} s"
     );
 }

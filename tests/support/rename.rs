@@ -65,6 +65,16 @@ pub struct Workspace {
     settings: Value,
     server: Embedded,
     next: i32,
+    /// The edits of the last rename that was applied, by file name.
+    last: BTreeMap<String, Vec<Value>>,
+}
+
+/// Where a request starts: a file and an LSP position (UTF-16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub name: String,
+    pub line: u64,
+    pub character: u64,
 }
 
 impl Workspace {
@@ -96,6 +106,7 @@ impl Workspace {
             settings,
             server,
             next: 1,
+            last: BTreeMap::new(),
         }
     }
 
@@ -178,21 +189,152 @@ impl Workspace {
         rows.iter().map(|r| row(r).join(" ")).collect()
     }
 
-    /// The position `delta` UTF-16 units into the first `needle` of file
-    /// `name`, as request params.
-    fn at(&self, name: &str, needle: &str, delta: usize) -> Value {
+    /// The place `delta` UTF-16 units into the first `needle` of file
+    /// `name`.
+    pub fn place(&self, name: &str, needle: &str, delta: usize) -> Place {
         let text = self.text(name);
         let i = text
             .find(needle)
             .unwrap_or_else(|| panic!("{needle:?} is not in {name}: {text}"));
         let line_start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        Place {
+            name: name.to_string(),
+            line: text[..i].matches('\n').count() as u64,
+            character: (text[line_start..i].encode_utf16().count() + delta) as u64,
+        }
+    }
+
+    /// `place` as request params.
+    fn params(&self, place: &Place) -> Value {
         json!({
-            "textDocument": {"uri": self.uri(name)},
-            "position": {
-                "line": text[..i].matches('\n').count(),
-                "character": text[line_start..i].encode_utf16().count() + delta,
-            },
+            "textDocument": {"uri": self.uri(&place.name)},
+            "position": {"line": place.line, "character": place.character},
         })
+    }
+
+    /// The position `delta` UTF-16 units into the first `needle` of file
+    /// `name`, as request params.
+    fn at(&self, name: &str, needle: &str, delta: usize) -> Value {
+        self.params(&self.place(name, needle, delta))
+    }
+
+    /// `textDocument/references` (declarations included) at `place`, its
+    /// file opened first: each location as `name@line:col-line:col`,
+    /// sorted.
+    pub fn references(&mut self, place: &Place) -> Vec<String> {
+        self.open(&place.name);
+        let mut params = self.params(place);
+        params["context"] = json!({"includeDeclaration": true});
+        let answer = self.ask("textDocument/references", params).unwrap();
+        let mut out: Vec<String> = (answer.as_array().into_iter().flatten())
+            .map(|l| {
+                let uri = l["uri"].as_str().unwrap();
+                let name = self.names.iter().find(|n| self.uri(n) == uri);
+                let r = &l["range"];
+                format!(
+                    "{}@{}:{}-{}:{}",
+                    name.map_or(uri, |n| n.as_str()),
+                    r["start"]["line"],
+                    r["start"]["character"],
+                    r["end"]["line"],
+                    r["end"]["character"]
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Column `character` of line `line` of file `name` as the edits of
+    /// the last rename move it: by each edit before it on its line. An
+    /// edit that ends there moves the end of a range (`end`), not its
+    /// start: an insertion there is part of the token that starts there.
+    pub fn moved(&self, name: &str, line: u64, character: u64, end: bool) -> u64 {
+        let mut shift: i64 = 0;
+        for e in self.last.get(name).into_iter().flatten() {
+            let (from, to) = (&e["range"]["start"], &e["range"]["end"]);
+            if from["line"].as_u64() != Some(line) || to["line"].as_u64() != Some(line) {
+                continue;
+            }
+            let (s, t) = (
+                from["character"].as_u64().unwrap(),
+                to["character"].as_u64().unwrap(),
+            );
+            let new = e["newText"].as_str().unwrap().encode_utf16().count() as i64;
+            if t < character || (t == character && (end || s < t)) {
+                shift += new - (t - s) as i64;
+            }
+        }
+        (character as i64 + shift) as u64
+    }
+
+    /// The references `before` (from [`Workspace::references`]) as the
+    /// edits of the last rename move them.
+    pub fn moved_references(&self, before: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = before
+            .iter()
+            .map(|l| {
+                let (name, range) = l.rsplit_once('@').unwrap();
+                let (start, end) = range.split_once('-').unwrap();
+                let point = |p: &str| -> (u64, u64) {
+                    let (a, b) = p.split_once(':').unwrap();
+                    (a.parse().unwrap(), b.parse().unwrap())
+                };
+                let ((l0, c0), (l1, c1)) = (point(start), point(end));
+                let (c0, c1) = (
+                    self.moved(name, l0, c0, false),
+                    self.moved(name, l1, c1, true),
+                );
+                format!("{name}@{l0}:{c0}-{l1}:{c1}")
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The edits of the last rename that no range of `references` (from
+    /// [`Workspace::references`], before the rename) holds, as
+    /// `name@line:col-line:col`: a rename edits what references list.
+    pub fn edits_outside(&self, references: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, edits) in &self.last {
+            for e in edits {
+                let r = &e["range"];
+                let at = |p: &Value| {
+                    (
+                        p["line"].as_u64().unwrap(),
+                        p["character"].as_u64().unwrap(),
+                    )
+                };
+                let (start, end) = (at(&r["start"]), at(&r["end"]));
+                let held = references.iter().any(|l| {
+                    let Some((n, range)) = l.rsplit_once('@') else {
+                        return false;
+                    };
+                    let (a, b) = range.split_once('-').unwrap();
+                    let point = |p: &str| -> (u64, u64) {
+                        let (x, y) = p.split_once(':').unwrap();
+                        (x.parse().unwrap(), y.parse().unwrap())
+                    };
+                    n == name && point(a) <= start && end <= point(b)
+                });
+                if !held {
+                    out.push(format!(
+                        "{name}@{}:{}-{}:{}",
+                        start.0, start.1, end.0, end.1
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// `place` as the edits of the last rename move it.
+    pub fn moved_place(&self, place: &Place) -> Place {
+        Place {
+            character: self.moved(&place.name, place.line, place.character, false),
+            ..place.clone()
+        }
     }
 
     /// `textDocument/prepareRename` at `delta` into the first `needle` of
@@ -205,8 +347,14 @@ impl Workspace {
         needle: &str,
         delta: usize,
     ) -> Result<Option<String>, String> {
+        self.prepare_at(&self.place(name, needle, delta))
+    }
+
+    /// [`Workspace::prepare`] at `place`.
+    pub fn prepare_at(&mut self, place: &Place) -> Result<Option<String>, String> {
+        let name = place.name.as_str();
         self.open(name);
-        let at = self.at(name, needle, delta);
+        let at = self.params(place);
         let answer = self.ask("textDocument/prepareRename", at)?;
         if answer.is_null() {
             return Ok(None);
@@ -230,8 +378,13 @@ impl Workspace {
     /// shows there, sent back unchanged, is refused or changes no graph
     /// ([`Workspace::prepared_name_is_a_no_op`]).
     pub fn rename(&mut self, name: &str, needle: &str, delta: usize, new_name: &str) -> Outcome {
-        self.prepared_name_is_a_no_op(name, needle, delta);
-        match self.request_rename(name, needle, delta, new_name) {
+        self.rename_at(&self.place(name, needle, delta), new_name)
+    }
+
+    /// [`Workspace::rename`] at `place`.
+    pub fn rename_at(&mut self, place: &Place, new_name: &str) -> Outcome {
+        self.prepared_name_is_a_no_op_at(place);
+        match self.request_rename(place, new_name) {
             Err(message) => Outcome::Refused(message),
             Ok(changed) => {
                 self.restart();
@@ -243,21 +396,16 @@ impl Workspace {
     /// Sends the rename and applies an edit to the files on disk: the files
     /// it changed, sorted, or the message of the refusal, after which no
     /// file may differ.
-    fn request_rename(
-        &mut self,
-        name: &str,
-        needle: &str,
-        delta: usize,
-        new_name: &str,
-    ) -> Result<Vec<String>, String> {
-        self.open(name);
+    fn request_rename(&mut self, place: &Place, new_name: &str) -> Result<Vec<String>, String> {
+        self.open(&place.name);
         let before = self.texts();
-        let mut params = self.at(name, needle, delta);
+        let mut params = self.params(place);
         params["newName"] = json!(new_name);
         let answer = self.ask("textDocument/rename", params).inspect_err(|_| {
             assert_eq!(self.texts(), before, "a refused rename changed a file");
         })?;
         let mut changed = Vec::new();
+        self.last.clear();
         for (uri, edits) in edits_by_uri(&answer) {
             let name = self
                 .names
@@ -269,8 +417,9 @@ impl Workspace {
             let after = apply(&text, &edits);
             if after != text {
                 std::fs::write(self.root.join(&name), after).unwrap();
-                changed.push(name);
+                changed.push(name.clone());
             }
+            self.last.entry(name).or_default().extend(edits);
         }
         changed.sort();
         Ok(changed)
@@ -281,11 +430,17 @@ impl Workspace {
     /// accepts the shown name gets no change. The files are put back as
     /// they were. Nothing is checked where prepareRename offers no rename.
     pub fn prepared_name_is_a_no_op(&mut self, name: &str, needle: &str, delta: usize) {
-        let Ok(Some(shown)) = self.prepare(name, needle, delta) else {
+        self.prepared_name_is_a_no_op_at(&self.place(name, needle, delta));
+    }
+
+    /// [`Workspace::prepared_name_is_a_no_op`] at `place`.
+    pub fn prepared_name_is_a_no_op_at(&mut self, place: &Place) {
+        let (name, needle) = (place.name.as_str(), "");
+        let Ok(Some(shown)) = self.prepare_at(place) else {
             return;
         };
         let (texts, graphs) = (self.texts(), self.graphs());
-        if let Ok(changed) = self.request_rename(name, needle, delta, &shown) {
+        if let Ok(changed) = self.request_rename(place, &shown) {
             let after = self.graphs();
             for (name, text) in &texts {
                 std::fs::write(self.root.join(name), text).unwrap();

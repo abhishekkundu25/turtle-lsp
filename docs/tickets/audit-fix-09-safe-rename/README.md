@@ -39,7 +39,7 @@ class test the ticket or the oracle ticket names.
 | 12 | J: [A JSON-LD rename works on the definition that governs the use](12-jsonld-definitions.md) | `A1/S3/S3-01`, `A1/A2/A2-02`, `A1/S3/S3-05`, `A1/S3/S3-03` | done | 01 | **`src/jsonld/rename.rs`** (~:97-160, ~:539-650), **`src/features/navigation/jsonld.rs`** (~:254-273), **`test/jsonld.test.mjs`** |
 | 13 | J: [References and definition find JSON-LD terms where rename does](13-jsonld-targets.md) | `B2/T1/b2-T1-3`, `B2/T1/b2-T1-13`, `B1/S3/S3-N2` | done | — | **`src/features/navigation/jsonld.rs`** (~:58-100), **`src/ide/navigation.rs`** (~:333-345), **`test/jsonld.test.mjs`** |
 | 14 | J: [The new JSON-LD form is checked in the context where it is written](14-jsonld-new-form.md) | `A1/A2/A2-03`, `A1/S3/S3-04`, `A1/A2/A2-04`, `A1/A2/A2-01`, `B2/T1/b2-T1-4` | done | 01 | **`src/jsonld/rename.rs`** (~:327-430, ~:480-510), **`src/features/navigation/jsonld.rs`** (~:215-229), **`test/jsonld.test.mjs`** |
-| 15 | [The rename oracle over a workspace of every syntax](15-rename-oracle.md) | — | todo | 01-14 | **`tests/rename_oracle.rs`**, `tests/support/rename.rs` |
+| 15 | [The rename oracle over a workspace of every syntax](15-rename-oracle.md) | — | done | 01-14 | **`tests/rename_oracle.rs`**, `tests/support/rename.rs` |
 | 16 | [Close-out, PR 09](16-close-out.md) | — | todo | 01-15 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01a tests only, 01b M
@@ -199,3 +199,24 @@ scratchpad, the script goes with the PR description).
 The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
 `python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
 and the files shared between PRs are in [the map](../audit-fix/README.md).
+
+## Departures
+
+- **Known gaps, kept as follow-ups:** an `@index` property defined in a
+  remote context; a relative IRI before a later `@base` reads with the last
+  `@base` (ticket 06, and the names of skipped statements of 07); a SPARQL
+  rename writes a relative IRI in full; a rename started inside a SHACL
+  query literal answers "nothing to rename here" (references and renames
+  started elsewhere reach the query since 07).
+- **Ticket 15:** property 5 also asks that every edit of a rename lie in a
+  range the references listed before it. "The same ranges, moved" alone
+  passes when references and rename miss the same places. The oracle
+  found one bug, fixed in its own commit: references did not list a
+  JSON-LD context file's definition of an IRI, which an IRI rename edits.
+  Reverts tried: 01 (property 1 fails on `k.jsonld`, the `@vocab` key
+  capture), 06 (property 3 fails on the relative individual), 08 (property
+  5 fails on the shared prefix). The 05 revert for property 4 was not
+  tried.
+- **Files outside the lane list:** `tests/chaos.rs` (07: the oracle reads
+  a SHACL query literal as SPARQL tokens), `src/features/embedded.rs` (07),
+  `src/syntax/parser.rs` and `mod.rs` (07, `token_iri`).
