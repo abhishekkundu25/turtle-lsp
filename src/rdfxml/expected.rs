@@ -427,14 +427,23 @@ enum Body {
 
 /// What the body of `tag`, in the elements `open`, starts with. It has
 /// none when it is empty (`/>`, as the scanner reads the tag), or when what
-/// follows its start tag, after white space, is the end of the text or an
-/// end tag that closes it: its own or an open element's. One that closes
-/// nothing the scanner passes over, and what follows it is the body.
+/// follows its start tag, after white space, comments and processing
+/// instructions, is the end of the text or an end tag that closes it: its
+/// own or an open element's. One that closes nothing the scanner passes
+/// over, and what follows it is the body.
 fn body(text: &str, tag: &Tag<'_>, open: &[Element<'_>]) -> Body {
-    let after = text
-        .get(tag.span.end as usize..)
-        .unwrap_or("")
-        .trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let mut after = text.get(tag.span.end as usize..).unwrap_or("");
+    loop {
+        after = after.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let (rest, close) = match after.strip_prefix("<!--") {
+            Some(rest) => (rest, "-->"),
+            None => match after.strip_prefix("<?") {
+                Some(rest) => (rest, "?>"),
+                None => break,
+            },
+        };
+        after = rest.find(close).map_or("", |i| &rest[i + close.len()..]);
+    }
     let closes = |end: &str| {
         let name = &end[..end.bytes().position(xml::ends_name).unwrap_or(end.len())];
         name == tag.name.raw || open.iter().any(|e| e.tag.name.raw == name)
@@ -1174,6 +1183,9 @@ mod tests {
             "<ex:C/>",
             "\n      <ex:C rdf:about=\"x\"/>\n    ",
             "<rdf:Description/>",
+            // Neon review: a comment or a PI is no content.
+            "<!-- note --> <ex:C/>",
+            "<?pi x?><ex:C/>",
         ] {
             assert_eq!(
                 attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
@@ -1181,7 +1193,13 @@ mod tests {
                 "{body}"
             );
         }
-        for body in ["text", "\n  Alice ", "<![CDATA[text]]>", "&amp;"] {
+        for body in [
+            "text",
+            "\n  Alice ",
+            "<![CDATA[text]]>",
+            "&amp;",
+            "<!-- note -->text",
+        ] {
             assert_eq!(
                 attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
                 [Datatype, ParseType, Id, XmlLang],
@@ -1192,6 +1210,8 @@ mod tests {
         for marked in [
             format!("{open}<ex:p |></ex:p>{close}"),
             format!("{open}<ex:p |>\n    </ex:p>{close}"),
+            format!("{open}<ex:p |><!-- note --></ex:p>{close}"),
+            format!("{open}<ex:p |> <?pi x?> <!-- a --><!-- b -->\n</ex:p>{close}"),
             format!("{open}<ex:p |/>{close}"),
             format!("{open}<ex:p |>{close}"),
             format!("{open}<ex:p |"),
