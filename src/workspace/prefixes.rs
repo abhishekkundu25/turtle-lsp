@@ -6,9 +6,7 @@
 //! live one is the open document's, while there is one, and the open
 //! documents read it: an edit reaches them before it is saved.
 
-use super::{
-    PREFIX_FILE, Stamp, Workspace, file_uri_name, path_to_uri, read_text, stamp_of, uri_to_path,
-};
+use super::{PREFIX_FILE, Workspace, file_uri_name, path_to_uri, read_text, uri_to_path};
 use crate::analysis::Analysis;
 use crate::syntax::{PrefixMap, Syntax};
 use std::path::{Path, PathBuf};
@@ -34,8 +32,8 @@ pub(super) fn is_prefix_uri(uri: &str) -> bool {
 
 /// Whether a prefix file is at `file` (a path named `prefixes.ttl`): the
 /// directory has an entry of exactly that name, and it is a file or a link
-/// to one. The one test of it, for the search, for an event and for the
-/// stamp: a volume that ignores letter case opens `Prefixes.ttl` for the
+/// to one. The one test of it, for the search and for an event: a volume
+/// that ignores letter case opens `Prefixes.ttl` for the
 /// path too, which is no prefix file. The entry's name first, then its
 /// target: for a file it is the resolved path's name; for a link (whose
 /// resolved path is the target's) the directory says it.
@@ -55,10 +53,12 @@ fn prefix_file_at(file: &Path) -> bool {
 }
 
 /// A prefixes.ttl's saved state: the file's prefixes, as read.
+///
+/// Whether the file changed since is told by what it says now, not by its
+/// modification time and length: a save and another write of the same
+/// length within one tick of the file system's clock have one stamp.
 pub(super) struct PrefixEntry {
-    /// The file's stamp, taken before it was read.
-    stamp: Option<Stamp>,
-    /// A change of the file as `stamp` names it was handled
+    /// A change that left the file saying `map` was handled
     /// ([`Workspace::prefixes_changed`]): every file it serves is current
     /// with it. A lookup that only read the file says nothing of them.
     announced: bool,
@@ -102,7 +102,7 @@ impl Workspace {
         let file = match self.prefix_dirs.get(&dir) {
             Some(file) => file.clone(),
             None => {
-                let file = find_prefix_file(&self.roots, &dir);
+                let file = self.search_prefix_file(&dir);
                 self.prefix_dirs.insert(dir.clone(), file.clone());
                 file
             }
@@ -118,6 +118,30 @@ impl Workspace {
             Some(file) => self.prefix_file_map(&file),
             None => self.settings_only(),
         }
+    }
+
+    /// [`find_prefix_file`], for the directory cache. A prefixes.ttl that
+    /// the search walks past is not there. When it has a saved state, no
+    /// event has said so yet, and files are read without it from now on:
+    /// the state is no longer one that every file it serves is current
+    /// with. Its event is then a change, also when the file is back by
+    /// then and says what it said.
+    fn search_prefix_file(&mut self, dir: &Path) -> Option<PathBuf> {
+        let passed = std::cell::RefCell::new(Vec::new());
+        let found = nearest_dir(&self.roots, dir, |d, in_root| {
+            let candidate = d.join(PREFIX_FILE);
+            let there = serves(&candidate, in_root, &self.roots);
+            if !there {
+                passed.borrow_mut().push(candidate);
+            }
+            there
+        });
+        for file in passed.into_inner() {
+            if let Some(e) = self.prefix_files.get_mut(&file) {
+                e.announced = false;
+            }
+        }
+        found.map(|d| d.join(PREFIX_FILE))
     }
 
     /// The directory of the open prefixes.ttl that serves the open
@@ -159,22 +183,20 @@ impl Workspace {
         if let Some(e) = self.prefix_files.get(file) {
             return e.map.clone();
         }
-        self.read_prefix_file(file, false)
-    }
-
-    /// Read the saved state of `file` again.
-    fn read_prefix_file(&mut self, file: &Path, announced: bool) -> Arc<PrefixMap> {
-        let stamp = stamp_of(file);
-        let text = read_text(file).unwrap_or_default();
-        let uri = path_to_uri(file).unwrap_or_default();
-        let map = Arc::new(self.over_settings(&text, &uri));
+        let map = Arc::new(self.prefixes_in(file));
         let entry = PrefixEntry {
-            stamp,
-            announced,
+            announced: false,
             map: map.clone(),
         };
         self.prefix_files.insert(file.to_path_buf(), entry);
         map
+    }
+
+    /// What the file `file` (a prefixes.ttl) says now: the prefixes it
+    /// declares over the settings prefixes.
+    fn prefixes_in(&self, file: &Path) -> PrefixMap {
+        let text = read_text(file).unwrap_or_default();
+        self.over_settings(&text, &path_to_uri(file).unwrap_or_default())
     }
 
     /// Prefixes for a document without a file path (the browser build): the
@@ -276,13 +298,13 @@ impl Workspace {
         files.filter(|f| wanted(f)).cloned().collect()
     }
 
-    /// Whether a change of the prefixes.ttl at `file`, as it is on disk now,
-    /// was handled already: the event that says so again (the watcher's echo
-    /// of a save) is no change.
+    /// Whether a change of the prefixes.ttl at `file` that left it saying
+    /// what it says now was handled already: the event that says so again
+    /// (the watcher's echo of a save) is no change. The file is read for it.
     pub(super) fn prefix_file_announced(&self, file: &Path) -> bool {
-        self.prefix_files
-            .get(file)
-            .is_some_and(|e| e.announced && prefix_file_at(file) && e.stamp == stamp_of(file))
+        self.prefix_files.get(file).is_some_and(|e| {
+            e.announced && prefix_file_at(file) && *e.map == self.prefixes_in(file)
+        })
     }
 
     /// A prefixes.ttl at `file` was created, changed or deleted on disk,
@@ -310,7 +332,11 @@ impl Workspace {
                 }
                 self.prefix_files.remove(file);
                 if prefix_file_at(file) {
-                    self.read_prefix_file(file, true);
+                    let entry = PrefixEntry {
+                        announced: true,
+                        map: Arc::new(self.prefixes_in(file)),
+                    };
+                    self.prefix_files.insert(file.to_path_buf(), entry);
                 }
             }
             None => {
@@ -379,13 +405,17 @@ impl Workspace {
 /// (searching up to the innermost workspace root), if any.
 pub(crate) fn find_prefix_file(roots: &[PathBuf], dir: &Path) -> Option<PathBuf> {
     nearest_dir(roots, dir, |d, in_root| {
-        let candidate = d.join(PREFIX_FILE);
-        // Inside the workspace the file must really be there: a link to a
-        // file outside is not read.
-        prefix_file_at(&candidate)
-            && (!in_root || crate::imports::fs_policy_path(&candidate, roots).is_ok())
+        serves(&d.join(PREFIX_FILE), in_root, roots)
     })
     .map(|d| d.join(PREFIX_FILE))
+}
+
+/// Whether the prefixes.ttl at `candidate` supplies prefixes: it is there,
+/// and inside the workspace (`in_root`) it is really there: a link to a
+/// file outside is not read.
+fn serves(candidate: &Path, in_root: bool, roots: &[PathBuf]) -> bool {
+    prefix_file_at(candidate)
+        && (!in_root || crate::imports::fs_policy_path(candidate, roots).is_ok())
 }
 
 /// The nearest directory that `holds` accepts, from `dir` up to the
