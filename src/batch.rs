@@ -31,7 +31,7 @@ use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticSeverity, Position, Range, TextEdit, Uri,
 };
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashSet, FxHasher};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -473,11 +473,11 @@ fn fix_all_in(
     let mut files = files.to_vec();
     let (mut applied, mut left) = (0, 0);
     let mut loaded = None;
-    // Per kind of fix, (file, code, message, the texts its edits replace):
-    // how often the next round offers it if each one taken removes its
-    // diagnostic. A kind offered more often did not, and is not taken again.
-    let mut expected: FxHashMap<FixKind, usize> = FxHashMap::default();
-    let mut stuck_kinds: FxHashSet<FixKind> = FxHashSet::default();
+    // The fixes taken (or skipped as stuck) in the round before, by kind
+    // and where their diagnostic starts now, unless an edit rewrote the
+    // text there. One offered there again did not remove its diagnostic,
+    // and is not taken again.
+    let mut before: FxHashSet<(FixKind, usize)> = FxHashSet::default();
     // One round past the cap only counts what the last one left.
     for round in 0..=MAX_FIX_ROUNDS {
         let mut input = Input::new(&files, settings, enc, disk, loaded.take(), true);
@@ -489,7 +489,7 @@ fn fix_all_in(
         // Functional syntax or OWL/XML (nothing does): such a file is neither
         // fixed nor edited by another file's fix.
         let read_only: Vec<bool> = files.iter().map(|f| input.is_read_only(&f.uri)).collect();
-        let mut offered: Vec<(FixKind, _)> = Vec::new();
+        let mut offered: Vec<(FixKind, usize, usize, _)> = Vec::new();
         for (n, f) in files.iter().enumerate() {
             if f.context || read_only[n] {
                 continue;
@@ -517,42 +517,30 @@ fn fix_all_in(
                 for &(i, s, e, _) in &edits {
                     (i, files[i].text.get(s..e)).hash(&mut kind);
                 }
-                offered.push((kind.finish(), edits));
+                let at = lines.offset(n, enc, d.range.start);
+                offered.push((kind.finish(), n, at, edits));
             }
         }
-        if !expected.is_empty() {
-            let mut count: FxHashMap<FixKind, usize> = FxHashMap::default();
-            for (kind, _) in &offered {
-                *count.entry(*kind).or_default() += 1;
-            }
-            for (kind, n) in count {
-                if expected.get(&kind).is_some_and(|e| n > *e) {
-                    stuck_kinds.insert(kind);
-                }
-            }
-        }
-        // Per kind: offered and taken this round.
-        let mut now: FxHashMap<FixKind, (usize, usize)> = FxHashMap::default();
-        for (kind, edits) in offered {
-            if stuck_kinds.contains(&kind) {
+        let mut kept = Vec::new();
+        for (kind, n, at, edits) in offered {
+            if before.contains(&(kind, at)) {
                 stuck += 1;
+                kept.push((kind, n, at));
                 continue;
             }
-            let seen = now.entry(kind).or_default();
-            seen.0 += 1;
             match round_edits.add(edits) {
                 Added::Taken => {
                     taken += 1;
-                    seen.1 += 1;
+                    kept.push((kind, n, at));
                 }
                 Added::Waits => waiting += 1,
                 Added::Nothing => {}
             }
         }
-        expected = now
+        let moves = round_edits.moves();
+        before = kept
             .into_iter()
-            .filter(|(_, (_, t))| *t > 0)
-            .map(|(kind, (o, t))| (kind, o - t))
+            .filter_map(|(kind, n, at)| Some((kind, moved(&moves[n], at)?)))
             .collect();
         left = stuck;
         if round == MAX_FIX_ROUNDS {
@@ -574,6 +562,18 @@ fn fix_all_in(
         files,
         applied,
         left,
+    }
+}
+
+/// Where offset `at` of a file is after the round whose edits there are
+/// `moves` ([`EditTransaction::moves`]), past what is inserted at it; none
+/// when an edit replaces the text there.
+fn moved(moves: &[(usize, usize, usize, usize)], at: usize) -> Option<usize> {
+    let i = moves.partition_point(|m| m.0 <= at);
+    match i.checked_sub(1).map(|i| moves[i]) {
+        None => Some(at),
+        Some((_, end, ..)) if at < end => None,
+        Some((_, end, _, to)) => Some(to + (at - end)),
     }
 }
 
@@ -667,6 +667,24 @@ impl<'a> EditTransaction<'a> {
             self.taken[i].entry(s).or_default().push((e, text));
         }
         Added::Taken
+    }
+
+    /// Per file, per edit taken, by start: (start, end) before the round
+    /// and after it.
+    fn moves(&self) -> Vec<Vec<(usize, usize, usize, usize)>> {
+        let file = |edits: &FileEdits| {
+            let mut shift = 0isize;
+            let mut out = Vec::new();
+            for (&start, there) in edits {
+                for (end, text) in there {
+                    let from = start.saturating_add_signed(shift);
+                    shift += text.len() as isize - (end - start) as isize;
+                    out.push((start, *end, from, end.saturating_add_signed(shift)));
+                }
+            }
+            out
+        };
+        self.taken.iter().map(file).collect()
     }
 
     /// The new text of each file an edit changes, built once.
@@ -1344,6 +1362,22 @@ mod tests {
         NOTE_FIX.set(false);
         assert_eq!((out.applied, out.left), (1, 1));
         assert_eq!(out.files[0].text, format!("# note\n{text}"));
+    }
+
+    /// Fix twice equals fix once where the parser's recovery makes a
+    /// finding equal to one fixed appear: the declaration inside the broken
+    /// IRI counts as a duplicate once the line after it is gone (chaos,
+    /// seed 11, iteration 57; seed 22, iteration 946).
+    #[test]
+    fn a_finding_that_appears_after_an_equal_one_is_fixed_is_fixed_too() {
+        let d = "@prefix d: <http://d/> . d:s d:p d:o .\n";
+        let text = format!("<http://x/s> <http://x/p> <http://www.w3{d}{d}{d}");
+        let once = fix_all(&[file("a.ttl", &text)], &Settings::default(), false);
+        let twice = fix_all(&once.files, &Settings::default(), false);
+        assert_eq!(
+            (twice.applied, &twice.files[0].text),
+            (0, &once.files[0].text)
+        );
     }
 
     /// A fix that waits a round is not taken for one that stays: the

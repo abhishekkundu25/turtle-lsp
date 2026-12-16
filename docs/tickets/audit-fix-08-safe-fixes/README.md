@@ -213,13 +213,19 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   that it never read: one per run, so a second `check --fix` was never a
   no-op. PR 11 ticket 03 keeps the good definitions of a context with one
   bad one; then this flag should be set only where a context is dropped.
-- **02, the progress rule counts.** A set of the fixes taken, by (file,
-  code, message, text replaced), skipped an equal fix that had waited a
-  round: the second `rdfs:labl` of a Turtle text in a `.owl` file (one
-  fix a round edits its start, ticket 06), or the third of three equal
-  `@prefix` lines. The rule compares counts instead: a kind of fix
-  offered more often than the round before, less the ones taken, did not
-  remove its diagnostic. `equal_fixes_that_wait_are_applied_in_later_rounds`.
+- **02, the progress rule is by place.** A fix taken in a round is
+  remembered by its kind (file, code, message, text replaced, hashed) and
+  where its diagnostic starts, mapped through the round's edits
+  (`EditTransaction::moves`); offered there again in the next round, it
+  did not remove its diagnostic and is not taken again (nor in later
+  rounds). A diagnostic whose text an edit rewrote is not remembered. Two
+  earlier forms failed: a set of kinds skipped an equal fix that had
+  waited a round (a second `rdfs:labl` of Turtle under a `.owl` name, the
+  third of three equal `@prefix` lines), and counts per kind took a
+  finding that the parser's recovery makes appear once an equal one is
+  fixed for a stuck one (chaos seeds 11 and 22).
+  `equal_fixes_that_wait_are_applied_in_later_rounds`,
+  `a_finding_that_appears_after_an_equal_one_is_fixed_is_fixed_too`.
 - **02, the fix that keeps its diagnostic is a test-only source:** no real
   fix has that shape after the context change. `#[cfg(test)]
   tests::with_test_fixes` (called in `Input::fixes`) gives
