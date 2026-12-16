@@ -14,7 +14,7 @@
 use crate::analysis::{Analysis, Encoding, SemanticFacts};
 use crate::knowledge::{Knowledge, TERM_PROPERTY, namespace_of, type_kind};
 use crate::syntax::lexer::Kind;
-use crate::syntax::{Form, Iri, IriMap, Node, RDF, RDF_TYPE, Role, Syntax, XSD};
+use crate::syntax::{Form, Iri, IriMap, Node, Part, RDF, RDF_TYPE, Ref, Role, Syntax, XSD};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
@@ -166,7 +166,13 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
     let mut classes: IriMap<Class> = IriMap::default();
     let refs = &p.refs;
     let first = refs.partition_point(|r| r.span.end <= from);
+    // The `rdf:type` of a quoted triple: its object is a class, as the
+    // object of an outer `rdf:type` is ([`SemanticFacts::type_objects`]).
+    let rdf_type = Iri::get(RDF_TYPE);
+    let quoted_type = |r: &Ref| r.role == Role::Quoted(Part::Predicate) && Some(r.iri) == rdf_type;
+    let mut after_type = first > 0 && quoted_type(&refs[first - 1]);
     for r in refs[first..].iter().take_while(|r| r.span.start <= to) {
+        let typed = std::mem::replace(&mut after_type, quoted_type(r));
         let (start, end) = (r.span.start, r.span.end);
         let local_start = match r.form {
             Form::A => {
@@ -188,9 +194,10 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
         let ty =
             c.ty.or_else(|| implied.get(&r.iri).copied())
                 .unwrap_or(match r.role {
-                    Role::Predicate => PROPERTY,
-                    Role::Datatype => DATATYPE,
+                    Role::Predicate | Role::Quoted(Part::Predicate) => PROPERTY,
+                    Role::Datatype | Role::Quoted(Part::Datatype) => DATATYPE,
                     _ if type_objects.binary_search(&start).is_ok() => CLASS,
+                    Role::Quoted(Part::Object) if typed => CLASS,
                     _ => INDIVIDUAL,
                 });
         let decl = if r.role == Role::Subject {
@@ -239,7 +246,8 @@ fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
                 let Some(iri) = &u.iri else { continue };
                 let c = classify_iri(iri);
                 match u.role {
-                    UseRole::Type => push(start, end, CLASS, c.mods),
+                    // A value object's `@type` is a datatype.
+                    UseRole::Type => push(start, end, c.ty.unwrap_or(CLASS), c.mods),
                     UseRole::Key => push(start, end, PROPERTY, c.mods),
                     UseRole::Id => {}
                 }
@@ -649,6 +657,47 @@ mod tests {
             find("<http://www.w3.org/2001/XMLSchema#int>"),
             [(DATATYPE, DEFAULT_LIBRARY)]
         );
+    }
+
+    /// b2-T4-9: a term inside `<< >>` or `<<( )>>` is coloured by its place
+    /// in the quoted triple, as outside it.
+    #[test]
+    fn terms_in_a_quoted_triple_keep_their_colour() {
+        let text = "@prefix ex: <http://example.com/ns#> .\n\
+                    << ex:s ex:qp \"1\"^^ex:dt >> ex:q ex:o .\n\
+                    ex:t ex:holds <<( ex:s2 ex:qp2 \"2\"^^ex:dt2 )>> .\n\
+                    ex:u ex:holds <<( ex:s3 a ex:K )>> .\n";
+        let t = tokens(text, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        for (local, want) in [
+            ("qp", PROPERTY),
+            ("dt", DATATYPE),
+            ("qp2", PROPERTY),
+            ("dt2", DATATYPE),
+            ("K", CLASS),
+            ("s", INDIVIDUAL),
+            ("s3", INDIVIDUAL),
+        ] {
+            assert_eq!(ty(local), Some(want), "{local}");
+        }
+    }
+
+    /// b1-S1-2: the `@type` of a JSON-LD value object is a datatype.
+    #[test]
+    fn the_type_of_a_jsonld_value_object_is_a_datatype() {
+        let text = r#"{"@context": {"ex": "http://example.com/ns#", "xsd": "http://www.w3.org/2001/XMLSchema#"},
+"@id": "ex:s", "@type": "ex:Thing", "ex:p": {"@value": "1", "@type": "xsd:integer"}}"#;
+        let a = Analysis::with_syntax(
+            "file:///t.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let t = tokens_of(a, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        assert_eq!(ty("xsd:integer"), Some(DATATYPE), "{t:?}");
+        assert_eq!(ty("ex:Thing"), Some(CLASS), "{t:?}");
     }
 
     #[test]
