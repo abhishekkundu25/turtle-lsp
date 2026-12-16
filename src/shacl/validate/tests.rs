@@ -2832,16 +2832,17 @@ fn ring(n: usize) -> String {
 /// B1-S7-1: past the depth limit every nested answer is unknown and none
 /// was kept, so 600 persons who know each other repeated the same walks
 /// until the 40 million steps were gone, and the shape after them was not
-/// validated.
+/// validated. Each root focus node now makes a few hundred shape
+/// checks: an allowance of 20,000 is not cut, by checks or by steps.
 #[test]
 fn a_recursive_shape_over_cyclic_data_does_not_exhaust_the_budget() {
-    let (found, failures) = named(&ring(600));
-    assert_eq!(found, ["o1 None MinCountConstraintComponent"]);
-    let steps: Vec<_> = failures
-        .iter()
-        .filter(|f| f.message.contains("steps"))
-        .collect();
-    assert!(steps.is_empty(), "{steps:?}");
+    let budget = Budget {
+        checks: 20_000,
+        ..Budget::default()
+    };
+    let r = bounded(&ring(600), budget, || false).unwrap();
+    assert_eq!(r.results.len(), 1, "{:?}", r.results);
+    assert!(!cut_by_steps(&r) && !cut_by_checks(&r), "{:?}", r.failures);
 }
 
 /// Shapes that refer to each other, with data: (name, one statement a
