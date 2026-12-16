@@ -1559,7 +1559,9 @@ impl Server {
         let uri = normalize_uri(p.text_document.uri.as_str());
         let version = match (self.ws.opened(&uri), self.ws.version(&uri)) {
             (Some(open), Some(v)) => format!("{open}.{v}"),
-            _ => "disk".to_string(),
+            // The index's change counter names the text on disk: it moves
+            // when the file is indexed again, as at the close of a saved one.
+            _ => format!("disk.{}", self.ws.knowledge().generation()),
         };
         let described = self.ws.knowledge().described_generation();
         let mut result_id = Some(self.refresh.report_id(&version, described));

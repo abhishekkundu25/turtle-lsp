@@ -646,6 +646,251 @@ fn a_pulled_report_after_close_and_reopen_is_full() {
     assert_eq!(again["items"], json!([]), "{again}");
 }
 
+/// A folder of files with an embedded server that pulls diagnostics over
+/// it. Embedded, a file enters the index when the watcher reports it.
+struct Pulled {
+    dir: std::path::PathBuf,
+    e: Embedded,
+    id: i32,
+}
+
+impl Pulled {
+    fn new(dir: &std::path::Path) -> Pulled {
+        let root = path_to_uri(dir).unwrap();
+        let e = Embedded::start(json!({
+            "capabilities": {"textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": true}}},
+            "workspaceFolders": [{"uri": root, "name": "w"}],
+        }))
+        .unwrap()
+        .0;
+        Pulled {
+            dir: dir.to_path_buf(),
+            e,
+            id: 1,
+        }
+    }
+
+    fn uri(&self, name: &str) -> String {
+        path_to_uri(&self.dir.join(name)).unwrap()
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.e.handle(vec![notify(method, params)]);
+    }
+
+    /// Write `name` and report it as the watcher does.
+    fn write(&mut self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": self.uri(name), "type": 2}]}),
+        );
+    }
+
+    fn open(&mut self, name: &str, text: &str) {
+        let language = if name.ends_with(".rq") {
+            "sparql"
+        } else {
+            "turtle"
+        };
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": self.uri(name), "languageId": language, "version": 1, "text": text}}),
+        );
+    }
+
+    fn change(&mut self, name: &str, version: i32, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": self.uri(name), "version": version}, "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    fn on(&mut self, method: &str, name: &str) {
+        self.notify(method, json!({"textDocument": {"uri": self.uri(name)}}));
+    }
+
+    fn pull(&mut self, name: &str, previous: Option<&Value>) -> Value {
+        self.id += 1;
+        let params = json!({"textDocument": {"uri": self.uri(name)}, "previousResultId": previous});
+        ask(&mut self.e, self.id, "textDocument/diagnostic", params)
+    }
+}
+
+/// A temp folder for a test, made empty; the caller removes it.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("turtle-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::workspace::real(&dir)
+}
+
+/// A file opened, changed, saved and closed is another text on disk, and
+/// the watcher's event for it came while it was open (and was skipped): the
+/// result id of the closed file before all that does not match.
+#[test]
+fn a_closed_file_saved_with_new_errors_is_not_reported_unchanged() {
+    let dir = temp_dir("disk-id");
+    let mut p = Pulled::new(&dir);
+    // Neither text describes a term: nothing another document reads moves.
+    p.write("a.ttl", "# good\n");
+    let first = p.pull("a.ttl", None);
+    assert_eq!(first["kind"], "full", "{first}");
+    assert_eq!(first["items"], json!([]), "{first}");
+    // With nothing changed, the id still stands.
+    let same = p.pull("a.ttl", Some(&first["resultId"]));
+    assert_eq!(same["kind"], "unchanged", "{same}");
+
+    p.open("a.ttl", "# good\n");
+    p.change("a.ttl", 2, "bad");
+    p.write("a.ttl", "bad");
+    p.on("textDocument/didSave", "a.ttl");
+    p.on("textDocument/didClose", "a.ttl");
+    let again = p.pull("a.ttl", Some(&first["resultId"]));
+    assert_eq!(again["kind"], "full", "{again}");
+    assert!(!again["items"].as_array().unwrap().is_empty(), "{again}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Between two pulls of one document, whatever happens: the second is
+/// `unchanged` only when a fresh server reports what the first pull did,
+/// and a full report is the fresh server's. `a.ttl` is the document, open
+/// or closed; its one finding is a term that `b.ttl` can describe.
+#[test]
+fn unchanged_is_answered_only_for_the_text_and_knowledge_the_id_was_made_for() {
+    const PRE: &str = "@prefix ex: <http://e.org/> .\n";
+    let a = format!("{PRE}ex:a ex:p ex:missing .\n");
+    let a2 = format!("{PRE}ex:a ex:p ex:other .\n");
+    let b = format!("{PRE}ex:b ex:p 1 . ex:c ex:p 1 . ex:p ex:p 1 .\n");
+    let b_fixes = format!("{b}ex:missing ex:p 2 .\n");
+    let b_comment = format!("{b}# a comment\n");
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Nothing,
+        Edit,
+        EditAndUndo,
+        Save,
+        Close,
+        Reopen,
+        OtherFixesIt,
+        OtherChangesNothing,
+    }
+    use Step::*;
+    // Per step, whether the second pull is `unchanged` for the open and
+    // for the closed document. `false` beside a report that did not
+    // change is the price of an id that names versions, not texts: an
+    // undone edit is a new version, and any change of the index is a new
+    // counter for every closed file.
+    let table = [
+        (Nothing, true, true),
+        (Edit, false, false),
+        (EditAndUndo, false, false),
+        (Save, true, false),
+        (Close, false, false),
+        (Reopen, false, false),
+        (OtherFixesIt, false, false),
+        (OtherChangesNothing, true, false),
+    ];
+    for (step, open_unchanged, closed_unchanged) in table {
+        for (is_open, unchanged) in [(true, open_unchanged), (false, closed_unchanged)] {
+            let dir = temp_dir("result-id");
+            let mut p = Pulled::new(&dir);
+            // What a fresh server is given at the end: the open documents.
+            let mut open: Vec<(&str, String)> = Vec::new();
+            p.write("a.ttl", &a);
+            p.write("b.ttl", &b);
+            if is_open {
+                p.open("a.ttl", &a);
+                p.open("b.ttl", &b);
+                open = vec![("a.ttl", a.clone()), ("b.ttl", b.clone())];
+            }
+            let first = p.pull("a.ttl", None);
+            let what = format!("{step:?}, open: {is_open}");
+            assert_eq!(
+                first["items"].as_array().unwrap().len(),
+                1,
+                "{what}: {first}"
+            );
+            let other = |p: &mut Pulled, open: &mut Vec<(&str, String)>, text: &str| {
+                if is_open {
+                    p.change("b.ttl", 2, text);
+                    open[1].1 = text.to_string();
+                } else {
+                    p.write("b.ttl", text);
+                }
+            };
+            match (step, is_open) {
+                (Nothing, _) => {}
+                (Edit, true) => {
+                    p.change("a.ttl", 2, &a2);
+                    open[0].1 = a2.clone();
+                }
+                (Edit, false) => p.write("a.ttl", &a2),
+                (EditAndUndo, true) => {
+                    p.change("a.ttl", 2, &a2);
+                    p.change("a.ttl", 3, &a);
+                }
+                (EditAndUndo, false) => {
+                    p.write("a.ttl", &a2);
+                    p.write("a.ttl", &a);
+                }
+                (Save, true) => {
+                    p.write("a.ttl", &a);
+                    p.on("textDocument/didSave", "a.ttl");
+                }
+                // Opened, changed, saved and closed: the watcher's event
+                // comes while the file is open.
+                (Save, false) => {
+                    p.open("a.ttl", &a);
+                    p.change("a.ttl", 2, &a2);
+                    p.write("a.ttl", &a2);
+                    p.on("textDocument/didSave", "a.ttl");
+                    p.on("textDocument/didClose", "a.ttl");
+                }
+                (Close, true) => {
+                    p.on("textDocument/didClose", "a.ttl");
+                    open.remove(0);
+                }
+                // Closed already: opened and closed with no edit.
+                (Close, false) => {
+                    p.open("a.ttl", &a);
+                    p.on("textDocument/didClose", "a.ttl");
+                }
+                (Reopen, true) => {
+                    p.on("textDocument/didClose", "a.ttl");
+                    p.open("a.ttl", &a);
+                }
+                (Reopen, false) => {
+                    p.open("a.ttl", &a);
+                    open.push(("a.ttl", a.clone()));
+                }
+                (OtherFixesIt, _) => other(&mut p, &mut open, &b_fixes),
+                (OtherChangesNothing, _) => other(&mut p, &mut open, &b_comment),
+            }
+            let second = p.pull("a.ttl", Some(&first["resultId"]));
+            let mut fresh = Pulled::new(&dir);
+            for name in ["a.ttl", "b.ttl"] {
+                let text = std::fs::read_to_string(dir.join(name)).unwrap();
+                fresh.write(name, &text);
+            }
+            for (name, text) in open {
+                fresh.open(name, &text);
+            }
+            let fresh = fresh.pull("a.ttl", None);
+            if second["kind"] == "unchanged" {
+                assert_eq!(
+                    first["items"], fresh["items"],
+                    "{what}: unchanged, but it changed"
+                );
+            } else {
+                assert_eq!(second["items"], fresh["items"], "{what}");
+            }
+            assert_eq!(second["kind"] == "unchanged", unchanged, "{what}: {second}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_failed_initial_index_is_reported_and_the_server_works_without_it() {
     let (here, host) = wire::memory();
