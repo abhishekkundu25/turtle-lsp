@@ -20,8 +20,22 @@ pub(super) fn plain(content: &mut MarkupContent) {
 /// its text and its URL), and two spaces before a line break. The builders
 /// write no other mark, so `_` and `*` inside a name stay as they are.
 pub(super) fn plain_text(md: &str) -> String {
+    // A character escaped in free text (a label, a comment) is no mark: it
+    // is kept aside, in the private use area, while the marks go.
+    const KEPT: u32 = 0xF_0000;
     let lines = md.split('\n').map(|line| {
-        let mut s = line.trim_end_matches("  ").replace('`', "");
+        let mut chars = line.chars().peekable();
+        let mut s = String::with_capacity(line.len());
+        while let Some(c) = chars.next() {
+            match chars.peek() {
+                Some(&n) if c == '\\' && n.is_ascii_punctuation() => {
+                    s.extend(char::from_u32(KEPT + n as u32));
+                    chars.next();
+                }
+                _ => s.push(c),
+            }
+        }
+        let mut s = s.trim_end_matches("  ").replace('`', "");
         s = s.replace("**", "").replace("~~", "");
         let b = s.as_bytes();
         let open = (0..b.len()).find(|&p| b[p] == b'_' && (p == 0 || b[p - 1] == b' '));
@@ -48,7 +62,12 @@ pub(super) fn plain_text(md: &str) -> String {
                 &s[close + 1..]
             );
         }
-        s
+        s.chars()
+            .map(|c| match c as u32 {
+                k @ KEPT..=0xF_007F => char::from_u32(k - KEPT).unwrap_or(c),
+                _ => c,
+            })
+            .collect::<String>()
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -110,6 +129,11 @@ mod tests {
                 "\n\nFrom the my_onto vocabulary\n  - ex:b a ex:B · base",
             ),
             ("__", ""),
+            // Escaped free text is shown as written.
+            (
+                "**A\\]\\(x\\)**\n\na\\_b\\_c \\*x\\*\n\\# h\n1\\. one \\`c\\`",
+                "A](x)\n\na_b_c *x*\n# h\n1. one `c`",
+            ),
         ] {
             assert_eq!(plain_text(md), plain, "{md}");
         }

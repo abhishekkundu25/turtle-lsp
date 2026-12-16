@@ -336,10 +336,10 @@ pub(crate) fn describe_iri(
     if let Some(l) = text_label
         && l != label
     {
-        out.push_str(&format!("\n\n**{l}**"));
+        out.push_str(&format!("\n\n**{}**", as_text(&l)));
     }
     if let Some(c) = comment {
-        out.push_str(&format!("\n\n{c}"));
+        out.push_str(&format!("\n\n{}", as_text(&c)));
     }
     let (domains, ranges) = (k.domains(iri), k.ranges(iri));
     let mut dr = Vec::new();
@@ -360,6 +360,33 @@ pub(crate) fn describe_iri(
         out.push_str(&format!("\n\n_From the {prefix} vocabulary_"));
     }
     Some(out)
+}
+
+/// `text` (a label or a comment) as Markdown that shows it as written: a
+/// backslash before each character that can start a construct, and before
+/// the mark that makes a line a list item or a heading's underline.
+fn as_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let rest = line.trim_start_matches(' ');
+        out.push_str(&line[..line.len() - rest.len()]);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let mark = match rest.as_bytes().get(digits) {
+            Some(b'.' | b')') if digits > 0 => Some(digits),
+            Some(b'-' | b'+' | b'=') if digits == 0 => Some(0),
+            _ => None,
+        };
+        for (j, c) in rest.char_indices() {
+            if Some(j) == mark || "\\`*_[]<>#|~!&".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub(crate) fn md(value: String, range: Range) -> Hover {
@@ -505,6 +532,34 @@ mod tests {
         );
         assert_eq!(cut(Types::Running), section(Types::Running));
         assert_eq!(cut(Types::Unknown), "");
+    }
+
+    #[test]
+    fn labels_and_comments_are_text_not_markdown() {
+        for c in "\\`*_[]<>#|~!&".chars() {
+            assert_eq!(as_text(&format!("a{c}b")), format!("a\\{c}b"), "{c}");
+        }
+        for (line, escaped) in [
+            ("- x", "\\- x"),
+            ("+ x", "\\+ x"),
+            ("  * x", "  \\* x"),
+            ("1. x", "1\\. x"),
+            ("12) x", "12\\) x"),
+            ("===", "\\==="),
+            ("---", "\\---"),
+            ("# h", "\\# h"),
+            ("> q", "\\> q"),
+            ("Assets fill positions.", "Assets fill positions."),
+            (
+                "Pumps 1. and 2) - see x + y = z",
+                "Pumps 1. and 2) - see x + y = z",
+            ),
+        ] {
+            assert_eq!(
+                as_text(&format!("first\n{line}")),
+                format!("first\n{escaped}")
+            );
+        }
     }
 
     #[test]
