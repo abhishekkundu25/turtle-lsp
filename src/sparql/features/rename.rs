@@ -10,10 +10,11 @@ use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, edited_uri, shown};
 use crate::features::prefixes::Scope;
 use crate::knowledge::Knowledge;
+use crate::rdfxml::rename::{Effect, Refusal, line};
 use crate::sparql::{Form, PrefixSource, VarOcc};
-use crate::syntax::Span;
 use crate::syntax::names::shorten;
 use crate::syntax::names::{is_pn_chars_u, is_pn_prefix};
+use crate::syntax::{Iri, PrefixMap, Span};
 use lsp_types::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,6 +101,66 @@ fn kept(q: &SparqlAnalysis, edits: Option<Vec<TextEdit>>) -> Result<Vec<TextEdit
             "cannot rename here: the new name would change how {} reads",
             shown(&q.uri)
         )
+    })
+}
+
+/// What the rename of `q` at `pos` to `new_name` does to the graphs
+/// ([`Effect`]): a term's IRI reads as the new one; a variable or a prefix
+/// changes none.
+pub(crate) fn effect(q: &SparqlAnalysis, enc: Encoding, pos: Position, new_name: &str) -> Effect {
+    let term = || {
+        let Target::Term(r) = target_at(q, q.offset(enc, pos)?)? else {
+            return None;
+        };
+        let old = r.iri.as_deref()?;
+        let new = rdf::renamed_iri(old, new_name, &Scope::in_query(q, r.span.start)).ok()?;
+        Some(Effect::Maps(Iri::intern(old), Iri::intern(&new)))
+    };
+    term().unwrap_or(Effect::Same)
+}
+
+/// Whether a rename kept its promise in query `q`: `after`, read with the
+/// outside prefixes `external`, must name the same terms in the same order
+/// (each IRI as `effect` leaves it), and its variables must be those of `q`
+/// under one renaming: two occurrences are one variable after the rename
+/// when they were before, and only then. Else the line of the first term
+/// or variable that differs.
+pub(crate) fn kept_query(
+    q: &SparqlAnalysis,
+    after: &str,
+    external: &PrefixMap,
+    effect: Effect,
+) -> Result<(), Refusal> {
+    let reparsed = crate::sparql::Document::parse_unchecked(after, external, Some(&q.uri));
+    let (was, now) = (q.doc.structure(), reparsed.structure());
+    let reads = |iri: &Option<String>| match (iri, effect) {
+        (Some(i), Effect::Maps(old, new)) if **i == *old => Some(new.to_string()),
+        (i, _) => i.clone(),
+    };
+    let term = (was.refs.iter().zip(&now.refs))
+        .find(|(b, a)| reads(&b.iri) != a.iri)
+        .map(|(_, a)| a.span.start);
+    // Each occurrence as the first occurrence of its variable.
+    let variables = |st: &crate::sparql::Structure| -> Vec<usize> {
+        let mut first = rustc_hash::FxHashMap::default();
+        (st.vars.iter().enumerate())
+            .map(|(i, v)| *first.entry((v.scope, v.name.as_str())).or_insert(i))
+            .collect()
+    };
+    let variable = (variables(was).iter().zip(variables(now)))
+        .position(|(b, a)| *b != a)
+        .map(|i| now.vars[i].span.start);
+    let lost = was.refs.len() != now.refs.len() || was.vars.len() != now.vars.len();
+    let at = match (term, variable) {
+        (Some(t), Some(v)) => t.min(v),
+        (Some(at), None) | (None, Some(at)) => at,
+        (None, None) if lost => after.len() as u32,
+        (None, None) => return Ok(()),
+    };
+    Err(Refusal {
+        line: line(after, at),
+        column: None,
+        reason: "the rename would change what the query says here".into(),
     })
 }
 
@@ -332,7 +393,6 @@ fn sparql_term_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::PrefixMap;
 
     #[test]
     fn a_renamed_term_is_never_written_as_an_unreadable_prefixed_name() {
@@ -552,5 +612,38 @@ mod tests {
             &mut HashMap::new(),
         );
         assert!(edits.unwrap_err().starts_with("cannot rename here"));
+    }
+    /// The check of a rename in a query: the same terms in order, each as
+    /// the rename leaves it, and the same variables under one renaming.
+    #[test]
+    fn a_query_is_kept_only_when_it_reads_as_the_rename_means() {
+        let text = "SELECT * WHERE { ?x <urn:p> ?y . ?y a <urn:C> }\n";
+        let analysis = |text: &str, external: &PrefixMap| {
+            SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(external.clone()))
+        };
+        let none = PrefixMap::default();
+        let q = analysis(text, &none);
+        let maps = Effect::Maps(Iri::intern("urn:p"), Iri::intern("urn:q"));
+        let kept = |after: &str, effect| kept_query(&q, after, &none, effect).map_err(|r| r.line);
+        assert_eq!(kept(text, Effect::Same), Ok(()));
+        assert_eq!(kept(&text.replace("urn:p", "urn:q"), maps), Ok(()));
+        // The other term, the old name left, a term gone: not the rename.
+        assert_eq!(kept(&text.replace("urn:C", "urn:q"), maps), Err(1));
+        assert_eq!(kept(text, maps), Err(1));
+        assert_eq!(kept(&text.replace("<urn:p>", "?p"), maps), Err(1));
+        // A variable renamed everywhere is the same variable; renamed into
+        // another one, or in one place only, it is not.
+        assert_eq!(kept(&text.replace("?x", "?z"), Effect::Same), Ok(()));
+        assert_eq!(kept(&text.replace("?x", "?y"), Effect::Same), Err(1));
+        assert_eq!(kept(&text.replacen("?y", "?z", 1), Effect::Same), Err(1));
+        // An outside prefix read otherwise changes the term.
+        let ex = |ns: &str| PrefixMap::from_iter([("ex".to_string(), ns.to_string())]);
+        let q = analysis("SELECT * WHERE {\n ?s ex:p ?o }\n", &ex("urn:a:"));
+        let line = |external: PrefixMap| {
+            kept_query(&q, q.text(), &external, Effect::Same).map_err(|r| r.line)
+        };
+        assert_eq!(line(ex("urn:a:")), Ok(()));
+        assert_eq!(line(ex("urn:b:")), Err(2));
+        assert_eq!(line(none.clone()), Err(2));
     }
 }

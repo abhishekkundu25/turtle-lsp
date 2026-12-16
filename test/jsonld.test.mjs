@@ -1079,6 +1079,33 @@ test("renaming an IRI out of @vocab writes the JSON-LD use as a compact IRI", { 
   assert.equal(F.applyEdits(F.USES, changes[fileUri("uses.ttl")] ?? []), F.USES.replace("ex:Widget", "foaf:Gizmo"))
 })
 
+// B2/T1/b2-T1-8: with the definition's key renamed, the key `new` of another
+// node would take the term's `@type: @id`, and its literal would become a
+// resource. The rename is refused whole: the answer is an error that names the
+// document, and no edit.
+test("renaming an IRI is refused when the edit would change what another node says", { timeout: 25_000 }, async (t) => {
+  const data = '{"@context":{"@vocab":"urn:","old":{"@type":"@id"}},"@graph":[{"@id":"urn:a","old":"urn:x"},{"@id":"urn:b","new":"urn:y"}]}'
+  const vocab = "<urn:old> a <urn:Property> .\n"
+  const dir = workspace(t, { "d.jsonld": data, "v.ttl": vocab }, { remove: false })
+  const at = (name) => uriOf(path.join(dir, name))
+  const server = await startServer({ cwd: dir })
+  t.after(async () => {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  await server.request("workspace/symbol", { query: "" })
+  server.open(at("v.ttl"), vocab, "turtle")
+  await server.diagnosticsFor(at("v.ttl"))
+  const rename = (newName) => server.request("textDocument/rename", { textDocument: { uri: at("v.ttl") }, position: { line: 0, character: 2 }, newName })
+  await assert.rejects(rename("urn:new"), /d\.jsonld/)
+  assert.equal(fs.readFileSync(path.join(dir, "d.jsonld"), "utf8"), data)
+  assert.equal(fs.readFileSync(path.join(dir, "v.ttl"), "utf8"), vocab)
+  // A name no key of the document has is still renamed, in both files.
+  const changes = changesOf(await rename("urn:other"))
+  assert.equal(F.applyEdits(data, changes[at("d.jsonld")] ?? []), data.replaceAll('"old"', '"other"'))
+  assert.equal(F.applyEdits(vocab, changes[at("v.ttl")] ?? []), vocab.replace("urn:old", "urn:other"))
+})
+
 test("formatting JSON-LD keeps its JSON value, and formatted text stays as it is", { timeout: 25_000 }, async (t) => {
   const { uri } = await openScratch(t, F.MESSY)
   const options = { tabSize: 2, insertSpaces: true }

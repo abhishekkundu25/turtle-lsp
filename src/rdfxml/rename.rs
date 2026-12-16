@@ -22,7 +22,7 @@
 
 use super::grammar::{self, Base, Use, UseKind, Want, read_iri};
 use super::xml::{Refs, is_nc_name};
-use crate::syntax::{Iri, Node, Parsed, PrefixMap, Span, Triple, has_scheme, lines};
+use crate::syntax::{GraphName, Iri, Node, Parsed, PrefixMap, Span, Triple, has_scheme, lines};
 use std::cmp::Reverse;
 
 /// Why a rename cannot edit a document, and the line (from 1) of the use
@@ -339,34 +339,13 @@ pub(crate) fn plan(
             ),
         ));
     }
-    let new_iri = Iri::intern(new);
-    let changed = parsed
-        .triples
-        .iter()
-        .map(|t| renamed(t, old, new_iri))
-        .zip(reparsed.triples.iter().map(|t| renamed(t, old, old)))
-        .position(|(want, got)| want != got);
-    if changed.is_some() || parsed.triples.len() != reparsed.triples.len() {
-        // The first triple that differs, else the first one that only
-        // one of the two texts gives; an edit writes no line break, so a
-        // line of either text is the same line.
-        let n = parsed.triples.len().min(reparsed.triples.len());
-        let at = match (changed, reparsed.triples.get(n)) {
-            (Some(i), _) => line(&after, reparsed.triples[i].p_span.start),
-            (None, Some(t)) => line(&after, t.p_span.start),
-            (None, None) => parsed
-                .triples
-                .get(n)
-                .map_or(1, |t| line(text, t.p_span.start)),
-        };
-        return Err(Refusal {
-            line: at,
-            column: None,
-            reason: format!(
-                "with <{new}> written here, the document would say something else than the rename means"
-            ),
-        });
-    }
+    kept(
+        text,
+        parsed,
+        &after,
+        &reparsed,
+        Effect::Maps(old, Iri::intern(new)),
+    )?;
     Ok(edits)
 }
 
@@ -436,7 +415,112 @@ pub(crate) fn apply(text: &str, edits: &[(Span, String)]) -> String {
     out
 }
 
-/// A triple's terms with `from` read as `to`, for comparing graphs.
+/// What a rename does to the graph of a document: each use of the first
+/// IRI reads as the second (a term rename), or nothing changes (a prefix,
+/// a JSON-LD term or a SPARQL variable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    Maps(Iri, Iri),
+    Same,
+}
+
+impl Effect {
+    /// `i` as the rename leaves it.
+    pub(crate) fn of(self, i: Iri) -> Iri {
+        match self {
+            Effect::Maps(old, new) if i == old => new,
+            Effect::Maps(..) | Effect::Same => i,
+        }
+    }
+
+    /// Whether node `before` is `after` once renamed.
+    fn node(self, before: &Node, after: &Node) -> bool {
+        match (before, after) {
+            (Node::Iri(b), Node::Iri(a)) => self.of(*b) == *a,
+            (Node::Blank(b), Node::Blank(a)) => b == a,
+            (
+                Node::Literal {
+                    value: bv,
+                    datatype: bd,
+                    lang: bl,
+                    dir: bdir,
+                },
+                Node::Literal {
+                    value: av,
+                    datatype: ad,
+                    lang: al,
+                    dir: adir,
+                },
+            ) => bv == av && self.of(*bd) == *ad && bl == al && bdir == adir,
+            (Node::Triple(b), Node::Triple(a)) => {
+                self.node(&b.0, &a.0) && self.of(b.1) == a.1 && self.node(&b.2, &a.2)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether triple `before` is `after` once renamed, in the same graph.
+    fn triple(self, before: &Triple, after: &Triple) -> bool {
+        let graph = match (before.graph, after.graph) {
+            (Some(GraphName::Iri(b)), Some(GraphName::Iri(a))) => self.of(b) == a,
+            (b, a) => b == a,
+        };
+        graph
+            && self.of(before.p) == after.p
+            && before.unresolved == after.unresolved
+            && self.node(&before.s, &after.s)
+            && self.node(&before.o, &after.o)
+    }
+}
+
+/// Whether a rename kept its promise in one document: `after`, parsed as
+/// `reparsed`, must say what `text`, parsed as `parsed`, said, read under
+/// `effect`, triple for triple in the same order (an edit moves no
+/// statement). Else the line of the first triple that differs, or of the
+/// first one that only one of the two texts gives; an edit writes no line
+/// break, so a line of either text is the same line. Every rename is
+/// checked with this: the RDF/XML and OWL planners check their own
+/// document, `features::navigation::verified` the others.
+pub(crate) fn kept(
+    text: &str,
+    parsed: &Parsed,
+    after: &str,
+    reparsed: &Parsed,
+    effect: Effect,
+) -> Result<(), Refusal> {
+    let changed = parsed
+        .triples
+        .iter()
+        .zip(&reparsed.triples)
+        .position(|(before, after)| !effect.triple(before, after));
+    if changed.is_none() && parsed.triples.len() == reparsed.triples.len() {
+        return Ok(());
+    }
+    let n = parsed.triples.len().min(reparsed.triples.len());
+    let at = match (changed, reparsed.triples.get(n)) {
+        (Some(i), _) => line(after, reparsed.triples[i].p_span.start),
+        (None, Some(t)) => line(after, t.p_span.start),
+        (None, None) => parsed
+            .triples
+            .get(n)
+            .map_or(1, |t| line(text, t.p_span.start)),
+    };
+    let reason = match effect {
+        Effect::Maps(_, new) => format!(
+            "with <{new}> written here, the document would say something else than the rename means"
+        ),
+        Effect::Same => "the rename would change what the document says here".into(),
+    };
+    Err(Refusal {
+        line: at,
+        column: None,
+        reason,
+    })
+}
+
+/// A triple's terms with `from` read as `to`, for the tests that print a
+/// graph as a rename leaves it.
+#[cfg(test)]
 pub(crate) fn renamed(
     t: &Triple,
     from: Iri,

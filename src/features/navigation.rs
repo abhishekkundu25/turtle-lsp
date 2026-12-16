@@ -3,14 +3,17 @@
 //! prefix instead.
 
 use super::prefixes::{Binding, Scope, Sweep, binding, uses_of};
-use crate::analysis::{Analysis, Encoding};
+use crate::analysis::{Analysis, Encoding, LineStarts, SparqlAnalysis};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
 use crate::rdfxml::rename as rdfxml_rename;
 use crate::syntax::names::is_pn_prefix;
-use crate::syntax::{Form, Iri, IriKey, Node, PrefixMap, Span, Syntax};
+use crate::syntax::{
+    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError,
+};
 use crate::workspace::{PREFIX_FILE, as_uri, uri_to_path};
 use lsp_types::*;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -701,6 +704,113 @@ pub fn rename(
         changes: Some(changes),
         ..Default::default()
     })
+}
+
+/// A document as a rename leaves it, for [`verified`]: its analysis before,
+/// its text after, and the prefixes it then takes from outside (its
+/// prefixes.ttl and the settings).
+pub(crate) enum Renamed<'a> {
+    Rdf(&'a Analysis, &'a str, Arc<PrefixMap>),
+    Sparql(&'a SparqlAnalysis, &'a str, Arc<PrefixMap>),
+}
+
+/// `text` with the `edits` of a rename applied (their positions in `enc`),
+/// an edit written twice applied once. `Err` when two of them overlap,
+/// which no client applies.
+pub(crate) fn edited(text: &str, enc: Encoding, edits: &[TextEdit]) -> Result<String, String> {
+    let mut starts = LineStarts::new(text);
+    let mut at = |p| starts.offset(text, enc, p) as usize;
+    let mut spans: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|e| (at(e.range.start), at(e.range.end), e.new_text.as_str()))
+        .collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (start, end, new) in spans {
+        if start < done || end < start {
+            return Err("can't rename: two edits of the rename overlap".into());
+        }
+        out.push_str(&text[done..start]);
+        out.push_str(new);
+        done = end;
+    }
+    out.push_str(&text[done..]);
+    Ok(out)
+}
+
+/// Whether a rename keeps its promise: each of `docs` (the documents it
+/// edits, and those that read a prefix or a context through one it edits)
+/// must read after it as before, under `effect`, with no syntax error it
+/// did not have. An RDF document is parsed again, with the JSON-LD contexts
+/// `loader` gives (the edited ones among them), and its triples compared
+/// ([`rdfxml_rename::kept`]); a query by its terms and variables
+/// ([`crate::sparql::features::kept_query`]). The documents are read at the
+/// same time. `Err` refuses the whole rename, with the file, the line and
+/// the reason of the first document (in the order of `docs`) that would say
+/// something else. An RDF/XML or OWL document is not read again: its
+/// planner made this check on the same texts ([`rdfxml_rename::plan`],
+/// [`owl::plan`]).
+pub(crate) fn verified(
+    docs: &[Renamed],
+    effect: rdfxml_rename::Effect,
+    loader: &dyn crate::jsonld::ContextLoader,
+) -> Result<(), String> {
+    let wrong = |d: &Renamed| -> Option<String> {
+        let (uri, kept) = match d {
+            Renamed::Rdf(a, after, external) => {
+                let reparsed = match a.parsed.syntax {
+                    Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => return None,
+                    Syntax::JsonLd => {
+                        let cache = crate::jsonld::context::ContextCache::global();
+                        crate::jsonld::parse_document_with(after, Some(&a.uri), loader, cache)
+                            .parsed
+                    }
+                    syntax
+                    @ (Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads) => {
+                        crate::syntax::parse_with_base(after, external, syntax, Some(&a.uri))
+                    }
+                };
+                let error = new_error(&a.parsed, &reparsed).map(|e| rdfxml_rename::Refusal {
+                    line: rdfxml_rename::line(after, e.span.start),
+                    column: None,
+                    reason: format!(
+                        "the new name would make the document wrong here ({})",
+                        e.message()
+                    ),
+                });
+                let kept = || rdfxml_rename::kept(&a.text, &a.parsed, after, &reparsed, effect);
+                (&a.uri, error.map_or_else(kept, Err))
+            }
+            Renamed::Sparql(q, after, external) => (
+                &q.uri,
+                crate::sparql::features::kept_query(q, after, external, effect),
+            ),
+        };
+        kept.err().map(|r| refused(uri, r))
+    };
+    match docs {
+        [one] => wrong(one),
+        many => many.par_iter().find_map_first(wrong),
+    }
+    .map_or(Ok(()), Err)
+}
+
+/// An error of `after` that `before` does not have, when it has more
+/// errors: the first with a message `before` has no error of, else the
+/// first. A document that had syntax errors is still renamed.
+fn new_error<'a>(before: &Parsed, after: &'a Parsed) -> Option<&'a SyntaxError> {
+    fn errors(p: &Parsed) -> impl Iterator<Item = &SyntaxError> {
+        p.errors.iter().filter(|e| e.severity == Severity::Error)
+    }
+    if errors(after).count() <= errors(before).count() {
+        return None;
+    }
+    let had = |e: &&SyntaxError| errors(before).any(|b| b.message() == e.message());
+    errors(after)
+        .find(|e| !had(e))
+        .or_else(|| errors(after).next())
 }
 
 /// Whether `d` is a prefixes.ttl.

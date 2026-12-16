@@ -1,0 +1,148 @@
+//! The rename oracle for JSON-LD: each case sends a rename to the server
+//! over a workspace of files, applies the answer and reads every file's
+//! graph again (`tests/support/rename.rs`). The expected graphs are written
+//! here as N-Quads lines, not computed by the code under test. A rename
+//! that the server refuses must name the file and the line, and change no
+//! file; one it makes must give the graph the case expects.
+
+#[path = "support/rename.rs"]
+mod rename;
+
+use rename::{Outcome, Workspace};
+
+const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+
+/// The rename gave `outcome`: an edit must leave each file of `after` with
+/// its graph there; a refusal must name `file` and a line (the harness has
+/// checked that no file changed). Whether it was refused.
+#[track_caller]
+fn kept_or_refused(w: &Workspace, outcome: Outcome, file: &str, after: &[(&str, &[&str])]) -> bool {
+    match outcome {
+        Outcome::Edited(_) => {
+            for (name, graph) in after {
+                w.assert_graph(name, graph);
+            }
+            false
+        }
+        Outcome::Refused(message) => {
+            assert!(
+                message.contains(file) && message.contains(": line "),
+                "the refusal names no file and line: {message}"
+            );
+            true
+        }
+    }
+}
+
+/// b2-T1-8: with the definition's key renamed, the key `new` of another
+/// node would take the term's `@type: @id`, and its literal would become a
+/// resource.
+#[test]
+fn an_iri_rename_that_captures_another_objects_key_is_refused() {
+    let mut w = Workspace::new(
+        "capture-key",
+        &[
+            (
+                "d.jsonld",
+                r#"{"@context":{"@vocab":"urn:","old":{"@type":"@id"}},"@graph":[{"@id":"urn:a","old":"urn:x"},{"@id":"urn:b","new":"urn:y"}]}"#,
+            ),
+            ("v.ttl", "<urn:old> a <urn:Property> .\n"),
+        ],
+    );
+    w.assert_graph(
+        "d.jsonld",
+        &[
+            "<urn:a> <urn:old> <urn:x> .",
+            "<urn:b> <urn:new> \"urn:y\" .",
+        ],
+    );
+    let outcome = w.rename("v.ttl", "urn:old", 1, "urn:new");
+    let property = format!("<urn:new> {RDF_TYPE} <urn:Property> .");
+    kept_or_refused(
+        &w,
+        outcome,
+        "d.jsonld",
+        &[
+            (
+                "d.jsonld",
+                &[
+                    "<urn:a> <urn:new> <urn:x> .",
+                    "<urn:b> <urn:new> \"urn:y\" .",
+                ],
+            ),
+            ("v.ttl", &[&property]),
+        ],
+    );
+}
+
+/// b2-T1-9: a new IRI that ends in `/` makes the simple term `p` a prefix,
+/// and `p:foreign` starts to read through it.
+#[test]
+fn an_iri_rename_that_makes_a_term_a_prefix_is_refused() {
+    let mut w = Workspace::new(
+        "term-to-prefix",
+        &[
+            (
+                "d.jsonld",
+                r#"{"@context":{"p":"urn:old"},"@id":"urn:a","p":1,"p:foreign":2}"#,
+            ),
+            ("v.ttl", "<urn:old> a <urn:Property> .\n"),
+        ],
+    );
+    let integer = "^^<http://www.w3.org/2001/XMLSchema#integer>";
+    let foreign = format!("<urn:a> <p:foreign> \"2\"{integer} .");
+    w.assert_graph(
+        "d.jsonld",
+        &[&format!("<urn:a> <urn:old> \"1\"{integer} ."), &foreign],
+    );
+    let outcome = w.rename("v.ttl", "urn:old", 1, "http://example.org/new/");
+    kept_or_refused(
+        &w,
+        outcome,
+        "d.jsonld",
+        &[(
+            "d.jsonld",
+            &[
+                &format!("<urn:a> <http://example.org/new/> \"1\"{integer} ."),
+                &foreign,
+            ],
+        )],
+    );
+}
+
+/// b2-T1-2: type-scoped contexts apply in the order of the type terms'
+/// spelling, so renaming `A` to `Z` lets `B`'s context win for `p`.
+#[test]
+fn a_type_term_rename_that_reorders_scoped_contexts_is_refused() {
+    let text = r#"{"@context":{"A":{"@id":"urn:A","@context":{"p":"urn:first"}},"B":{"@id":"urn:B","@context":{"p":"urn:second"}}},"@id":"urn:s","@type":["A","B"],"p":"hi"}"#;
+    let mut w = Workspace::new("type-order", &[("d.jsonld", text)]);
+    let graph = [
+        format!("<urn:s> {RDF_TYPE} <urn:A> ."),
+        format!("<urn:s> {RDF_TYPE} <urn:B> ."),
+        "<urn:s> <urn:second> \"hi\" .".to_string(),
+    ];
+    let graph: Vec<&str> = graph.iter().map(String::as_str).collect();
+    w.assert_graph("d.jsonld", &graph);
+    let outcome = w.rename("d.jsonld", "\"A\"", 1, "Z");
+    kept_or_refused(&w, outcome, "d.jsonld", &[("d.jsonld", &graph)]);
+}
+
+/// S3-N1: a protected term that two equal contexts define. Renaming a term
+/// of its scoped context in one copy only is a protected term redefinition,
+/// and the document has no triples.
+#[test]
+fn a_protected_term_rename_never_breaks_the_document() {
+    let context = r#"{"@version": 1.1, "@protected": true, "ex": "http://example.org/",
+      "child": {"@id": "ex:child", "@context": {"name": "ex:name"}}}"#;
+    let text = format!(
+        "{{\n  \"@context\": [\n    {context},\n    {context}\n  ],\n  \"@id\": \"ex:a\",\n  \"child\": {{\"@id\": \"ex:b\", \"name\": \"B\"}}\n}}\n"
+    );
+    let mut w = Workspace::new("protected-twice", &[("d.jsonld", &text)]);
+    let graph = [
+        "<http://example.org/a> <http://example.org/child> <http://example.org/b> .",
+        "<http://example.org/b> <http://example.org/name> \"B\" .",
+    ];
+    w.assert_graph("d.jsonld", &graph);
+    let outcome = w.rename("d.jsonld", "\"name\": \"B\"", 3, "label");
+    kept_or_refused(&w, outcome, "d.jsonld", &[("d.jsonld", &graph)]);
+}

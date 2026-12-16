@@ -20,7 +20,9 @@
 //! there reads with. It reads only the shared parse and the text.
 
 use crate::analysis::Analysis;
-use crate::rdfxml::rename::{Refusal, alone, apply, line, naming, renamed};
+#[cfg(test)]
+use crate::rdfxml::rename::renamed;
+use crate::rdfxml::rename::{Effect, Refusal, alone, apply, kept, line, naming};
 use crate::syntax::names::is_pn_local;
 use crate::syntax::{Form, Iri, Parsed, PrefixMap, Severity, Span, Syntax};
 use std::cmp::Reverse;
@@ -102,34 +104,13 @@ pub(crate) fn plan(
     if let Some(r) = implied(&after, &reparsed, old) {
         return Err(r);
     }
-    let new_iri = Iri::intern(new);
-    let changed = parsed
-        .triples
-        .iter()
-        .map(|t| renamed(t, old, new_iri))
-        .zip(reparsed.triples.iter().map(|t| renamed(t, old, old)))
-        .position(|(want, got)| want != got);
-    if changed.is_some() || parsed.triples.len() != reparsed.triples.len() {
-        // The first triple that differs, else the first one that only one
-        // of the two texts gives; an edit writes no line break, so a line
-        // of either text is the same line.
-        let n = parsed.triples.len().min(reparsed.triples.len());
-        let at = match (changed, reparsed.triples.get(n)) {
-            (Some(i), _) => line(&after, reparsed.triples[i].p_span.start),
-            (None, Some(t)) => line(&after, t.p_span.start),
-            (None, None) => parsed
-                .triples
-                .get(n)
-                .map_or(1, |t| line(text, t.p_span.start)),
-        };
-        return Err(Refusal {
-            line: at,
-            column: None,
-            reason: format!(
-                "with <{new}> written here, the document would say something else than the rename means"
-            ),
-        });
-    }
+    kept(
+        text,
+        parsed,
+        &after,
+        &reparsed,
+        Effect::Maps(old, Iri::intern(new)),
+    )?;
     Ok(edits)
 }
 

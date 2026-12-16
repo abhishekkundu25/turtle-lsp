@@ -5,6 +5,9 @@
 //! which the reference lenses count too), and renaming an RDF term
 //! renames it there too. A SPARQL document reads the others only when the
 //! cursor is on a term; variables and prefixes stay within the document.
+//! Every rename leaves through one check (`Session::verify`): the documents
+//! it edits, and those that read a prefix or a context through one of them,
+//! must say after it what they said before, with the new name for the old.
 //!
 //! Prepare rename has one convention for both kinds: `Err` refuses with its
 //! message, `Ok(None)` is nothing to rename.
@@ -12,9 +15,14 @@
 use super::{Doc, Session};
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation;
+use crate::features::prefixes::uses_of;
+use crate::knowledge::Source;
+use crate::rdfxml::rename::Effect;
 use crate::sparql::features as sparql_features;
+use crate::syntax::{Iri, PrefixMap, Syntax};
 use crate::workspace::{
-    SparqlFreshness, find_prefix_file, is_view, normalize_uri, path_to_uri, uri_to_path,
+    PREFIX_FILE, SparqlFreshness, file_key, find_prefix_file, is_view, normalize_uri, path_to_uri,
+    uri_to_path,
 };
 use lsp_types::{
     AnnotatedTextEdit, ChangeAnnotation, ChangeAnnotationIdentifier, DocumentChanges,
@@ -160,16 +168,28 @@ impl Session<'_> {
             return Ok(None);
         };
         let rdfxml = self.rdfxml();
-        let edit = match doc {
+        let (edit, effect) = match doc {
             Doc::Rdf(a) => self.rdf_rename(&u, &a, pos, new_name)?,
             Doc::Sparql(q) => {
                 let prefix_file = self.prefix_file_for(&u);
                 let others = self.sparql_others(&q, pos);
                 let k = self.ws.knowledge();
                 let enc = self.enc;
-                sparql_features::rename(&q, k, enc, pos, new_name, prefix_file, &others, rdfxml)?
+                let effect = sparql_features::rename_effect(&q, enc, pos, new_name);
+                let edit = sparql_features::rename(
+                    &q,
+                    k,
+                    enc,
+                    pos,
+                    new_name,
+                    prefix_file,
+                    &others,
+                    rdfxml,
+                )?;
+                (edit, effect)
             }
         };
+        self.verify(&edit, effect)?;
         Ok(Some(self.annotated(edit)))
     }
 
@@ -251,15 +271,161 @@ impl Session<'_> {
         }
     }
 
+    /// The one exit of every rename: `Err` unless the workspace reads after
+    /// `edit` as before it, under `effect` ([`navigation::verified`]). It
+    /// collects the documents to read again: those `edit` changes; for an
+    /// edited prefixes.ttl, the documents it serves that use a prefix it
+    /// now binds otherwise; for an edited JSON-LD context file, the
+    /// documents that read it. A term rename reads again only the documents
+    /// it edits.
+    fn verify(&mut self, edit: &WorkspaceEdit, effect: Effect) -> Result<(), String> {
+        let enc = self.enc;
+        // Each document to read again, with its text after the edit
+        // (`None`: the edit leaves its text as it is).
+        let mut docs: Vec<(Doc, Option<String>)> = Vec::new();
+        // Each edited prefixes.ttl with the prefixes it binds otherwise.
+        let mut rebound: Vec<(PathBuf, Rebound)> = Vec::new();
+        // Each edited JSON-LD document, as a context file is asked for.
+        let mut contexts: FxHashMap<String, Arc<str>> = FxHashMap::default();
+        for (uri, edits) in edit.changes.iter().flatten() {
+            let u = normalize_uri(uri.as_str());
+            let prefix_file = uri_to_path(&u).filter(|p| p.ends_with(PREFIX_FILE));
+            let doc = match self.find(&u) {
+                Some((_, doc)) => doc,
+                // A file the index does not hold, read from disk as the
+                // rename read it: a prefixes.ttl, or a context file, which
+                // has no graph of its own to keep.
+                None => {
+                    let path = uri_to_path(&u);
+                    let Some(text) = path.and_then(|p| crate::workspace::read_text(&p)) else {
+                        continue;
+                    };
+                    if prefix_file.is_none() {
+                        let after = navigation::edited(&text, enc, edits)?;
+                        contexts.insert(file_key(&u), Arc::from(after));
+                        continue;
+                    }
+                    Doc::Rdf(Arc::new(Analysis::new(
+                        u.clone(),
+                        &text,
+                        Arc::default(),
+                        false,
+                    )))
+                }
+            };
+            let after = navigation::edited(doc.text(), enc, edits)?;
+            if let Doc::Rdf(a) = &doc {
+                if a.parsed.syntax == Syntax::JsonLd {
+                    contexts.insert(file_key(&u), Arc::from(after.as_str()));
+                }
+                if let Some(path) = prefix_file {
+                    let was = self.ws.over_settings(&a.text, &u);
+                    let now = self.ws.over_settings(&after, &u);
+                    let names = was.keys().chain(now.keys());
+                    let changed = names.filter(|n| was.get(*n) != now.get(*n));
+                    let changed = changed.map(|n| (n.clone(), now.get(n).cloned()));
+                    rebound.push((path, changed.collect::<FxHashMap<_, _>>()));
+                }
+            }
+            docs.push((doc, Some(after)));
+        }
+        let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
+        if !rebound.is_empty() {
+            let k = self.ws.knowledge();
+            let mut served: Vec<Doc> = (k.docs())
+                .filter(|(_, src, d)| *src != Source::External && d.parsed.syntax.has_prefixes())
+                .map(|(_, _, d)| Doc::Rdf(d.clone()))
+                .collect();
+            served.extend(self.ws.sparql_documents().into_iter().map(Doc::Sparql));
+            for doc in served {
+                let changed = self.rebound_for(doc.uri(), &rebound, &mut dirs);
+                if changed.is_some_and(|c| c.keys().any(|n| doc.names_prefix(n)))
+                    && !docs.iter().any(|(d, _)| d.uri() == doc.uri())
+                {
+                    docs.push((doc, None));
+                }
+            }
+        }
+        let users: Vec<String> = (contexts.keys())
+            .flat_map(|u| self.ws.context_users_of(u))
+            .collect();
+        for u in users {
+            // A view of a file is no part of the workspace's graph.
+            if !is_view(&u)
+                && !docs.iter().any(|(d, _)| d.uri() == u)
+                && let Some((_, doc @ Doc::Rdf(_))) = self.find(&u)
+            {
+                docs.push((doc, None));
+            }
+        }
+        let mut renamed = Vec::with_capacity(docs.len());
+        for (doc, after) in &docs {
+            let after = after.as_deref().unwrap_or(doc.text());
+            // The prefixes from outside, with those its prefixes.ttl binds
+            // otherwise now.
+            let external = |was: &Arc<PrefixMap>, changed: Option<&Rebound>| match changed {
+                None => was.clone(),
+                Some(changed) => {
+                    let mut now = (**was).clone();
+                    for (name, namespace) in changed {
+                        match namespace {
+                            Some(ns) => now.insert(name.clone(), ns.clone()),
+                            None => now.remove(name),
+                        };
+                    }
+                    Arc::new(now)
+                }
+            };
+            let changed = self.rebound_for(doc.uri(), &rebound, &mut dirs);
+            renamed.push(match doc {
+                Doc::Rdf(a) => navigation::Renamed::Rdf(a, after, external(&a.external, changed)),
+                Doc::Sparql(q) => {
+                    navigation::Renamed::Sparql(q, after, external(&q.external, changed))
+                }
+            });
+        }
+        let web = self.ws.contexts();
+        let loader = self.ws.contexts_after(&*web, &contexts);
+        navigation::verified(&renamed, effect, &loader)
+    }
+
+    /// What the edited prefixes.ttl that serves the document at `uri` binds
+    /// otherwise, among `rebound`; `None` for a document none of them
+    /// serves, and for a prefixes.ttl, which takes no prefix from one.
+    /// `dirs` keeps the prefixes.ttl of each folder asked for.
+    fn rebound_for<'r>(
+        &self,
+        uri: &str,
+        rebound: &'r [(PathBuf, Rebound)],
+        dirs: &mut FxHashMap<PathBuf, Option<PathBuf>>,
+    ) -> Option<&'r Rebound> {
+        if rebound.is_empty() {
+            return None;
+        }
+        let path = uri_to_path(uri).filter(|p| !p.ends_with(PREFIX_FILE))?;
+        let dir = path.parent()?;
+        let file = match dirs.get(dir) {
+            Some(file) => file.clone(),
+            None => {
+                let file = self.ws.find_prefix_file(dir);
+                dirs.insert(dir.to_path_buf(), file.clone());
+                file
+            }
+        }?;
+        rebound.iter().find(|(p, _)| *p == file).map(|(_, c)| c)
+    }
+
     /// The rename of RDF document `u`: its prefixes may come from a
     /// prefixes.ttl, here or for the other documents the rename reaches.
+    /// With the edit, what it does to the graphs: the IRI of a term reads
+    /// as the new one; a prefix or a JSON-LD term changes none.
     fn rdf_rename(
         &mut self,
         u: &str,
         a: &Analysis,
         pos: Position,
         new_name: &str,
-    ) -> Result<WorkspaceEdit, String> {
+    ) -> Result<(WorkspaceEdit, Effect), String> {
         let enc = self.enc;
         let term = rdf_term_at(a, enc, pos)
             .filter(|(offset, _)| navigation::jsonld::term_at(a, *offset).is_none())
@@ -287,9 +453,11 @@ impl Session<'_> {
         let rdfxml = self.rdfxml();
         let k = self.ws.knowledge();
         let mut edit = navigation::rename(a, k, enc, pos, new_name, scope, rdfxml)?;
+        let mut effect = Effect::Same;
         if let Some((old, new_iri)) = term? {
             let docs = self.ws.sparql_documents();
             sparql_features::rdf_term_rename(&old, &new_iri, &docs, enc, &mut edit)?;
+            effect = Effect::Maps(Iri::intern(&old), Iri::intern(&new_iri));
         }
         // A prefix a prefixes.ttl declares: the queries taking it from there.
         if let Some((old, Some(source))) = shared {
@@ -298,7 +466,7 @@ impl Session<'_> {
             let new = new_name.trim_end_matches(':');
             sparql_features::rdf_prefix_rename(&old, new, &docs, enc, &mut edit)?;
         }
-        Ok(edit)
+        Ok((edit, effect))
     }
 
     /// The workspace's SPARQL documents for a query's references or rename,
@@ -331,6 +499,39 @@ impl Session<'_> {
             Arc::new(Default::default()),
             false,
         )))
+    }
+}
+
+/// The prefixes a prefixes.ttl binds otherwise after a rename: each name
+/// with its namespace now (`None`: it binds the name no more).
+type Rebound = FxHashMap<String, Option<String>>;
+
+impl Doc {
+    fn uri(&self) -> &str {
+        match self {
+            Doc::Rdf(a) => &a.uri,
+            Doc::Sparql(q) => &q.uri,
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Doc::Rdf(a) => &a.text,
+            Doc::Sparql(q) => q.text(),
+        }
+    }
+
+    /// Whether the document writes a name with prefix `name`.
+    fn names_prefix(&self, name: &str) -> bool {
+        match self {
+            Doc::Rdf(a) => !uses_of(a, name).is_empty(),
+            Doc::Sparql(q) => {
+                let prefix =
+                    |s: crate::syntax::Span| &q.text()[s.start as usize..s.end as usize - 1];
+                let mut refs = q.doc.structure().refs.iter();
+                refs.any(|r| r.prefix_span().is_some_and(|s| prefix(s) == name))
+            }
+        }
     }
 }
 
@@ -866,5 +1067,93 @@ mod tests {
                 .unwrap();
             assert_eq!(apply(text, edits_of(&edit, &rq)), want, "{text}");
         }
+    }
+
+    /// A rename that edits a context file changes what every document that
+    /// reads the file says, also one the rename does not edit. Here the new
+    /// IRI ends in `/`, so the term `p` becomes a prefix, and `p:foreign` in
+    /// a document that never named the old IRI would read through it: the
+    /// whole rename is refused, naming that document.
+    #[test]
+    fn a_rename_that_changes_a_document_it_does_not_edit_is_refused() {
+        let dir = Dir::new("rename-context-user");
+        let context = r#"{"@context": {"p": "urn:old"}}"#;
+        let ctx = dir.write("ctx.jsonld", context);
+        let user = r#"{"@context": "ctx.jsonld", "@id": "urn:a", "p": 1}"#;
+        let a = dir.write("a.jsonld", user);
+        let other = "{\"@context\": \"ctx.jsonld\", \"@id\": \"urn:b\",\n \"p:foreign\": 2}";
+        let b = dir.write("b.jsonld", other);
+        let vocab = "<urn:old> a <urn:Property> .\n";
+        let v = dir.write("v.ttl", vocab);
+        let mut ws = workspace(&dir);
+        for (uri, text) in [(&ctx, context), (&a, user), (&b, other), (&v, vocab)] {
+            ws.open_doc(uri.clone(), text.into(), 1);
+        }
+        let settings = Settings::default();
+        let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+        let pos = at(vocab, "urn:old", 2, false);
+        let err = s.rename(&v, pos, "http://example.org/new/").unwrap_err();
+        assert!(err.contains("b.jsonld") && err.contains("line 2"), "{err}");
+        // A new IRI that makes no prefix is written in the context file.
+        let edit = s.rename(&v, pos, "urn:other").unwrap().unwrap();
+        assert_eq!(changed(&edit), [ctx.as_str(), v.as_str()]);
+    }
+
+    /// The time of a term rename, best of five: `edited` open documents
+    /// that name the term beside `others` that do not, 2,000 triples each.
+    #[cfg(not(debug_assertions))]
+    fn rename_seconds(edited: usize, others: usize) -> f64 {
+        let body: String = (0..2000)
+            .map(|i| format!("ex:s{i} ex:p \"v{i}\" .\n"))
+            .collect();
+        let head = "@prefix ex: <http://example.org/> .\n";
+        let named = format!("{head}ex:old ex:p ex:o .\n{body}");
+        let unrelated = format!("{head}{body}");
+        // No roots: nothing is read from disk.
+        let mut ws = Workspace::new(Vec::new(), Default::default());
+        for i in 0..edited {
+            ws.open_doc(format!("file:///w/e{i}.ttl"), named.clone(), 1);
+        }
+        for i in 0..others {
+            ws.open_doc(format!("file:///w/u{i}.ttl"), unrelated.clone(), 1);
+        }
+        let settings = Settings::default();
+        let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+        let pos = at(&named, "ex:old", 4, false);
+        let mut best = f64::MAX;
+        // The first run analyses the documents.
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            let edit = s
+                .rename("file:///w/e0.ttl", pos, "ex:new")
+                .unwrap()
+                .unwrap();
+            best = best.min(start.elapsed().as_secs_f64());
+            assert_eq!(changed(&edit).len(), edited);
+        }
+        best
+    }
+
+    /// The check of a rename reads again the documents the rename edits,
+    /// and no other: twice the edited documents take about twice the time,
+    /// and twice the documents beside them take about the same time.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_term_rename_checks_only_the_files_it_edits() {
+        let (n, m) = (100, 100);
+        let base = rename_seconds(n, m);
+        let more_edited = rename_seconds(2 * n, m);
+        let more_others = rename_seconds(n, 2 * m);
+        assert!(base >= 0.02, "too quick to measure: {base:.4} s");
+        assert!(
+            more_edited <= 2.2 * base + 0.005,
+            "{n} edited documents took {base:.4} s, {} took {more_edited:.4} s",
+            2 * n
+        );
+        assert!(
+            more_others <= 1.2 * base + 0.005,
+            "beside {m} other documents the rename took {base:.4} s, beside {} it took {more_others:.4} s",
+            2 * m
+        );
     }
 }
