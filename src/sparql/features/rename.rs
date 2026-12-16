@@ -12,8 +12,9 @@ use crate::features::prefixes::Scope;
 use crate::knowledge::Knowledge;
 use crate::rdfxml::rename::{Effect, Refusal, line};
 use crate::sparql::{Form, PrefixSource, VarOcc};
-use crate::syntax::names::shorten;
+use crate::syntax::has_scheme;
 use crate::syntax::names::{is_pn_chars_u, is_pn_prefix};
+use crate::syntax::names::{is_pn_local, shorten};
 use crate::syntax::{Iri, PrefixMap, Span};
 use lsp_types::*;
 use std::collections::HashMap;
@@ -430,6 +431,52 @@ fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
         .map(|i| tokens[i].span.start)
 }
 
+/// `new_iri` written in the form of `written`, the use `r` of query `q`, as
+/// a rename writes an RDF document ([`rdf::rename_term`]): a prefixed name
+/// with its own prefix when that still covers the new IRI, else with the
+/// prefixes in scope, else in full; an IRI in full; a relative IRI relative
+/// to the base in force there, or `Err` when the new IRI is not under it.
+fn written_as(
+    q: &SparqlAnalysis,
+    r: &crate::sparql::TermRef,
+    written: &str,
+    new_iri: &str,
+) -> Result<String, String> {
+    let scope = Scope::in_query(q, r.span.start);
+    if let Form::PName { prefix_len } = r.form {
+        let own = &written[..prefix_len as usize];
+        let local = |ns: &String| new_iri.strip_prefix(ns.as_str()).filter(|l| is_pn_local(l));
+        if let Some(local) = scope.get(own).filter(|ns| !ns.is_empty()).and_then(local) {
+            return Ok(format!("{own}:{local}"));
+        }
+        return Ok(shorten(new_iri, &scope).unwrap_or_else(|| format!("<{new_iri}>")));
+    }
+    let raw = written.trim_start_matches('<').trim_end_matches('>');
+    if has_scheme(raw) {
+        return Ok(format!("<{new_iri}>"));
+    }
+    let st = q.doc.structure();
+    let document = oxiri::Iri::parse(q.uri.clone()).ok();
+    let declared = st.bases.iter().rfind(|b| b.span.end <= r.span.start);
+    let base = match declared {
+        Some(b) => oxiri::IriRef::parse(b.iri.as_str())
+            .ok()
+            .and_then(|i| match &document {
+                Some(doc) => doc.resolve(&i).ok(),
+                None => oxiri::Iri::parse(b.iri.clone()).ok(),
+            }),
+        None => document,
+    };
+    match base.and_then(|b| rdf::relative(&b, raw, new_iri)) {
+        Some(relative) => Ok(format!("<{relative}>")),
+        None => Err(format!(
+            "can't rename in {}: line {}: <{raw}> is written relative to the query's base, which <{new_iri}> is not under: write it in full first",
+            shown(&q.uri),
+            line(q.text(), r.span.start)
+        )),
+    }
+}
+
 /// Adds the edits renaming IRI `old` to `new_iri` in SPARQL documents
 /// `docs`: a full IRI stays one; a prefixed name takes the prefixes in
 /// effect there when they shorten the new IRI, else becomes a full IRI.
@@ -452,20 +499,16 @@ fn sparql_term_edits(
                 line(d.text(), at)
             ));
         }
-        let reps: Vec<(Span, String)> = d
-            .doc
-            .structure()
+        let st = d.doc.structure();
+        let mut reps: Vec<(Span, String)> = Vec::new();
+        let uses = st
             .refs
             .iter()
-            .filter(|r| r.form != Form::A && r.iri.as_deref() == Some(old))
-            .map(|r| {
-                let short = match r.form {
-                    Form::PName { .. } => shorten(new_iri, &Scope::in_query(d, r.span.start)),
-                    _ => None,
-                };
-                (r.span, short.unwrap_or_else(|| format!("<{new_iri}>")))
-            })
-            .collect();
+            .filter(|r| r.form != Form::A && r.iri.as_deref() == Some(old));
+        for r in uses {
+            let written = &d.text()[r.span.start as usize..r.span.end as usize];
+            reps.push((r.span, written_as(d, r, written, new_iri)?));
+        }
         if !reps.is_empty() {
             let edits = kept(d, text_edits(d, enc, reps))?;
             changes

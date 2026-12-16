@@ -845,3 +845,22 @@ fn a_document_that_says_the_iri_with_no_text_refuses_the_rename() {
         assert!(message.contains(other), "{needle} in {other}: {message}");
     }
 }
+
+/// Review finding 4: a query keeps the form of each renamed use, as an
+/// RDF document does: a relative IRI stays relative to the query's base,
+/// a prefixed name keeps its own prefix.
+#[test]
+fn a_query_keeps_the_written_form_of_a_renamed_use() {
+    let a = "@prefix ex: <http://example.org/> .\nex:A ex:p ex:B .\n";
+    let q = "BASE <http://example.org/>\nPREFIX o: <http://example.org/>\nPREFIX zz: <http://example.org/>\nSELECT * WHERE { <A> zz:p ?x }\n";
+    let mut w = Workspace::new("query-form", &[("a.ttl", a), ("q.rq", q)]);
+    w.rename("a.ttl", "ex:A", 3, "ex:C")
+        .edited("a relative IRI in a query");
+    assert_eq!(w.text("q.rq"), q.replace("<A>", "<C>"));
+    w.rename("a.ttl", "ex:p", 3, "ex:q")
+        .edited("a prefixed name in a query");
+    assert_eq!(
+        w.text("q.rq"),
+        q.replace("<A>", "<C>").replace("zz:p", "zz:q")
+    );
+}
