@@ -219,11 +219,30 @@ impl Workspace {
                 reparse.extend(uri_to_path(uri));
             }
         }
+        self.unsettle_open_contexts(&files);
         self.add_disk(files, false);
         Effects {
             data: true,
             reparse,
             ..Effects::knowledge()
+        }
+    }
+
+    /// `files` were parsed where no open document is seen (the index
+    /// thread, a reparse): one that asked for a context file that is open
+    /// here read the file, not the buffer. The users of that context are
+    /// parsed again when a request reads them
+    /// ([`Workspace::settle_contexts`]).
+    fn unsettle_open_contexts(&mut self, files: &[Parsed]) {
+        if self.open.is_empty() {
+            return;
+        }
+        let asked = files.iter().flat_map(|f| &f.asked);
+        for url in asked.filter(|u| u.starts_with("file:")) {
+            let key = super::file_key(url);
+            if self.open.contains_key(&key) {
+                self.unsettled_contexts.insert(key);
+            }
         }
     }
 
@@ -302,6 +321,7 @@ impl Workspace {
         if current.is_empty() && again.is_empty() {
             return Effects::default();
         }
+        self.unsettle_open_contexts(&current);
         self.add_disk(current, true);
         if !again.is_empty() {
             self.index_paths(again);

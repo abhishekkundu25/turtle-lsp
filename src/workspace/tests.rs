@@ -2395,6 +2395,38 @@ fn an_edit_to_an_open_context_parses_no_closed_file_until_asked() {
     assert_eq!(passes(), before);
 }
 
+/// Found by the replay oracle: a closed user parsed where no open document
+/// is seen (the index thread, a reparse) read the context file, not the
+/// open buffer. It follows the buffer when a request reads it.
+#[test]
+fn a_user_parsed_off_the_main_loop_follows_the_open_context_when_asked() {
+    let root = TempDir::new("fx-context-off-loop");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.expect_initial_index();
+    let mut index = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    index.use_shared_contexts(ws.shared_contexts());
+    let files = index.parse_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    // Opened with unsaved text before the index lands.
+    ws.open_doc(uri(&ctx), named_in("c2"), 1);
+    let fx = ws.merge_initial_index(files);
+    apply_reparse(&mut ws, fx);
+    let indexed =
+        |ws: &Workspace| predicates(&ws.indexed_analysis(&uri(&closed)).unwrap().parsed.triples);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+
+    // A reparse reads the files too.
+    let jobs = ws.prefix_jobs(vec![closed.clone()]);
+    let parsed = ws.reader().parse(jobs);
+    ws.add_reparsed(parsed);
+    assert_eq!(indexed(&ws), ["http://example.org/c#name"]);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
+}
+
 /// JSON-LD documents that name one context file under different spellings
 /// (an escaped letter, on Windows a lower-case drive) all follow edits, a
 /// save and a close of the file under its canonical URI. A web context URL
