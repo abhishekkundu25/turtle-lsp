@@ -25,8 +25,9 @@ use super::ntriples::stopped_at;
 // Fetching converts; the browser build fetches nothing.
 #[cfg(not(target_arch = "wasm32"))]
 use super::ntriples::{functional_to_ntriples, owl_xml_to_ntriples, rdf_xml_to_ntriples};
-use super::worker::{Memo, Ontology, RETRY_FETCH_AFTER};
+use super::worker::{Kept, Memo, Ontology, RETRY_FETCH_AFTER};
 use super::*;
+use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
 use crate::syntax::sniff::SNIFF_BYTES;
 pub(crate) use crate::syntax::sniff::Sniffed;
@@ -153,6 +154,83 @@ struct Failure {
     budget: bool,
 }
 
+/// What a pass reads its imports with, as a workspace file of the same kind
+/// would be read: the pass's context loader, the prefixes of each folder.
+pub(super) struct Inputs<'r> {
+    contexts: &'r dyn ContextLoader,
+    settings: &'r Arc<PrefixMap>,
+    roots: &'r [PathBuf],
+    network: bool,
+    none: Arc<PrefixMap>,
+    /// The prefixes of each folder, read once a pass.
+    folders: FxHashMap<PathBuf, Arc<PrefixMap>>,
+    /// The memo's files this pass read.
+    pub(super) used: FxHashSet<(PathBuf, String)>,
+}
+
+impl<'r> Inputs<'r> {
+    pub(super) fn new(req: &'r Request, contexts: &'r dyn ContextLoader) -> Inputs<'r> {
+        Inputs {
+            contexts,
+            settings: &req.prefixes,
+            roots: &req.roots,
+            network: req.network,
+            none: Arc::default(),
+            folders: FxHashMap::default(),
+            used: FxHashSet::default(),
+        }
+    }
+
+    /// The prefixes a workspace file in `dir` reads: the nearest
+    /// prefixes.ttl's over the settings prefixes.
+    fn prefixes(&mut self, dir: &Path) -> Arc<PrefixMap> {
+        if let Some(m) = self.folders.get(dir) {
+            return m.clone();
+        }
+        let m = match crate::workspace::find_prefix_file(self.roots, dir) {
+            Some(file) => {
+                let text = crate::workspace::read_text(&file).unwrap_or_default();
+                let uri = path_to_uri(&file).unwrap_or_default();
+                Arc::new(crate::workspace::over_settings(self.settings, &text, &uri))
+            }
+            None => self.settings.clone(),
+        };
+        self.folders.insert(dir.to_path_buf(), m.clone());
+        m
+    }
+}
+
+/// The contexts of a JSON-LD file read for the import IRI `base` (12-B): a
+/// context URL in the IRI's folder is the file of that path in the file's
+/// folder, if there is one in the workspace; any other comes from `inner`.
+#[cfg(not(target_arch = "wasm32"))]
+struct Beside<'a> {
+    folder: &'a str,
+    dir: &'a Path,
+    roots: &'a [PathBuf],
+    inner: &'a dyn ContextLoader,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ContextLoader for Beside<'_> {
+    fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
+        let path = url
+            .strip_prefix(self.folder)
+            .filter(|rest| !rest.is_empty() && !rest.contains(['?', '#']))
+            .and_then(|rest| fs_policy_path(&self.dir.join(rest), self.roots).ok())
+            .filter(|p| p.is_file());
+        match path {
+            Some(path) => {
+                crate::jsonld::loader::read_context_file(&path).map(|text| RemoteDocument {
+                    url: url.to_string(),
+                    text: text.into(),
+                })
+            }
+            None => self.inner.load(url),
+        }
+    }
+}
+
 /// Load one import: (where from, the ontology, freshly parsed). A file in
 /// the workspace it is read from is added to `files`, loaded or not.
 pub(super) fn load(
@@ -160,6 +238,7 @@ pub(super) fn load(
     req: &Request,
     catalog: &Catalog,
     memo: &mut Memo,
+    inputs: &mut Inputs,
     budget: &mut Budget,
     files: &mut Vec<PathBuf>,
 ) -> Result<(String, Ontology, bool), String> {
@@ -176,7 +255,7 @@ pub(super) fn load(
                     )
                 })?;
                 files.push(path.clone());
-                return load_file(&path, None, base, memo)
+                return load_file(&path, None, base, memo, inputs)
                     .map(|(o, fresh)| (path.display().to_string(), o, fresh))
                     .map_err(|e| {
                         format!(
@@ -193,7 +272,7 @@ pub(super) fn load(
         let path =
             fs_policy(&url, &req.roots).map_err(|e| format!("Import <{iri}> names {url}: {e}"))?;
         files.push(path.clone());
-        return load_file(&path, None, base, memo)
+        return load_file(&path, None, base, memo, inputs)
             .map(|(o, fresh)| (path.display().to_string(), o, fresh))
             .map_err(|e| {
                 format!(
@@ -203,7 +282,7 @@ pub(super) fn load(
             });
     }
     if let Some(dir) = &req.cache
-        && let Some((o, fresh)) = cached(dir, &url, base, memo)
+        && let Some((o, fresh)) = cached(dir, &url, base, memo, inputs)
     {
         return Ok((url, o, fresh));
     }
@@ -256,7 +335,14 @@ pub(super) fn load(
         Format::JsonLd => (text, final_url.as_str()),
         _ => (stamped(&url, &text), base),
     };
-    let mut parsed = match parse(text.as_bytes(), format, base, guessed) {
+    let mut parsed = match parse(
+        text.as_bytes(),
+        format,
+        base,
+        guessed,
+        inputs.none.clone(),
+        inputs.contexts,
+    ) {
         Ok(p) => p,
         Err(e) => {
             let msg = format!("Import <{iri}> was fetched from {url} but could not be read: {e}");
@@ -420,18 +506,30 @@ const CACHE_EXTENSIONS: [&str; 5] = ["ttl", "trig", "nt", "nq", "jsonld"];
 
 /// The cached copy of `url` under `dir`, if there is a valid one.
 #[cfg(not(target_arch = "wasm32"))]
-fn cached(dir: &Path, url: &str, base: &str, memo: &mut Memo) -> Option<(Ontology, bool)> {
+fn cached(
+    dir: &Path,
+    url: &str,
+    base: &str,
+    memo: &mut Memo,
+    inputs: &mut Inputs,
+) -> Option<(Ontology, bool)> {
     CACHE_EXTENSIONS.iter().find_map(|ext| {
         let path = crate::fetch::cache_file_as(dir, url, ext);
         if !path.is_file() {
             return None;
         }
-        load_file(&path, Some(url), base, memo).ok()
+        load_file(&path, Some(url), base, memo, inputs).ok()
     })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn cached(_dir: &Path, _url: &str, _base: &str, _memo: &mut Memo) -> Option<(Ontology, bool)> {
+fn cached(
+    _dir: &Path,
+    _url: &str,
+    _base: &str,
+    _memo: &mut Memo,
+    _inputs: &mut Inputs,
+) -> Option<(Ontology, bool)> {
     None
 }
 
@@ -523,24 +621,34 @@ pub(crate) fn jsonld_copy_base(_path: &Path) -> Option<String> {
 }
 
 /// Load an ontology file; its analysis is named by the file's URI. `origin` is
-/// the URL a cached copy came from, which the copy must name.
+/// the URL a cached copy came from, which the copy must name. A workspace
+/// file is read with its folder's prefixes, and its JSON-LD contexts with
+/// those beside it (12-B); a cached copy, as the web document it is.
 fn load_file(
     path: &Path,
     origin: Option<&str>,
     base: &str,
     memo: &mut Memo,
+    inputs: &mut Inputs,
 ) -> Result<(Ontology, bool), String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE_BYTES {
         return Err(format!("larger than {} MB", MAX_FILE_BYTES / (1024 * 1024)));
     }
     let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    if let Some((m, len, b, o)) = memo.files.get(path)
-        && *m == modified
-        && *len == meta.len()
-        && b == base
+    let prefixes = match (origin, path.parent()) {
+        (None, Some(dir)) => inputs.prefixes(dir),
+        _ => inputs.none.clone(),
+    };
+    let key = (path.to_path_buf(), base.to_string());
+    inputs.used.insert(key.clone());
+    if let Some(k) = memo.files.get(&key)
+        && k.modified == modified
+        && k.len == meta.len()
+        && k.network == inputs.network
+        && k.prefixes == prefixes
     {
-        return Ok((o.clone(), false));
+        return Ok((k.onto.clone(), false));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let read_from = match origin {
@@ -552,11 +660,28 @@ fn load_file(
     // reads only the head, with bad bytes replaced.
     utf8(&bytes)?;
     let (format, guessed) = format_of(&path.to_string_lossy(), &bytes)?;
+    let base_read = read_from.as_deref().unwrap_or(base);
+    #[cfg(not(target_arch = "wasm32"))]
+    let beside = Beside {
+        folder: &base_read[..base_read.rfind('/').map_or(0, |i| i + 1)],
+        dir: path.parent().unwrap_or(Path::new("")),
+        roots: inputs.roots,
+        inner: inputs.contexts,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let contexts: &dyn ContextLoader = match origin {
+        None => &beside,
+        Some(_) => inputs.contexts,
+    };
+    #[cfg(target_arch = "wasm32")]
+    let contexts = inputs.contexts;
     let mut o = parse(
         &bytes,
         format,
-        read_from.as_deref().unwrap_or(base),
+        base_read,
         guessed,
+        prefixes.clone(),
+        contexts,
     )?;
     // Locations open the file; hover names the URL a cached copy came from.
     let a = Arc::get_mut(&mut o.analysis).expect("fresh analysis");
@@ -571,10 +696,14 @@ fn load_file(
             }
         }
     }
-    memo.files.insert(
-        path.to_path_buf(),
-        (modified, meta.len(), base.to_string(), o.clone()),
-    );
+    let kept = Kept {
+        modified,
+        len: meta.len(),
+        prefixes,
+        network: inputs.network,
+        onto: o.clone(),
+    };
+    memo.files.insert(key, kept);
     Ok((o, true))
 }
 
@@ -726,6 +855,8 @@ pub(super) fn parse(
     format: Format,
     base: &str,
     guessed: bool,
+    prefixes: Arc<PrefixMap>,
+    contexts: &dyn ContextLoader,
 ) -> Result<Ontology, String> {
     let text = utf8(bytes)?.trim_start_matches('\u{feff}');
     // Whatever the name or the content type says: Manchester is refused,
@@ -762,12 +893,18 @@ pub(super) fn parse(
         | Format::Functional
         | Format::OwlXml => text.to_string(),
     };
-    let a = Analysis::with_syntax(
+    // Prefixes for the syntaxes that have them, as the workspace gives them.
+    let prefixes = match format.syntax().has_prefixes() {
+        true => prefixes,
+        false => Arc::default(),
+    };
+    let a = Analysis::with_loader(
         base.to_string(),
         &text,
-        Arc::new(PrefixMap::default()),
+        prefixes,
         false,
         format.syntax(),
+        contexts,
     );
     // A warning is no error: the import is read whole past it.
     let first_error = a
@@ -778,6 +915,13 @@ pub(super) fn parse(
     if matches!(format, Format::RdfXml | Format::Functional | Format::OwlXml) {
         // Read on past its errors; the first says where it went wrong.
         truncated = first_error.map(|e| stopped_at(&text, e));
+    } else if format == Format::JsonLd {
+        // A context that failed: its terms are not loaded.
+        let context = a.parsed.errors.iter().find(|e| {
+            e.code == crate::jsonld::context::DIAGNOSTIC_CODE
+                && e.severity == crate::syntax::Severity::Error
+        });
+        truncated = context.map(|e| stopped_at(&text, e));
     }
     if a.parsed.triples.is_empty()
         && let Some(e) = first_error
@@ -815,9 +959,46 @@ pub(super) fn parse(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::imports::worker::Memo;
+
+    /// [`super::load_file`] with no prefixes and the bundled contexts.
+    fn load_file(
+        path: &Path,
+        origin: Option<&str>,
+        base: &str,
+        memo: &mut Memo,
+    ) -> Result<(Ontology, bool), String> {
+        let (settings, contexts) = (Arc::default(), crate::jsonld::loader::Bundled);
+        let mut inputs = Inputs {
+            contexts: &contexts,
+            settings: &settings,
+            roots: &[],
+            network: false,
+            none: Arc::default(),
+            folders: FxHashMap::default(),
+            used: FxHashSet::default(),
+        };
+        super::load_file(path, origin, base, memo, &mut inputs)
+    }
+
+    /// [`super::parse`] with no prefixes and the bundled contexts.
+    pub(crate) fn parse(
+        bytes: &[u8],
+        format: Format,
+        base: &str,
+        guessed: bool,
+    ) -> Result<Ontology, String> {
+        super::parse(
+            bytes,
+            format,
+            base,
+            guessed,
+            Arc::default(),
+            &crate::jsonld::loader::Bundled,
+        )
+    }
 
     #[test]
     fn formats_are_sniffed() {

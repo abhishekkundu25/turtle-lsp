@@ -139,7 +139,7 @@ fn line_column(text: &str, offset: u64) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::imports::load::Format;
-    use crate::imports::load::parse;
+    use crate::imports::load::tests::parse;
 
     const RDF: &str = "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"";
 

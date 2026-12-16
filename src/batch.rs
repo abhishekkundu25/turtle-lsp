@@ -563,7 +563,13 @@ impl<'a> Input<'a> {
         }
         let imports = disk.filter(|_| resolve).map(|d| {
             let r = loaded.unwrap_or_else(|| {
-                Arc::new(imports::resolve_now(ws.knowledge(), &d.roots, d.network))
+                let prefixes = &settings.prefixes;
+                Arc::new(imports::resolve_now(
+                    ws.knowledge(),
+                    &d.roots,
+                    d.network,
+                    prefixes,
+                ))
             });
             let k = ws.knowledge_mut();
             for (key, a) in &r.loaded {

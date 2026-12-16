@@ -66,8 +66,8 @@ use document::{
 #[cfg(test)]
 pub(crate) use document::{PANIC_IN_ANALYSIS, PANIC_IN_FACTS};
 pub(crate) use kinds::{is_catalog, is_import_source, is_rdf_file, is_sparql_name, is_sparql_path};
-pub(crate) use prefixes::find_prefix_file;
 use prefixes::{PrefixEntry, is_prefix_uri};
+pub(crate) use prefixes::{find_prefix_file, over_settings};
 #[cfg(test)]
 pub(crate) use sparql_files::SPARQL_REFRESHES;
 use sparql_files::SparqlFile;

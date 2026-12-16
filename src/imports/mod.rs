@@ -103,6 +103,9 @@ struct Request {
     /// Fetch from loopback, private and other internal addresses too (see
     /// `fetch::ALLOW_PRIVATE_ENV`).
     allow_private: bool,
+    /// The settings prefixes: under a workspace file's prefixes.ttl, the
+    /// prefixes a Turtle or TriG file it imports reads.
+    prefixes: Arc<PrefixMap>,
 }
 
 struct Job {
@@ -222,7 +225,12 @@ impl Resolved {
 /// Resolve the imports of the workspace documents in `k` as the server's
 /// background thread does (workspace, catalogs under `roots`, the import
 /// cache, then the network if `network`), but now and on this thread.
-pub(crate) fn resolve_now(k: &Knowledge, roots: &[PathBuf], network: bool) -> Resolved {
+pub(crate) fn resolve_now(
+    k: &Knowledge,
+    roots: &[PathBuf],
+    network: bool,
+    prefixes: &PrefixMap,
+) -> Resolved {
     let (mut imports, mut local) = (BTreeSet::new(), BTreeSet::new());
     for (_, _, a) in k.docs().filter(|(_, src, _)| *src != Source::External) {
         let d = doc_onto(a);
@@ -242,6 +250,7 @@ pub(crate) fn resolve_now(k: &Knowledge, roots: &[PathBuf], network: bool) -> Re
             network,
             fetch: Vec::new(),
             allow_private: allow_private_hosts(),
+            prefixes: Arc::new(prefixes.clone()),
         },
         refetch: Vec::new(),
     };
@@ -286,8 +295,9 @@ pub(crate) struct Imports {
     /// The generation of the last answer taken (see [`Imports::busy`]).
     answered: u64,
     last: Option<Request>,
-    /// Knowledge generation and network setting the last request was built from.
-    seen: Option<(u64, bool)>,
+    /// Knowledge generation, network setting and settings prefixes the last
+    /// request was built from.
+    seen: Option<(u64, bool, Arc<PrefixMap>)>,
     status: FxHashMap<String, Status>,
     /// See [`Done::files`].
     files: FxHashSet<PathBuf>,
@@ -396,8 +406,14 @@ impl Imports {
     /// Look at the workspace's imports and start resolving them if they (or
     /// the setting) changed. Cheap when nothing did. With no imports at all
     /// the answer is immediate and returned.
-    pub(crate) fn sync(&mut self, k: &Knowledge, roots: &[PathBuf], network: bool) -> Option<Done> {
-        let seen = Some((k.generation(), network));
+    pub(crate) fn sync(
+        &mut self,
+        k: &Knowledge,
+        roots: &[PathBuf],
+        network: bool,
+        prefixes: Arc<PrefixMap>,
+    ) -> Option<Done> {
+        let seen = Some((k.generation(), network, prefixes.clone()));
         if self.seen == seen {
             return None;
         }
@@ -446,6 +462,7 @@ impl Imports {
             network,
             fetch: self.fetch.iter().cloned().collect(),
             allow_private: self.allow_private,
+            prefixes,
         };
         if self.last.as_ref() == Some(&req) {
             return None;
@@ -986,11 +1003,11 @@ mod tests {
         );
         let mut imports = Imports::new();
         imports.cache = None;
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         let g = imports.generation;
         imports.fetch("http://ex.com/other");
         imports.fetch("http://ex.com/other");
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         assert_eq!(imports.generation, g + 1);
         assert_eq!(
             imports.last.as_ref().unwrap().fetch,
@@ -999,8 +1016,16 @@ mod tests {
         assert!(imports.refetch.is_empty());
         // Asking again sends another job, though the request is the same.
         imports.fetch("http://ex.com/other");
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         assert_eq!(imports.generation, g + 2);
+        // So do other settings prefixes.
+        let prefixes: PrefixMap = [("ex".into(), "http://ex.com/".into())]
+            .into_iter()
+            .collect();
+        imports.sync(&k, &[], false, Arc::new(prefixes.clone()));
+        assert_eq!(imports.generation, g + 3);
+        assert!(imports.sync(&k, &[], false, Arc::new(prefixes)).is_none());
+        assert_eq!(imports.generation, g + 3);
     }
 
     /// Knowledge with one document importing each of `iris`.
@@ -1034,7 +1059,7 @@ mod tests {
         let mut k = importing(&["http://ex.com/turtle-lsp-test-panic"]);
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert!(imports.busy());
         let done = imports
             .results()
@@ -1052,7 +1077,7 @@ mod tests {
         // The same worker answers the next pass.
         let k = importing(&["http://ex.com/other"]);
         imports.retry();
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let done = imports
             .results()
             .recv_timeout(Duration::from_secs(10))
@@ -1072,7 +1097,7 @@ mod tests {
         imports.cache = None;
         // Nothing runs yet: a disconnected channel answers nothing.
         assert!(imports.received(Err(RecvError)).is_none());
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert!(imports.busy());
         // The worker is gone before it answered (here: we stop listening).
         let done = imports.received(Err(RecvError)).expect("the pass ends");
@@ -1090,7 +1115,7 @@ mod tests {
         // A change of the imports starts a new worker, which answers.
         let k = importing(&["http://ex.com/lost", "http://ex.com/new"]);
         imports.retry();
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let done = imports
             .results()
             .recv_timeout(Duration::from_secs(10))
@@ -1112,14 +1137,14 @@ mod tests {
         );
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(req.imports, ["http://ex.com/me#", "http://ex.com/other"]);
         assert_eq!(req.local, ["http://ex.com/me", "http://ex.com/me/1.0"]);
         // Nothing changed: no new job.
         let g = imports.generation;
         imports.seen = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert_eq!(imports.generation, g);
         let done = imports
             .results()
@@ -1133,7 +1158,7 @@ mod tests {
         ));
         // Without imports the answer is immediate.
         k.remove("file:///a.ttl");
-        let done = imports.sync(&k, &[], false).unwrap();
+        let done = imports.sync(&k, &[], false, Arc::default()).unwrap();
         assert!(imports.apply(done, &mut k));
         assert!(imports.status("http://ex.com/other").is_none());
     }
@@ -1155,7 +1180,7 @@ mod tests {
         }
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(req.imports, ["http://ex.com/absent", "http://ex.com/lib"]);
         assert_eq!(req.local, ["http://ex.com/lib", "http://ex.com/lib/1.0"]);
@@ -1183,7 +1208,7 @@ mod tests {
         }
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(
             req.imports,

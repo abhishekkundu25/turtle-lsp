@@ -2,19 +2,30 @@
 //! catalogs, cache, network) and sends the answers back.
 
 use super::catalog::Catalog;
-use super::load::{Budget, load};
+use super::load::{Budget, Inputs, load};
 use super::*;
 
 // ---- background thread ----
 
 #[derive(Default)]
 pub(super) struct Memo {
-    /// Path -> (modified, length, base IRI, parsed ontology).
-    pub(super) files: FxHashMap<PathBuf, (SystemTime, u64, String, Ontology)>,
+    /// The files read, by path and base IRI. A pass drops those it did not
+    /// read.
+    pub(super) files: FxHashMap<(PathBuf, String), Kept>,
     /// Import IRI (see `norm`) -> when fetching it failed, from which URL,
     /// and why. Under the import, not the URL, so that fetching the import
     /// again finds it whatever a catalog maps it to.
     pub(super) failed: FxHashMap<String, (Instant, String, String)>,
+}
+
+/// A file as a pass read it: valid while the file and what it was read
+/// with are as they were.
+pub(super) struct Kept {
+    pub(super) modified: SystemTime,
+    pub(super) len: u64,
+    pub(super) prefixes: Arc<PrefixMap>,
+    pub(super) network: bool,
+    pub(super) onto: Ontology,
 }
 
 /// A failed fetch is not tried again for this long.
@@ -109,6 +120,19 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         memo.failed.remove(norm(iri));
     }
     let catalog = Catalog::scan(&req.roots);
+    // One context loader for the pass: the request's cache, network and
+    // address policy.
+    #[cfg(not(target_arch = "wasm32"))]
+    let contexts = crate::jsonld::loader::DesktopLoader::new_with(
+        req.cache.clone(),
+        req.network,
+        crate::fetch::Policy {
+            allow_private: req.allow_private,
+        },
+    );
+    #[cfg(target_arch = "wasm32")]
+    let contexts = crate::jsonld::loader::Bundled;
+    let mut inputs = Inputs::new(req, &contexts);
     let local: FxHashSet<&str> = req.local.iter().map(String::as_str).collect();
     let mut queue: VecDeque<(String, u32)> = req.imports.iter().map(|i| (i.clone(), 0)).collect();
     // Each import's status, by its normalised IRI; whether it is one the
@@ -136,7 +160,15 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         let st = if local.contains(norm(&iri)) {
             Status::Local
         } else {
-            match load(&iri, req, &catalog, memo, &mut budget, &mut files) {
+            match load(
+                &iri,
+                req,
+                &catalog,
+                memo,
+                &mut inputs,
+                &mut budget,
+                &mut files,
+            ) {
                 Ok((location, onto, fresh)) => {
                     if depth < MAX_DEPTH {
                         queue.extend(onto.imports.iter().map(|i| (i.clone(), depth + 1)));
@@ -164,6 +196,10 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         status.push((iri, st));
     }
     below_roots(&mut status, &roots, &edges, &seen);
+    // What this pass did not read, and failures old enough to try again.
+    memo.files.retain(|key, _| inputs.used.contains(key));
+    memo.failed
+        .retain(|_, (at, _, _)| at.elapsed() < RETRY_FETCH_AFTER);
     // `<x>` and `<x#>` are one import; each spelling gets its status, whose
     // message names it.
     for i in &req.imports {
@@ -277,6 +313,7 @@ mod tests {
                 network: false,
                 fetch: vec![],
                 allow_private: true,
+                prefixes: Arc::default(),
             },
             refetch: Vec::new(),
         }
@@ -829,6 +866,256 @@ mod tests {
             "{iri}: {s:?} (wanted {what:?})"
         );
         s
+    }
+
+    /// The triples of the loaded import whose key ends with `end`, as text.
+    fn triples_of(done: &Done, end: &str) -> Vec<String> {
+        let l = done
+            .loaded
+            .iter()
+            .find(|l| l.key.ends_with(end))
+            .unwrap_or_else(|| panic!("{end}: {:?}", done.status));
+        let mut v: Vec<String> = l
+            .analysis
+            .parsed
+            .triples
+            .iter()
+            .map(|t| format!("{:?} {} {:?}", t.s, t.p, t.o))
+            .collect();
+        v.sort();
+        v
+    }
+
+    const CONTEXT: &str = r#"{"@context": {"j": "http://ex.com/j#", "owl": "http://www.w3.org/2002/07/owl#", "label": "http://www.w3.org/2000/01/rdf-schema#label"}}"#;
+    const USES: &str =
+        r#"{"@context": "ctx.jsonld", "@id": "j:Thing", "@type": "owl:Class", "label": "A thing"}"#;
+
+    #[test]
+    fn a_jsonld_import_reads_its_remote_context() {
+        let root = tmp("remote-context");
+        let (base, log) = serve_with(|path| match path {
+            "/remote.jsonld" => document("application/ld+json", USES),
+            "/ctx.jsonld" => document("application/ld+json", CONTEXT),
+            _ => NOT_FOUND.into(),
+        });
+        let iri = format!("{base}/remote.jsonld");
+        let mut j = job(&[&iri], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["/remote.jsonld", "/ctx.jsonld"]);
+        let t = triples_of(&done, "/remote.jsonld");
+        assert!(
+            t.iter()
+                .any(|t| t.contains("j#Thing") && t.contains("rdf-schema#label")),
+            "{t:?}"
+        );
+        assert!(t.iter().any(|t| t.contains("owl#Class")), "{t:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Where a JSON-LD import's context is: its triples, or a status that
+    /// says the context failed; never "loaded" with no terms.
+    #[test]
+    fn a_jsonld_import_is_read_with_its_context_wherever_it_is() {
+        let root = tmp("contexts");
+        let (base, _) = serve_with(|path| match path {
+            "/ctx.jsonld" => document("application/ld+json", CONTEXT),
+            _ => NOT_FOUND.into(),
+        });
+        let inline = USES.replace(r#""ctx.jsonld""#, &CONTEXT[12..CONTEXT.len() - 1]);
+        let remote = USES.replace("ctx.jsonld", &format!("{base}/ctx.jsonld"));
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        for (name, text) in [
+            ("inline", &inline),
+            ("remote", &remote),
+            ("beside", &USES.to_string()),
+        ] {
+            fs::write(root.join(format!("{name}.jsonld")), text).unwrap();
+        }
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o/inline" uri="inline.jsonld"/><uri name="http://ex.com/o/remote" uri="remote.jsonld"/><uri name="http://ex.com/o/beside" uri="beside.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let iris = [
+            "http://ex.com/o/inline",
+            "http://ex.com/o/remote",
+            "http://ex.com/o/beside",
+        ];
+        for network in [true, false] {
+            let mut j = job(&iris, &[], vec![root.clone()], None);
+            j.req.network = network;
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            let st = statuses(&done);
+            for name in ["inline", "remote", "beside"] {
+                let iri = format!("http://ex.com/o/{name}");
+                if name == "remote" && !network {
+                    // Not bundled, and the network is off.
+                    assert!(
+                        matches!(&st[iri.as_str()], Status::Truncated(_, m) | Status::Unresolved(m) if m.contains("ctx.jsonld")),
+                        "{name}: {st:?}"
+                    );
+                    continue;
+                }
+                assert!(
+                    matches!(st[iri.as_str()], Status::Loaded(_)),
+                    "{name} {network}: {st:?}"
+                );
+                let t = triples_of(&done, &format!("/{name}"));
+                assert!(
+                    t.iter()
+                        .any(|t| t.contains("j#Thing") && t.contains("label")),
+                    "{name} {network}: {t:?}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_local_import_uses_its_folders_prefixes() {
+        let root = tmp("folder-prefixes");
+        fs::create_dir_all(root.join("v")).unwrap();
+        fs::write(
+            root.join("prefixes.ttl"),
+            "@prefix ex: <http://ex.com/v#> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("v").join("book.owl"),
+            "ex:Book a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("v").join("inline.ttl"),
+            "@prefix ex: <http://ex.com/v#> .\nex:Book a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/book" uri="v/book.owl"/><uri name="http://ex.com/inline" uri="v/inline.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com/book", "http://ex.com/inline"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let st = statuses(&done);
+        assert!(
+            matches!(st["http://ex.com/book"], Status::Loaded(_)),
+            "{st:?}"
+        );
+        // The same triples as the file that declares the prefix itself.
+        assert_eq!(triples_of(&done, "/book"), triples_of(&done, "/inline"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_iris_mapped_to_one_file_are_both_served_from_the_memo() {
+        let root = tmp("one-file");
+        fs::write(
+            root.join("o.ttl"),
+            "<#T> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/a" uri="o.ttl"/><uri name="http://ex.com/b" uri="o.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com/a", "http://ex.com/b"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let mut memo = Memo::default();
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(first.loaded.iter().all(|l| l.facts.is_some()));
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        assert_eq!(again.loaded.len(), 2);
+        assert!(
+            again.loaded.iter().all(|l| l.facts.is_none()),
+            "a parse read again: {:?}",
+            again
+                .loaded
+                .iter()
+                .map(|l| (&l.key, l.facts.is_some()))
+                .collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_parse_is_not_reused_under_other_prefixes_or_network() {
+        let root = tmp("memo-inputs");
+        fs::write(
+            root.join("o.ttl"),
+            "ex:A a <http://www.w3.org/2002/07/owl#Class> .\n<http://x/B> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o" uri="o.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let mut memo = Memo::default();
+        let mut j = job(&["http://ex.com/o"], &[], vec![root.clone()], None);
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            !triples_of(&first, "/o")
+                .iter()
+                .any(|t| t.contains("ex.com/v#A"))
+        );
+        j.req.prefixes = Arc::new(
+            [("ex".to_string(), "http://ex.com/v#".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        let second = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(second.loaded[0].facts.is_some(), "parsed again");
+        assert!(
+            triples_of(&second, "/o")
+                .iter()
+                .any(|t| t.contains("ex.com/v#A"))
+        );
+        j.req.network = true;
+        let third = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(third.loaded[0].facts.is_some(), "parsed again");
+        let fourth = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(fourth.loaded[0].facts.is_none(), "from the memo");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The one test that reads the memo's size: what the worker thread
+    /// holds for its life has no other seam.
+    #[test]
+    fn a_file_no_longer_imported_leaves_the_memo() {
+        let root = tmp("memo-prune");
+        for name in ["a", "b"] {
+            fs::write(root.join(format!("{name}.ttl")), "<#T> a <urn:x:C> .\n").unwrap();
+        }
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/a" uri="a.ttl"/><uri name="http://ex.com/b" uri="b.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let mut memo = Memo::default();
+        let both = job(
+            &["http://ex.com/a", "http://ex.com/b"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        resolve(&both, &mut memo, &|| false).unwrap();
+        assert_eq!(memo.files.len(), 2);
+        let one = job(&["http://ex.com/a"], &[], vec![root.clone()], None);
+        resolve(&one, &mut memo, &|| false).unwrap();
+        assert_eq!(memo.files.len(), 1);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -349,8 +349,7 @@ mod desktop {
         }
 
         /// [`DesktopLoader::new`] fetching under `policy`.
-        #[cfg(test)]
-        pub(super) fn new_with(
+        pub(crate) fn new_with(
             cache: Option<PathBuf>,
             network: bool,
             policy: Policy,

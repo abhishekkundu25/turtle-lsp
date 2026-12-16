@@ -1288,8 +1288,9 @@ impl Server {
         }
         let roots = self.ws.roots().to_vec();
         let network = self.layers.settings().imports_network;
+        let prefixes = self.ws.settings_only();
         let k = self.ws.knowledge();
-        if let Some(done) = self.imports.sync(k, &roots, network) {
+        if let Some(done) = self.imports.sync(k, &roots, network, prefixes) {
             self.imports_done(done);
         }
     }
