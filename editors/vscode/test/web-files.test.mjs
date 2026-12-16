@@ -202,6 +202,7 @@ test("the browser sends every local file a document's contexts reach, and only t
     ["a missing file", { "@context": "missing.json" }, []],
     ["text that is not JSON", "@prefix ex: <http://example.org/> .", []],
     ["a value that is not a string", { "@context": 3, "x": "ctx.json" }, []],
+    ["JSON nested deeper than the call stack", `${"[".repeat(100000)}{ "@context": "ctx.json" }${"]".repeat(100000)}`, ["data/ctx.json"]],
   ]
   const disk = {
     [`${W}/data/ctx.json`]: '{ "@context": {} }',

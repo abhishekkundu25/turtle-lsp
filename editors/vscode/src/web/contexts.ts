@@ -32,16 +32,22 @@ export function contextRefs(text: string, uri: string): string[] {
       refs.add(url.href)
     } catch {}
   }
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) return v.forEach(walk)
-    if (v === null || typeof v !== "object") return
-    for (const [key, value] of Object.entries(v)) {
+  // A loop, not recursion: the text's nesting is not bounded.
+  const todo: unknown[] = [json]
+  while (todo.length) {
+    const v = todo.pop()
+    if (typeof v !== "object" || v === null) continue
+    if (Array.isArray(v)) {
+      for (let i = v.length - 1; i >= 0; i--) todo.push(v[i])
+      continue
+    }
+    for (const key in v) {
+      const value = (v as Record<string, unknown>)[key]
       if (key === "@context") (Array.isArray(value) ? value : [value]).forEach(add)
       else if (key === "@import") add(value)
-      walk(value)
+      todo.push(value)
     }
   }
-  walk(json)
   return [...refs]
 }
 
