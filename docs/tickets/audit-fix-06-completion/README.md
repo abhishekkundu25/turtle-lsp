@@ -235,6 +235,9 @@ same places in under 3 s). Where the ticket leaves room:
   type; at the end of a cut text, one that runs from the keyword to the
   end of the text is not counted (the full sweep covers the same
   offsets). A term's, and an extending item's, count up to the next word.
+  Named allowance (Neon review): a SPARQL function and a declaration's
+  prefix name count as a keyword, their operands still to type; every
+  other item counts up to the next word. Property 4 lexes functions too.
 - Named allowances: an XML element's "needs the attribute" while its tag
   is typed; a prefix item (`owl:`) is checked with a local name after it,
   but not in a prefix declaration; an attribute item with a value written

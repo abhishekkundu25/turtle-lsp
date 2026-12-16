@@ -598,7 +598,7 @@ fn check_at(
                 None if cut || iri == DESCRIPTION => n.terms_unread += 1,
                 None => fail(format!("reads no term, not {iri}"), &after, start),
             }
-        } else if item.kind == Some(CompletionItemKind::KEYWORD) {
+        } else if keyword && !label_of {
             if lexes(lang, &after, start, &main.new_text) {
                 n.keywords_lexed += 1;
             } else {
