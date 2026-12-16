@@ -374,7 +374,10 @@ fn directive_at<'a>(text: &'a str, t: &[Token], start: u32, end: u32) -> Option<
             let next = t[t.partition_point(|t| t.start < end)..]
                 .iter()
                 .find(|t| t.kind != Kind::Comment);
-            let iri = next.is_some_and(|t| t.text(text).starts_with('<'));
+            // An IRI, closed or not (not `<<`, a triple term's).
+            let iri = next.is_some_and(|t| {
+                t.kind == Kind::Iri || (t.kind == Kind::Error && t.text(text).starts_with('<'))
+            });
             match name.text(text).strip_suffix(':') {
                 Some(p) if !iri => InDirective::Namespace(p),
                 _ => InDirective::Elsewhere,
@@ -2138,6 +2141,18 @@ pub(crate) mod tests {
             "@prefix rdfs: |<http://www.w3.org/2000 .",
         ] {
             assert_eq!(labels_in(ttl, marked), Vec::<String>::new(), "{marked}");
+        }
+        // Neon re-check: a triple term after it is no namespace.
+        for marked in [
+            "PREFIX rdfs: |\n<< ex:s ex:p ex:o >> ex:q ex:r .",
+            "PREFIX rdfs: |\nex:s ex:p <<( ex:a ex:b ex:c )>> .",
+        ] {
+            let labels = labels_in(ttl, marked);
+            assert_eq!(
+                labels,
+                ["<http://www.w3.org/2000/01/rdf-schema#>"],
+                "{marked}"
+            );
         }
     }
 
