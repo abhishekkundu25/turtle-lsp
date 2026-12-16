@@ -212,6 +212,27 @@ dofile(os.getenv("BUILD_LUA"))`,
   assert.ok(!requests.some((u) => /\.tar\.gz$/.test(u)), requests.join(" "))
 })
 
+test("build.lua asks for the win32-arm64 zip on Windows ARM64, however the machine name is cased", { skip }, async () => {
+  const dir = checkout("win-arm")
+  const tools = toolbox("tools-win-arm")
+  for (const machine of ["ARM64", "arm64"]) {
+    fs.writeFileSync(
+      path.join(home, "as-windows-arm.lua"),
+      `vim.uv.os_uname = function() return { sysname = "Windows_NT", machine = ${JSON.stringify(machine)} } end
+local has = vim.fn.has
+vim.fn.has = function(f) if f == "win32" then return 1 end return has(f) end
+dofile(os.getenv("BUILD_LUA"))`,
+    )
+    requests.length = 0
+    const r = await nvim(["-l", path.join(home, "as-windows-arm.lua")], {
+      PATH: tools,
+      BUILD_LUA: path.join(dir, "build.lua"),
+      TURTLE_LSP_RELEASE_URL: `${base}/gone`,
+    })
+    assert.ok(requests.includes("/gone/turtle-lsp-win32-arm64.zip"), `${machine}: ${requests.join(" ")}\n${r.out}`)
+  }
+})
+
 test("a release without the asset (404) and no cargo: a clear message, nothing installed", { skip }, async () => {
   const dir = checkout("gone-nocargo")
   const r = await nvim(["-l", path.join(dir, "build.lua")], { PATH: toolbox("tools-nocargo"), TURTLE_LSP_RELEASE_URL: `${base}/gone` })

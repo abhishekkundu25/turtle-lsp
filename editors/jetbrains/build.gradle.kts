@@ -191,6 +191,10 @@ tasks {
     val testCacheDir = layout.buildDirectory.dir("tmp/turtle-lsp-cache")
     test {
         systemProperty("turtle.lsp.test.server", testServer.get())
+        // The release's archive targets, which ServerLocatorTest holds ServerLocator to.
+        val releaseTargets = rootDir.resolve("../../test/fixtures/release-targets.json")
+        inputs.file(releaseTargets)
+        systemProperty("turtle.lsp.release.targets", releaseTargets.absolutePath)
         // Background tasks stay in the background, as in the IDE. In test mode the
         // platform runs them on the calling thread: LSP4IJ's task for the
         // server's $/progress then holds the message reader until the test ends.

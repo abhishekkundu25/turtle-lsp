@@ -4,9 +4,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -57,17 +61,25 @@ public class ServerLocatorTest {
         assertTrue(find(null, null, ":relative") instanceof ServerLocator.Error);
     }
 
+    /**
+     * Every archive target of test/fixtures/release-targets.json (the Gradle
+     * test task passes its path), for every name of its architecture: the
+     * folder and the binary name are the release's.
+     */
     @Test
-    public void platformsAreNamedAsTheReleaseNamesThem() {
-        assertEquals("darwin-arm64", ServerLocator.platform("Mac OS X", "aarch64"));
-        assertEquals("darwin-x64", ServerLocator.platform("Mac OS X", "x86_64"));
-        assertEquals("linux-x64", ServerLocator.platform("Linux", "amd64"));
-        assertEquals("linux-arm64", ServerLocator.platform("Linux", "aarch64"));
-        assertEquals("win32-x64", ServerLocator.platform("Windows 11", "amd64"));
-        assertEquals("win32-arm64", ServerLocator.platform("Windows 11", "aarch64"));
+    public void platformsAreNamedAsTheReleaseNamesThem() throws IOException {
+        JsonObject fixture = JsonParser.parseString(
+                Files.readString(Path.of(System.getProperty("turtle.lsp.release.targets")))).getAsJsonObject();
+        Map<String, String> osNames = Map.of("darwin", "Mac OS X", "linux", "Linux", "win32", "Windows 11");
+        for (JsonElement e : fixture.getAsJsonArray("archives")) {
+            JsonObject t = e.getAsJsonObject();
+            String osName = osNames.get(t.get("os").getAsString());
+            for (JsonElement arch : fixture.getAsJsonObject("architectures").getAsJsonArray(t.get("arch").getAsString())) {
+                assertEquals(osName + " " + arch, t.get("target").getAsString(), ServerLocator.platform(osName, arch.getAsString()));
+            }
+            assertEquals(t.get("binary").getAsString(), ServerLocator.exe(osName));
+        }
         assertNull(ServerLocator.platform("FreeBSD", "amd64"));
         assertNull(ServerLocator.platform("Linux", "riscv64"));
-        assertEquals("turtle-lsp.exe", ServerLocator.exe("Windows 11"));
-        assertEquals("turtle-lsp", ServerLocator.exe("Linux"));
     }
 }

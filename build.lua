@@ -57,18 +57,15 @@ local function version()
   error("no version in Cargo.toml", 0)
 end
 
--- The release asset for this machine, if there is one.
+-- The release asset for this machine, if there is one
+-- (test/fixtures/release-targets.json lists them).
 local function asset()
   local u = vim.uv.os_uname()
-  local os_name, arch = u.sysname, u.machine
-  local arm = arch == "arm64" or arch == "aarch64"
-  local x64 = arch == "x86_64" or arch == "AMD64" or arch == "x64"
-  if os_name == "Darwin" then
-    return arm and "turtle-lsp-darwin-arm64.tar.gz" or x64 and "turtle-lsp-darwin-x64.tar.gz" or nil
-  elseif os_name == "Linux" then
-    return arm and "turtle-lsp-linux-arm64.tar.gz" or x64 and "turtle-lsp-linux-x64.tar.gz" or nil
-  elseif windows then
-    return x64 and "turtle-lsp-win32-x64.zip" or nil
+  local m = u.machine:lower()
+  local arch = (m == "arm64" or m == "aarch64") and "arm64" or (m == "x86_64" or m == "amd64" or m == "x64") and "x64"
+  local os_name = windows and "win32" or ({ Darwin = "darwin", Linux = "linux" })[u.sysname]
+  if arch and os_name then
+    return "turtle-lsp-" .. os_name .. "-" .. arch .. (windows and ".zip" or ".tar.gz")
   end
 end
 
