@@ -730,3 +730,40 @@ fn an_index_term_used_as_no_map_is_left() {
     assert_eq!(w.text("ctx.json"), ctx);
     assert_eq!(w.text("doc.jsonld"), doc.replace("ex:slot", "ex:rank"));
 }
+
+/// Review 09 re-check, 3: an `@index` value expands in the context of the
+/// map. An inner context gives its prefix another IRI, so the document
+/// gives its nodes `http://other.example/slot` with no text of its own:
+/// the rename is refused, or every file reads the new IRI.
+#[test]
+fn an_index_property_read_in_an_inner_context_is_renamed_or_refused() {
+    let ctx = r#"{"@context":{"@version":1.1,"ex":"http://example.org/","items":{"@id":"ex:items","@container":"@index","@index":"ex:slot"}}}"#;
+    let doc = r#"{"@context":"ctx.json","@id":"ex:box","ex:child":{"@context":{"ex":"http://other.example/"},"@id":"ex:c","items":{"first":{"@id":"ex:item1"}}}}"#;
+    let ttl = "<http://other.example/slot> <urn:p> 1 .\n";
+    let mut w = Workspace::new(
+        "index-inner-context",
+        &[("ctx.json", ctx), ("doc.jsonld", doc), ("a.ttl", ttl)],
+    );
+    let slot = "<http://other.example/item1> <http://other.example/slot> \"first\" .";
+    assert!(
+        w.graph("doc.jsonld").iter().any(|t| t == slot),
+        "{:?}",
+        w.graph("doc.jsonld")
+    );
+    match w.rename(
+        "a.ttl",
+        "other.example/slot",
+        1,
+        "http://other.example/rank",
+    ) {
+        Outcome::Refused(message) => assert!(message.contains("doc.jsonld"), "{message}"),
+        Outcome::Edited(_) => {
+            let rank = slot.replace("/slot", "/rank");
+            assert!(
+                w.graph("doc.jsonld").contains(&rank),
+                "{:?}",
+                w.graph("doc.jsonld")
+            );
+        }
+    }
+}

@@ -202,8 +202,16 @@ and the files shared between PRs are in [the map](../audit-fix/README.md).
 
 ## Departures
 
-- **Known gaps, kept as follow-ups:** an `@index` property defined in a
-  remote context; a rename started inside a SHACL
+- **Known gaps, kept as follow-ups:** an `@index` property is renamed in
+  the context file that defines it; when that cannot be done the rename is
+  refused, not done: the context is remote, or an inner `@context` gives
+  the `@index` value's prefix another IRI at the map (`ctx.json` defines
+  `items` with `"@index": "ex:slot"`, and `doc.jsonld` nests a child with
+  `"@context": {"ex": "http://other.example/"}` and an `items` map; a
+  rename of `http://other.example/slot` from `a.ttl` is refused, test
+  `an_index_property_read_in_an_inner_context_is_renamed_or_refused`).
+  Renaming it there would need the `@index` read in the map's context. A
+  rename started inside a SHACL
   query literal answers "nothing to rename here" (references and renames
   started elsewhere reach the query since 07).
 - **Ticket 15:** property 5 also asks that every edit of a rename lie in a
