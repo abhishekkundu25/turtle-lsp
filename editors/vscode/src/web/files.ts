@@ -29,18 +29,31 @@ const io: Io<vscode.Uri> = {
 const count = (n: number): string => n.toLocaleString("en-US")
 const files = (n: number): string => `${count(n)} ${n === 1 ? "file" : "files"}`
 const inNodeModules = (uri: vscode.Uri): boolean => uri.path.split("/").includes("node_modules")
+/** The caps, as the messages say them. */
+const LIMITS = `in the browser it reads at most ${count(MAX_FILES)} files and ${MB} MB of text`
 
 export interface WorkspaceFileSync extends vscode.Disposable {
-  /** Reads every file again and sends them all, with the workspace folders: after each (re)start of the server. */
+  /**
+   * Reads every file again and sends them all, with the workspace folders,
+   * and that the files the scan before sent and this one did not find are
+   * gone: after each (re)start of the server.
+   */
   sendAll(): Promise<void>
+  /** Fires after each delivery to the server. */
+  onDidSend: vscode.Event<void>
 }
 
 /**
- * Keeps the server's copy of the workspace files. `send` delivers one
+ * Keeps the server's copy of the workspace files. `deliver` delivers one
  * notification to the running server (or drops it when there is none: the
  * next start sends everything again).
  */
-export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>): WorkspaceFileSync {
+export function workspaceFileSync(deliver: (files: WorkspaceFiles) => Promise<void>): WorkspaceFileSync {
+  const delivered = new vscode.EventEmitter<void>()
+  const send = async (files: WorkspaceFiles): Promise<void> => {
+    await deliver(files)
+    delivered.fire()
+  }
   // The files sent, with their size in bytes.
   const sent = new Map<string, number>()
   let bytes = 0
@@ -66,6 +79,7 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
   }
 
   async function sendAll(): Promise<void> {
+    const before = [...sent.keys()]
     sent.clear()
     bytes = 0
     const found = await vscode.workspace.findFiles(RDF_GLOB, EXCLUDE)
@@ -79,7 +93,8 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
       await send({ ...(first ? folders() : {}), changed, deleted: [] })
       first = false
     })
-    if (first) await send({ ...folders(), changed: [], deleted: [] })
+    const deleted = before.filter((uri) => !sent.has(uri))
+    if (first || deleted.length) await send({ ...(first ? folders() : {}), changed: [], deleted })
     const capped = tally.tooMany + tally.tooBig
     if (told || (capped === 0 && tally.unreadable === 0)) return
     told = true
@@ -89,7 +104,7 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
       if (tally.tooMany) why.push(`${files(tally.tooMany)} past the ${count(MAX_FILES)}-file limit`)
       if (tally.tooBig) why.push(`${files(tally.tooBig)} too large for what was left of the ${MB} MB limit`)
       parts.push(
-        `Turtle read ${count(tally.read)} of the workspace's ${count(found.length)} RDF files: in the browser it reads at most ${count(MAX_FILES)} files and ${MB} MB of text. It skipped ${why.join(" and ")}; they are not checked or found by references.`,
+        `Turtle read ${count(tally.read)} of the workspace's ${count(found.length)} RDF files: ${LIMITS}. It skipped ${why.join(" and ")}; they are not checked or found by references.`,
       )
     }
     if (tally.unreadable) parts.push(`${files(tally.unreadable)} could not be read as UTF-8 text and ${tally.unreadable === 1 ? "was" : "were"} skipped.`)
@@ -107,6 +122,10 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
       // No longer readable or past the cap: the server forgets it rather than keep stale text.
       forget(key)
       await send({ changed: [], deleted: [key] })
+      if (tally.tooMany + tally.tooBig) {
+        const name = uri.path.slice(uri.path.lastIndexOf("/") + 1)
+        void vscode.window.showInformationMessage(`Turtle no longer reads ${name}: ${LIMITS}. It is not checked or found by references.`)
+      }
     }
   }
 
@@ -119,6 +138,7 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
 
   const watcher = vscode.workspace.createFileSystemWatcher(RDF_GLOB)
   const disposables = [
+    delivered,
     watcher,
     watcher.onDidCreate((uri) => enqueue(() => changed(uri))),
     watcher.onDidChange((uri) => enqueue(() => changed(uri))),
@@ -126,6 +146,7 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
   ]
   return {
     sendAll: () => enqueue(sendAll),
+    onDidSend: delivered.event,
     dispose: () => disposables.forEach((d) => d.dispose()),
   }
 }

@@ -95,7 +95,7 @@ export class Uri {
     return new Uri("file", "", path)
   }
   static joinPath(base, ...parts) {
-    return new Uri(base.scheme, base.authority, nodePath.posix.join(base.path, ...parts))
+    return new Uri(base.scheme, base.authority, nodePath.posix.join(base.path || "/", ...parts))
   }
   get fsPath() {
     return this.path

@@ -36,6 +36,8 @@ interface Host {
   context: vscode.ExtensionContext
   client(): BaseLanguageClient | undefined
   served(doc: vscode.TextDocument): boolean
+  /** Fires when the server has files that no document or file event told of (the browser's file sync). */
+  filesSent?: vscode.Event<void>
 }
 
 let current: GraphPanel | undefined
@@ -102,6 +104,7 @@ class GraphPanel {
       watcher.onDidChange(() => this.scheduleRefresh()),
       watcher.onDidDelete(() => this.scheduleRefresh()),
       vscode.window.onDidChangeActiveColorTheme(() => void this.post({ type: "theme" })),
+      ...(host.filesSent ? [host.filesSent(() => this.scheduleRefresh())] : []),
     )
     this.panel.onDidDispose(() => this.dispose())
   }

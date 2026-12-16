@@ -31,6 +31,8 @@ export interface ClientSetup {
    * when they change.
    */
   baseSettings?: { current(): Record<string, unknown>; onDidChange: vscode.Event<void> }
+  /** Fires when the server has been sent files from disk (the browser's), so the graph asks again. */
+  filesSent?: vscode.Event<void>
 }
 
 /** Exposed for the integration tests. */
@@ -185,7 +187,7 @@ export async function activate(context: vscode.ExtensionContext, setup: ClientSe
     const advertised = advertisesGraph(handle.client())
     void vscode.commands.executeCommand("setContext", "turtle.graphAvailable", advertised)
     if (advertised && !graphCommand) {
-      graphCommand = registerGraphCommand({ context, client: () => handle.client(), served })
+      graphCommand = registerGraphCommand({ context, client: () => handle.client(), served, filesSent: setup.filesSent })
     } else if (!advertised && graphCommand) {
       graphCommand.dispose()
       graphCommand = undefined
