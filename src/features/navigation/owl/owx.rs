@@ -104,11 +104,12 @@ pub(super) fn spells(text: &str, old: &str) -> bool {
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of OWL/XML `text` (at URL `document`), with the declared
-/// prefixes `prefixes`; `Err` with why no text names `new` there.
+/// `form`) of OWL/XML `text`, with the base in scope there ([`bases_at`])
+/// and the declared prefixes `prefixes`; `Err` with why no text names
+/// `new` there.
 pub(super) fn written(
     text: &str,
-    document: Option<&str>,
+    base: Option<&oxiri::Iri<String>>,
     span: Span,
     form: Form,
     new: &str,
@@ -119,10 +120,9 @@ pub(super) fn written(
     match form {
         Form::Iri => {
             let place = place()?;
-            let value = (!has_scheme(raw))
-                .then(|| base_at(text, span.start, document))
-                .flatten()
-                .and_then(|base| relative(&base, raw, new));
+            let value = base
+                .filter(|_| !has_scheme(raw))
+                .and_then(|base| relative(base, raw, new));
             Ok((span, place.written(value.as_deref().unwrap_or(new))))
         }
         Form::PName { prefix_len } => {
@@ -175,58 +175,70 @@ fn attribute_start(text: &str, span: Span) -> Option<u32> {
     name.ends_with(WHITE).then_some(name.len() as u32)
 }
 
-/// The base in scope at `offset` of OWL/XML `text` (the element whose tag
-/// or content holds it, and the elements around it), as the reader
-/// resolves: the nearest `xml:base`, resolved against the one outside it,
-/// the outermost against the document's URL `document`; the URL where no
-/// `xml:base` is.
-fn base_at(text: &str, offset: u32, document: Option<&str>) -> Option<oxiri::Iri<String>> {
+/// The base in scope at each of `offsets` (sorted) of OWL/XML `text` (the
+/// element whose tag or content holds it, and the elements around it), as
+/// the reader resolves: the nearest `xml:base`, resolved against the one
+/// outside it, the outermost against the document's URL `document`; the
+/// URL where no `xml:base` is. One pass over the text for all of them.
+pub(super) fn bases_at(
+    text: &str,
+    offsets: &[u32],
+    document: Option<&str>,
+) -> Vec<Option<oxiri::Iri<String>>> {
     let url = document.and_then(|d| oxiri::Iri::parse(d.to_string()).ok());
     if !text.contains("xml:base") {
-        return url;
+        return vec![url; offsets.len()];
     }
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
     let mut depth = 0u32;
     let mut scopes: Vec<(u32, Option<oxiri::Iri<String>>)> = vec![(0, url)];
-    loop {
-        match scanner.next() {
-            Event::Start(tag) => {
-                if tag.span.start > offset {
+    // An event read past the offset asked, and the end of the last tag read.
+    let (mut pending, mut inside) = (None, 0u32);
+    let mut out = Vec::with_capacity(offsets.len());
+    for &offset in offsets {
+        while offset >= inside {
+            match pending.take().unwrap_or_else(|| scanner.next()) {
+                Event::Start(tag) if tag.span.start > offset => {
+                    pending = Some(Event::Start(tag));
                     break;
                 }
-                depth += 1;
-                let base = tag
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.ns() == Some(XML_NS) && a.name.local() == "base");
-                if let Some(a) = base {
-                    let outer = scopes.last().and_then(|(_, b)| b.as_ref());
-                    let value: &str = &a.value.text;
-                    let resolved = oxiri::IriRef::parse(value).ok().and_then(|r| match outer {
-                        Some(o) => o.resolve(&r).ok(),
-                        // With no URL: an absolute IRI, its dot segments
-                        // removed as resolving it would.
-                        None => oxiri::Iri::parse(value).ok()?.resolve(&r).ok(),
-                    });
-                    scopes.push((depth, resolved));
+                Event::Start(tag) => {
+                    depth += 1;
+                    let base = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.ns() == Some(XML_NS) && a.name.local() == "base");
+                    if let Some(a) = base {
+                        let outer = scopes.last().and_then(|(_, b)| b.as_ref());
+                        let value: &str = &a.value.text;
+                        let resolved = oxiri::IriRef::parse(value).ok().and_then(|r| match outer {
+                            Some(o) => o.resolve(&r).ok(),
+                            // With no URL: an absolute IRI, its dot segments
+                            // removed as resolving it would.
+                            None => oxiri::Iri::parse(value).ok()?.resolve(&r).ok(),
+                        });
+                        scopes.push((depth, resolved));
+                    }
+                    inside = tag.span.end;
                 }
-                if tag.span.end > offset {
+                Event::End(_) => {
+                    depth = depth.saturating_sub(1);
+                    while scopes.last().is_some_and(|(d, _)| *d > depth) {
+                        scopes.pop();
+                    }
+                }
+                Event::Text { span, .. } if span.end <= offset => {}
+                event @ (Event::Text { .. } | Event::Eof) => {
+                    pending = Some(event);
                     break;
                 }
+                Event::Pi(..) => {}
             }
-            Event::End(_) => {
-                depth = depth.saturating_sub(1);
-                while scopes.last().is_some_and(|(d, _)| *d > depth) {
-                    scopes.pop();
-                }
-            }
-            Event::Text { span, .. } if span.end > offset => break,
-            Event::Eof => break,
-            Event::Text { .. } | Event::Pi(..) => {}
         }
+        out.push(scopes.last().and_then(|(_, b)| b.clone()));
     }
-    scopes.pop().and_then(|(_, b)| b)
+    out
 }
 
 #[cfg(test)]
@@ -290,6 +302,34 @@ mod tests {
 
     fn ex(local: &str) -> String {
         format!("{EX}{local}")
+    }
+
+    /// Review finding 10 (2): each relative use read the bases from the
+    /// start of the text: N uses under an `xml:base` cost N times N.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_relative_uses_under_an_xml_base_are_written_in_linear_time() {
+        let seconds = |n: usize| {
+            let text = format!(
+                "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"{EX}o\" ontologyIRI=\"{EX}o\">\n{}</Ontology>\n",
+                "<Declaration><Class IRI=\"#A\"/></Declaration>\n".repeat(n)
+            );
+            let parsed = crate::owx::parse(&text, Some(URI));
+            let (old, new) = (Iri::intern(&format!("{EX}o#A")), format!("{EX}o#B"));
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                let edits = plan(&text, &parsed, old, &new).unwrap();
+                best = best.min(t.elapsed().as_secs_f64());
+                assert_eq!(edits.len(), n);
+            }
+            best
+        };
+        let (small, large) = (seconds(2_000), seconds(4_000));
+        assert!(
+            large <= 2.5 * small + 0.005,
+            "2,000 uses took {small:.4} s, 4,000 took {large:.4} s"
+        );
     }
 
     #[test]

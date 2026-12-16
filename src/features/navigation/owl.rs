@@ -72,13 +72,23 @@ pub(crate) fn plan(
     uses.sort_by_key(|(s, _)| (s.start, s.end));
     uses.dedup_by_key(|(s, _)| *s);
     let prefixes = in_scope(parsed);
+    // The base at each use of an OWL/XML text, in one pass.
+    let bases = match parsed.syntax {
+        Syntax::OwlXml => {
+            let starts: Vec<u32> = uses.iter().map(|(s, _)| s.start).collect();
+            owx::bases_at(text, &starts, parsed.document_base.as_deref())
+        }
+        _ => Vec::new(),
+    };
     let mut edits = Vec::with_capacity(uses.len());
-    for (span, form) in uses {
-        let edit = written(parsed, text, span, form, new, &prefixes).map_err(|reason| Refusal {
-            line: line(text, span.start),
-            column: None,
-            reason,
-        })?;
+    for (i, (span, form)) in uses.into_iter().enumerate() {
+        let base = bases.get(i).and_then(Option::as_ref);
+        let edit =
+            written(parsed, text, base, span, form, new, &prefixes).map_err(|reason| Refusal {
+                line: line(text, span.start),
+                column: None,
+                reason,
+            })?;
         edits.push(edit);
     }
     edits.sort_by_key(|(s, _)| (s.start, s.end));
@@ -181,11 +191,13 @@ fn in_scope(parsed: &Parsed) -> PrefixMap {
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of `text`, parsed as `parsed`, with `prefixes` in scope; `Err`
-/// with why no text names `new` there.
+/// `form`) of `text`, parsed as `parsed`, with `prefixes` in scope (and in
+/// OWL/XML the base in scope, [`owx::bases_at`]); `Err` with why no text
+/// names `new` there.
 fn written(
     parsed: &Parsed,
     text: &str,
+    base: Option<&oxiri::Iri<String>>,
     span: Span,
     form: Form,
     new: &str,
@@ -193,10 +205,7 @@ fn written(
 ) -> Result<(Span, String), String> {
     match parsed.syntax {
         Syntax::OwlFunctional => functional(text, span, form, new, prefixes),
-        Syntax::OwlXml => {
-            let document = parsed.document_base.as_deref();
-            owx::written(text, document, span, form, new, prefixes)
-        }
+        Syntax::OwlXml => owx::written(text, base, span, form, new, prefixes),
         Syntax::Turtle
         | Syntax::TriG
         | Syntax::NTriples
