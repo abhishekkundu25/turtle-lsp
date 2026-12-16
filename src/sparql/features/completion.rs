@@ -494,7 +494,7 @@ fn in_aggregate(q: &SparqlAnalysis, before: &[Token]) -> bool {
             (TokenKind::Punct, ")") => depth += 1,
             (TokenKind::Punct, "(") if depth > 0 => depth -= 1,
             (TokenKind::Punct, "(") => {
-                let f = i.checked_sub(1).map(|j| &before[j]);
+                let f = before[..i].iter().rfind(|t| t.kind != TokenKind::Comment);
                 if f.is_some_and(|f| {
                     f.kind == TokenKind::Function
                         && AGGREGATES
@@ -969,6 +969,8 @@ mod tests {
         for text in [
             "SELECT (COUNT(|?o) AS ?n) WHERE { ?s ?p ?o }",
             "SELECT (COUNT(STR(|?o)) AS ?n) WHERE { ?s ?p ?o }",
+            // Neon review: a comment between the name and its `(`.
+            "SELECT (COUNT # c\n(|?o) AS ?n) WHERE { ?s ?p ?o }",
         ] {
             let o = offered(text);
             assert!(
