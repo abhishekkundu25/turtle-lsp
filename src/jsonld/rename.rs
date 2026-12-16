@@ -158,17 +158,50 @@ pub(crate) fn iri_edits(
     for id in through.into_iter().chain(unused) {
         definition_edits(&tree, ix, id, new, context_text, &mut edits)?;
     }
-    for (span, ctx) in unused_index_values(text, ix, old) {
+    // An `@index` value gives the property of each node of a map, with no
+    // text at the map: it is renamed where it is written.
+    let index_edit = |ctx: &ActiveContext, written: &str, origin: Origin, span: Span| {
         let gives = |c: &str| expand_iri(ctx, c, false, true).as_deref() == Some(new);
-        let forms = definition_forms(ctx, &value_at(text, span), new);
-        let Some(iri) = pick(ctx, new, forms, gives) else {
-            return Err(format!("<{new}> can't be written as an @index here"));
-        };
-        edits.push(Edit {
-            origin: Origin::Document,
+        let iri = pick(ctx, new, definition_forms(ctx, written, new), gives)
+            .ok_or_else(|| format!("<{new}> can't be written as an @index here"))?;
+        let text = json::escape(&iri);
+        Ok::<_, String>(Edit { origin, span, text })
+    };
+    for (span, ctx) in unused_index_values(text, ix, old) {
+        edits.push(index_edit(
+            ctx,
+            &value_at(text, span),
+            Origin::Document,
             span,
-            text: json::escape(&iri),
-        });
+        )?);
+    }
+    for (id, ctx) in index_definitions(ix, old) {
+        let d = ix.definition(id);
+        let (Origin::File(url) | Origin::Remote(url)) = &d.origin else {
+            continue;
+        };
+        let refused = |why: &str| format!("<{old}> is the @index of '{}' in {url}: {why}", d.term);
+        if matches!(d.origin, Origin::Remote(_)) {
+            return Err(refused("that context is not in the workspace"));
+        }
+        let source = context_text(url).ok_or_else(|| refused("it can't be read"))?;
+        let tree = Tree::new(&source);
+        let index = tree
+            .root()
+            .and_then(|r| definition_body(r, d.key)?.as_object()?.get("@index"));
+        let mut at = index
+            .filter(|m| m.value.as_str().is_some())
+            .map(|m| m.value.inner);
+        // A value that is a term follows the term: its IRI is renamed.
+        if let Some(t) = at.and_then(|s| ctx.term(&value_at(&source, s))) {
+            at = t.iri_span.filter(|_| t.source.as_deref() == Some(&**url));
+        }
+        let written = at.map(|s| value_at(&source, s));
+        let gives_old = |w: &str| expand_iri(ctx, w, false, true).as_deref() == Some(old);
+        let (Some(span), Some(written)) = (at, written.filter(|w| gives_old(w))) else {
+            return Err(refused("it is not written there as it was read"));
+        };
+        edits.push(index_edit(ctx, &written, d.origin.clone(), span)?);
     }
     let here: Vec<(Span, &str)> = edits
         .iter()
@@ -197,6 +230,23 @@ pub(crate) fn unused_index_values<'i>(
         .filter_map(|c| Some((c.span, ix.context_at(c.span.start)?)))
         .filter(|(s, ctx)| {
             expand_iri(ctx, &value_at(text, *s), false, true).as_deref() == Some(old)
+        })
+        .collect()
+}
+
+/// The definitions of other texts that `ix`'s document uses whose `@index`
+/// gives the property `old` (to the nodes of a map, with no text there),
+/// each with the context it is read in.
+pub(crate) fn index_definitions<'i>(
+    ix: &'i SourceIndex,
+    old: &str,
+) -> Vec<(DefId, &'i ActiveContext)> {
+    (ix.definitions.iter().enumerate())
+        .filter(|(_, d)| d.origin != Origin::Document)
+        .filter_map(|(i, d)| {
+            let (ctx, t) = in_force(ix, d)?;
+            let gives = expand_iri(ctx, t.index.as_deref()?, false, true);
+            (gives.as_deref() == Some(old)).then_some((DefId(i as u32), ctx))
         })
         .collect()
 }
@@ -490,23 +540,26 @@ fn definition_edits(
     Ok(())
 }
 
+/// The value of the member of `v` (at any depth) whose key is at `key`:
+/// the body of the term definition with that key.
+fn definition_body(v: &Json, key: Span) -> Option<&Json> {
+    match &v.value {
+        Value::Object(o) => o.members.iter().find_map(|m| {
+            if m.key_inner == key {
+                Some(&m.value)
+            } else {
+                definition_body(&m.value, key)
+            }
+        }),
+        Value::Array(a) => a.items.iter().find_map(|i| definition_body(i, key)),
+        _ => None,
+    }
+}
+
 /// The `@id` of the term definition whose key is at `key`, when it spells
 /// the key.
 fn own_id(text: &str, root: &Json, key: Span) -> Option<Span> {
-    fn find(v: &Json, key: Span) -> Option<&Json> {
-        match &v.value {
-            Value::Object(o) => o.members.iter().find_map(|m| {
-                if m.key_inner == key {
-                    Some(&m.value)
-                } else {
-                    find(&m.value, key)
-                }
-            }),
-            Value::Array(a) => a.items.iter().find_map(|i| find(i, key)),
-            _ => None,
-        }
-    }
-    let id = find(root, key)?.as_object()?.get("@id")?;
+    let id = definition_body(root, key)?.as_object()?.get("@id")?;
     let term = text.get(key.start as usize..key.end as usize)?;
     (id.value.as_str()? == term).then_some(id.value.inner)
 }
@@ -1383,7 +1436,8 @@ mod tests {
     fn try_rename_iri(text: &str, old: &str, new: &str) -> Result<Vec<Edit>, String> {
         let loader = NoNetwork::default().with(CTX_URL, CTX).with(
             "https://remote.example/ctx",
-            r#"{"@context": {"far": "https://far.example/far", "xsd": "http://www.w3.org/2001/XMLSchema#"}}"#,
+            r#"{"@context": {"@version": 1.1, "far": "https://far.example/far", "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "by": {"@id": "https://far.example/by", "@container": "@index", "@index": "https://far.example/role"}}}"#,
         );
         let ix = parse_document(text, Some(BASE), &loader).index;
         iri_edits(text, &ix, old, new, &mut |_| None)
@@ -1396,6 +1450,15 @@ mod tests {
         let e = try_rename_iri(text, "https://far.example/far", "https://far.example/near")
             .unwrap_err();
         assert!(e.contains("https://remote.example/ctx"), "{e}");
+        // The property of the nodes of a map, the `@index` of a remote
+        // term: the map has no text for it.
+        let text = r#"{"@context": "https://remote.example/ctx", "@id": "https://ex.example/a", "by": {"chair": {"@id": "https://ex.example/b"}}}"#;
+        let e = try_rename_iri(text, "https://far.example/role", "https://far.example/part")
+            .unwrap_err();
+        assert!(
+            e.contains("@index") && e.contains("not in the workspace"),
+            "{e}"
+        );
         // The datatype of a term.
         let text = r#"{"@context": {"ex": "https://ex.example/", "d": {"@id": "ex:d", "@type": "ex:T"}},
   "@id": "ex:a", "d": "x", "ex:T": 1}"#;

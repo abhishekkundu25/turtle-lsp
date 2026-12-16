@@ -674,3 +674,35 @@ fn a_namespace_rename_leaves_a_prefix_definition_others_use() {
     assert_eq!(w.text("ctx.jsonld"), ctx);
     w.assert_graph("doc.jsonld", &graph);
 }
+
+/// Review 09, 1a: the `@index` property of a map whose definition is in a
+/// `.json` context, which the workspace holds as no JSON-LD document. The
+/// document with the map gives the property with no text of its own: the
+/// context is edited, or the rename is refused; never a rename that leaves
+/// the document with the old property.
+#[test]
+fn an_index_property_of_a_json_context_is_renamed_or_refused() {
+    let ctx = r#"{"@context":{"@version":1.1,"ex":"http://example.org/","items":{"@id":"ex:items","@container":"@index","@index":"ex:slot"}}}"#;
+    let doc = r#"{"@context":"ctx.json","@id":"ex:box","items":{"first":{"@id":"ex:item1"}}}"#;
+    let ttl = "@prefix ex: <http://example.org/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\nex:slot a rdf:Property .\n";
+    let mut w = Workspace::new(
+        "index-in-json-context",
+        &[("ctx.json", ctx), ("doc.jsonld", doc), ("a.ttl", ttl)],
+    );
+    let graph = |p: &str| {
+        [
+            "<http://example.org/box> <http://example.org/items> <http://example.org/item1> ."
+                .to_string(),
+            format!("<http://example.org/item1> <http://example.org/{p}> \"first\" ."),
+        ]
+    };
+    w.assert_graph("doc.jsonld", &graph("slot").each_ref().map(String::as_str));
+    match w.rename("a.ttl", "ex:slot", 4, "ex:rank") {
+        Outcome::Refused(message) => assert!(message.contains("ctx.json"), "{message}"),
+        Outcome::Edited(files) => {
+            assert_eq!(files, ["a.ttl", "ctx.json"]);
+            assert_eq!(w.text("ctx.json"), ctx.replace("ex:slot", "ex:rank"));
+            w.assert_graph("doc.jsonld", &graph("rank").each_ref().map(String::as_str));
+        }
+    }
+}
