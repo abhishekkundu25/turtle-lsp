@@ -247,7 +247,7 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   `--min-severity` says, as before. `code` and `severity` there now take a
   `Diagnostic`.
 
-- **09, the inputs** are the fixtures that "fix all" writes and 16 seed
+- **09, the inputs** are the fixtures that "fix all" writes and 14 seed
   texts from this PR's findings (`seeds` in `tests/fix_oracle.rs`): the
   fixtures alone have no case for most of them. Revert checks, each run
   once: without 02's context flag, convergence fails (`remote.jsonld`) and
