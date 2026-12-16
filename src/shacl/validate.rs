@@ -2427,7 +2427,7 @@ fn report_known(
 ) -> Option<Report> {
     let shapes = &compiled.shapes;
     let uses_sparql = compiled.uses_sparql;
-    let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)));
+    let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)).with_blank_alias());
     let ev = sparql::Engine::new(cancel.clone(), now);
     let mut run = Run {
         g,
