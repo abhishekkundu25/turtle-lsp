@@ -268,7 +268,10 @@ local function wipe_under(dir)
       vim.wait(TIMEOUT, function()
         return c.initialized or c:is_stopped()
       end, 20)
-      c:stop()
+      -- Not twice (a check stopped it by hand): see below.
+      if not c._is_stopping then
+        c:stop()
+      end
       -- And until the server has exited: a second stop meanwhile (a disable
       -- in the next check) asks it to shut down again; it refuses, being
       -- shut down, and Neovim kills it.
