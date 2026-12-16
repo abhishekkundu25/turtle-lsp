@@ -314,6 +314,37 @@ test("a late didChange for a lower version, alone or in a batch, changes neither
   }
 })
 
+test("a late didChange before a newer one in a batch is not merged into it", async () => {
+  // The document is at version 4. A late version 3 and then a version 5 come
+  // in one batch, also with a newer full text first: the engine must apply
+  // only what is not older than its text, as the host's copy does.
+  const at = { line: 1, character: 0 }
+  const cases = [
+    [
+      { version: 3, contentChanges: [{ text: "<urn:stale> <urn:p> 1 .\n" }] },
+      { version: 5, contentChanges: [{ range: { start: at, end: at }, text: "<urn:added> <urn:p> 2 .\n" }] },
+    ],
+    [
+      { version: 5, contentChanges: [{ text: "<urn:v5> <urn:p> 1 .\n" }] },
+      { version: 3, contentChanges: [{ text: "<urn:stale3> <urn:p> 1 .\n" }] },
+      { version: 6, contentChanges: [{ range: { start: at, end: at }, text: "<urn:v6> <urn:p> 2 .\n" }] },
+    ],
+  ]
+  for (const changes of cases) {
+    const host = new EmbeddedServer(await createEngine(wasm))
+    await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+    host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 4, text: "<urn:orig> <urn:p> 1 .\n" } })
+    host.batch(() => {
+      for (const { version, contentChanges } of changes) host.notify("textDocument/didChange", { textDocument: { uri: URI, version }, contentChanges })
+    })
+    const live = await seen(host)
+    assert.doesNotMatch(JSON.stringify(live.symbols), /urn:stale/, JSON.stringify(live.symbols))
+    host.restart()
+    assert.deepEqual(await seen(host), live, "a server started from the host's copy answers the same")
+    host.stop()
+  }
+})
+
 test("an edit past the end of its line is replayed where the engine applied it", async () => {
   const host = new EmbeddedServer(await createEngine(wasm))
   await host.initialize({ processId: null, rootUri: null, capabilities: pulls })

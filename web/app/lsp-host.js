@@ -234,6 +234,12 @@ export class EmbeddedServer {
   }
 
   notify(method, params) {
+    // A didChange for a lower version than the document's is a late message:
+    // the engine refuses it, so it is not sent, nor merged into a newer one.
+    if (method === "textDocument/didChange") {
+      const doc = this.open.get(params.textDocument.uri)
+      if (doc && params.textDocument.version < doc.version) return
+    }
     this.track(method, params)
     this.send({ jsonrpc: "2.0", method, params })
   }
