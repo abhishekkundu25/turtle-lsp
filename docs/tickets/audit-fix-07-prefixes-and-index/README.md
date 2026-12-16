@@ -35,7 +35,7 @@ class test the ticket or the oracle ticket names.
 | 13 | [A triple with an undeclared prefix describes nothing](13-unresolved-triples.md) | `A1/A1/A1-16` | done | — | `src/analysis.rs` (~:372-393), `test/display.test.mjs` |
 | 14 | [Quoted triples and JSON-LD value objects keep their roles for colour](14-semantic-roles.md) | `B2/T4/b2-T4-9`, `B1/S1/b1-S1-2` | done | — | `src/syntax/parser.rs` (~:1343-1350, ~:1384-1395, ~:1507-1511), `src/syntax/mod.rs` (`Role`), `src/features/semantic.rs` (~:106-246, ~:348-353), `test/lsp.test.mjs` |
 | 15 | [Three lints read the same data wherever it is written](15-lint-readers.md) | `B1/S2/S2b-6`, `A1/S8/S8-7`, `A1/A4/A4-17` | done | 02 | **`src/sparql/features/diagnostics.rs`** (~:72-90), `src/features/curation.rs` (~:300-359), `src/features/skos_structure.rs` (~:149-169), `test/lint.test.mjs` |
-| 16 | [The kind table and the name round trip](16-kind-oracle.md) | — | todo | 05, 07, 08, 11 | `test/term-kind.test.mjs` (new), `src/features/hover.rs` (tests) |
+| 16 | [The kind table and the name round trip](16-kind-oracle.md) | — | done | 05, 07, 08, 11 | `test/term-kind.test.mjs` (new), `src/features/hover.rs` (tests) |
 | 17 | [Close-out, PR 07](17-close-out.md) | — | todo | 01-16 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 S, 02 M, 03 M, 04 S,
