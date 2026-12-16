@@ -503,6 +503,29 @@ test("check: a context cached for a URL does not stand in for the ontology an im
   }
 })
 
+test("check: an import whose own import fails says so on the importing line", async (t) => {
+  const web = http.createServer((req, res) => {
+    if (req.url === "/a") {
+      res.writeHead(200, { "content-type": "text/turtle" })
+      res.end(`<http://127.0.0.1:${web.address().port}/a> <http://www.w3.org/2002/07/owl#imports> </b> .\n`)
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const base = `http://127.0.0.1:${web.address().port}`
+  const ws = workspace(t, {
+    "main.ttl": `@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://ex.com/main> a owl:Ontology ;\n    owl:imports <${base}/a> .\n`,
+  })
+  const r = await runAsync(ws, ["check", "--network"])
+  const line = r.out.split("\n").find((l) => l.startsWith("main.ttl:3:"))
+  assert.ok(line, r.out + r.err)
+  assert.match(line, /warning\[/, line)
+  assert.ok(line.includes(`<${base}/a>`) && line.includes(`<${base}/b>`), line)
+})
+
 test("check: a timeout in turtle-lsp.json that no duration can hold exits 2 with a message, not a panic", (t) => {
   const ws = workspace(t, { "a.ttl": "<http://x/a> <http://x/b> <http://x/c> .\n", "turtle-lsp.json": '{"query":{"timeoutSeconds":1e300}}' })
   const r = run(ws, ["check"])

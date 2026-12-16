@@ -111,19 +111,28 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
     let catalog = Catalog::scan(&req.roots);
     let local: FxHashSet<&str> = req.local.iter().map(String::as_str).collect();
     let mut queue: VecDeque<(String, u32)> = req.imports.iter().map(|i| (i.clone(), 0)).collect();
-    let mut seen: FxHashSet<String> = FxHashSet::default();
-    let mut status = Vec::new();
+    // Each import's status, by its normalised IRI; whether it is one the
+    // workspace asks for; what each loaded one imports.
+    let n = req.imports.len();
+    let mut seen: FxHashMap<String, usize> = FxHashMap::default();
+    seen.reserve(n);
+    let mut roots = Vec::with_capacity(n);
+    let mut edges: Vec<(usize, String)> = Vec::new();
+    let mut status = Vec::with_capacity(n);
     let mut loaded = Vec::new();
     let mut files = Vec::new();
     // What this pass may fetch: more is for the next pass, with a note.
     let mut budget = Budget::pass();
     while let Some((iri, depth)) = queue.pop_front() {
-        if !seen.insert(norm(&iri).to_string()) {
+        if seen.contains_key(norm(&iri)) {
             continue;
         }
         if superseded() {
             return None;
         }
+        let at = status.len();
+        seen.insert(norm(&iri).to_string(), at);
+        roots.push(depth == 0);
         let st = if local.contains(norm(&iri)) {
             Status::Local
         } else {
@@ -131,6 +140,7 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
                 Ok((location, onto, fresh)) => {
                     if depth < MAX_DEPTH {
                         queue.extend(onto.imports.iter().map(|i| (i.clone(), depth + 1)));
+                        edges.extend(onto.imports.iter().map(|i| (at, norm(i).to_string())));
                     }
                     let st = match &onto.truncated {
                         Some(why) => {
@@ -153,14 +163,22 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         };
         status.push((iri, st));
     }
-    // `<x>` and `<x#>` are one import; each spelling gets its status.
+    below_roots(&mut status, &roots, &edges, &seen);
+    // `<x>` and `<x#>` are one import; each spelling gets its status, whose
+    // message names it.
     for i in &req.imports {
-        if !status.iter().any(|(s, _)| s == i)
-            && let Some(st) = status
-                .iter()
-                .find(|(s, _)| norm(s) == norm(i))
-                .map(|(_, st)| st.clone())
-        {
+        let Some(&at) = seen.get(norm(i)) else {
+            continue;
+        };
+        let (first, st) = &status[at];
+        if first != i {
+            let named =
+                |m: &String| m.replacen(&format!("Import <{first}>"), &format!("Import <{i}>"), 1);
+            let st = match st {
+                Status::Unresolved(m) => Status::Unresolved(named(m)),
+                Status::Truncated(l, m) => Status::Truncated(l.clone(), named(m)),
+                other => other.clone(),
+            };
             status.push((i.clone(), st));
         }
     }
@@ -170,6 +188,74 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         loaded,
         files: files.iter().map(|f| canonical(f)).collect(),
     })
+}
+
+/// A root (an import the workspace asks for) that is loaded, with an import
+/// below it that failed, becomes truncated, its message naming each such
+/// failure once (12-C: a warning). `edges` are (importer, imported's key in
+/// `seen`).
+fn below_roots(
+    status: &mut [(String, Status)],
+    roots: &[bool],
+    edges: &[(usize, String)],
+    seen: &FxHashMap<String, usize>,
+) {
+    let failed: Vec<usize> = (0..status.len())
+        .filter(|&i| matches!(status[i].1, Status::Unresolved(_)))
+        .collect();
+    if edges.is_empty() || failed.is_empty() {
+        return;
+    }
+    let mut up = vec![Vec::new(); status.len()];
+    for (from, to) in edges {
+        if let Some(&to) = seen.get(to.as_str()) {
+            up[to].push(*from);
+        }
+    }
+    // From each failure up to the roots it is below.
+    let mut below: Vec<Vec<usize>> = vec![Vec::new(); status.len()];
+    let mut mark = vec![usize::MAX; status.len()];
+    for f in failed {
+        mark[f] = f;
+        let mut stack = vec![f];
+        while let Some(n) = stack.pop() {
+            for &p in &up[n] {
+                if mark[p] != f {
+                    mark[p] = f;
+                    if roots[p] {
+                        below[p].push(f);
+                    }
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    for (r, failures) in below.into_iter().enumerate() {
+        if failures.is_empty() {
+            continue;
+        }
+        let why: Vec<&str> = failures
+            .iter()
+            .filter_map(|&f| match &status[f].1 {
+                Status::Unresolved(m) => Some(m.as_str()),
+                _ => None,
+            })
+            .collect();
+        let why = why.join("; ");
+        let (iri, st) = &status[r];
+        let st = match st {
+            Status::Loaded(l) => Status::Truncated(
+                l.clone(),
+                format!("Import <{iri}> is loaded, but not every import below it: {why}"),
+            ),
+            Status::Truncated(l, m) => Status::Truncated(
+                l.clone(),
+                format!("{m}. Not every import below it is loaded either: {why}"),
+            ),
+            _ => continue,
+        };
+        status[r].1 = st;
+    }
 }
 
 #[cfg(test)]
@@ -467,7 +553,11 @@ mod tests {
         let mut memo = Memo::default();
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         let st: FxHashMap<_, _> = done.status.iter().cloned().collect();
-        assert!(matches!(st["http://ex.com/a"], Status::Loaded(_)), "{st:?}");
+        // a is loaded, and says that c, below it, is not.
+        assert!(
+            matches!(&st["http://ex.com/a"], Status::Truncated(_, m) if m.contains("Import <http://ex.com/c>")),
+            "{st:?}"
+        );
         assert!(matches!(st["http://ex.com/b"], Status::Loaded(_)), "{st:?}");
         assert_eq!(st["http://ex.com/local"], Status::Local);
         assert!(
@@ -479,9 +569,9 @@ mod tests {
         assert_eq!(done.loaded.len(), 2);
         // a imports <http://ex.com/a#> (via b): the same import, same status.
         assert!(
-            done.status
-                .iter()
-                .all(|(_, s)| !matches!(s, Status::Unresolved(m) if m.contains("http://ex.com/a")))
+            done.status.iter().all(
+                |(_, s)| !matches!(s, Status::Unresolved(m) if m.contains("http://ex.com/a>"))
+            )
         );
         // Relative IRIs resolve against the import IRI.
         let a = &done
@@ -531,6 +621,110 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Resolving N local ontologies takes time linear in N: the best of five
+    /// passes. A pass at 20,000 takes a few ms (quadratic, 0.6 s): plus 5 ms,
+    /// as the other short timing tests.
+    #[test]
+    fn timing_resolving_local_imports_grows_linearly() {
+        let run = |n: usize| {
+            let iris: Vec<String> = (0..n).map(|i| format!("http://ex.com/o{i}")).collect();
+            let refs: Vec<&str> = iris.iter().map(String::as_str).collect();
+            let j = job(&refs, &refs, vec![], None);
+            (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+                    let t = start.elapsed().as_secs_f64();
+                    assert_eq!(done.status.len(), n);
+                    t
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (run(20_000), run(40_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "20,000: {small:.4}s, 40,000: {big:.4}s, ratio {:.2}",
+            big / small
+        );
+    }
+
+    /// Ontologies in `dir`, each a catalog entry: (name, its imports).
+    fn ontologies(dir: &Path, graph: &[(&str, &[&str])]) {
+        let mut catalog = String::from("<catalog>");
+        for (name, imports) in graph {
+            let mut text = String::new();
+            for i in *imports {
+                text.push_str(&format!(
+                    "<http://ex.com/{name}> <{OWL_IMPORTS}> <http://ex.com/{i}> .\n"
+                ));
+            }
+            text.push_str(&format!("<http://ex.com/{name}#T> a <urn:x:C> .\n"));
+            fs::write(dir.join(format!("{name}.ttl")), text).unwrap();
+            catalog.push_str(&format!(
+                "<uri name=\"http://ex.com/{name}\" uri=\"{name}.ttl\"/>"
+            ));
+        }
+        catalog.push_str("</catalog>");
+        fs::write(dir.join(CATALOG_FILE), catalog).unwrap();
+    }
+
+    #[test]
+    fn every_failure_below_a_root_is_shown_on_the_root() {
+        // The failure at the depth limit, the deepest import read.
+        let last = MAX_DEPTH - 1;
+        let deep: Vec<(String, Vec<String>)> = (0..last)
+            .map(|i| (format!("d{i}"), vec![format!("d{}", i + 1)]))
+            .chain([(format!("d{last}"), vec!["gone".to_string()])])
+            .collect();
+        let deep: Vec<(&str, Vec<&str>)> = deep
+            .iter()
+            .map(|(n, i)| (n.as_str(), i.iter().map(String::as_str).collect()))
+            .collect();
+        let deep: Vec<(&str, &[&str])> = deep.iter().map(|(n, i)| (*n, i.as_slice())).collect();
+        let chain: &[(&str, &[&str])] = &[("r", &["a"]), ("a", &["gone"])];
+        let diamond: &[(&str, &[&str])] = &[
+            ("r", &["a", "b"]),
+            ("a", &["c"]),
+            ("b", &["c"]),
+            ("c", &["gone"]),
+        ];
+        let cycle: &[(&str, &[&str])] = &[("r", &["a"]), ("a", &["r", "gone", "lost"])];
+        for (name, graph, root, failed) in [
+            ("chain", chain, "r", &["gone"][..]),
+            ("diamond", diamond, "r", &["gone"][..]),
+            ("cycle", cycle, "r", &["gone", "lost"][..]),
+            ("depth limit", &deep[..], "d0", &["gone"][..]),
+        ] {
+            let dir = tmp(&format!("below-{}", name.replace(' ', "-")));
+            ontologies(&dir, graph);
+            let root = format!("http://ex.com/{root}");
+            let spellings = [root.clone(), format!("{root}#")];
+            let refs: Vec<&str> = spellings.iter().map(String::as_str).collect();
+            let j = job(&refs, &[], vec![dir.clone()], None);
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            for spelling in &spellings {
+                let st = done
+                    .status
+                    .iter()
+                    .find(|(s, _)| s == spelling)
+                    .map(|(_, st)| st)
+                    .unwrap_or_else(|| panic!("{name}: {spelling}: {:?}", done.status));
+                let Status::Truncated(_, m) = st else {
+                    panic!("{name}: {spelling}: {st:?}");
+                };
+                assert!(
+                    m.starts_with(&format!("Import <{spelling}>")),
+                    "{name}: {m}"
+                );
+                for f in failed {
+                    let f = format!("<http://ex.com/{f}>");
+                    assert_eq!(m.matches(&f).count(), 1, "{name}: {f} in {m}");
+                }
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn fetch_loads_only_the_listed_import_and_names_it_by_its_cache_file() {
         let root = tmp("fetch");
@@ -570,6 +764,27 @@ mod tests {
         assert_eq!(done.loaded[0].analysis.uri, a);
         assert_eq!(done.loaded[0].analysis.origin, None);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_spelling_of_an_import_is_named_in_its_own_message() {
+        let spellings = ["http://example.org/t", "http://example.org/t/"];
+        let j = job(&spellings, &[], vec![], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        for spelling in spellings {
+            let (_, st) = done
+                .status
+                .iter()
+                .find(|(s, _)| s == spelling)
+                .unwrap_or_else(|| panic!("{spelling}: {:?}", done.status));
+            let Status::Unresolved(m) = st else {
+                panic!("{st:?}");
+            };
+            assert!(
+                m.starts_with(&format!("Import <{spelling}> ")),
+                "{spelling}: {m}"
+            );
+        }
     }
 
     #[test]
