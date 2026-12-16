@@ -1,21 +1,39 @@
--- File types turtle-lsp serves that Neovim does not detect itself. Neovim
--- already knows .trig, .nt, .rq and .sparql; .ru stays Ruby (Rack). A
--- .jsonld file gets its own type, so plain .json buffers stay unattached.
--- A .ofn file is OWL Functional syntax, which the server reads as RDF and
--- edits only by completion and rename. Neovim knows no .owx (OWL/XML): it
--- is XML, as .owl is.
-vim.filetype.add({
-  extension = { ttl = "turtle", turtle = "turtle", nq = "nquads", jsonld = "jsonld", ofn = "ofn", owx = "xml" },
-})
+-- The extensions turtle-lsp reads (the RDF, ontology and SPARQL rows of
+-- data/file-kinds.json, which test/nvim/spec.lua checks), in any letter
+-- case, with the file type each gets here. Neovim already knows .trig, .nt,
+-- .rq and .sparql, in lower case. false keeps Neovim's own type: .ru stays
+-- Ruby (Rack), and .owl and .rdf stay xml. A .jsonld file gets its own type,
+-- so plain .json buffers stay unattached. A .ofn file is OWL Functional
+-- syntax, which the server reads as RDF and edits only by completion and
+-- rename. Neovim knows no .owx (OWL/XML): it is XML, as .owl is.
+local served = {
+  ttl = "turtle", turtle = "turtle", trig = "trig", nt = "ntriples", nq = "nquads", jsonld = "jsonld",
+  ofn = "ofn", owx = "xml", rq = "sparql", sparql = "sparql", owl = false, rdf = false, ru = false,
+}
+
+-- "ttl" as "[tT][tT][lL]": in any letter case, also with 'nofileignorecase'
+-- (Linux's default).
+local function any_case(ext)
+  return (ext:gsub("%a", function(c)
+    return "[" .. c:lower() .. c:upper() .. "]"
+  end))
+end
 
 -- "@prefix ex: <...>" and "PREFIX ex: <...>" look like a modeline (" ex:")
--- and raise E518 on open, so these files read no modelines. So does
--- "SubClassOf(ex:A ex:B)" in OWL Functional syntax: a .ofn, or a .owl or
--- .rdf, whose syntax its text gives once read. So does a .owx, whose
--- literals and comments can hold " ex:".
+-- and raise E518 on open, and so can any literal or comment, in every syntax:
+-- no served file reads modelines.
+local extension, pattern, no_modeline = {}, {}, {}
+for ext, filetype in pairs(served) do
+  if filetype then
+    extension[ext] = filetype
+    pattern[".*%." .. any_case(ext)] = filetype
+  end
+  table.insert(no_modeline, "*." .. any_case(ext))
+end
+vim.filetype.add({ extension = extension, pattern = pattern })
 vim.api.nvim_create_autocmd("BufReadPre", {
   group = vim.api.nvim_create_augroup("turtle_lsp_no_modeline", { clear = true }),
-  pattern = { "*.ttl", "*.turtle", "*.trig", "*.rq", "*.sparql", "*.ofn", "*.owl", "*.rdf", "*.owx" },
+  pattern = no_modeline,
   callback = function()
     vim.opt_local.modeline = false
   end,

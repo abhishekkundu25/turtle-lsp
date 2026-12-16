@@ -919,6 +919,109 @@ check("a file in data/ and one in shapes/ share one client; the nested prefixes.
   assert(ok, "no SHACL violation in data/people.ttl: " .. fmt(vim.diagnostic.get(a)))
 end)
 
+-- `fn(dir)` in a new project folder (with .git), under 'nofileignorecase'
+-- (Linux's default), which is restored and the folder deleted after.
+local function in_project(fn)
+  local dir = vim.fs.normalize(vim.fn.tempname())
+  vim.fn.mkdir(dir .. "/.git", "p")
+  local was = vim.o.fileignorecase
+  vim.o.fileignorecase = false
+  local ok, err = pcall(fn, dir)
+  vim.o.fileignorecase = was
+  for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp" })) do
+    if c.root_dir and vim.fs.normalize(c.root_dir) == dir then
+      c:stop()
+      vim.wait(TIMEOUT, function()
+        return c:is_stopped()
+      end, 20)
+    end
+  end
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_get_name(b):sub(1, #dir) == dir then
+      vim.api.nvim_buf_delete(b, { force = true })
+    end
+  end
+  vim.fn.delete(dir, "rf")
+  assert(ok, err)
+end
+
+check("a file with an upper-case RDF extension gets its file type and a client", function()
+  in_project(function(dir)
+    local cases = {
+      { "file7.NQ", "nquads", { "<http://example.org/s> <http://example.org/p> <http://example.org/o> <http://example.org/g> ." } },
+      { "file9.OFN", "ofn", { "Prefix(:=<http://example.org/>)", "Ontology(<http://example.org/o>", "Declaration(Class(:A))", ")" } },
+    }
+    for _, case in ipairs(cases) do
+      local file = dir .. "/" .. case[1]
+      vim.fn.writefile(case[3], file)
+      vim.cmd.edit(vim.fn.fnameescape(file))
+      local b = vim.api.nvim_get_current_buf()
+      assert(vim.bo[b].filetype == case[2], case[1] .. ": ft=" .. vim.bo[b].filetype)
+      local attached = vim.wait(TIMEOUT, function()
+        return #vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp" }) > 0
+      end, 20)
+      assert(attached, case[1] .. ": no client")
+    end
+  end)
+end)
+
+check("no served file reads a modeline", function()
+  in_project(function(dir)
+    local cases = {
+      { "data.nt", { '<http://example.org/b> <http://example.org/note> "see ex:Book" .' } },
+      { "d.jsonld", { '{ "@id": "http://example.org/b", "http://example.org/note": "see ex:Book" }' } },
+      { "file11.OWL", { "@prefix ex: <http://example.org/> .", "ex:a ex:b ex:c ." } },
+    }
+    for _, case in ipairs(cases) do
+      local file = dir .. "/" .. case[1]
+      vim.fn.writefile(case[2], file)
+      local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(file))
+      assert(ok, case[1] .. ": " .. tostring(err))
+      assert(vim.bo.modeline == false, case[1] .. ": modeline on")
+    end
+  end)
+end)
+
+check("every row of the file-kind table, in any letter case, reads no modeline and gets a client; a plain .xml and .json keep theirs and get none", function()
+  local rows = vim.json.decode(table.concat(vim.fn.readfile(repo .. "/data/file-kinds.json"), "\n"))
+  in_project(function(dir)
+    local seen = 0
+    for _, row in ipairs(rows) do
+      local served = row.kind:find("^rdf/") or row.kind == "ontology" or row.kind == "sparql"
+      if served then
+        local p = row.pattern
+        for _, ext in ipairs({ p, p:upper(), p:sub(1, 1):upper() .. p:sub(2) }) do
+          local name = "f" .. seen .. "." .. ext
+          seen = seen + 1
+          -- " ex:" in the last line: read as a modeline, it raises E518.
+          vim.fn.writefile({ "# see ex:Book" }, dir .. "/" .. name)
+          local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(dir .. "/" .. name))
+          assert(ok, name .. ": " .. tostring(err))
+          local b = vim.api.nvim_get_current_buf()
+          assert(vim.bo[b].modeline == false, name .. ": modeline on")
+          -- .ru stays Ruby (Rack), as the plugin says: only the user's own
+          -- mapping (above, lower case) makes it SPARQL. The one exception.
+          if p ~= "ru" then
+            local attached = vim.wait(TIMEOUT, function()
+              return #vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp" }) > 0
+            end, 20)
+            assert(attached, name .. ": no client (ft=" .. vim.bo[b].filetype .. ")")
+          end
+        end
+      end
+    end
+    assert(seen >= 39, seen .. " names")
+    for _, name in ipairs({ "plain.xml", "plain.json" }) do
+      vim.fn.writefile({ "<a/>" }, dir .. "/" .. name)
+      vim.cmd.edit(vim.fn.fnameescape(dir .. "/" .. name))
+      local b = vim.api.nvim_get_current_buf()
+      assert(vim.bo[b].modeline == true, name .. ": modeline off")
+      vim.wait(200)
+      assert(#vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp" }) == 0, name .. ": a client attached")
+    end
+  end)
+end)
+
 check("the shipped root markers: turtle-lsp.json outranks .git, which outranks a nested prefixes.ttl", function()
   local markers = vim.lsp.config["turtle_lsp"].root_markers
   -- Forward slashes, as vim.fs.root answers (tempname has backslashes on Windows).
