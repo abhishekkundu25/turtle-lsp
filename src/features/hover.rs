@@ -1,6 +1,6 @@
 //! Hover: what a term is, where it is described, and its label/comment.
 
-use super::prefixes::{Binding, Naming, Scope, binding};
+use super::prefixes::{Binding, Naming, Scope, binding, vocabulary_name};
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld::source::Origin as DefOrigin;
 use crate::knowledge::Knowledge;
@@ -257,17 +257,11 @@ pub(crate) fn file_label(uri: &str) -> String {
 }
 
 /// `iri` as `prefix:local` with the document's prefixes, else with the
-/// well-known vocabulary's prefix, else `<iri>`.
+/// well-known vocabulary's prefix where `prefixes` leave that name free,
+/// else `<iri>`.
 pub(crate) fn short(iri: &str, prefixes: &PrefixMap) -> String {
     shorten(iri, prefixes)
-        .or_else(|| {
-            let (v, local) = VOCABS.lookup(iri)?;
-            shorten(
-                iri,
-                &PrefixMap::from_iter([(v.prefix.to_string(), v.namespace.to_string())]),
-            )
-            .filter(|_| !local.is_empty())
-        })
+        .or_else(|| vocabulary_name(iri, |name| prefixes.contains_key(name)))
         .unwrap_or_else(|| format!("<{iri}>"))
 }
 
@@ -376,6 +370,25 @@ pub(crate) fn md(value: String, range: Range) -> Hover {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// A1/A1/A1-07: the vocabulary's prefix writes an IRI only where the
+    /// given prefixes do not bind that name to another namespace; with no
+    /// such binding the vocabulary fallback still applies.
+    #[test]
+    fn a_shadowed_vocabulary_prefix_is_not_used() {
+        let mine = PrefixMap::from_iter([("schema".into(), "http://example.org/s/".into())]);
+        assert_eq!(
+            short("http://schema.org/name", &mine),
+            "<http://schema.org/name>"
+        );
+        assert_eq!(short("http://example.org/s/name", &mine), "schema:name");
+        let none = PrefixMap::default();
+        assert_eq!(
+            short("http://www.w3.org/2000/01/rdf-schema#label", &none),
+            "rdfs:label"
+        );
+        assert_eq!(short("http://schema.org/name", &none), "schema:name");
+    }
 
     /// The prefix part of a JSON-LD compact IRI shows the prefix term of
     /// the context that holds there.

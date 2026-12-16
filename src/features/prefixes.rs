@@ -343,17 +343,27 @@ impl Naming {
         shorten(iri, &self.own)
             .or_else(|| shorten(iri, &self.project))
             .or_else(|| {
-                let (v, local) = crate::vocab::VOCABS.lookup(iri)?;
-                let taken = self.own.contains_key(v.prefix) || self.project.contains_key(v.prefix);
-                (!taken && !local.is_empty()).then(|| {
-                    shorten(
-                        iri,
-                        &PrefixMap::from_iter([(v.prefix.into(), v.namespace.into())]),
-                    )
-                })?
+                vocabulary_name(iri, |name| {
+                    self.own.contains_key(name) || self.project.contains_key(name)
+                })
             })
             .unwrap_or_else(|| format!("<{iri}>"))
     }
+}
+
+/// `iri` as `prefix:local` with the prefix of its well-known vocabulary,
+/// unless `taken` says that name is bound here: then it means another
+/// namespace (or would have written `iri` already), and two IRIs would
+/// show as one name.
+pub(crate) fn vocabulary_name(iri: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    let (v, local) = crate::vocab::VOCABS.lookup(iri)?;
+    if local.is_empty() || taken(v.prefix) {
+        return None;
+    }
+    shorten(
+        iri,
+        &PrefixMap::from_iter([(v.prefix.into(), v.namespace.into())]),
+    )
 }
 
 /// The prefix terms of a JSON-LD document's contexts: the context at
