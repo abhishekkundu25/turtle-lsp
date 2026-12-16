@@ -10,7 +10,6 @@ import com.intellij.psi.PsiFile;
 import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.testFramework.UsefulTestCase;
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture;
-import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl;
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture;
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory;
 import com.intellij.testFramework.fixtures.TestFixtureBuilder;
@@ -53,13 +52,6 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         fixture = IdeaTestFixtureFactory.getFixtureFactory()
                 .createCodeInsightFixture(builder.getFixture(), new TempDirTestFixtureImpl());
         fixture.setUp();
-        // LSP4IJ refreshes its inlay hints when the server's answers arrive,
-        // and that refresh restarts the daemon. When the refresh lands while
-        // the test highlights, the platform throws "changes are not allowed
-        // during highlighting". The restart is LSP4IJ's, and the platform's
-        // own switch for it is this one (on the fixture's implementation,
-        // which createCodeInsightFixture returns).
-        ((CodeInsightTestFixtureImpl) fixture).canChangeDocumentDuringHighlighting(true);
         String server = System.getProperty("turtle.lsp.test.server");
         assertTrue("build the server first (cargo build --release): " + server, Files.isRegularFile(Path.of(server)));
         TurtleLspSettings.getInstance().getState().serverPath = server;
@@ -344,7 +336,7 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         long end = start + 15_000_000_000L;
         while (System.nanoTime() < end) {
             try {
-                highlights = fixture.doHighlighting();
+                highlights = highlight();
             } catch (AssertionError e) {
                 // An error the IDE logged while highlighting (the test framework
                 // throws it here): say when, and what was highlighted before.
@@ -374,5 +366,32 @@ public class ServerInTheIdeTest extends UsefulTestCase {
                 .filter(h -> h.forcedTextAttributesKey != null)
                 .map(h -> h.getText() + "->" + h.forcedTextAttributesKey.getExternalName())
                 .toList();
+    }
+
+    /**
+     * {@code fixture.doHighlighting()}, again when LSP4IJ restarted the daemon
+     * during it. LSP4IJ refreshes its inlay hints when the server's answers
+     * arrive, and that refresh restarts the daemon; when the restart lands
+     * while the test highlights, the platform throws "changes are not allowed
+     * during highlighting". The restart is LSP4IJ's, not this plugin's. Any
+     * other error, or the same one 20 times in a row, still fails the test.
+     */
+    private List<HighlightInfo> highlight() {
+        for (int tries = 1; ; tries++) {
+            try {
+                return fixture.doHighlighting();
+            } catch (AssertionError e) {
+                if (tries >= 20 || !restartedDuringHighlighting(e)) throw e;
+                PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            }
+        }
+    }
+
+    private static boolean restartedDuringHighlighting(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.contains("changes are not allowed during highlighting")) return true;
+        }
+        return false;
     }
 }
