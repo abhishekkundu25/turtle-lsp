@@ -2515,6 +2515,88 @@ mod tests {
         assert!(large <= 2.2 * small + 0.005, "{small} {large}");
     }
 
+    /// The input of the cost oracle at `n`: 20 persons under a recursive
+    /// shape and a custom component (a fixed part: a shape whose reads have
+    /// no bound makes each dataset validate all its focus nodes again), `n`
+    /// documents of items under a bounded shape, `n` datasets that each add
+    /// an item, and a root with `n` nested shapes (compile work that grows).
+    fn cost_input(n: usize) -> Vec<(Source, Arc<Analysis>)> {
+        let mut shapes = format!(
+            "{HEAD}ex:Limit a sh:ConstraintComponent ; sh:parameter [ sh:path ex:limit ] ;\n  sh:validator [ sh:ask \"ASK {{ FILTER ($value < $limit) }}\" ] .\n\
+             ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:knows ; sh:node ex:PersonShape ] ;\n  sh:property [ sh:path ex:age ; ex:limit 8 ] .\n\
+             ex:ItemShape a sh:NodeShape ; sh:targetClass ex:Item ;\n  sh:property [ sh:path ex:part ; sh:class ex:Item ] ;\n  sh:property [ sh:path ex:code ; sh:maxCount 1 ] .\n\
+             ex:R sh:targetClass ex:Rare .\n"
+        );
+        for k in 0..n {
+            shapes.push_str(&format!(
+                "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:c{k} ; sh:maxCount 1 ] .\n"
+            ));
+        }
+        let mut persons = format!("{HEAD}ex:r a ex:Rare .\n");
+        for i in 0..20 {
+            persons.push_str(&format!(
+                "ex:p{i} a ex:Person ; ex:name \"P{i}\" ; ex:knows ex:p{} ; ex:age {} .\n",
+                (i + 1) % 20,
+                i % 7
+            ));
+        }
+        let mut docs = vec![
+            analysis("file:///w/shapes.ttl", &shapes),
+            analysis("file:///w/persons.ttl", &persons),
+        ];
+        for i in 0..n {
+            docs.push(analysis(
+                &format!("file:///w/i{i:05}.ttl"),
+                &format!(
+                    "{HEAD}ex:i{i} a ex:Item ; ex:part ex:i{} ; ex:code \"C{i}\" .\n",
+                    (i + 1) % n
+                ),
+            ));
+            docs.push(analysis(
+                &format!("file:///w/d{i:05}.trig"),
+                &format!(
+                    "{HEAD}ex:g{i} {{ ex:j{i} a ex:Item ; ex:part ex:i{i} ; ex:code \"A\" , \"B\" . }}\n"
+                ),
+            ));
+        }
+        docs
+    }
+
+    /// The cost oracle (tickets 04 to 07): the whole run over N documents
+    /// and N datasets, with a recursive shape, a custom component and N
+    /// nested shapes, grows with N: twice the documents, datasets and shapes
+    /// take at most 2.2 times the time plus 5 ms, the median of seven
+    /// alternating rounds. Each dataset has one result of its own, and the
+    /// shared documents none.
+    #[test]
+    fn timing_a_run_grows_with_the_documents_and_datasets() {
+        let out = run(&job(cost_input(10), 100_000_000), &|| false).unwrap();
+        let shown: Vec<(&String, usize)> = out
+            .iter()
+            .map(|(uri, ds)| (uri, ds.len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(shown.len(), 10, "{out:#?}");
+        assert!(
+            shown
+                .iter()
+                .all(|(uri, n)| uri.ends_with(".trig") && *n == 1),
+            "{out:#?}"
+        );
+        // The median of alternating rounds: wall time on a loaded machine
+        // preempts the longer run more (CPU time grows 2x per doubling).
+        let (small, large) = (cost_input(200), cost_input(400));
+        let (small, large) = crate::shacl::validate::tests::median_alternating(
+            &mut || {
+                run(&job(small.clone(), 100_000_000), &|| false).unwrap();
+            },
+            &mut || {
+                run(&job(large.clone(), 100_000_000), &|| false).unwrap();
+            },
+        );
+        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+    }
+
     /// A dataset's focus nodes are found among the nodes it mentions, not by
     /// walking the shared graph's (25,000 instances for each of 200 datasets).
     #[test]

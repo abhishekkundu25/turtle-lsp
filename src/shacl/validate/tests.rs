@@ -1964,7 +1964,7 @@ fn disjoint_siblings(n: usize) -> String {
 /// then seven rounds that alternate them, so that the one run first in
 /// the process gets no head start on a loaded machine, and one fast or
 /// slow round does not decide.
-fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> (f64, f64) {
+pub(crate) fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> (f64, f64) {
     let time = |f: &mut dyn FnMut()| {
         let start = Instant::now();
         f();
