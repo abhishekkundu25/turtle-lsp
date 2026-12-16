@@ -1547,20 +1547,21 @@ impl Run<'_, '_, '_> {
         known: Option<&dyn Fn(&ValidationResult) -> bool>,
     ) -> bool {
         crate::rdf::graph::clear_small(&mut self.unknown);
-        self.again = false;
         self.checks = self.budget.checks;
         let before = out.len();
-        let mut sink = Sink::new(out, room).known(known);
-        self.check(si, focus, &mut sink);
-        if !self.again {
-            return sink.full();
+        loop {
+            self.again = false;
+            let mut sink = Sink::new(out, room).known(known);
+            self.check(si, focus, &mut sink);
+            let full = sink.full();
+            // A check that was relied on does not conform: with that known,
+            // the checks that asked give their true answers. Each pass
+            // knows one more such check, so the passes end.
+            if !self.again || self.halted() {
+                return full;
+            }
+            out.truncate(before);
         }
-        // A check that was relied on does not conform: with that known, the
-        // checks that asked give their true answers.
-        out.truncate(before);
-        let mut sink = Sink::new(out, room).known(known);
-        self.check(si, focus, &mut sink);
-        sink.full()
     }
 
     fn constraint(

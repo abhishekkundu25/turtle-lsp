@@ -3012,6 +3012,14 @@ fn order_inputs() -> Vec<(&'static str, String)> {
                 .to_string(),
         ),
         (
+            "a retry that needs a retry (review 1)",
+            "ex:Root sh:targetNode ex:x ; sh:property ex:P1 , ex:P2 .\n\
+             ex:P1 sh:targetNode ex:x ; sh:path ex:a ; sh:node ex:P1 , ex:Root .\n\
+             ex:P2 sh:path ex:b ; sh:minCount 2 .\n\
+             ex:x ex:a ex:x ; ex:b ex:x ."
+                .to_string(),
+        ),
+        (
             "closed",
             format!(
                 "ex:S sh:targetNode ex:a , ex:b ; sh:closed true ; sh:ignoredProperties ( <{RDF}type> ) ; sh:property [ sh:path ex:p ] .\n\
