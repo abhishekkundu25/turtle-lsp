@@ -89,6 +89,81 @@ export function plan(items) {
   return { run, dropped }
 }
 
+// Both workers take everything queued while the engine was busy in one
+// batch. Each adapter supplies its current server and handles the messages
+// in its own protocol, including the operations that run outside a batch.
+export class WorkerHost {
+  constructor(ready, on) {
+    this.ready = Promise.resolve(ready)
+    this.ready.catch(() => {}) // pump reports a load failure to each request
+    this.on = on
+    this.queue = []
+    this.pumping = null
+  }
+
+  enqueue(item) {
+    this.queue.push(item)
+    this.wake()
+  }
+
+  wake() {
+    this.pumping ??= this.pump().finally(() => {
+      this.pumping = null
+      if (this.queue.length) this.wake()
+    })
+  }
+
+  async idle() {
+    while (this.pumping) await this.pumping
+  }
+
+  async pump() {
+    while (this.queue.length) {
+      let loaded
+      try {
+        loaded = await this.ready
+      } catch (err) {
+        const items = this.queue.splice(0).filter((i) => i.kind !== "cancel")
+        for (const { id } of items) if (id != null) this.on.loadFailed(id, err)
+        this.on.ack?.(items.length)
+        continue
+      }
+      const { run, dropped } = plan(this.queue.splice(0))
+      for (const { id } of dropped) this.on.cancelled(id)
+      const answers = []
+      let batch = []
+      const flush = () => {
+        if (!batch.length) return
+        const server = this.on.server(loaded)
+        const send = () => {
+          for (const { kind, id, method, params } of batch) {
+            if (kind === "notify") this.on.notify(method, params, server)
+            else answers.push(this.on.request(id, method, params, server))
+          }
+        }
+        try {
+          if (server) server.batch(send)
+          else send()
+        } catch {
+          // A refused batch already rejected its pending requests.
+        }
+        batch = []
+      }
+      for (const item of run) {
+        if (item.kind === "request" || item.kind === "notify") batch.push(item)
+        else {
+          flush()
+          await this.on.single(item, loaded)
+        }
+      }
+      flush()
+      await Promise.all(answers)
+      this.on.ack?.(run.length + dropped.length)
+      await new Promise((r) => setTimeout(r))
+    }
+  }
+}
+
 // Keeps `state` ({ open, config }) in step with what the page sent: the open
 // documents as edited so far (uri -> { languageId, version, text }), and the
 // last configuration. What a fresh server needs to take over.
@@ -213,7 +288,18 @@ export class EmbeddedServer {
   run(op, payload) {
     let out
     try {
-      out = this.engine.call(op, payload)
+      out = this.call(op, payload)
+    } catch (e) {
+      if (e.crashed) return // call already rejected the pending requests
+      throw e
+    }
+    this.schedule(out.due)
+    for (const m of out.messages) this.received(m)
+  }
+
+  call(op, payload) {
+    try {
+      return this.engine.call(op, payload)
     } catch (e) {
       if (!e.crashed) throw e
       // `state`: "restarted" (with every document), "dropped" (without the
@@ -241,10 +327,8 @@ export class EmbeddedServer {
       for (const p of this.pending.values()) p.reject(error)
       this.pending.clear()
       this.on.crash?.(error)
-      return
+      throw error
     }
-    this.schedule(out.due)
-    for (const m of out.messages) this.received(m)
   }
 
   // A fresh server with the open documents, after a crash. If the replay
@@ -311,8 +395,10 @@ export class EmbeddedServer {
       } catch {}
       this.send({ jsonrpc: "2.0", id: m.id, result })
     } else if (m.method === "textDocument/publishDiagnostics") {
-      this.published.set(m.params.uri, m.params.diagnostics)
-      this.on.diagnostics?.(m.params.uri, m.params.diagnostics)
+      const { uri, diagnostics } = m.params
+      if (!diagnostics.length && !this.open.has(uri)) return this.forget(uri)
+      this.published.set(uri, diagnostics)
+      this.on.diagnostics?.(uri, diagnostics)
     } else {
       this.on.notification?.(m.method, m.params)
     }

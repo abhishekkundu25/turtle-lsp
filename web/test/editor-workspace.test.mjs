@@ -455,6 +455,150 @@ test("a read-only tab writes nothing: Ctrl+S, Replace and Compare with Saved lea
   }
 })
 
+const refuseWrites = (page) => page.evaluate(() => {
+  const transaction = IDBDatabase.prototype.transaction
+  IDBDatabase.prototype.transaction = function (stores, mode) {
+    if (mode === "readwrite") throw new DOMException("over quota", "QuotaExceededError")
+    return transaction.call(this, stores, mode)
+  }
+})
+
+test("a browser save that fails is said, and leaving asks", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await saved(page)
+    await refuseWrites(page)
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob")
+    await page.keyboard.type("# not kept\n")
+    await page.locator("body[data-saved=error]").waitFor()
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].getAction("file.saveAll").run())
+    const message = await page.locator("#toast").innerText()
+    const dialogs = []
+    page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await page.reload()
+    assert.deepEqual({ message, dialogs }, {
+      message: "Not kept: this browser refuses storage. Download or export the files to keep a copy.",
+      dialogs: ["beforeunload"],
+    })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a reload right after typing keeps the text or asks first", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await openFile(page, "data/people.ttl")
+    await saved(page)
+    await at(page, "id:bob")
+    await page.keyboard.type("# kept\n")
+    assert.equal(await page.locator("body").getAttribute("data-saved"), "false")
+    const leaving = Promise.race([page.waitForEvent("dialog"), page.waitForEvent("load").then(() => null)])
+    await page.evaluate(() => setTimeout(() => location.reload(), 0))
+    const prompt = await leaving
+    if (prompt) {
+      assert.equal(prompt.type(), "beforeunload")
+      await prompt.dismiss()
+    } else await page.locator("body[data-ready=true]").waitFor()
+    assert.match(await text(page, "data/people.ttl"), /# kept\nid:bob/)
+  } finally {
+    await ctx.close()
+  }
+})
+
+// The page hears `pagehide` and stays (kept in the back-forward cache, or an
+// unload that did not happen). Returns `data-saved` just before.
+const hideAndStay = (page) =>
+  page.evaluate(() => {
+    const state = document.body.dataset.saved
+    dispatchEvent(new PageTransitionEvent("pagehide"))
+    return state
+  })
+// What a settled write left: "true", "error", "conflict" or "readonly".
+const settledState = (page) =>
+  page.waitForFunction(() => document.body.dataset.saved !== "false", null, { timeout: 10_000 }).then((h) => h.evaluate(() => document.body.dataset.saved))
+
+test("a page that stays after pagehide keeps writing, and a reload shows its latest text", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await openFile(page, "data/people.ttl")
+    await saved(page)
+    const dialogs = []
+    page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await at(page, "id:bob")
+    await page.keyboard.type("# first\n")
+    assert.equal(await hideAndStay(page), "false")
+    await page.keyboard.type("# second\n")
+    await saved(page)
+    await page.reload()
+    await page.locator("body[data-ready=true]").waitFor()
+    const latest = /# first\n# second\nid:bob/.test(await text(page, "data/people.ttl"))
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob")
+    await page.keyboard.type("# third\n")
+    assert.deepEqual({ latest, next: await settledState(page), dialogs }, { latest: true, next: "true", dialogs: [] })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a newer write from another tab is not hidden by a reload", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await openFile(first.page, "data/people.ttl")
+    await saved(first.page)
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# from the first tab\n")
+    assert.equal(await hideAndStay(first.page), "false")
+
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.getByRole("button", { name: "Edit here" }).click()
+    await second.page.locator("#toast", { hasText: "You can edit here now" }).waitFor()
+    await openFile(second.page, "data/people.ttl")
+    await at(second.page, "id:bob")
+    await second.page.keyboard.type("# from the second tab\n")
+    const written = await settledState(second.page)
+    await first.page.close()
+    second.page.on("dialog", (d) => d.accept())
+    await second.page.reload()
+    await second.page.locator("body[data-ready=true]").waitFor()
+    const latest = /# from the first tab\n# from the second tab\nid:bob/.test(await text(second.page, "data/people.ttl"))
+    assert.deepEqual({ written, latest, next: await settledState(second.page) }, { written: "true", latest: true, next: "true" })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a read-only tab does not ask before leaving when it changed nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await openFile(first.page, "data/people.ttl")
+    await saved(first.page)
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# from the first tab\n")
+    assert.equal(await hideAndStay(first.page), "false")
+
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    // A click: Chrome asks before leaving only a page the user acted on.
+    await notice.getByRole("button", { name: "Read only" }).click()
+    const dialogs = []
+    second.page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await second.page.reload()
+    await second.page.locator("body[data-ready=true]").waitFor()
+    assert.deepEqual(dialogs, [])
+  } finally {
+    await ctx.close()
+  }
+})
+
 test("a hand-over that cannot write keeps the workspace in the first tab, with its text, and says why", async () => {
   const ctx = await newContext()
   try {
@@ -465,13 +609,7 @@ test("a hand-over that cannot write keeps the workspace in the first tab, with i
     await notice.waitFor()
 
     // From here on this browser refuses to write the first tab's workspace.
-    await first.page.evaluate(() => {
-      const transaction = IDBDatabase.prototype.transaction
-      IDBDatabase.prototype.transaction = function (stores, mode) {
-        if (mode === "readwrite") throw new DOMException("over quota", "QuotaExceededError")
-        return transaction.call(this, stores, mode)
-      }
-    })
+    await refuseWrites(first.page)
     await openFile(first.page, "data/people.ttl")
     await at(first.page, "id:bob")
     await first.page.keyboard.type("# not kept\n")
@@ -600,7 +738,7 @@ test("the workspace store: a conflict is kept until the workspace is read again;
       texts.set("a.ttl", "a from two")
       two.touch("a.ttl")
       const conflicted = await two.flush()
-      const afterConflict = [two.state, [...two.conflicts]]
+      const afterConflict = [two.state, [...two.conflicts], two.atRisk]
       two.touch("a.ttl")
       const again = await two.flush()
       const still = [two.state, [...two.conflicts]]
@@ -621,13 +759,41 @@ test("the workspace store: a conflict is kept until the workspace is read again;
     })
     assert.equal(out.firstFlush, true)
     assert.equal(out.conflicted, false, "a conflicting write is not a kept one")
-    assert.deepEqual(out.afterConflict, ["conflict", ["a.ttl"]])
+    assert.deepEqual(out.afterConflict, ["conflict", ["a.ttl"], true])
     assert.equal(out.again, false)
     assert.deepEqual(out.still, ["conflict", ["a.ttl"]], "the conflict stays: no clean status without a write")
     assert.deepEqual(out.reloaded, ["clean", []])
     assert.equal(out.released, true)
     assert.deepEqual(out.after, ["reader", "readonly", false], "released, the store writes nothing more")
     assert.deepEqual(out.kept, [["a.ttl", "a from three"], ["b.ttl", "b late"]])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("the workspace store: a refused write puts text at risk until a retry succeeds", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    const out = await page.evaluate(async () => {
+      const { createWorkspaceStore } = await import(location.origin + "/workspace-store.js")
+      const { open } = await import(location.origin + "/store.js")
+      const name = "retry-test"
+      const db = await open(name)
+      const store = createWorkspaceStore({ name, source: { file: () => ({ text: "a" }) } })
+      store.touch("a.ttl")
+      const waiting = store.atRisk
+      db.transaction = () => { throw new DOMException("over quota", "QuotaExceededError") }
+      const writing = store.flush()
+      const during = store.atRisk
+      await writing
+      const refused = store.atRisk
+      delete db.transaction
+      await store.flush()
+      indexedDB.deleteDatabase(name)
+      return { waiting, during, refused, retried: store.atRisk }
+    })
+    assert.deepEqual(out, { waiting: true, during: true, refused: true, retried: false })
   } finally {
     await ctx.close()
   }
@@ -646,11 +812,13 @@ test("the workspace store: the files of a write under way are listed as not kept
       const during = store.unsaved
       // Another tab takes the workspace while the write is under way.
       store.setReadOnly(true)
+      const readerAtRisk = store.atRisk
       const kept = await writing
       indexedDB.deleteDatabase("in-flight-test")
-      return { during, kept, after: [store.ownership, store.unsaved] }
+      return { during, readerAtRisk, kept, after: [store.ownership, store.unsaved] }
     })
     assert.deepEqual(out.during, ["a.ttl"])
+    assert.equal(out.readerAtRisk, true)
     assert.equal(out.kept, false)
     assert.deepEqual(out.after, ["reader", ["a.ttl"]])
   } finally {

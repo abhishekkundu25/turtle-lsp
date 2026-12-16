@@ -1,6 +1,6 @@
 # Audit fix 02, browser save: the browser build keeps what the user typed
 
-Status: planned, not approved. Tickets:
+Status: done. Tickets and validation:
 [../tickets/audit-fix-02-browser-save/](../tickets/audit-fix-02-browser-save/README.md).
 PR 02 of 12 of the audit-fix map, PR wave A, beside
 [audit-fix-01-data-safety.md](audit-fix-01-data-safety.md). It is old PRs 2
@@ -72,7 +72,7 @@ four ways.
 4. As that user, I want my unsaved text still there after a reload.
 5. As an Editor user whose browser refuses storage, I want Save All to say that my files are not kept and what to do, so that I do not trust a save that did not happen.
 6. As that user, I want the browser to ask before I leave or reload the page, so that I can export first.
-7. As an Editor user whose storage works, I want no question when I leave right after typing, so that the page does not nag.
+7. As an Editor user, I want the page to ask before I leave while text is not yet kept (a write waiting for its 300 ms pause, under way, refused or in conflict), so that no reload loses text without a word. Leaving after the text is kept raises no question. (Changed after review: the first build kept the unwritten text in the layout record on `pagehide` to avoid the question; the review found that this could restore old text over newer writes, so it was removed.)
 8. As an Editor user with two linked folders, I want to drag one into the other and have each file still save to its own disk folder. (Decision D6b.)
 9. As an Editor user, I want Replace All to replace every match in every file, also past what the list shows, so that no occurrence is left behind.
 10. As an Editor user, I want the result count to say when it was cut, so that I know the list is not all.
@@ -112,8 +112,9 @@ four ways.
   linked already. A conflict needs no new dialog: the buffer and `f.disk`
   stay, so the disk writer of audit-essentials asks on Save.
 - **`atRisk` on the workspace store**, beside `unsaved`: the one answer to
-  "would text be lost if the page went now". Save All and `beforeunload`
-  read it. A write that only waits for its timer is not at risk.
+  "would text be lost if the page went now". `beforeunload` reads it, and
+  Save All flushes and then reports what is not kept. A write that waits
+  for its timer or is under way is at risk (story 7).
 - **`rootOf` takes the longest matching root** (decision D6b).
 
 ### Part 2: actions (F4a; tickets 04-06)
@@ -246,16 +247,15 @@ Pass or fail, with the count or the time recorded beside each.
 
 ## Decisions depended on
 
-Not yet approved. The ticket states what it builds under each answer.
+The maintainer approved the recommended option for D6b.
 
 | Decision | Ticket | Recommended | If the other answer |
 |---|---|---|---|
 | D6b, nested linked folders | 03 | `rootOf` takes the longest matching root | Moving or opening a linked folder inside another is refused |
 
-D6a (Neovim) is PR 05. D1 to D5, D7 and D8 do not touch this PR. One
-choice of this spec is for the maintainer to confirm with the seams: the
-new form of `turtle/graph` ids (ticket 12) is not kept compatible with
-ids stored by an older page.
+D6a (Neovim) is PR 05. D1 to D5, D7 and D8 do not touch this PR. The
+maintainer also approved the new `turtle/graph` ids (ticket 12). The
+editor does not read old ids for blank nodes or literals.
 
 ## Principles
 

@@ -222,6 +222,40 @@ describe("labels, model, colours and diagnostics", () => {
     assert.equal(truncate("x".repeat(40)).length, 32)
   })
 
+  test("node search matches names and IRIs without matching the file in a blank or literal id", () => {
+    const m = buildModel({ nodes: [
+      { id: "_:file:///work/person.ttl:1", name: "_:b1" },
+      { id: '["file:///work/person.ttl","urn:s","urn:p",["Alice","urn:type",null,null],1]', name: '"Alice"', literal: true },
+      { id: "http://example.org/Person", name: "ex:Person" },
+    ] })
+    assert.deepEqual(searchNodes(m, "Person"), [2])
+    assert.deepEqual(searchNodes(m, "example.org"), [2])
+    assert.deepEqual(searchNodes(m, "Alice"), [1])
+    assert.deepEqual(searchNodes(m, "_:b1"), [0])
+  })
+
+  test("a loop edge is listed once", () => {
+    for (const predicates of [["p"], ["p", "q"]]) {
+      const edges = predicates.map((predicate) => ({ source: 0, target: 0, predicate }))
+      const rows = triplesOf(buildModel({ nodes: [{ id: "a" }], edges }), 0)
+      assert.deepEqual(rows.out.map((r) => r.predicate), predicates)
+      assert.deepEqual(rows.in, [])
+    }
+  })
+
+  test("marking n nodes reads each diagnostic range about log n times", () => {
+    const counts = [500, 1000, 2000].map((n) => {
+      let reads = 0
+      const nodes = Array.from({ length: n }, (_, line) => ({
+        uri: A, range: { start: { line, character: 0 }, end: { line, character: 1 } },
+      }))
+      const list = nodes.map((node) => ({ severity: 2, get range() { reads++; return node.range } }))
+      assert.ok(diagnosticMarks(nodes, () => list).every((s) => s === 2))
+      return reads
+    })
+    assert.ok(counts[1] <= 2.2 * counts[0] && counts[2] <= 2.2 * counts[1], counts.join(", "))
+  })
+
   test("the model drops edges to missing nodes, lists triples both ways and ranks search hits (catches: a crash on a bad answer, a wrong info panel)", () => {
     const m = buildModel({ nodes: [{ id: "a", name: "ex:a" }, { id: "b", label: "Bee" }], edges: [{ source: 0, target: 1, predicate: "p", name: "ex:p" }, { source: 0, target: 9 }, { source: "x", target: 0 }], positions: [1, 2] })
     assert.equal(m.m, 1)
@@ -239,6 +273,32 @@ describe("labels, model, colours and diagnostics", () => {
     assert.deepEqual([...colorSlots(m, "file", { files: [{ uri: A }, { uri: B }], namespaces: [] })], [1, 0, NEUTRAL, NEUTRAL])
     assert.deepEqual([...colorSlots(m, "kind", m.facets)], [5, 5, NEUTRAL, 3])
     assert.equal(colorSlots(m, "namespace", { files: [], namespaces: [{ iri: "http://" }, { iri: EX }] })[3], 1, "the longest namespace wins")
+  })
+
+  test("indexed marks agree with pairwise overlaps for nested, touching, empty and malformed ranges", () => {
+    const pos = (n) => ({ line: Math.floor(n / 8), character: n % 8 })
+    const range = (a, b) => ({ start: pos(a), end: pos(b) })
+    const nodes = [A, B].flatMap((uri) => Array.from({ length: 150 }, (_, i) =>
+      [range(i, i), range(i, i + 3), range(i + 2, i), null].map((range) => ({ uri, range }))).flat())
+    for (let seed = 0; seed < 12; seed++) {
+      const docs = new Map([A, B].map((uri, j) => [uri, [
+        null, { range: {} }, { range: range(10, 90), severity: 4 }, { range: range(11, 12), severity: 4 },
+        ...Array.from({ length: 20 }, (_, i) => {
+          const at = (i * 37 + j * 19 + seed) % 150
+          return { range: range(at, at + i % 7), severity: [1, 2, 3, 4, 0, 5, 1.5, undefined][i % 8] }
+        }),
+      ]]))
+      const expected = nodes.map((node) => {
+        let worst = 0
+        for (const d of docs.get(node.uri)) {
+          if (!overlaps(d?.range, node.range)) continue
+          const s = [1, 2, 3, 4].includes(d.severity) ? d.severity : 1
+          if (!worst || s < worst) worst = s
+        }
+        return worst
+      })
+      assert.deepEqual([...diagnosticMarks(nodes, (uri) => docs.get(uri))], expected)
+    }
   })
 
   test("a node is marked with the worst diagnostic overlapping its range, each document asked once (catches: marks on the wrong node, a slow redraw)", () => {
@@ -269,6 +329,52 @@ describe("the view in Chrome", () => {
   after(async () => {
     await browser?.close()
     await server?.close()
+  })
+
+  async function treePage(t) {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await page.goto(`${server.origin}/test/graph-ui.html`)
+    await page.evaluate(async () => {
+      const { buildModel, SUBCLASS } = await import("/app/graph/model.js")
+      const { buildHierarchy } = await import("/app/graph/rings.js")
+      const { createTreeView } = await import("/app/graph/tree.js")
+      window.tree = createTreeView(document.querySelector("#host"), { select() {}, open() {} })
+      window.show = (length, links) => {
+        const nodes = Array.from({ length }, (_, i) => ({ kind: "class", id: String(i).padStart(3, "0") }))
+        const edges = links.map(([source, target]) => ({ source, target, predicate: SUBCLASS }))
+        const model = buildModel({ nodes, edges })
+        window.tree.show(model, buildHierarchy(model))
+      }
+    })
+    return page
+  }
+
+  test("opening a class in a subclass cycle ends in a leaf", async (t) => {
+    const page = await treePage(t)
+    const errors = []
+    page.on("pageerror", (e) => errors.push(e.message))
+    await page.evaluate(() => window.show(2, [[0, 1], [1, 0]]))
+    await page.locator('[data-i="1"] .graph-twist').click()
+    const leaf = page.locator('[aria-level="3"][data-i="0"]')
+    assert.deepEqual(errors, [])
+    assert.equal(await leaf.count(), 1)
+    assert.equal(await leaf.getAttribute("aria-expanded"), null)
+    await leaf.click()
+    assert.equal(await leaf.getAttribute("aria-selected"), "true")
+    assert.equal(await page.getByRole("treeitem").count(), 3)
+  })
+
+  test("reveal finds a class on a later page", async (t) => {
+    const page = await treePage(t)
+    for (const index of [200, 401]) {
+      const found = await page.evaluate((i) => {
+        window.show(i + 1, i === 200 ? [] : Array.from({ length: i }, (_, k) => [k + 1, 0]))
+        return window.tree.reveal(i)
+      }, index)
+      assert.equal(found, true)
+      assert.equal(await page.locator('[aria-selected="true"]').getAttribute("data-i"), String(index))
+    }
   })
 
   async function open(mount = {}, viewport = { width: 1280, height: 800 }, ready = /Showing/) {

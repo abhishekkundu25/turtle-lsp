@@ -551,7 +551,7 @@ test("a worker that dies fails what waits on it, and a new one takes over with t
 
 test("a message the worker cannot read is a death too, and the third in a minute leaves the language server off", async () => {
   const { client, events, worker } = await fakeClient()
-  client.initialize({ processId: null }).catch(() => {})
+  const startup = client.initialize({ processId: null })
   worker().onmessageerror({ preventDefault() {} })
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted"])
   die(worker())
@@ -561,6 +561,7 @@ test("a message the worker cannot read is a death too, and the third in a minute
   die(worker())
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted", "restarted", "off"])
   assert.deepEqual(events.crash[2].dropped, [URI])
+  await assert.rejects(startup, /language server stopped/)
   assert.equal(FakeWorker.all.length, count)
   assert.equal(client.inflight, 0)
   assert.match((await settled(client.request("textDocument/hover", {}))).message, /is off/)
@@ -617,3 +618,176 @@ test("Fix All is asked with the settings last sent to the server", async () => {
   client.fixAll(files).catch(() => {})
   assert.deepEqual(worker().sent.at(-1), { kind: "fixAll", params: { files, settings }, id: client.nextId })
 })
+
+function trapEngine(t) {
+  const Instance = WebAssembly.Instance
+  let trap
+  t.mock.method(WebAssembly, "Instance", function (...args) {
+    const { exports } = new Instance(...args)
+    const wrapped = {
+      ...exports,
+      tl_call(ptr, length) {
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, length)
+        if (trap && JSON.parse(new TextDecoder().decode(bytes)).op === trap) {
+          trap = false
+          throw new WebAssembly.RuntimeError("injected trap")
+        }
+        return exports.tl_call(ptr, length)
+      },
+    }
+    return { exports: wrapped }
+  })
+  t.mock.method(globalThis, "fetch", async () => new Response(wasm))
+  return (op) => (trap = op)
+}
+
+test("a trap in Fix All restarts the server with the open documents", async (t) => {
+  const arm = trapEngine(t)
+  let answer, idle
+  globalThis.self = {
+    postMessage(m) {
+      if (m.type === "response") answer(m)
+      if (m.type === "idle" && !m.busy) idle?.()
+    },
+  }
+  t.after(() => delete globalThis.self)
+  await import("../app/lsp-worker.js?trap")
+  let id = 0
+  const send = (kind, params, method) => new Promise((resolve) => {
+    answer = resolve
+    self.onmessage({ data: { id: ++id, kind, params, method } })
+  })
+  const textDocument = { uri: URI }
+  await send("initialize", { capabilities: {} })
+  self.onmessage({ data: { kind: "notify", method: "textDocument/didOpen", params: {
+    textDocument: { ...textDocument, languageId: "turtle", version: 1, text: TEXT },
+  } } })
+  const symbols = () => send("request", { textDocument }, "textDocument/documentSymbol")
+  const settled = new Promise((resolve) => (idle = resolve))
+  const before = await symbols()
+  await settled
+  assert.ok(before.result.length)
+  arm("fix_all")
+  assert.match((await send("fixAll", { files: [] })).error, /injected trap/)
+  const replayed = new Promise((resolve) => (idle = resolve))
+  const after = await symbols()
+  assert.equal(after.error, undefined)
+  assert.deepEqual(after.result, before.result)
+  await replayed
+})
+
+test("a closed document leaves no entry in the host's publications", async (t) => {
+  const host = new EmbeddedServer(await createEngine(wasm))
+  t.after(() => host.stop())
+  await host.initialize({ capabilities: {} })
+  for (let i = 0; i < 100; i++) {
+    const uri = `file:///work/${i}.ttl`
+    host.notify("textDocument/didOpen", { textDocument: { uri, languageId: "turtle", version: 1, text: "" } })
+    host.notify("textDocument/didClose", { textDocument: { uri } })
+  }
+  assert.equal(host.published.size, 0)
+})
+
+test("a trap at each step either replays the current document or reports the server off", async () => {
+  for (const op of ["lsp", "fix_all", "lsp_tick"]) {
+    for (const step of ["before initialize", "after open", "after edit"]) {
+      const real = await createEngine(wasm)
+      let armed = false
+      const crashes = []
+      const host = new EmbeddedServer({
+        call(name, payload) {
+          if (armed && name === op) {
+            armed = false
+            throw Object.assign(new Error("injected trap"), { crashed: true })
+          }
+          return real.call(name, payload)
+        },
+      }, { crash: (e) => crashes.push(e.state) })
+      const textDocument = { uri: URI }
+      const symbols = () => host.request("textDocument/documentSymbol", { textDocument })
+      try {
+        if (step !== "before initialize") {
+          await host.initialize({ capabilities: {} })
+          host.notify("textDocument/didOpen", { textDocument: { ...textDocument, languageId: "turtle", version: 1, text: TEXT } })
+          if (step === "after edit") host.notify("textDocument/didChange", {
+            textDocument: { ...textDocument, version: 2 }, contentChanges: [{ text: TEXT.replace("ex:a", "ex:edited") }],
+          })
+        }
+        armed = true
+        if (op === "fix_all") assert.throws(() => host.call(op, { files: [] }), /injected trap/)
+        else if (op === "lsp_tick") host.run(op, {})
+        else await assert.rejects(symbols(), /injected trap/)
+        assert.deepEqual(crashes, [step === "before initialize" ? "off" : "restarted"], `${op} ${step}`)
+        if (step !== "before initialize") {
+          const names = (await symbols()).map((s) => s.name)
+          assert.ok(names.includes(step === "after edit" ? "ex:edited" : "ex:a"), JSON.stringify(names))
+        }
+      } finally {
+        host.stop()
+      }
+    }
+  }
+})
+
+for (const adapter of ["page", "VS Code"]) {
+  test(`${adapter} worker recovers from traps armed before initialization, after open and after edit`, async (t) => {
+    const { createHandler } = await import("../../editors/vscode/src/web/handler.ts")
+    const arm = trapEngine(t)
+    const page = adapter === "page"
+    if (page) t.after(() => delete globalThis.self)
+    for (const op of page ? ["lsp", "fix_all", "lsp_tick"] : ["lsp", "lsp_tick"]) {
+      for (const step of ["before initialize", "after open", "after edit"]) {
+        const crashed = Promise.withResolvers()
+        let answer, idle, id = 0
+        const post = (m) => {
+          if (m.id === id && !m.method) answer(m)
+          if (m.type === "crash") crashed.resolve(m.state)
+          if (m.method === "window/showMessage" && m.params.message.includes("crashed")) {
+            crashed.resolve(m.params.message.includes("restarted with") ? "restarted" : "off")
+          }
+          if (m.type === "idle" && !m.busy) idle?.()
+        }
+        let handler
+        if (page) {
+          globalThis.self = { postMessage: post }
+          await import(`../app/lsp-worker.js?${op}-${step}`)
+        } else handler = createHandler(await createEngine(wasm), post)
+        const send = (kind, method, params, id) => page
+          ? self.onmessage({ data: { kind, id, method, params } })
+          : handler.receive({ jsonrpc: "2.0", id, method, params })
+        const request = (method, params, kind = "request") => new Promise((resolve) => {
+          answer = resolve
+          send(kind, method, params, ++id)
+        })
+        const symbols = () => request("textDocument/documentSymbol", { textDocument: { uri: URI } })
+        if (step === "before initialize") {
+          arm(op)
+          if (op === "fix_all") {
+            assert.match((await request(null, { files: [] }, "fixAll")).error, /injected trap/)
+            assert.equal(await crashed.promise, "off")
+            continue
+          }
+        }
+        await request("initialize", { capabilities: {} }, "initialize")
+        send("notify", "textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: TEXT } })
+        if (step === "after edit") send("notify", "textDocument/didChange", {
+          textDocument: { uri: URI, version: 2 }, contentChanges: [{ text: TEXT.replace("ex:a", "ex:edited") }],
+        })
+        if (step !== "before initialize") {
+          await symbols()
+          arm(op)
+          if (op === "fix_all") await request(null, { files: [] }, "fixAll")
+          if (op === "lsp") await symbols()
+        }
+        assert.equal(await crashed.promise, "restarted", `${op} ${step}`)
+        const result = await symbols()
+        assert.ok(result.result?.some((s) => s.name === (step === "after edit" ? "ex:edited" : "ex:a")), JSON.stringify(result))
+        if (page) {
+          const closed = new Promise((resolve) => (idle = resolve))
+          send("notify", "textDocument/didClose", { textDocument: { uri: URI } })
+          await closed
+        } else await handler.idle()
+      }
+    }
+  })
+}

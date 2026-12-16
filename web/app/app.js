@@ -131,6 +131,7 @@ async function analyse() {
       try {
         const { ok, ms } = await ask("analyse", snapshot)
         S.result = ok
+        pruneReport()
         S.analysed = Object.fromEntries(snapshot.map((f) => [f.name, f.text]))
         S.ms = ms
         if (S.tool === "shacl" && !ok.hasShapes) S.tool = "validate"
@@ -184,9 +185,15 @@ function loadSample(key) {
   select(S.files[0]?.name)
   schedule(true)
 }
+function pruneReport() {
+  if (!S.result) return
+  const names = new Set(S.files.map((f) => f.name))
+  S.result.files = S.result.files.filter((f) => names.has(f.name))
+}
 function select(name) {
-  S.current = name ?? null
   const f = fileOf(name)
+  if (name != null && !f) return
+  S.current = name ?? null
   const ed = $("editor")
   ed.value = f ? f.text : ""
   ed.disabled = !f
@@ -574,9 +581,10 @@ function renderTool() {
 // ---- actions -------------------------------------------------------------------------
 
 function showLocation(name, range) {
+  const f = fileOf(name)
+  if (!f) return
   if (S.current !== name) select(name)
   const ed = $("editor")
-  const f = fileOf(name)
   const starts = startsOf(f)
   ed.focus({ preventScroll: true })
   ed.setSelectionRange(offsetOf(starts, f.text, range.start), offsetOf(starts, f.text, range.end))
@@ -700,8 +708,11 @@ function wire() {
     const rm = e.target.closest("[data-remove]")
     if (!rm) return
     S.files = S.files.filter((f) => f.name !== rm.dataset.remove)
-    if (S.current === rm.dataset.remove) select(S.files[0]?.name)
-    else renderInput()
+    pruneReport()
+    if (S.current === rm.dataset.remove) {
+      select(S.files[0]?.name)
+      renderTabs()
+    } else render()
     schedule(true)
   })
 

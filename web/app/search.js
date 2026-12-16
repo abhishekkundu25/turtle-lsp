@@ -11,7 +11,8 @@ const MAX_TOTAL = 10000
 const DELAY_MS = 150
 const BEFORE = 28 // characters of the line shown before a match
 
-const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`
+const count = (n, limited) => n.toLocaleString("en-US") + (limited ? "+" : "")
+const plural = (n, one, limited) => `${count(n, limited)} ${one}${n === 1 ? "" : "s"}`
 
 // Expand $&, $0..$99, $$ and \n, \t in a regex replace string, as VS Code does.
 function expand(pattern, groups) {
@@ -84,8 +85,8 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
   monaco.editor.onWillDisposeModel(() => schedule())
 
   // The query's matches in one model (Monaco's find, as the find widget).
-  function find(model) {
-    return model.findMatches(query.value, false, opts.isRegex, opts.matchCase, opts.wholeWord ? WORD_SEPARATORS : null, opts.isRegex, MAX_PER_FILE)
+  function find(model, limit = Infinity) {
+    return model.findMatches(query.value, false, opts.isRegex, opts.matchCase, opts.wholeWord ? WORD_SEPARATORS : null, opts.isRegex, limit)
   }
 
   function refresh() {
@@ -108,16 +109,17 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
       let total = 0
       for (const { path, model } of [...files()].sort((a, b) => a.path.localeCompare(b.path))) {
         if (model.isDisposed()) continue
+        const limit = Math.min(MAX_PER_FILE, MAX_TOTAL - total)
         let matches
         try {
-          matches = find(model)
+          matches = find(model, limit)
         } catch (e) {
           error.textContent = e.message
           error.hidden = false
           return render()
         }
         if (!matches.length) continue
-        results.push({ path, model, version: model.getVersionId(), matches })
+        results.push({ path, model, version: model.getVersionId(), matches, limited: matches.length === limit })
         total += matches.length
         if (total >= MAX_TOTAL) break
       }
@@ -149,7 +151,7 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
 
   function render() {
     const total = results.reduce((n, r) => n + r.matches.length, 0)
-    summary.textContent = !query.value || !error.hidden ? "" : total ? `${plural(total, "result")} in ${plural(results.length, "file")}` : "No results found."
+    summary.textContent = !query.value || !error.hidden ? "" : total ? `${plural(total, "result", results.some((r) => r.limited))} in ${plural(results.length, "file")}` : "No results found."
     replaceAll.disabled = !total
     const replacing = !q(".sx-replace").hidden
     list.innerHTML = results
@@ -169,13 +171,14 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
           : ""
         return `<div class="sx-file" role="treeitem" aria-level="1" aria-expanded="${open}" data-f="${fi}" data-file="${esc(r.path)}"><span class="codicon codicon-chevron-${open ? "down" : "right"}"></span><span class="sx-name">${esc(name)}</span><span class="sx-dir">${esc(dir)}</span><span class="sp"></span>${
           replacing ? `<button class="ic sx-one" aria-label="Replace All in File" title="Replace All"><span class="codicon codicon-replace-all"></span></button>` : ""
-        }<span class="sx-count">${r.matches.length}</span></div>${rows}`
+        }<span class="sx-count">${count(r.matches.length, r.limited)}</span></div>${rows}`
       })
       .join("")
   }
 
   // Replace `matches` of one result in one undoable edit.
-  function apply(r, matches) {
+  function apply(r, matches = find(r.model)) {
+    if (!matches.length) return 0
     const edits = matches.map((m) => ({ range: m.range, text: replacement(m) }))
     r.model.pushStackElement()
     r.model.pushEditOperations([], edits, () => null)
@@ -186,15 +189,17 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
   function replaceEverything() {
     if (!writable()) return
     if (stale) refresh()
+    if (!results.length) return
     let n = 0
-    let files = 0
-    for (const r of results) {
+    let changed = 0
+    for (const r of files()) {
       if (r.model.isDisposed()) continue
-      n += apply(r, r.matches)
-      files++
+      const replaced = apply(r)
+      n += replaced
+      if (replaced) changed++
     }
     refresh()
-    if (n) toast(`Replaced ${plural(n, "occurrence")} in ${plural(files, "file")}`)
+    if (n) toast(`Replaced ${plural(n, "occurrence")} in ${plural(changed, "file")}`)
   }
 
   query.addEventListener("input", schedule)
@@ -235,7 +240,7 @@ export function createSearch({ monaco, container, files, reveal, toast, writable
     const one = e.target.closest(".sx-one")
     if (one && !writable()) return
     if (row.classList.contains("sx-file")) {
-      if (one) return (apply(r, r.matches), refresh())
+      if (one) return (apply(r), refresh())
       collapsed.has(r.path) ? collapsed.delete(r.path) : collapsed.add(r.path)
       return render()
     }

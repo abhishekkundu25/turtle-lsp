@@ -77,6 +77,7 @@ export function triplesOf(model, i) {
   const out = []
   const inc = []
   for (let q = model.adjStart[i]; q < model.adjStart[i + 1]; q++) {
+    if (q > model.adjStart[i] && model.adj[q] === model.adj[q - 1]) continue
     const e = model.edges[model.adj[q]]
     const row = (node) => ({ predicate: e.predicate, name: e.name || e.predicate, node })
     if (e.source === i) out.push(row(e.target))
@@ -86,14 +87,15 @@ export function triplesOf(model, i) {
   return { out, in: inc }
 }
 
-/** Nodes whose label, name or id contains `query` (case-insensitive): exact matches first, then prefixes, then by degree. */
+/** Nodes whose label, name or IRI contains `query` (case-insensitive): exact matches first, then prefixes, then by degree. */
 export function searchNodes(model, query, limit = 20) {
   const q = String(query ?? "").trim().toLowerCase()
   if (!q || !model) return []
   const hits = []
   for (let i = 0; i < model.n; i++) {
     const d = model.nodes[i]
-    const keys = [d.label, d.name, d.id].filter(Boolean).map((s) => String(s).toLowerCase())
+    const iri = d.literal || d.id.startsWith("_:") ? null : d.id
+    const keys = [d.label, d.name, iri].filter(Boolean).map((s) => String(s).toLowerCase())
     let rank = -1
     for (const k of keys) rank = Math.max(rank, k === q ? 2 : k.startsWith(q) ? 1 : k.includes(q) ? 0 : -1)
     if (rank >= 0) hits.push([rank, i])
@@ -137,6 +139,35 @@ const validRange = (r) => r && Number.isFinite(r.start?.line) && Number.isFinite
 /** Whether two LSP ranges share a position (touching counts). */
 export const overlaps = (a, b) => validRange(a) && validRange(b) && before(a.start, b.end) && before(b.start, a.end)
 
+// For each start, keep the furthest end reached at or before it. A range
+// nested in a longer one must not hide the longer one's overlap.
+function indexDiagnostics(list) {
+  const levels = [[], [], [], []]
+  for (const diag of list) {
+    const range = diag?.range
+    if (!validRange(range)) continue
+    const s = diag.severity
+    levels[Number.isInteger(s) && s >= 1 && s <= 4 ? s - 1 : 0].push({ start: range.start, end: range.end })
+  }
+  for (const ranges of levels) {
+    ranges.sort((a, b) => a.start.line - b.start.line || a.start.character - b.start.character)
+    for (let i = 1; i < ranges.length; i++) {
+      if (before(ranges[i].end, ranges[i - 1].end)) ranges[i].end = ranges[i - 1].end
+    }
+  }
+  return levels
+}
+
+function intersects(ranges, range) {
+  let lo = 0, hi = ranges.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (before(ranges[mid].start, range.end)) lo = mid + 1
+    else hi = mid
+  }
+  return lo > 0 && overlaps(ranges[lo - 1], range)
+}
+
 /**
  * The worst diagnostic severity on each node (1 error … 4 hint; 0 none): a
  * diagnostic of the node's document whose range overlaps the node's range.
@@ -148,21 +179,16 @@ export function diagnosticMarks(nodes, diagnostics) {
   const byUri = new Map()
   nodes.forEach((d, i) => {
     if (!d.uri || !validRange(d.range)) return
-    let list = byUri.get(d.uri)
-    if (list === undefined) {
+    let levels = byUri.get(d.uri)
+    if (!levels) {
+      let list
       try {
         list = diagnostics(d.uri)
-      } catch {
-        list = null
-      }
-      list = Array.isArray(list) ? list : []
-      byUri.set(d.uri, list)
+      } catch {}
+      levels = indexDiagnostics(Array.isArray(list) ? list : [])
+      byUri.set(d.uri, levels)
     }
-    for (const diag of list) {
-      if (!overlaps(diag?.range, d.range)) continue
-      const s = Number.isInteger(diag.severity) && diag.severity >= 1 && diag.severity <= 4 ? diag.severity : 1
-      if (!marks[i] || s < marks[i]) marks[i] = s
-    }
+    marks[i] = 1 + levels.findIndex((ranges) => intersects(ranges, d.range))
   })
   return marks
 }

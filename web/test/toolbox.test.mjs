@@ -259,3 +259,36 @@ test("a worker that dies once is replaced and the tools work again", async () =>
     await close()
   }
 })
+
+test("removing a file and clicking its problem in one task leaves the page working", async (t) => {
+  const { page, close, errors } = await open()
+  t.after(close)
+  await ready(page)
+  await tab(page, "Validate").click()
+  await page.evaluate(() => {
+    for (const button of document.querySelectorAll("[data-remove]")) {
+      document.querySelector(`[data-remove="${button.dataset.remove}"]`).click()
+    }
+  })
+  await settled(page)
+  assert.equal(await editor(page).inputValue(), "")
+  assert.ok(await page.getByRole("button", { name: "Paste" }).isEnabled())
+  const good = "<urn:s> <urn:p> <urn:o> ."
+  await page.locator("#picker").setInputFiles([
+    { name: "good.ttl", mimeType: "text/turtle", buffer: Buffer.from(good) },
+    { name: "bad.ttl", mimeType: "text/turtle", buffer: Buffer.from("oops:s oops:p oops:o .") },
+  ])
+  await page.locator('[data-loc="bad.ttl"]').first().waitFor()
+  const left = await page.evaluate(() => {
+    const row = document.querySelector('[data-loc="bad.ttl"]')
+    // Remove it while the click is on its way to the tool's handler.
+    row.addEventListener("click", () => document.querySelector('[data-remove="bad.ttl"]').click(), { once: true })
+    row.click()
+    return !!document.querySelector('[data-loc="bad.ttl"]')
+  })
+  await settled(page)
+  assert.deepEqual(errors, [])
+  assert.equal(left, false)
+  assert.ok(await editor(page).isEnabled())
+  assert.equal(await editor(page).inputValue(), good)
+})

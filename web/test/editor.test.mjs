@@ -508,6 +508,50 @@ test("Go to File finds symbols across the workspace with '#' and in the file wit
   }
 })
 
+test("the Outline follows an edit of its document", async () => {
+  const { page, close } = await open()
+  try {
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage
+      // Monaco's sticky scroll asks for the same symbols independently.
+      window.monaco.editor.getEditors()[0].updateOptions({ stickyScroll: { enabled: false } })
+      window.symbolRequests = 0
+      Worker.prototype.postMessage = function (m, ...rest) {
+        if (m?.method === "textDocument/documentSymbol") window.symbolRequests++
+        return post.call(this, m, ...rest)
+      }
+      window.monaco.editor.getEditors()[0].getModel().setValue("<urn:old> <urn:p> <urn:o> .")
+    })
+    await page.locator("#act-outline").click()
+    const rows = page.locator("#outline [data-line]")
+    await rows.filter({ hasText: "<urn:old>" }).waitFor()
+    const calls = () => page.evaluate(() => window.symbolRequests)
+    const start = await calls()
+    await page.evaluate(() => {
+      const ed = window.monaco.editor.getEditors()[0]
+      ed.getModel().setValue("\n<urn:new> <urn:p> <urn:o> .")
+      ed.focus()
+    })
+    const comment = "#1234567890123456789"
+    await page.keyboard.type(comment)
+    assert.equal(await calls(), start)
+    await settled(page)
+    await page.waitForTimeout(800)
+    assert.deepEqual(await rows.allTextContents(), ["<urn:new>"])
+    assert.equal(await calls(), start + 1)
+    await rows.first().click()
+    assert.equal(await page.evaluate(() => window.monaco.editor.getEditors()[0].getPosition().lineNumber), 2)
+    await page.locator("#act-explorer").click()
+    const hidden = await calls()
+    await at(page, comment, 0)
+    await page.keyboard.type(comment)
+    await page.waitForTimeout(800)
+    assert.equal(await calls(), hidden)
+  } finally {
+    await close()
+  }
+})
+
 test("edits travel as ranges and the server keeps the same text", async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   // Record what the page sends the language server worker.
@@ -675,6 +719,49 @@ test("a folder opened in place: unsaved marks, Ctrl+S saves to disk, Revert read
   }
 })
 
+test("opening the same folder again keeps unsaved edits, also after a reload", inPlace, async () => {
+  const context = await inPlaceContext({ "a.ttl": A, "b.ttl": A, "c.ttl": A })
+  try {
+    const { page } = await open({ context })
+    const picker = page.getByRole("button", { name: "Open Folder in Place" })
+    await picker.click()
+    for (const file of ["a.ttl", "c.ttl"]) {
+      await openFile(page, "proj/" + file)
+      await at(page, "@prefix", 0)
+      await page.keyboard.type("# unsaved\n")
+    }
+    await saved(page)
+    await page.evaluate(async (text) => {
+      const dir = await window.showDirectoryPicker()
+      for (const file of ["b.ttl", "c.ttl", "new.ttl"]) {
+        const writer = await (await dir.getFileHandle(file, { create: true })).createWritable()
+        await writer.write(text)
+        await writer.close()
+      }
+    }, B)
+    await picker.click()
+    await item(page, "proj/new.ttl").waitFor()
+    assert.equal(await text(page, "proj/a.ttl"), "# unsaved\n" + A)
+    assert.equal(await page.locator('.tab[data-path="proj/a.ttl"]').getAttribute("class"), "tab dirty")
+    assert.equal(await text(page, "proj/b.ttl"), B)
+    assert.equal(await text(page, "proj/c.ttl"), "# unsaved\n" + A)
+    assert.match(await page.locator("#toast").innerText(), /2 kept with unsaved changes.*1 changed on disk/)
+    await openFile(page, "proj/c.ttl")
+    await at(page, "ex:a", 0)
+    await page.keyboard.press("ControlOrMeta+s")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByText("c.ttl changed on disk since it was opened").waitFor()
+    await dialog.getByRole("button", { name: "Cancel" }).click()
+    assert.equal(await disk(page, "c.ttl"), B)
+    await saved(page)
+    await page.reload()
+    await page.locator("body[data-ready=true]").waitFor()
+    assert.equal(await text(page, "proj/a.ttl"), "# unsaved\n" + A)
+  } finally {
+    await context.close()
+  }
+})
+
 test("a file changed on disk outside the editor is not overwritten by Ctrl+S until Overwrite; nor is a new file another program made", inPlace, async () => {
   const context = await inPlaceContext({ "a.ttl": A })
   try {
@@ -754,6 +841,48 @@ test("Save All writes every unsaved file, and a new file in the folder is create
     assert.match(await disk(page, "a.ttl"), /^# x\n/m)
     assert.match(await disk(page, "sub/b.ttl"), /^# x\n/m)
     assert.equal(await disk(page, "sub/c.ttl"), "@prefix ex: <https://e.org/> .\n")
+  } finally {
+    await context.close()
+  }
+})
+
+test("a linked folder moved into another keeps saving to its own disk folder", inPlace, async () => {
+  const context = await inPlaceContext({ "a.ttl": A }, "outer")
+  try {
+    const { page } = await open({ context })
+    const picker = page.getByRole("button", { name: "Open Folder in Place" })
+    await picker.click()
+    await item(page, "outer/a.ttl").waitFor()
+    await page.evaluate(async (text) => {
+      const inner = await (await navigator.storage.getDirectory()).getDirectoryHandle("inner", { create: true })
+      const writer = await (await inner.getFileHandle("a.ttl", { create: true })).createWritable()
+      await writer.write(text)
+      await writer.close()
+      window.showDirectoryPicker = async () => inner
+    }, B)
+    await picker.click()
+    await item(page, "inner").dragTo(item(page, "outer"))
+    for (const marker of ["# moved", "# reloaded"]) {
+      for (const [dir, root] of [["outer/inner", "inner"], ["outer", "outer"]]) {
+        const path = dir + "/a.ttl"
+        const before = await disk(page, "a.ttl", root)
+        await item(page, path).click()
+        await at(page, before, 0)
+        await page.keyboard.type(marker + "\n")
+        await page.keyboard.press("ControlOrMeta+s")
+        const toast = page.locator("#toast", { hasText: `Saved ${path} to disk` })
+        const dialog = page.getByRole("dialog")
+        await toast.or(dialog).waitFor()
+        assert.deepEqual(await dialog.allInnerTexts(), [])
+        assert.equal(await disk(page, "a.ttl", root), marker + "\n" + before)
+      }
+      assert.equal(await disk(page, "inner/a.ttl", "outer"), null)
+      if (marker === "# moved") {
+        await saved(page)
+        await page.reload()
+        await page.locator("body[data-ready=true]").waitFor()
+      }
+    }
   } finally {
     await context.close()
   }
@@ -1110,6 +1239,50 @@ test("the fetch quick fix loads an unresolved import into the workspace", async 
     assert.match(await text(page, "imports/onto.example.org/core.ttl"), /c:Thing a owl:Class/)
     await settled(page)
     await page.waitForFunction(() => ![...document.querySelectorAll(".problem")].some((p) => p.textContent.includes("is not loaded")))
+  } finally {
+    await close()
+  }
+})
+
+async function fetchVocab(page, ext, type, body) {
+  const iri = `https://example.org/vocab.${ext}`
+  await page.route(iri, (route) => route.fulfill({ headers: { "content-type": type, "access-control-allow-origin": "*" }, body }))
+  await page.evaluate((iri) => window.monaco.editor.getEditors()[0].trigger("test", "turtle.fetchImport", iri), iri)
+  const path = `imports/example.org/vocab.${ext}`
+  await item(page, path).waitFor()
+  await settled(page)
+  return path
+}
+
+const relativeFormats = [["ttl", "text/turtle"], ["trig", "application/trig"]]
+
+test("a fetched import is valid in the syntax of its content type", async () => {
+  const { page, close } = await open()
+  try {
+    const errors = []
+    for (const [ext, type] of [...relativeFormats, ["nt", "application/n-triples"], ["nq", "application/n-quads"]]) {
+      const path = await fetchVocab(page, ext, type, "<urn:s> <urn:p> <urn:o> .")
+      errors.push(...await page.evaluate((path) => {
+        const resource = window.monaco.Uri.parse("file:///work/" + path)
+        return window.monaco.editor.getModelMarkers({ resource }).filter((m) => m.severity === window.monaco.MarkerSeverity.Error).map((m) => m.message)
+      }, path))
+    }
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
+test("a fetched import keeps the base it was fetched from", async () => {
+  const { page, close } = await open()
+  try {
+    for (const [ext, type] of relativeFormats) await fetchVocab(page, ext, type, "<#Thing> <urn:p> <urn:o> .")
+    await openFile(page, "queries/people.rq")
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].getModel().setValue("SELECT ?s WHERE { ?s <urn:p> <urn:o> }"))
+    await page.getByLabel("Inferred", { exact: true }).selectOption("off")
+    await page.getByRole("button", { name: "Run Query" }).click()
+    await page.locator(".qtable").waitFor()
+    assert.deepEqual((await page.locator(".qtable td").allTextContents()).sort(), ["<https://example.org/vocab.trig#Thing>", "<https://example.org/vocab.ttl#Thing>"])
   } finally {
     await close()
   }

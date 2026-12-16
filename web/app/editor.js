@@ -7,7 +7,7 @@ import { zip } from "./zip.js"
 import { createWorkspaceStore, claim } from "./workspace-store.js"
 import { $, esc } from "./dom.js"
 import { dirOf, nameOf, join, under, uriOf } from "./paths.js"
-import { LIMITS, picked, walkDropped, walkHandle, admit, limitsNote, readTextCapped, readUtf8 } from "./files.js"
+import { LIMITS, picked, walkDropped, walkHandle, admit, refreshed, limitsNote, readTextCapped, readUtf8 } from "./files.js"
 import { toMonacoRange, fromMonacoRange } from "./text.js"
 import { createSearch } from "./search.js"
 import { createSettings } from "./settings.js"
@@ -109,9 +109,11 @@ function notKept() {
   return ws.state === "conflict" ? `${c.join(", ")} ${c.length === 1 ? "was" : "were"} changed in another tab` : "this browser refuses storage"
 }
 
+const saveWarning = () => `Not kept: ${notKept()}. Download or export the files to keep a copy.`
+
 // The folder opened in place that `path` is in, if any.
 function rootOf(path) {
-  for (const [root, handle] of W.roots) if (under(path, root)) return { root, handle }
+  for (let root = path; root; root = dirOf(root)) if (W.roots.has(root)) return { root, handle: W.roots.get(root) }
   return null
 }
 // Whether `path` has changes not on disk (only files opened in place can).
@@ -138,13 +140,18 @@ function folderList() {
 }
 
 // `disk`: the text on disk, for a file in a folder opened in place.
-function addFile(path, text, { disk } = {}) {
+function addFile(path, text, { disk, refresh = false } = {}) {
   const existing = W.files.get(path)
   if (existing) {
+    if (refresh) {
+      const action = refreshed({ disk: existing.disk, live: existing.model.getValue(), now: text })
+      if (action === "same") setDisk(existing, text)
+      if (action !== "take") return action
+    }
     // Importing a file again replaces its text (undoable).
     existing.model.pushEditOperations([], [{ range: existing.model.getFullModelRange(), text }], () => null)
     if (disk !== undefined) setDisk(existing, disk)
-    return
+    return "take"
   }
   const uri = monaco.Uri.parse(uriOf(path))
   const model = monaco.editor.createModel(text, languageOf(path), uri)
@@ -160,12 +167,17 @@ function addFile(path, text, { disk } = {}) {
     const contentChanges = e.changes.map((c) => ({ range: fromMonacoRange(c.range), text: c.text }))
     client.notify("textDocument/didChange", { textDocument: { uri: key, version: model.getVersionId() }, contentChanges })
     touch(path)
+    if (path === shownFile() && !$("view-outline").hidden) {
+      clearTimeout(outlineTimer)
+      outlineTimer = setTimeout(renderOutline, 300)
+    }
     changed({ tabs: true })
   })
   // The model's text, which the server's copy must equal: Monaco may have
   // normalised the line endings of `text`.
   client.notify("textDocument/didOpen", { textDocument: { uri: key, languageId: languageOf(path), version: model.getVersionId(), text: model.getValue() } })
   touch(path)
+  return "add"
 }
 
 // `keepGroups`: a group left without tabs stays (a move puts the tab back).
@@ -181,6 +193,7 @@ function removeFile(path, { keepGroups = false } = {}) {
   W.files.delete(path)
   touch(path)
   for (let i = W.groups.length - 1; i >= 0; i--) {
+    if (!keepGroups) queries.replaceFile(W.groups[i], f)
     W.groups[i].views.delete(path)
     closeTab(path, { group: i, quiet: true, force: true, keepGroup: keepGroups })
   }
@@ -203,6 +216,7 @@ function movePath(from, to) {
     removeFile(p, { keepGroups: true })
     addFile(dest, text, { disk: root && under(root.root, from) ? f.disk : undefined })
     for (const { g, tab, active } of was) {
+      queries.replaceFile(g, f, W.files.get(dest))
       if (tab >= 0) g.tabs.splice(Math.min(tab, g.tabs.length), 0, dest)
       if (active) reopen.set(g, dest)
     }
@@ -530,7 +544,10 @@ function addGroup() {
   el.innerHTML = `<div class="tabs" role="tablist" aria-label="Open files"></div><div class="crumbs"><span class="crumbs-path"></span></div><div class="editor-host"></div><div class="welcome" hidden><p><b>No file open.</b> Pick one in the explorer.</p><p><kbd>Ctrl</kbd>+<kbd>P</kbd> Go to file · <kbd>F1</kbd> Commands · <kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> Format · <kbd>F2</kbd> Rename · <kbd>Ctrl</kbd>+<kbd>.</kbd> Quick fix</p></div>`
   $("groups").append(el)
   const ed = monaco.editor.create(el.querySelector(".editor-host"), editorOptions())
-  const g = { tabs: [], active: null, views: new Map(), editor: ed, el }
+  const g = {
+    tabs: [], active: null, views: new Map(), editor: ed, el,
+    get file() { return W.files.get(this.active) },
+  }
   W.groups.push(g)
   ed.onDidFocusEditorText(() => focusGroup(W.groups.indexOf(g)))
   ed.onDidChangeCursorPosition(() => changed({ status: true }))
@@ -621,12 +638,17 @@ function reveal(path, range) {
   editor.focus()
 }
 
+let outlineTimer
 async function renderOutline() {
+  clearTimeout(outlineTimer)
+  if ($("view-outline").hidden) return
   const box = $("outline")
-  const file = shownFile()
+  const file = W.groups[W.g].file
   if (!file) return (box.innerHTML = "")
-  const model = W.files.get(file).model
+  const { model } = file
+  const version = model.getVersionId()
   const symbols = (await client.request("textDocument/documentSymbol", { textDocument: { uri: model.uri.toString() } }).catch(() => null)) ?? []
+  if ($("view-outline").hidden || W.groups[W.g].file !== file || model.getVersionId() !== version) return
   let html = ""
   const walk = (list, depth) => {
     for (const s of list) {
@@ -645,12 +667,12 @@ async function renderOutline() {
 // `skipped`: files already left out by the walk that found them.
 async function importEntries(entries, dir = "", skipped = 0) {
   if (!writable()) return
-  let added = 0, replaced = 0
+  const counts = { add: 0, take: 0, same: 0, keep: 0, conflict: 0 }
   let first = null
   const { take, skipped: refused } = admit(entries, { have: W.files.size })
   skipped += refused
   const unread = []
-  for (const { file, path, onDisk } of take) {
+  for (const { file, path, onDisk, refresh } of take) {
     const dest = join(dir, path)
     let text
     try {
@@ -659,16 +681,18 @@ async function importEntries(entries, dir = "", skipped = 0) {
       unread.push(`${dest} not read: ${e.message}`)
       continue
     }
-    if (W.files.has(dest)) replaced++
-    else added++
-    addFile(dest, text, { disk: onDisk ? text : undefined })
+    const action = addFile(dest, text, { disk: onDisk ? text : undefined, refresh })
+    counts[action]++
     first ??= dest
     for (let d = dirOf(dest); d; d = dirOf(d)) W.expanded.add(d)
   }
   if (first) openTab(first, { focus: false })
   changed({ tree: true, layout: true })
+  const { add: added, take: replaced, conflict: conflicts } = counts
+  const kept = counts.keep + conflicts
   const parts = [`${added} file${added === 1 ? "" : "s"} imported`]
   if (replaced) parts.push(`${replaced} replaced`)
+  if (kept) parts.push(`${kept} kept with unsaved changes (${conflicts} changed on disk)`)
   if (skipped) parts.push(`${skipped} skipped (${limitsNote()})`)
   if (unread.length) parts.push(unread.length > 3 ? `${unread.slice(0, 3).join(", ")} and ${unread.length - 3} more not read` : unread.join(", "))
   toast(parts.join(", "))
@@ -699,6 +723,7 @@ async function openInPlace() {
     for (let k = 2; taken(root); k++) root = `${dir.name} (${k})`
   }
   const { entries, skipped } = await walkHandle(dir, root)
+  if (W.roots.has(root)) for (const entry of entries) entry.refresh = true
   W.roots.set(root, dir)
   await importEntries(entries, "", skipped)
   $("status-storage").textContent = `${root}: Ctrl+S saves to disk`
@@ -774,7 +799,7 @@ async function save(path = shownFile(), { quiet = false } = {}) {
   if (!rootOf(path)) {
     const kept = await ws.flush()
     saved()
-    if (!quiet) toast(kept ? "Kept in this browser: files are saved here as you type. Download or export them to keep a copy." : `Not kept: ${notKept()}. Download or export the files to keep a copy.`)
+    if (!quiet) toast(kept ? "Kept in this browser: files are saved here as you type. Download or export them to keep a copy." : saveWarning())
     return kept
   }
   try {
@@ -794,6 +819,7 @@ async function saveAll() {
   const paths = [...W.files.keys()].filter(dirty)
   let n = 0
   for (const p of paths) if (await save(p, { quiet: true })) n++
+  if (!(await ws.flush())) return toast(saveWarning())
   toast(paths.length ? `Saved ${n} of ${paths.length} file${paths.length === 1 ? "" : "s"} to disk` : "No unsaved changes")
 }
 
@@ -849,11 +875,11 @@ function ask(message, detail, buttons) {
 const FETCHED = { "text/turtle": "ttl", "application/x-turtle": "ttl", "application/n-triples": "nt", "application/trig": "trig", "application/n-quads": "nq" }
 async function fetchImport(iri) {
   if (!writable()) return
+  const invalid = /[\u0000-\u0020<>"{}|^`\\]/
   let u
   try {
     u = new URL(iri)
-    // The IRI also goes into a Turtle line below: nothing that ends its brackets.
-    if ((u.protocol !== "http:" && u.protocol !== "https:") || /[\u0000-\u0020<>"{}|^`\\]/.test(iri)) throw new Error("not an address")
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || invalid.test(iri)) throw new Error("not an address")
   } catch {
     return toast(`Could not fetch ${String(iri).slice(0, 200)}: it is not an http or https address.`)
   }
@@ -880,7 +906,10 @@ async function fetchImport(iri) {
     const stem = (u.pathname.split("/").filter(Boolean).pop() ?? "").replace(/\.[^.]*$/, "") || "ontology"
     let path = `imports/${u.host}/${stem}.${ext}`
     for (let k = 2; W.files.has(path); k++) path = `imports/${u.host}/${stem}-${k}.${ext}`
-    const head = `# Fetched from <${iri}> on ${new Date().toISOString().slice(0, 10)}.\n<${iri}> a <http://www.w3.org/2002/07/owl#Ontology> .\n\n`
+    const url = r.url || iri
+    if (invalid.test(url)) return toast(`Could not fetch ${iri}: the final address is not a valid IRI.`)
+    const base = ext === "ttl" || ext === "trig" ? `@base <${url}> .\n` : ""
+    const head = `# Fetched from <${iri}> on ${new Date().toISOString().slice(0, 10)}.\n${base}<${iri}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology> .\n\n`
     addFile(path, head + text)
     for (let d = dirOf(path); d; d = dirOf(d)) W.expanded.add(d)
     changed({ tree: true, layout: true })
@@ -1605,10 +1634,15 @@ function startServer() {
     if (!busy) for (const r of idle.splice(0)) r()
   })
   client.on("diagnostics", (uri, list) => {
-    W.diags.set(uri, list)
-    W.tally.set(uri, { e: list.filter((d) => d.severity === 1).length, w: list.filter((d) => d.severity === 2).length })
     const path = pathByUri.get(uri)
     const model = path && W.files.get(path)?.model
+    if (!model && !list.length) {
+      W.diags.delete(uri)
+      W.tally.delete(uri)
+    } else {
+      W.diags.set(uri, list)
+      W.tally.set(uri, { e: list.filter((d) => d.severity === 1).length, w: list.filter((d) => d.severity === 2).length })
+    }
     if (model) monaco.editor.setModelMarkers(model, "turtle-lsp", markers(monaco, list))
     changed({ tree: true, tabs: true, problems: true, status: true })
   })
@@ -1699,13 +1733,11 @@ async function main() {
   monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, command: "editor.action.quickCommand" })
 
   wire()
-  // Leaving with changes not saved to disk asks first, as closing VS Code does;
-  // so does a tab that no longer owns the workspace with files it did not keep.
   // Monaco cancels work it no longer needs (word highlighting when the file
   // shown changes) by rejecting with "Canceled", which it treats as expected.
   addEventListener("unhandledrejection", (e) => e.reason?.name === "Canceled" && e.preventDefault())
   addEventListener("beforeunload", (e) => {
-    if ([...W.files.keys()].some(dirty) || (!ws.writable && ws.unsaved.length)) e.preventDefault()
+    if ([...W.files.keys()].some(dirty) || ws.atRisk) e.preventDefault()
   })
   if (!claimed.owner) readOnlyNotice()
   if (kept?.files) restoreWorkspace(kept)

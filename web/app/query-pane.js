@@ -201,19 +201,29 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     pane.setAttribute("aria-label", "Query results")
     pane.innerHTML = `<div class="qpane-hd"><span class="view-title">Results</span><span class="qpane-file"></span><span class="qpane-status" role="status"></span><span class="qpane-note" hidden></span><span class="sp"></span><button class="ic" aria-label="Close Results" title="Close Results"><span class="codicon codicon-close"></span></button></div><div class="qpane-body" tabindex="0"></div>`
     pane.querySelector(".ic").addEventListener("click", () => {
-      // Closing the results drops a running query too: nothing would show it.
-      cancel(g)
-      g.query = null
-      setButton(g)
-      pane.hidden = true
+      close(g)
       g.editor.focus()
     })
     pane.querySelector(".qpane-body").addEventListener("click", (e) => {
       const at = e.target.closest("[data-line]")
-      if (at && g.query) reveal(g.query.path, Number(at.dataset.line), Number(at.dataset.column))
+      if (at && g.query) reveal(g.query.file.path, Number(at.dataset.line), Number(at.dataset.column))
     })
     g.el.querySelector(".editor-host").after(pane)
     g.run = { button, choice, select, pane }
+  }
+
+  function close(g) {
+    cancel(g)
+    g.query = null
+    setButton(g)
+    g.run.pane.hidden = true
+  }
+
+  function replaceFile(g, file, replacement) {
+    if (g.query?.file !== file) return
+    if (!replacement) return close(g)
+    g.query.file = replacement
+    g.run.pane.querySelector(".qpane-file").textContent = replacement.path
   }
 
   // Shows the button when the group's file is a query, and the results when
@@ -221,7 +231,7 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
   function update(g) {
     if (!g.run) return
     g.run.button.hidden = g.run.choice.hidden = !isQuery(g.active)
-    g.run.pane.hidden = !g.query || g.query.path !== g.active
+    g.run.pane.hidden = !g.query || g.query.file !== g.file
   }
 
   async function run(g) {
@@ -229,7 +239,7 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     if (!isQuery(path) || g.query?.running) return
     const { pane } = g.run
     const reasoning = inferred.get()
-    const ticket = { path, id: null, running: true }
+    const ticket = { file: g.file, id: null, running: true }
     g.query = ticket
     const body = pane.querySelector(".qpane-body")
     pane.querySelector(".qpane-file").textContent = path
@@ -266,7 +276,7 @@ export function createQueryPane({ files, reveal, settings = currentSettings, inf
     for (const select of document.querySelectorAll(".qinfer select")) select.value = value
   }
 
-  return { attach, update, run, showInferred }
+  return { attach, update, run, replaceFile, showInferred }
 }
 
 // The Inferred choice's values, as the setting `query.reasoning` has them.

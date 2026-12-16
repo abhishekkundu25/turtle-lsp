@@ -287,9 +287,8 @@ pub(crate) struct GraphResult {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct GraphNode {
-    /// The IRI; `_:<document>:<n>` for a blank node of the document with
-    /// that index among the workspace documents by URI; `"<text>"#<document>:<triple>`
-    /// for a literal.
+    /// The IRI, a blank node's document URI and local number, or a literal's
+    /// document, triple and occurrence among equal triples.
     pub(crate) id: String,
     /// `rdfs:label`, `skos:prefLabel` or `sh:name`, as hover picks it.
     pub(crate) label: Option<String>,
@@ -478,42 +477,68 @@ enum Key {
     Iri(Iri),
     /// The document's index, the node.
     Blank(u32, BlankId),
-    /// The document's index, the triple's.
-    Literal(u32, u32),
+    /// Document, triple and occurrence among equal triples in that document.
+    Literal(u32, u32, u32),
 }
 
 impl Key {
     fn id(self, docs: &[&Analysis]) -> String {
         match self {
             Key::Iri(i) => i.to_string(),
-            Key::Blank(d, b) => format!("_:{d}:{}", b.0),
-            Key::Literal(d, t) => format!("\"{}\"#{d}:{t}", literal(docs, d, t).0),
+            Key::Blank(d, b) => format!("_:{}:{}", docs[d as usize].uri, b.0),
+            Key::Literal(d, t, occurrence) => {
+                let doc = docs[d as usize];
+                let triple = &doc.parsed.triples[t as usize];
+                let subject = match triple.s {
+                    Node::Iri(i) => i.to_string(),
+                    Node::Blank(b) => format!("_:{}", b.0),
+                    _ => unreachable!("only resources have graph edges"),
+                };
+                serde_json::to_string(&(
+                    &doc.uri,
+                    subject,
+                    triple.p,
+                    literal(docs, d, t),
+                    occurrence,
+                ))
+                .expect("strings and numbers serialize")
+            }
         }
     }
 
-    /// The key of a node id, the inverse of [`Key::id`].
-    fn of(id: &str) -> Option<Key> {
+    /// Match only ids present in this graph. Literal ids are opaque, so the
+    /// client cannot select a different triple by its former index.
+    fn of(id: &str, graph: &Candidates<'_>) -> Option<Key> {
         if let Some(rest) = id.strip_prefix("_:") {
-            let (d, b) = rest.split_once(':')?;
-            return Some(Key::Blank(d.parse().ok()?, BlankId(b.parse().ok()?)));
+            let (uri, b) = rest.rsplit_once(':')?;
+            let d = graph.docs.iter().position(|a| a.uri == uri)?;
+            let key = Key::Blank(d as u32, BlankId(b.parse().ok()?));
+            return graph.index.contains_key(&key).then_some(key);
         }
-        if id.starts_with('"') {
-            let (d, t) = id.rsplit_once('#')?.1.split_once(':')?;
-            return Some(Key::Literal(d.parse().ok()?, t.parse().ok()?));
+        if id.starts_with('[') {
+            return graph
+                .index
+                .keys()
+                .copied()
+                .find(|key| matches!(key, Key::Literal(..)) && key.id(graph.docs) == id);
         }
         Iri::get(id).map(Key::Iri)
     }
 }
 
-/// The literal object of triple `t` of document `d`: text, datatype, language.
-fn literal<'a>(docs: &[&'a Analysis], d: u32, t: u32) -> (&'a str, Iri, Option<Iri>) {
+/// The literal object of triple `t` of document `d`: text, datatype, language and direction.
+fn literal<'a>(
+    docs: &[&'a Analysis],
+    d: u32,
+    t: u32,
+) -> (&'a str, Iri, Option<Iri>, Option<&'static str>) {
     match &docs[d as usize].parsed.triples[t as usize].o {
         Node::Literal {
             value,
             datatype,
             lang,
-            ..
-        } => (value, *datatype, *lang),
+            dir,
+        } => (value, *datatype, *lang, dir.map(|d| d.as_str())),
         _ => unreachable!("a literal key names a literal object"),
     }
 }
@@ -572,6 +597,7 @@ impl<'a> Candidates<'a> {
         for (d, a) in docs.iter().enumerate() {
             let d = d as u32;
             let p = &a.parsed;
+            let mut occurrences = FxHashMap::default();
             for (ti, t) in p.triples.iter().enumerate() {
                 if t.unresolved {
                     continue;
@@ -594,7 +620,9 @@ impl<'a> Candidates<'a> {
                         g.vertex(Key::Blank(d, *b), d, t.o_span, true)
                     }
                     Node::Literal { .. } if q.literals => {
-                        g.vertex(Key::Literal(d, ti as u32), d, t.o_span, true)
+                        let count = occurrences.entry((key, t.p, &t.o)).or_insert(0);
+                        *count += 1;
+                        g.vertex(Key::Literal(d, ti as u32, *count), d, t.o_span, true)
                     }
                     _ => NONE,
                 };
@@ -783,7 +811,7 @@ impl<'a> Candidates<'a> {
     }
 
     fn find(&self, id: &str) -> Option<u32> {
-        self.index.get(&Key::of(id)?).copied()
+        self.index.get(&Key::of(id, self)?).copied()
     }
 
     /// At most `q.max_nodes` of `nodes`: breadth-first from the focus,
@@ -853,8 +881,8 @@ impl<'a> Candidates<'a> {
                 (here, v.span),
                 false,
             ),
-            Key::Literal(d, t) => {
-                let (text, datatype, lang) = literal(self.docs, d, t);
+            Key::Literal(d, t, _) => {
+                let (text, datatype, lang, _) = literal(self.docs, d, t);
                 let mut name: String = text.chars().take(LITERAL_NAME_CHARS).collect();
                 if name.len() < text.len() {
                     name.push('…');
@@ -1923,14 +1951,61 @@ mod tests {
     }
 
     #[test]
+    fn graph_ids_follow_the_document_and_equal_literal_occurrences() {
+        let body = r#"ex:s ex:p [ ex:q ex:s ] ; ex:v "x", "x", "x"@en, "x"^^ex:Type ."#;
+        let uri = "file:///w/b.ttl";
+        let query = |k: &Knowledge| run(k, serde_json::json!({ "literals": true }));
+        let original = query(&knowledge(&[("b", body)]));
+        let expected = ids(&original);
+        assert_eq!(expected.len(), 6);
+        assert_eq!(expected.iter().collect::<FxHashSet<_>>().len(), 6);
+        let extra = "ex:s ex:p ex:s .";
+        for (name, text, source) in [
+            ("a", body.to_string(), Source::Disk),
+            ("c", body.to_string(), Source::Disk),
+            ("above", format!("{extra}\n{body}"), Source::Disk),
+            ("below", format!("{body}\n{extra}"), Source::Disk),
+            ("reopened", body.to_string(), Source::Open),
+            ("buffer", format!("{extra}\n{body}"), Source::Open),
+        ] {
+            let mut k = knowledge(&[("b", body)]);
+            if matches!(name, "a" | "c") {
+                k = knowledge(&[("b", body), (name, "ex:t ex:p [ ex:v \"x\" ] .")]);
+            } else {
+                if name == "reopened" {
+                    k.remove(uri);
+                }
+                let a = Analysis::new(uri.into(), &format!("{HEAD}{text}"), Arc::default(), false);
+                k.set(uri, source, Arc::new(a));
+            }
+            let mut result = query(&k);
+            result.nodes.retain(|n| n.uri == uri);
+            assert_eq!(ids(&result), expected, "{name}");
+        }
+
+        // Only an earlier blank node changes the local number of this blank.
+        let shifted = query(&knowledge(&[("b", &format!("ex:s ex:z [] .\n{body}"))]));
+        let subject = |r: &GraphResult| {
+            let edge = r.edges.iter().find(|e| e.name == "ex:q").unwrap();
+            r.nodes[edge.source as usize].id.clone()
+        };
+        assert_ne!(subject(&original), subject(&shifted));
+        for id in expected.into_iter().filter(|id| !id.starts_with("_:")) {
+            assert!(ids(&shifted).contains(&id));
+        }
+    }
+
+    #[test]
     fn ids_read_back_as_their_keys() {
         let k = knowledge(&[("a", "ex:a ex:p [ ex:q \"text # with hash\" ] .")]);
         let r = run(&k, serde_json::json!({ "literals": true }));
         assert_eq!(r.nodes.len(), 3);
         let a = k.get("file:///w/a.ttl").unwrap().clone();
         let docs = [&*a];
+        let params = serde_json::from_value(serde_json::json!({ "literals": true })).unwrap();
+        let graph = Candidates::walk(&docs, &Query::new(params).unwrap());
         for n in &r.nodes {
-            let key = Key::of(&n.id).unwrap_or_else(|| panic!("{}", n.id));
+            let key = Key::of(&n.id, &graph).unwrap_or_else(|| panic!("{}", n.id));
             assert_eq!(key.id(&docs), n.id);
         }
     }

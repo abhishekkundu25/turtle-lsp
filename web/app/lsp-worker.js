@@ -14,7 +14,7 @@
 //                                              timers end
 //   { type: "crash", message }                 the engine restarted
 import { createEngine } from "./engine.js"
-import { EmbeddedServer, plan } from "./lsp-host.js"
+import { EmbeddedServer, WorkerHost } from "./lsp-host.js"
 
 const post = (m) => self.postMessage(m)
 let timersPending = false
@@ -22,96 +22,36 @@ let timersPending = false
 const ready = fetch(new URL("engine.wasm", import.meta.url))
   .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`engine.wasm: HTTP ${r.status}`))))
   .then(createEngine)
-  .then((engine) => ({
-    engine,
-    server: new EmbeddedServer(engine, {
-      diagnostics: (uri, list) => post({ type: "diagnostics", uri, list }),
-      request: (method, params) => post({ type: "serverRequest", method, params }),
-      crash: (e) => post({ type: "crash", message: e.message, state: e.state, dropped: e.dropped }),
-      timers: (pending) => {
-        timersPending = pending
-        if (!pending) post({ type: "idle", busy: false, ack: false })
-      },
-    }),
+  .then((engine) => new EmbeddedServer(engine, {
+    diagnostics: (uri, list) => post({ type: "diagnostics", uri, list }),
+    request: (method, params) => post({ type: "serverRequest", method, params }),
+    crash: (e) => post({ type: "crash", message: e.message, state: e.state, dropped: e.dropped }),
+    timers: (pending) => {
+      timersPending = pending
+      if (!pending) post({ type: "idle", busy: false, ack: false })
+    },
   }))
 
-const queue = []
-let pumping = false
-
-self.onmessage = ({ data }) => {
-  queue.push(data)
-  pump()
-}
-
-// Handles the queue, a batch at a time, then gives the event loop a turn so
-// the messages that came meanwhile can join the queue.
-async function pump() {
-  if (pumping) return
-  pumping = true
+const fail = (id, e) => post({ type: "response", id, error: String(e?.message ?? e) })
+async function reply(id, call) {
   try {
-    while (queue.length) {
-      let loaded = null
-      let failure
-      try {
-        loaded = await ready
-      } catch (e) {
-        failure = e
-      }
-      // Whatever came while the engine loaded is in this batch.
-      const items = queue.splice(0)
-      if (failure) {
-        for (const { id } of items) if (id != null) post({ type: "response", id, error: String(failure?.message ?? failure) })
-        post({ type: "idle", busy: false, ack: items.filter((i) => i.kind !== "cancel").length })
-        continue
-      }
-      await handle(loaded, items)
-      await new Promise((r) => setTimeout(r))
-    }
-  } finally {
-    pumping = false
+    post({ type: "response", id, result: await call() })
+  } catch (e) {
+    fail(id, e)
   }
 }
 
-async function handle({ engine, server }, items) {
-  const { run, dropped } = plan(items)
-  for (const { id } of dropped) post({ type: "response", id, error: "request cancelled" })
-  const answers = []
-  const attempt = (f) => {
-    try {
-      return Promise.resolve(f())
-    } catch (e) {
-      return Promise.reject(e)
-    }
-  }
-  const reply = (id, f) => answers.push(attempt(f).then((result) => post({ type: "response", id, result }), (e) => post({ type: "response", id, error: String(e?.message ?? e) })))
-  // Notifications and requests go to the server in one call; initialize and
-  // fixAll run alone, in their place in the order.
-  let batch = []
-  const flush = () => {
-    if (!batch.length) return
-    const these = batch
-    batch = []
-    try {
-      server.batch(() => {
-        for (const { kind, id, method, params } of these) {
-          if (kind === "notify") server.notify(method, params)
-          else reply(id, () => server.request(method, params))
-        }
-      })
-    } catch {
-      // The requests were answered with the error.
-    }
-  }
-  for (const item of run) {
-    const { kind, id, params } = item
-    if (kind === "notify" || kind === "request") batch.push(item)
-    else {
-      flush()
-      if (kind === "initialize") reply(id, () => server.initialize(params))
-      else if (kind === "fixAll") reply(id, () => engine.call("fix_all", { files: params.files, settings: params.settings }))
-    }
-  }
-  flush()
-  await Promise.all(answers)
-  post({ type: "idle", busy: timersPending, ack: run.length + dropped.length })
-}
+const host = new WorkerHost(ready, {
+  server: (server) => server,
+  notify: (method, params, server) => server.notify(method, params),
+  request: (id, method, params, server) => reply(id, () => server.request(method, params)),
+  single({ kind, id, params }, server) {
+    if (kind === "initialize") return reply(id, () => server.initialize(params))
+    if (kind === "fixAll") return reply(id, () => server.call("fix_all", params))
+  },
+  loadFailed: fail,
+  cancelled: (id) => fail(id, "request cancelled"),
+  ack: (ack) => post({ type: "idle", busy: timersPending, ack }),
+})
+
+self.onmessage = ({ data }) => host.enqueue(data)

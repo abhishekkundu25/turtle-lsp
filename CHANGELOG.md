@@ -16,6 +16,11 @@
   the view. Rename is not offered in a view, and a rename never edits
   one. Find References that starts in a view still finds the uses in the
   workspace's files.
+- **Graph focus and layout now stay with blank nodes and literals** when
+  you add another document or change the file filter. Their `turtle/graph`
+  ids have changed. The first time you reopen a graph saved by an older
+  version, the view cannot restore focus or positions for those nodes.
+  <!-- A1/S10/S10-4 -->
 - **JSON-LD parses faster.** On a 30,000-line document a parse takes about
   15% less time and makes 18% fewer allocations, and a keystroke about 11%
   less time. An object with no duplicate key is read without a copy of its
@@ -134,6 +139,62 @@
   `@index` or another string with the same text. The trim is still an
   unsafe fix: `check --fix --unsafe-fixes`, or the quick fix in the editor.
   <!-- B2/T3/b2-T3-4 -->
+- **Open Folder in Place keeps unsaved edits** when you choose the same
+  folder again in the browser editor. Files you did not edit refresh from
+  disk. If both copies changed, Save asks before overwriting the disk copy.
+  <!-- B2/T10/b2-T10-7 -->
+- **Save All reports a failed browser save** and tells you how to keep a
+  copy. The editor asks before you leave or reload with edits at risk.
+  <!-- B2/T10/b2-T10-8 -->
+- **A linked folder moved inside another linked folder** still saves to
+  its own folder on disk, including after a reload.
+  <!-- B2/T10/b2-T10-11 -->
+- **Replace All in the browser editor** replaces every match, including
+  those beyond the 2,000 results shown per file or 10,000 in all. A `+`
+  marks a count that reached the limit.
+  <!-- B2/T10/b2-T10-4 -->
+- **Fetched N-Triples and N-Quads files** now have a valid header. The
+  editor used to insert the Turtle shorthand `a`, a syntax error in both.
+  <!-- B2/T10/b2-T10-9 -->
+- **Relative IRIs in fetched Turtle and TriG files** resolve against the
+  final address after redirects. They used to point into the workspace.
+  <!-- B2/T10/b2-T10-10 -->
+- **Open Folder in Place** keeps reading the rest of the folder when one
+  branch is too deep. The editor tells you if it skipped part of the tree.
+  <!-- B2/T10/b2-T10-19 -->
+- **Dropping a large folder** stops reading directory entries at the scan
+  limit. The browser used to keep asking for batches it would discard.
+  <!-- B2/T10/b2-T10-20 -->
+- **The browser editor restarts the language server after a crash in
+  Fix All.** Hover and diagnostics used to stop working until a reload.
+  <!-- B2/T10/b2-T10-12 -->
+- **The browser editor recovers if its first worker stops at startup.**
+  It used to show an error even after a successful retry.
+  <!-- B2/T10/b2-T10-13 -->
+- **The browser editor and VS Code for the Web** release diagnostics for
+  closed files. They could accumulate with every file opened in a session.
+  <!-- B2/T10/b2-T10-21 -->
+- **The Outline in the browser editor** updates when you pause typing.
+  Clicking a symbol goes to its new line.
+  <!-- B2/T10/b2-T10-3 -->
+- **Deleting a query in the browser editor** cancels a running query and
+  clears its results. A new file with the same name starts with no result.
+  <!-- B2/T10/b2-T10-2 -->
+- **Removing a file from the Toolbox** removes its problems immediately.
+  Clicking a problem as its file disappears no longer disables the input.
+  <!-- B2/T10/b2-T10-5 -->
+- **The graph view lists a triple only once** when its subject and object
+  are the same node.
+  <!-- B2/T10/b2-T10-16 -->
+- **Expanding a cycle in the class hierarchy** stops at the repeated
+  class. It used to crash the graph view.
+  <!-- B2/T10/b2-T10-17 -->
+- **Graph search reveals a class on any page** of the hierarchy. It
+  used to leave matches beyond the first page out of view.
+  <!-- B2/T10/b2-T10-18 -->
+- **The graph view marks problems on large graphs faster.** It used to
+  check every problem in a file for every node in that file.
+  <!-- B2/T10/b2-T10-22 -->
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.

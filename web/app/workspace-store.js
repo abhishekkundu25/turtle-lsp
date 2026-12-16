@@ -264,6 +264,10 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     get conflicts() {
       return [...conflicts]
     },
+    /** Leaving now could lose text: a write was refused, or text here is not kept yet. */
+    get atRisk() {
+      return !kept() || this.unsaved.length > 0
+    },
     /** The files whose text here is not kept: waiting, being written, refused or in conflict. */
     get unsaved() {
       return [...new Set([...dirty, ...sending, ...conflicts])]

@@ -82,6 +82,33 @@ const setText = (page, text) =>
 const runButton = (page) => page.getByRole("button", { name: "Run Query" })
 const pane = (page) => page.getByRole("region", { name: "Query results" })
 
+async function importAnswer(page, query) {
+  await page.locator("#files-input").setInputFiles({ name: "answer.rq", mimeType: "text/plain", buffer: Buffer.from(query) })
+  await page.getByRole("tab", { name: "answer.rq" }).waitFor()
+}
+
+async function deleteAnswer(page) {
+  await item(page, "answer.rq").click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Delete" }).click()
+  await item(page, "answer.rq").waitFor({ state: "detached" })
+}
+
+test("a query file made again under the same name starts with no result", async () => {
+  const { page, close } = await open()
+  try {
+    await importAnswer(page, "ASK {}")
+    await runButton(page).click()
+    await pane(page).getByText("true", { exact: true }).waitFor()
+    await deleteAnswer(page)
+    await importAnswer(page, "ASK { FILTER(false) }")
+    assert.deepEqual(await pane(page).allInnerTexts(), [])
+    await runButton(page).click()
+    await pane(page).getByText("false", { exact: true }).waitFor()
+  } finally {
+    await close()
+  }
+})
+
 test("Run shows a query's rows in a table under the editor; the pane closes and follows its file", async () => {
   const { page, errors, close } = await open()
   try {
@@ -224,6 +251,42 @@ test("a query worker that fails to load gives an error, and the next run starts 
 })
 
 const cancelButton = (page) => page.getByRole("button", { name: "Cancel Query" })
+
+test("deleting a running query cancels it and leaves the next Run ready", async () => {
+  hookedWorker = true
+  const { page, errors, close } = await open()
+  try {
+    await importAnswer(page, "#hang\nASK {}")
+    await runButton(page).click()
+    await cancelButton(page).waitFor()
+    await deleteAnswer(page)
+    await importAnswer(page, "ASK { FILTER(false) }")
+    assert.equal(await pane(page).isVisible(), false)
+    await runButton(page).click()
+    await pane(page).getByText("false", { exact: true }).waitFor({ timeout: 10_000 })
+    assert.deepEqual(errors, [])
+  } finally {
+    hookedWorker = false
+    await close()
+  }
+})
+
+test("renaming a query keeps its result with the renamed file", async () => {
+  const { page, close } = await open()
+  try {
+    await importAnswer(page, "ASK {}")
+    await runButton(page).click()
+    await pane(page).getByText("true", { exact: true }).waitFor()
+    await item(page, "answer.rq").click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Rename" }).click()
+    await page.locator(".tree-input").fill("renamed.rq")
+    await page.locator(".tree-input").press("Enter")
+    await pane(page).getByText("renamed.rq").waitFor()
+    assert.equal(await pane(page).locator(".qbool").textContent(), "true")
+  } finally {
+    await close()
+  }
+})
 
 test("while a query runs, Run turns into Cancel: it ends the query, and the next run answers in a fresh worker", async () => {
   hookedWorker = true
