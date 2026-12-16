@@ -37,10 +37,8 @@
 
 use super::Server;
 use super::worker::Spawn;
-use crate::analysis::SparqlAnalysis;
 use crate::clock::Instant;
-use crate::diagnose::{self, DiagnosticInputs, Doc};
-use crate::workspace::{is_rdf_file, is_sparql_path, is_view, path_to_uri, uri_to_path};
+use crate::workspace::{is_rdf_file, is_view, path_to_uri, uri_to_path};
 use lsp_types::Diagnostic;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -49,12 +47,13 @@ use std::time::Duration;
 // workspace diagnostics are always off.
 #[cfg(not(target_arch = "wasm32"))]
 use {
-    crate::analysis::Encoding,
+    crate::analysis::{Encoding, SparqlAnalysis},
+    crate::diagnose::{self, DiagnosticInputs, Doc},
     crate::features::shacl_validate,
     crate::imports::Status,
     crate::knowledge::{Knowledge, Source},
     crate::settings::Settings,
-    crate::workspace::{Workspace, scan_roots_matching},
+    crate::workspace::{Workspace, is_sparql_path, scan_roots_matching},
     crossbeam_channel::{Receiver, Sender, never, unbounded},
     std::sync::Arc,
     std::sync::atomic::{AtomicU64, Ordering},
