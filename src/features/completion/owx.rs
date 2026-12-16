@@ -339,6 +339,12 @@ fn iri(
             item.filter_text = Some(filter);
         }
     }
+    // A literal's `datatypeIRI`, the one attribute so named.
+    let before = text[..span.start as usize].trim_end_matches(['"', '\'']);
+    let attr = before.trim_end().strip_suffix('=').unwrap_or("");
+    if attr.trim_end().ends_with("datatypeIRI") {
+        super::no_lang_string(&mut items);
+    }
     Some(CompletionList {
         is_incomplete: incomplete,
         items,
@@ -789,6 +795,25 @@ mod tests {
             &[],
             literal,
         );
+    }
+
+    /// A literal's datatype is never `rdf:langString`: the language is
+    /// `xml:lang`'s, and with none the literal is an error.
+    #[test]
+    fn a_literal_s_datatype_is_not_rdf_lang_string() {
+        let assertion = "<DataPropertyAssertion><DataProperty abbreviatedIRI=\":power\"/><NamedIndividual abbreviatedIRI=\":p1\"/>";
+        for literal in [
+            "<Literal datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#lang|\">1</Literal>",
+            "<Literal datatypeIRI = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#|'>1</Literal>",
+        ] {
+            let body = format!("{assertion}{literal}</DataPropertyAssertion>");
+            has(
+                &at_doc(&onto(&body)).labels(),
+                &[],
+                &["http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"],
+                literal,
+            );
+        }
     }
 
     /// Story 8 in a document with no `<Prefix>`, the class described only

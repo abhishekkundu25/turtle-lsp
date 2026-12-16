@@ -945,6 +945,13 @@ pub(crate) fn spaced(items: &mut [CompletionItem], replace: Range, text: &str, e
     }
 }
 
+/// Leaves out `rdf:langString`, at a literal's datatype: its language is
+/// the literal's tag, and a literal with a datatype has none.
+pub(crate) fn no_lang_string(items: &mut Vec<CompletionItem>) {
+    const LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+    items.retain(|i| i.data.as_ref().and_then(|d| d["iri"].as_str()) != Some(LANG_STRING));
+}
+
 /// Fill in documentation lazily so the list itself stays small.
 pub(crate) fn resolve(mut item: CompletionItem, k: &Knowledge) -> CompletionItem {
     let Some(iri) = item

@@ -105,6 +105,9 @@ pub(super) fn complete(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
+    if text[..e.word.start as usize].trim_end().ends_with("^^") {
+        super::no_lang_string(&mut items);
+    }
     if snippets && !paren {
         for item in &mut items {
             snippet(item);
@@ -398,6 +401,27 @@ mod tests {
              Declaration(NamedIndividual(:p1))\n\
              {axioms}\n)\n"
         )
+    }
+
+    /// A literal's datatype is never `rdf:langString`: a literal with
+    /// `^^` has no language tag, and with none it is an error.
+    #[test]
+    fn a_literal_s_datatype_is_not_rdf_lang_string() {
+        for (axiom, other) in [
+            ("DataPropertyAssertion(:power :p1 \"1\"^^rdf:lang|)", None),
+            (
+                "DataPropertyAssertion(:power :p1 \"1\"^^rdf:|)",
+                Some("rdf:PlainLiteral"),
+            ),
+        ] {
+            let labels = at_doc(&onto(axiom)).labels();
+            let found = other.is_none_or(|o| labels.iter().any(|l| l == o));
+            assert!(found, "{axiom}: {labels:?}");
+            assert!(
+                !labels.iter().any(|l| l == "rdf:langString"),
+                "{axiom}: {labels:?}"
+            );
+        }
     }
 
     /// Oracle finding O1: on a constructor's name, which a `(` follows,
