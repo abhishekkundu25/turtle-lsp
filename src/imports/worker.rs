@@ -55,13 +55,15 @@ pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
     }
 }
 
-pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
+/// Resolves each job's imports; `latest` is the newest generation, which a
+/// pass that is no longer wanted stops at.
+pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>, latest: Arc<AtomicU64>) {
     let mut memo = Memo::default();
     while let Ok(mut job) = jobs.recv() {
         // Only the latest job matters.
-        // A superseded job's refetch still counts.
+        // A superseded job's refetches still count.
         let take = |job: &mut Job, mut j: Job| {
-            j.refetch = j.refetch.or(job.refetch.take());
+            j.refetch.append(&mut job.refetch);
             *job = j;
         };
         loop {
@@ -75,7 +77,7 @@ pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
                 Err(_) => break,
             }
         }
-        let superseded = || !jobs.is_empty();
+        let superseded = || !jobs.is_empty() || latest.load(Ordering::Relaxed) != job.generation;
         // A bug on one pass must not leave the main loop waiting for its
         // answer: that pass is unresolved, with the reason, and the thread
         // goes on with a memo that starts over.
@@ -103,7 +105,7 @@ pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
 /// Resolve a job's imports transitively; `None` when a newer job arrived.
 pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool) -> Option<Done> {
     let req = &job.req;
-    if let Some(iri) = &job.refetch {
+    for iri in &job.refetch {
         memo.failed.remove(norm(iri));
     }
     let catalog = Catalog::scan(&req.roots);
@@ -190,7 +192,7 @@ mod tests {
                 fetch: vec![],
                 allow_private: true,
             },
-            refetch: None,
+            refetch: Vec::new(),
         }
     }
 
@@ -588,7 +590,7 @@ mod tests {
             [(c.clone(), Status::Unresolved("earlier".into()))]
         );
         assert!(log.lock().unwrap().is_empty());
-        j.refetch = Some(c.clone());
+        j.refetch = vec![c.clone()];
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         assert!(
             matches!(&done.status[0].1, Status::Unresolved(m) if m.contains("could not be fetched")),
@@ -872,7 +874,7 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 1);
         // ...until the user asks to fetch this import again. (The failure
         // used to be kept under the catalog's URL, which the IRI never named.)
-        j.refetch = Some(iri.to_string());
+        j.refetch = vec![iri.to_string()];
         resolve(&j, &mut memo, &|| false).unwrap();
         assert_eq!(*log.lock().unwrap(), ["/missing", "/missing"]);
         // A different mapping is not held to the old failure.
@@ -881,7 +883,7 @@ mod tests {
             format!(r#"<catalog><uri name="{iri}" uri="{base}/ok-new"/></catalog>"#),
         )
         .unwrap();
-        j.refetch = None;
+        j.refetch = Vec::new();
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         assert!(
             matches!(statuses(&done)[iri], Status::Loaded(_)),

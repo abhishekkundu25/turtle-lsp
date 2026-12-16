@@ -53,6 +53,7 @@ use lsp_types::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -107,8 +108,8 @@ struct Request {
 struct Job {
     generation: u64,
     req: Request,
-    /// An import to fetch again now, even if fetching it failed lately.
-    refetch: Option<String>,
+    /// Imports to fetch again now, even if fetching them failed lately.
+    refetch: Vec<String>,
 }
 
 /// One loaded ontology.
@@ -242,7 +243,7 @@ pub(crate) fn resolve_now(k: &Knowledge, roots: &[PathBuf], network: bool) -> Re
             fetch: Vec::new(),
             allow_private: allow_private_hosts(),
         },
-        refetch: None,
+        refetch: Vec::new(),
     };
     let Some(done) = resolve(&job, &mut Memo::default(), &|| false) else {
         return Resolved::default();
@@ -300,7 +301,10 @@ pub(crate) struct Imports {
     /// Imports the user asked to fetch this session.
     fetch: BTreeSet<String>,
     /// For the next job: see [`Job::refetch`].
-    refetch: Option<String>,
+    refetch: Vec<String>,
+    /// The newest generation, shared with the worker: it stops a pass that
+    /// is no longer wanted between two imports.
+    latest: Arc<AtomicU64>,
 }
 
 impl Default for Imports {
@@ -338,7 +342,8 @@ impl Imports {
             },
             allow_private: allow_private_hosts(),
             fetch: BTreeSet::new(),
-            refetch: None,
+            refetch: Vec::new(),
+            latest: Arc::default(),
         }
     }
 
@@ -446,6 +451,7 @@ impl Imports {
             return None;
         }
         self.generation += 1;
+        self.latest.store(self.generation, Ordering::Relaxed);
         let empty = req.imports.is_empty();
         self.last = Some(req.clone());
         if empty {
@@ -480,15 +486,16 @@ impl Imports {
         let job = Job {
             generation: self.generation,
             req,
-            refetch: self.refetch.take(),
+            refetch: std::mem::take(&mut self.refetch),
         };
         if self.jobs.is_none() {
             let (tx, rx) = unbounded();
             let (out, results) = unbounded();
+            let latest = self.latest.clone();
             let started = self.spawn.run(
                 "turtle-lsp-imports",
                 16 << 20,
-                move || worker(rx, out),
+                move || worker(rx, out, latest),
                 |_| {},
             );
             if started.is_err() {
@@ -519,7 +526,7 @@ impl Imports {
     /// [`Imports::sync`] even if it failed a moment ago.
     pub(crate) fn fetch(&mut self, iri: &str) {
         self.fetch.insert(iri.to_string());
-        self.refetch = Some(iri.to_string());
+        self.refetch.push(iri.to_string());
         self.last = None;
         self.seen = None;
     }
@@ -989,7 +996,7 @@ mod tests {
             imports.last.as_ref().unwrap().fetch,
             ["http://ex.com/other"]
         );
-        assert!(imports.refetch.is_none());
+        assert!(imports.refetch.is_empty());
         // Asking again sends another job, though the request is the same.
         imports.fetch("http://ex.com/other");
         imports.sync(&k, &[], false);
