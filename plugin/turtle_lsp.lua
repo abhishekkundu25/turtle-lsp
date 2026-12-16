@@ -26,7 +26,9 @@ local extension, pattern, no_modeline = {}, {}, {}
 for ext, filetype in pairs(served) do
   if filetype then
     extension[ext] = filetype
-    pattern[".*%." .. any_case(ext)] = filetype
+    -- After the extensions (a negative priority): a user's own file type
+    -- for a lower-case name still wins.
+    pattern[".*%." .. any_case(ext)] = { filetype, { priority = -1 } }
   end
   table.insert(no_modeline, "*." .. any_case(ext))
 end

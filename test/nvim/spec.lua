@@ -1022,6 +1022,14 @@ check("every row of the file-kind table, in any letter case, reads no modeline a
   end)
 end)
 
+check("a user's own file type for a served extension wins over the plugin's, in lower case", function()
+  vim.filetype.add({ extension = { nq = "text" } })
+  local lower, upper = vim.filetype.match({ filename = "a.nq" }), vim.filetype.match({ filename = "a.NQ" })
+  vim.filetype.add({ extension = { nq = "nquads" } })
+  assert(lower == "text", "a.nq: " .. tostring(lower))
+  assert(upper == "nquads", "a.NQ: " .. tostring(upper))
+end)
+
 check("the shipped root markers: turtle-lsp.json outranks .git, which outranks a nested prefixes.ttl", function()
   local markers = vim.lsp.config["turtle_lsp"].root_markers
   -- Forward slashes, as vim.fs.root answers (tempname has backslashes on Windows).
