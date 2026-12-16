@@ -989,6 +989,40 @@ fn a_component_checks_every_value_of_its_parameter() {
     }
 }
 
+/// A1/A4/A4-10: a SPARQL target row whose `?this` the data graph does not
+/// hold is a failure, not a node dropped in silence; once the data holds
+/// the node, it is validated.
+#[test]
+fn a_target_absent_from_the_data_is_not_dropped_silently() {
+    let shape = "ex:S sh:target [ a sh:SPARQLTarget ; sh:select \"SELECT ?this WHERE { BIND(<urn:missing> AS ?this) }\" ] ; sh:nodeKind sh:Literal .\n";
+    assert_eq!(counts(shape), (0, 1));
+    assert_eq!(
+        counts(&format!("{shape}<urn:x> <urn:p> <urn:missing> .")),
+        (1, 0)
+    );
+}
+
+/// A1/S7/S7-14: a `sh:target` whose node has no query of its own (a
+/// SPARQL target type) is a failure on the `sh:target` triple.
+#[test]
+fn a_target_without_a_query_is_a_failure() {
+    let body = "ex:TaggedTarget a sh:SPARQLTargetType ;\n  sh:parameter [ sh:path ex:tag ] ;\n  sh:select \"SELECT ?this WHERE { ?this <http://example.com/tagged> $tag }\" .\n\
+        ex:S a sh:NodeShape ; sh:target [ a ex:TaggedTarget ; ex:tag true ] ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n\
+        ex:d1 ex:tagged true .\n";
+    let r = bounded(body, Budget::default(), || false).unwrap();
+    assert_eq!(r.results.len(), 0);
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    let v = vocab::get();
+    let p = parse(
+        &format!("{HEAD}{body}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let g = Graph::new(&[&p.triples]);
+    let t = g.triple_at(r.failures[0].triple.expect("on a triple"));
+    assert_eq!(t.p, v.target);
+}
+
 #[test]
 fn malformed_and_forbidden_queries_are_failures() {
     for q in [
@@ -1050,6 +1084,33 @@ fn a_failure_row_in_a_nested_check_does_not_hide_a_later_violation() {
     // The second constraint is violated, so ex:I is, and sh:node ex:I is.
     let body = format!("ex:S sh:targetNode ex:x ; sh:node ex:I .\n{inner}");
     assert_eq!(counts(&body), (1, 1));
+}
+
+/// A1/A4/A4-04: only the boolean true in `?failure` is a failure; a row
+/// with any other `?failure` is a result.
+#[test]
+fn a_string_true_in_failure_is_a_result_not_a_failure() {
+    let row = |failure: &str| {
+        counts(&format!(
+            "ex:S sh:targetNode ex:x ; sh:sparql [ sh:select 'SELECT $this ?failure WHERE {{ BIND({failure} AS ?failure) }}' ] ."
+        ))
+    };
+    assert_eq!(row("\"true\""), (1, 0));
+    // (binding, (results, failures))
+    for (failure, expected) in [
+        ("true", (0, 1)),
+        ("\"true\"", (1, 0)),
+        ("\"1\"^^<http://www.w3.org/2001/XMLSchema#boolean>", (0, 1)),
+        (
+            "\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>",
+            (0, 1),
+        ),
+        ("false", (1, 0)),
+        ("1", (1, 0)),
+        ("<urn:true>", (1, 0)),
+    ] {
+        assert_eq!(row(failure), expected, "{failure}");
+    }
 }
 
 /// A `?failure` row in a nested SPARQL check does not use up the sink's

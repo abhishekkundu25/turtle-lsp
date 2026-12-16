@@ -399,6 +399,8 @@ struct ResultKey<'j> {
     param: (&'j str, u32),
     focus: TermKey<'j>,
     value: Option<TermKey<'j>>,
+    /// A computed `?value` ([`ValidationResult::computed_value`]).
+    computed: Option<String>,
     path: String,
     component: Iri,
     messages: Vec<(String, Option<Iri>)>,
@@ -431,6 +433,7 @@ fn result_key<'j>(
         param: (uri(d), i),
         focus: term(r.focus),
         value: r.value.map(term),
+        computed: r.computed_value.as_ref().map(|t| t.to_string()),
         path: format!("{:?}", r.path),
         component: r.component,
         messages: r.computed_messages.clone(),
@@ -1028,7 +1031,11 @@ impl Placer<'_, '_, '_> {
         let g = self.g;
         let param = g.triple_at(r.param).o;
         let p = self.name(d, param);
-        let value = r.value.map(|v| self.name(d, v)).unwrap_or_default();
+        let value = match (r.value, &r.computed_value) {
+            (Some(v), _) => self.name(d, v),
+            (None, Some(t)) => computed_name(self.prefixes(d), t),
+            (None, None) => String::new(),
+        };
         let focus = self.name(d, r.focus);
         let path = r.path.as_ref().map(|p| self.path_name(d, p));
         let of = path
@@ -1120,6 +1127,26 @@ fn term_name(g: &Graph, prefixes: &PrefixMap, id: Id) -> String {
             ),
             None => "a triple term".into(),
         },
+    }
+}
+
+/// A term a query computed, written as [`term_name`] writes a graph term.
+fn computed_name(prefixes: &PrefixMap, t: &spargebra::term::Term) -> String {
+    use spargebra::term::Term as T;
+    match t {
+        T::NamedNode(n) => short(n.as_str(), prefixes),
+        T::BlankNode(_) => "a blank node".into(),
+        T::Literal(l) => {
+            let dir = l.direction().map(|d| d.to_string());
+            strings::literal(
+                l.value(),
+                l.datatype().as_str(),
+                l.language(),
+                dir.as_deref(),
+                &mut |dt| short(dt, prefixes),
+            )
+        }
+        T::Triple(_) => "a triple term".into(),
     }
 }
 
@@ -1905,6 +1932,66 @@ mod tests {
                 "file:///w/a.ttl: \"กำลัง\" (ex:r of ex:a) is longer than 2 characters",
             ]
         );
+    }
+
+    /// B1/S7/B1-S7-7: a `?value` the query computed is named in the
+    /// message, and two results with different values stay two.
+    #[test]
+    fn a_computed_sparql_value_is_named_in_the_message() {
+        let doc = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this HAVING (COUNT(?x) > 1)\" ] .\n\
+                 ex:T sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) }}\" ] .\n\
+                 ex:a a ex:C ; ex:p \"u\", \"v\", \"w\" ; ex:name \"alice\" .\n"
+            ),
+        );
+        assert_eq!(
+            found(vec![doc]),
+            [
+                "file:///w/a.ttl: \"ALICE\" (ex:a) violates SPARQL",
+                "file:///w/a.ttl: 3 (ex:a) violates SPARQL",
+            ]
+        );
+    }
+
+    /// The class of B1/S7/B1-S7-7 and A1/A4/A4-10: whether the data graph
+    /// also holds a term a query computed changes no message.
+    #[test]
+    fn mentioning_a_computed_term_elsewhere_changes_no_result() {
+        let shapes = format!(
+            "{HEAD}ex:S sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this HAVING (COUNT(?x) > 1)\" ] .\n\
+             ex:T sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) BIND(<http://example.com/made> AS ?iri) }}\" ] .\n\
+             ex:U sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(IRI(CONCAT(STR(ex:), ?n)) AS ?value) }}\" ; sh:prefixes ex:P ] .\n\
+             ex:P sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.com/\" ] .\n\
+             ex:a a ex:C ; ex:p \"u\", \"v\", \"w\" ; ex:name \"alice\" .\n"
+        );
+        let base = found(vec![analysis("file:///w/a.ttl", &shapes)]);
+        assert_eq!(base.len(), 3, "{base:?}");
+        let mentioned = format!("{shapes}ex:z ex:q 3, \"ALICE\", ex:alice .\n");
+        assert_eq!(found(vec![analysis("file:///w/a.ttl", &mentioned)]), base);
+    }
+
+    /// A1/S7/S7-14: a target with no query of its own is one failure on
+    /// the shapes, however many datasets are validated.
+    #[test]
+    fn a_target_without_a_query_fails_once_with_datasets() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:TaggedTarget a sh:SPARQLTargetType ; sh:parameter [ sh:path ex:tag ] ;\n  sh:select \"SELECT ?this WHERE {{ ?this <http://example.com/tagged> $tag }}\" .\n\
+                 ex:S a sh:NodeShape ; sh:target [ a ex:TaggedTarget ; ex:tag true ] ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n"
+            ),
+        );
+        let dump = |n: usize| {
+            analysis(
+                &format!("file:///w/dump{n}.trig"),
+                &format!("{HEAD}ex:d{n} ex:tagged true .\n"),
+            )
+        };
+        let got = found(vec![shapes, dump(1), dump(2)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("file:///w/shapes.ttl: sh:target has no sh:select"));
     }
 
     #[test]

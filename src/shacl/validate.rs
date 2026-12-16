@@ -72,14 +72,17 @@ pub struct ValidationResult {
     /// predicate that is not allowed.
     pub path: Option<Path>,
     pub value: Option<Id>,
+    /// A SPARQL solution's `?value` that is not a term of the graph (a
+    /// count, a string the query built); `value` is then None.
+    pub(crate) computed_value: Option<RdfTerm>,
     /// `sh:sourceShape`.
     pub shape: Id,
     /// `sh:sourceConstraintComponent`.
     pub component: Iri,
     /// `sh:resultSeverity`: the shape's `sh:severity`, else `sh:Violation`.
     pub severity: Iri,
-    /// The shape's `sh:message` values (for SPARQL, the constraint's or
-    /// validator's).
+    /// The `sh:message` values (`fn messages`): the shape's, else for SPARQL
+    /// the constraint's or the validator's, else the component's.
     pub messages: Vec<Id>,
     /// Messages computed for this result: a SPARQL solution's `?message`, or
     /// `messages` with their `{?var}` / `{$var}` templates filled, as (text,
@@ -1557,6 +1560,7 @@ impl Run<'_, '_, '_> {
             messages: shape.messages.clone(),
             computed_messages: Vec::new(),
             constraint: None,
+            computed_value: None,
             param,
         };
         // A result for each value that `bad` says fails.
@@ -1835,6 +1839,7 @@ impl Run<'_, '_, '_> {
             focus,
             path,
             value,
+            computed_value: None,
             shape: shape.node,
             component: check.component,
             severity: shape.severity,
@@ -1882,13 +1887,20 @@ impl Run<'_, '_, '_> {
                 if run.halted() {
                     return ControlFlow::Break(());
                 }
-                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true") {
+                // The boolean true, in either of its forms.
+                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l))
+                    if matches!(l.value(), "true" | "1")
+                        && l.datatype().as_str() == vocab::get().xsd_boolean.as_str())
+                {
                     failed = true;
                     return ControlFlow::Continue(());
                 }
-                let value = match sol.get("value") {
-                    Some(t) => ix.id(t),
-                    None => shape.path.is_none().then_some(focus),
+                let (value, computed_value) = match sol.get("value") {
+                    Some(t) => match ix.id(t) {
+                        Some(id) => (Some(id), None),
+                        None => (None, Some(t.clone())),
+                    },
+                    None => (shape.path.is_none().then_some(focus), None),
                 };
                 let path = match sol.get("path") {
                     Some(RdfTerm::NamedNode(n)) => Some(Path::Predicate(Iri::intern(n.as_str()))),
@@ -1900,7 +1912,10 @@ impl Run<'_, '_, '_> {
                     }
                     _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
                 };
-                let r = result(value, path, computed);
+                let r = ValidationResult {
+                    computed_value,
+                    ..result(value, path, computed)
+                };
                 if sink.is_known(&r) {
                     known += 1;
                     return ControlFlow::Continue(());
@@ -2008,9 +2023,10 @@ impl Run<'_, '_, '_> {
         found.as_mut()?.remove(&focus)
     }
 
-    /// The focus nodes a SPARQL-based target (`sh:target` with `sh:select`)
-    /// selects: the values of `?this`.
-    fn sparql_target(&mut self, target: Id, out: &mut Vec<Id>) {
+    /// The focus nodes a SPARQL-based target (`sh:target` with `sh:select`,
+    /// stated by triple `i`) selects: the values of `?this`. A target with
+    /// no query, and nodes the data graph does not hold, are failures.
+    fn sparql_target(&mut self, i: u32, target: Id, out: &mut Vec<Id>) {
         let Some(ix) = self.ix else { return };
         let g = self.g;
         if g.objects(target, vocab::get().deactivated)
@@ -2019,7 +2035,18 @@ impl Run<'_, '_, '_> {
             return;
         }
         let query = match prepare(g, target, false, None, &Role::Target) {
-            None => return,
+            None => {
+                let f = Failure {
+                    node: target,
+                    triple: Some(i),
+                    message: "sh:target has no sh:select (SPARQL target types are not supported): it selects no focus nodes".into(),
+                    kind: FailureKind::Cut,
+                };
+                if !self.failures.contains(&f) {
+                    self.failures.push(f);
+                }
+                return;
+            }
             Some(Err(f)) => return self.failures.push(f),
             Some(Ok((query, _))) => query,
         };
@@ -2027,6 +2054,7 @@ impl Run<'_, '_, '_> {
         let before = out.len();
         let mut count = 0;
         let mut more = false;
+        let mut absent: FxHashSet<RdfTerm> = FxHashSet::default();
         let ev = self.ev;
         match ev.run(
             ix,
@@ -2038,8 +2066,12 @@ impl Run<'_, '_, '_> {
                     return ControlFlow::Break(());
                 }
                 count += 1;
-                if let Some(id) = sol.get("this").and_then(|t| ix.id(t)) {
-                    out.push(id);
+                match sol.get("this").map(|t| (t, ix.id(t))) {
+                    Some((_, Some(id))) => out.push(id),
+                    Some((t, None)) => {
+                        absent.insert(t.clone());
+                    }
+                    None => {}
                 }
                 ControlFlow::Continue(())
             },
@@ -2049,6 +2081,15 @@ impl Run<'_, '_, '_> {
                 None,
                 format!(
                     "the target selects more than {MAX_TARGETS} nodes: the rest are not validated"
+                ),
+                FailureKind::Cut,
+            ),
+            Ok(_) if !absent.is_empty() => self.fail_with(
+                target,
+                None,
+                format!(
+                    "the target selects {} node(s) not in the data graph: they are not validated",
+                    absent.len()
                 ),
                 FailureKind::Cut,
             ),
@@ -2103,7 +2144,7 @@ impl Run<'_, '_, '_> {
                     ),
                 }
             } else if p == v.target {
-                self.sparql_target(o, &mut out);
+                self.sparql_target(i, o, &mut out);
             }
         }
         dedup(&mut out);
