@@ -488,6 +488,30 @@ fn every_rdf12_turtle_form_parses_and_formats() {
 }
 
 #[test]
+fn an_empty_text_is_formatted_in_every_syntax() {
+    let o = Options::default();
+    for text in ["", " \n", "\u{feff}"] {
+        // The analyses of RDF and SPARQL read the text after its byte order
+        // mark; the JSON-LD formatter keeps it itself.
+        let body = text.trim_start_matches('\u{feff}');
+        for syntax in [
+            Syntax::Turtle,
+            Syntax::TriG,
+            Syntax::NTriples,
+            Syntax::NQuads,
+        ] {
+            assert!(fmt_as(body, syntax, &o).is_some(), "{syntax:?} {text:?}");
+        }
+        assert!(
+            turtle_lsp::jsonld::format::format(text, &o).is_some(),
+            "JSON-LD {text:?}"
+        );
+        let sparql = turtle_lsp::sparql::format(body, &PrefixMap::default(), None, &o);
+        assert!(sparql.is_ok(), "SPARQL {text:?}: {sparql:?}");
+    }
+}
+
+#[test]
 fn crlf_documents_stay_crlf() {
     let src = "ex:a ex:p ex:o ;\r\n  ex:q ex:r .\r\n";
     assert_eq!(

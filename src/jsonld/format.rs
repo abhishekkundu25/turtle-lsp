@@ -15,15 +15,17 @@ use crate::syntax::Span;
 /// The byte order mark, which the parser skips and the formatter keeps.
 const BOM: char = '\u{feff}';
 
-/// The formatted text, or `None` when the document has JSON syntax errors, is
-/// empty, or, as a safety net, when the result would not parse to the same
-/// JSON value.
+/// The formatted text, or `None` when the document has JSON syntax errors,
+/// or, as a safety net, when the result would not parse to the same JSON
+/// value. An empty document (white space, a byte order mark) is its own text.
 pub fn format(text: &str, opts: &Options) -> Option<String> {
     let doc = json::parse(text);
     if !doc.errors.is_empty() {
         return None;
     }
-    let root = doc.root.as_ref()?;
+    let Some(root) = doc.root.as_ref() else {
+        return Some(text.to_string());
+    };
     let nl = match text.find('\n') {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => "\r\n",
         _ => "\n",
@@ -164,6 +166,12 @@ mod tests {
     #[test]
     fn text_with_errors_is_left_alone() {
         assert_eq!(fmt("{\"a\":1,}"), None);
-        assert_eq!(fmt("\u{feff}"), None);
+    }
+
+    #[test]
+    fn an_empty_document_is_left_as_it_is() {
+        for text in ["", "  \n", "\u{feff}", "\u{feff}\r\n"] {
+            assert_eq!(fmt(text).as_deref(), Some(text), "{text:?}");
+        }
     }
 }

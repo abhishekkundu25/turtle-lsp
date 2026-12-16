@@ -357,6 +357,17 @@ test("format --check: exit 1, the files listed, nothing changed", (t) => {
   assert.equal(read(ws, "a.ttl"), UNFORMATTED)
 })
 
+test("format --check: an empty JSON-LD file is formatted (exit 0)", (t) => {
+  for (const text of ["", "  \n", "\ufeff"]) {
+    const ws = workspace(t, { "empty.jsonld": text })
+    const r = run(ws, ["format", "--check"])
+    assert.equal(r.code, 0, `${JSON.stringify(text)}: ${r.out}${r.err}`)
+    assert.equal(r.out, "")
+    assert.equal(run(ws, ["format"]).code, 0)
+    assert.equal(read(ws, "empty.jsonld"), text)
+  }
+})
+
 test("format: writes the files, and a second run changes nothing", (t) => {
   const ws = workspace(t, { "a.ttl": UNFORMATTED })
   const r = run(ws, ["format"])
