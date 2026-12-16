@@ -1241,20 +1241,7 @@ local function in_project(fn)
   vim.o.fileignorecase = false
   local ok, err = pcall(fn, dir)
   vim.o.fileignorecase = was
-  for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp" })) do
-    if c.root_dir and vim.fs.normalize(c.root_dir) == dir then
-      c:stop()
-      vim.wait(TIMEOUT, function()
-        return c:is_stopped()
-      end, 20)
-    end
-  end
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_get_name(b):sub(1, #dir) == dir then
-      vim.api.nvim_buf_delete(b, { force = true })
-    end
-  end
-  vim.fn.delete(dir, "rf")
+  wipe_under(dir)
   assert(ok, err)
 end
 
