@@ -426,29 +426,33 @@ impl Workspace {
     }
 
     /// Fails when a rename to the name prepareRename shows at `delta` into
-    /// the first `needle` of file `name` changes a graph: the user who
-    /// accepts the shown name gets no change. The files are put back as
-    /// they were. Nothing is checked where prepareRename offers no rename.
+    /// the first `needle` of file `name` is refused or changes a file: the
+    /// user who accepts the shown name gets no change. The files are put
+    /// back as they were. Nothing is checked where prepareRename offers no
+    /// rename.
     pub fn prepared_name_is_a_no_op(&mut self, name: &str, needle: &str, delta: usize) {
         self.prepared_name_is_a_no_op_at(&self.place(name, needle, delta));
     }
 
     /// [`Workspace::prepared_name_is_a_no_op`] at `place`.
     pub fn prepared_name_is_a_no_op_at(&mut self, place: &Place) {
-        let (name, needle) = (place.name.as_str(), "");
         let Ok(Some(shown)) = self.prepare_at(place) else {
             return;
         };
-        let (texts, graphs) = (self.texts(), self.graphs());
-        if let Ok(changed) = self.request_rename(place, &shown) {
-            let after = self.graphs();
-            for (name, text) in &texts {
-                std::fs::write(self.root.join(name), text).unwrap();
+        let texts = self.texts();
+        let outcome = self.request_rename(place, &shown);
+        for (name, text) in &texts {
+            std::fs::write(self.root.join(name), text).unwrap();
+        }
+        let at = format!("{}:{}:{}", place.name, place.line, place.character);
+        match outcome {
+            Ok(changed) => assert!(
+                changed.is_empty(),
+                "renaming at {at} to the prepared name {shown:?} changed {changed:?}"
+            ),
+            Err(message) => {
+                panic!("renaming at {at} to the prepared name {shown:?} was refused: {message}")
             }
-            assert!(
-                after == graphs,
-                "renaming {needle:?} in {name} to the prepared name {shown:?} changed {changed:?}:\n  before: {graphs:?}\n  after: {after:?}"
-            );
         }
     }
 

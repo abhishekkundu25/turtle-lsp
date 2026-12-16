@@ -186,12 +186,16 @@ fn the_prepared_name_sent_back_is_a_no_op() {
     assert_eq!(before[0], ["<http://example.org/people/A> <urn:p> \"x\" ."]);
     for name in ["one.jsonld", "three.ttl", "query.rq"] {
         let shown = w.prepare(name, "people/A", 7).unwrap().expect(name);
+        let texts = w.texts();
         let outcome = w.rename(name, "people/A", 7, &shown);
-        outcome.edited(&format!("{name}: the prepared name {shown:?}"));
+        let changed = outcome.edited(&format!("{name}: the prepared name {shown:?}"));
+        assert_eq!(
+            changed,
+            Vec::<String>::new(),
+            "{name}: renaming to {shown:?}"
+        );
+        assert_eq!(w.texts(), texts, "{name}: after renaming to {shown:?}");
         assert_eq!(graphs(&w), before, "{name}: after renaming to {shown:?}");
-        // The query names the IRI still, relative or in full.
-        assert!(w.text("query.rq").contains("people/A>"), "{name}");
-        assert!(!w.text("query.rq").contains("people/people"), "{name}");
     }
 }
 

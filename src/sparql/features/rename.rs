@@ -339,6 +339,9 @@ pub(crate) fn shared_prefix_edits(
     enc: Encoding,
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
+    if old == new {
+        return Ok(());
+    }
     let mut renamed: Vec<(&SparqlAnalysis, Vec<(Span, String)>)> = Vec::new();
     for d in docs {
         let st = d.doc.structure();
@@ -438,6 +441,9 @@ fn sparql_term_edits(
     enc: Encoding,
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
+    if old == new_iri {
+        return Ok(());
+    }
     for d in docs {
         if let Some(at) = said_without_text(d, old) {
             return Err(format!(

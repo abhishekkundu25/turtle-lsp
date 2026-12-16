@@ -1306,6 +1306,10 @@ pub(crate) fn renamed_iri_in(
         let cut = old.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
         format!("{}{new_name}", &old[..cut])
     };
+    // The name it has: nothing to check, as nothing is written.
+    if iri == old {
+        return Ok(iri);
+    }
     checked_iri(iri)
 }
 
@@ -1369,6 +1373,10 @@ pub(crate) fn rename_term(
     rdfxml: RdfXml,
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
+    // The name it has, as prepareRename shows it: no document changes.
+    if old == new_iri {
+        return Ok(());
+    }
     let Visited {
         turtle,
         jsonld,
