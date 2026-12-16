@@ -1556,10 +1556,12 @@ impl Run<'_, '_, '_> {
         room: usize,
         known: Option<&dyn Fn(&ValidationResult) -> bool>,
     ) -> bool {
-        crate::rdf::graph::clear_small(&mut self.unknown);
         self.checks = self.budget.checks;
         let before = out.len();
         loop {
+            // An unknown answer may have rested on a check that has failed
+            // since: each pass asks again.
+            crate::rdf::graph::clear_small(&mut self.unknown);
             self.again = false;
             let mut sink = Sink::new(out, room).known(known);
             self.check(si, focus, &mut sink);

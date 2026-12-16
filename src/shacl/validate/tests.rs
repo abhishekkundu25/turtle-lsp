@@ -3175,6 +3175,30 @@ fn results_do_not_depend_on_the_order_of_statements_or_values() {
     }
 }
 
+/// Neon review item 3: an answer that was unknown while an outer check
+/// was taken to conform is not kept once that check fails. ex:S on ex:y
+/// is unknown in the first pass (ex:Back rests on ex:R, and ex:Inc has a
+/// pattern the engine does not take); ex:R fails on sh:class, so in the
+/// second pass ex:Back, and with it ex:S, does not conform.
+#[test]
+fn an_unknown_answer_that_rested_on_a_failed_check_is_asked_again() {
+    let (found, failures) = named(
+        "ex:R sh:targetNode ex:x ; sh:property [ sh:path ex:p ; sh:node ex:S ] ; sh:class ex:Missing .\n\
+         ex:S sh:and ( ex:Back ex:Inc ) .\n\
+         ex:Back sh:property [ sh:path ex:q ; sh:node ex:R ] .\n\
+         ex:Inc sh:pattern \"(\" .\n\
+         ex:x ex:p ex:y .\nex:y ex:q ex:x .",
+    );
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(
+        found,
+        [
+            "x Some(\"x\") ClassConstraintComponent",
+            "x Some(\"y\") NodeConstraintComponent"
+        ]
+    );
+}
+
 /// ex:x against `sh:not ex:S1`, where ex:S1 to ex:S2999 and ex:T1 to
 /// ex:T2999 are a ladder of `rung` (`sh:node` or `sh:property`): ex:Si and
 /// ex:Ti each have both ex:Si+1 and ex:Ti+1 as its value. No path step is
