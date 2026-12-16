@@ -359,11 +359,18 @@ pub(crate) fn load_lenient(
             );
         }
     }
+    // The file that standard input replaces, whatever its name is: the name
+    // may be a link to it. (A scan finds no link, so the names are equal.)
+    let replaced = stdin.as_ref().map(|(path, _)| canonical(path));
+    let is_replaced = |p: &Path| {
+        replaced
+            .as_ref()
+            .is_some_and(|r| p.file_name() == r.file_name() && canonical(p) == *r)
+    };
     let mut context_paths: Vec<PathBuf> = match (context, root_files) {
         (Context::Workspace, Some(found)) => found
             .into_iter()
-            .filter(|p| is_rdf_file(p) && !reported.contains(p))
-            .filter(|p| stdin.as_ref().is_none_or(|(path, _)| p != path))
+            .filter(|p| is_rdf_file(p) && !reported.contains(p) && !is_replaced(p))
             .collect(),
         _ => Vec::new(),
     };
