@@ -125,7 +125,7 @@ impl Operand {
 /// A construct open: its keyword, and how far its operands so far fill its
 /// signature. It takes its operands one by one, in order, and says what
 /// may come next.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Construct {
     k: Keyword,
     /// The slot of its signature the next operand is tried at, and how
@@ -205,6 +205,13 @@ impl Construct {
         }
         keywords.sort_by_key(|k| Keyword::ALL.iter().position(|x| x == k));
         (keywords, iris)
+    }
+
+    /// Whether, after `op`, a literal may still come.
+    fn then_literal(&self, op: Operand) -> bool {
+        let mut c = self.clone();
+        c.take(op);
+        c.slots().any(|(cat, t)| accepts(cat, t, Operand::Literal))
     }
 
     /// The key list the next operand is, if its slot is one: the `( … )`
@@ -322,9 +329,14 @@ fn ontology_follows(text: &str, parsed: &Parsed, at: u32) -> bool {
 
 /// Whether the next token after `at` is a `(`, comments skipped.
 pub(crate) fn paren_follows(text: &str, at: u32) -> bool {
+    next(text, at) == Kind::LParen
+}
+
+/// The kind of the next token after `at`, comments skipped.
+fn next(text: &str, at: u32) -> Kind {
     let mut lexer = Lexer::new(text);
     lexer.seek(at as usize);
-    lexer.next(&mut Errors::default()).kind == Kind::LParen
+    lexer.next(&mut Errors::default()).kind
 }
 
 /// Where the tokens before `before` are read from: the end of the last
@@ -507,6 +519,20 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
                 let mut items = items();
                 items.retain(|&k| phase(k).is_some_and(|p| p >= *at));
                 (items, Iris::None)
+            }
+            // Before a string, with nothing typed: only what leaves the
+            // string a slot.
+            Frame::Construct(c)
+                if word.start as usize == offset && next(text, word.end) == Kind::String =>
+            {
+                let (mut keywords, iris) = c.expects();
+                keywords.retain(|&k| c.then_literal(Operand::Construct(k)));
+                let iris = if c.then_literal(Operand::Iri) {
+                    iris
+                } else {
+                    Iris::None
+                };
+                (keywords, iris)
             }
             Frame::Construct(c) => c.expects(),
             Frame::Group(keys) => keys.expects(),

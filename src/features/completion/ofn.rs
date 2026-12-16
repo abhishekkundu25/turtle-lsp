@@ -59,11 +59,6 @@ pub(super) fn complete(
         return CompletionResponse::Array(vec![]);
     };
     let typed = &text[e.word.start as usize..offset];
-    // A string is the last operand of every construct that takes one,
-    // and only a literal goes before it: with nothing typed, no term fits.
-    if typed.is_empty() && text[e.word.end as usize..].starts_with('"') {
-        return CompletionResponse::Array(vec![]);
-    }
     let replace = a.range(enc, e.word);
     let prefixes = expected::prefixes(&a.parsed);
     // The terms, and the keywords and prefixes, which keep their places
@@ -113,6 +108,7 @@ pub(super) fn complete(
             snippet(item);
         }
     }
+    super::spaced(&mut items, replace, text, e.word.end as usize);
     debug_assert!(items.len() <= LIMIT);
     CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
@@ -447,15 +443,19 @@ mod tests {
         }
     }
 
-    /// Oracle finding: a string is the last operand of every construct
-    /// that takes one, and only a literal precedes it (`DataOneOf`). With
-    /// nothing typed before it, no term fits: nothing is offered (a term
-    /// was one operand too many, `:Pump rdf:nil "pump"`).
+    /// Oracle finding: with nothing typed before a string that fills the
+    /// construct's last slot, no term or keyword fits: nothing is offered
+    /// (a term was one operand too many, `:Pump rdf:nil "pump"`).
     #[test]
     fn nothing_is_offered_before_a_string() {
         for axiom in [
             "AnnotationAssertion(:note :Pump |\"pump\")",
             "AnnotationAssertion(:note :Pump |\"pump\"@en)",
+            // Neon review: white space or a comment before the string.
+            "AnnotationAssertion(:note :Pump | \"pump\")",
+            "AnnotationAssertion(:note :Pump | # c\n\"pump\")",
+            "DataPropertyAssertion(:power :p1 | \"1\")",
+            "DataOneOf(| \"a\")",
         ] {
             assert_eq!(
                 at_doc(&onto(axiom)).labels(),
@@ -466,6 +466,42 @@ mod tests {
         // Typed text before it is still completed.
         let labels = at_doc(&onto("AnnotationAssertion(:note :Pu|\"pump\")")).labels();
         assert!(labels.iter().any(|l| l == ":Pump"), "{labels:?}");
+    }
+
+    /// Neon review: where a construct's next slot is followed by one a
+    /// string fills (a value after its property), the slot is offered, and
+    /// an item accepted is not joined to the string.
+    #[test]
+    fn a_slot_before_a_string_s_slot_is_offered() {
+        let ontology =
+            |a: &str| format!("Prefix(:=<http://example.org/o#>)\nOntology(<urn:o> {a})\n");
+        for (text, label, written) in [
+            (ontology("Annotation(|\"pump\")"), "rdfs:label", "rdfs:label "),
+            (
+                onto("SubClassOf(:Pump DataHasValue(|\"1\"^^xsd:integer))"),
+                ":power",
+                ":power ",
+            ),
+            (
+                onto("SubClassOf(:Pump DataHasValue(| \"1\"))"),
+                ":power",
+                ":power",
+            ),
+            (
+                onto(
+                    "SubClassOf(:Pump DataHasValue(:power DatatypeRestriction(xsd:integer |\"1\")))",
+                ),
+                "xsd:minInclusive",
+                "xsd:minInclusive ",
+            ),
+        ] {
+            let at = at_doc(&text);
+            let item = at.item(label);
+            let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+                panic!("{text}: no edit")
+            };
+            assert_eq!(e.new_text, written, "{text}");
+        }
     }
 
     #[test]
