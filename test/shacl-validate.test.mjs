@@ -377,6 +377,148 @@ test("shacl.onType false: typing does not validate, saving does", async () => {
   }
 })
 
+test("after an edit above it, a violation is published on its own line, and none past the end of the text", async () => {
+  const w = await session({ initializationOptions: { shacl: { onType: false } } })
+  const file = path.join(w.dir, "data", "pump.ttl")
+  try {
+    w.s.open(w.pump, BAD)
+    save(w.s, w.pump, file, BAD)
+    const [first] = shacl(await until(w.s, w.pump, (d) => shacl(d).length > 0))
+    const line = first.range.start.line
+    assert.equal(BAD.split("\n")[line].slice(first.range.start.character, first.range.end.character), '"P07"')
+    // A line above: the violation is one line down, on the same text.
+    w.s.edit(w.pump, { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, "# one more line\n")
+    const moved = shacl(await w.s.diagnosticsFor(w.pump))
+    assert.deepEqual(
+      moved.map((d) => d.range),
+      [{ start: { ...first.range.start, line: line + 1 }, end: { ...first.range.end, line: line + 1 } }],
+    )
+    // Its statement deleted (all but the comment lines): the violation goes with it.
+    const lines = BAD.split("\n").length
+    w.s.edit(w.pump, { start: { line: 2, character: 0 }, end: { line: lines, character: 0 } }, "")
+    assert.deepEqual(shacl(await w.s.diagnosticsFor(w.pump)), [])
+  } finally {
+    await w.end()
+  }
+})
+
+// Five pumps, each with a designation that breaks the shape: the result is
+// on the designation's value.
+const PUMP_SHAPES = `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:PumpShape a sh:NodeShape ; sh:targetClass ex:Pump ;
+  sh:property [ sh:path ex:designation ; sh:pattern "^=" ] .
+`
+const pumps = (n) =>
+  "@prefix ex: <http://example.org/> .\n" +
+  Array.from({ length: n }, (_, i) => `\nex:pump${i} a ex:Pump ;\n    ex:label "Pump ${i}" ;\n    ex:designation "P${i}" .\n`).join("")
+
+// A server over the shapes and `text` as data.ttl, the document open; its
+// SHACL results once there are `count`.
+async function pumpServer(text, count, opts = {}) {
+  const dir = tempDir("turtle-shacl-pumps-")
+  fs.writeFileSync(path.join(dir, "shapes.ttl"), PUMP_SHAPES)
+  fs.writeFileSync(path.join(dir, "data.ttl"), text)
+  const s = await startServer({ cwd: dir, ...opts })
+  await s.request("workspace/symbol", { query: "" })
+  const uri = uriOf(path.join(dir, "data.ttl"))
+  const end = async () => {
+    await s.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  try {
+    s.open(uri, text)
+    const results = shacl(await until(s, uri, (d) => shacl(d).length === count))
+    return { s, dir, uri, results, end }
+  } catch (e) {
+    await end()
+    throw e
+  }
+}
+
+test("whatever is typed, every published SHACL result is where a fresh run puts it, or absent", async () => {
+  const seed = Number(process.env.SHACL_EDIT_SEED ?? 20261216)
+  let state = seed
+  const random = (n) => {
+    // mulberry32
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return (((t ^ (t >>> 14)) >>> 0) % n)
+  }
+  let text = pumps(5)
+  const w = await pumpServer(text, 5, { initializationOptions: { shacl: { onType: false } } })
+  const key = (d) => JSON.stringify(d.range)
+  // The pumps whose flagged value an edit changed: their result may be absent.
+  const touched = new Set()
+  const log = []
+  try {
+    for (let step = 0; step < 24; step++) {
+      const lines = text.split("\n")
+      const left = lines.flatMap((l, i) => (/^ex:pump\d+ a /.test(l) ? [i] : []))
+      const first = left[random(left.length)]
+      const id = Number(/^ex:pump(\d+)/.exec(lines[first])[1])
+      // Its label's line and its designation's: lines may have come between.
+      const labelled = lines.findIndex((l, i) => i > first && l.includes("ex:label"))
+      const flagged = lines.findIndex((l, i) => i > first && l.includes("ex:designation"))
+      // The flagged value, with its language tag when it has one.
+      const written = /"P[^"]*"(@en)?/.exec(lines[flagged])
+      const value = { line: flagged, character: written.index }
+      const valueEnd = { line: flagged, character: written.index + written[0].length }
+      const inside = { line: flagged, character: written.index + 2 }
+      const at = (p, insert) => [{ start: p, end: p }, insert]
+      const lineStart = (line) => ({ line, character: 0 })
+      const kinds = [
+        () => at(lineStart(random(lines.length)), `# step ${step}\n`),
+        () => at(lineStart(random(lines.length)), "\n"),
+        // A statement above this pump's, which starts as it does.
+        () => at(lineStart(first), `ex:other${step} ex:label "o" .\n`),
+        () => at({ line: labelled, character: lines[labelled].lastIndexOf('"') }, "x"),
+        // Beside the flagged value, with white space between.
+        () => at(valueEnd, " "),
+        () => at(value, " "),
+        () => at({ line: flagged, character: lines[flagged].length }, " # more"),
+        // Inside the flagged value, and against it (a language tag, once).
+        () => (touched.add(id), at(inside, "x")),
+        () => (touched.add(id), written[1] ? at(inside, "y") : at(valueEnd, "@en")),
+        // The whole statement, while more than two are left.
+        () => (left.length > 2 ? [{ start: lineStart(first), end: lineStart(flagged + 1) }, ""] : at(lineStart(0), "\n")),
+      ]
+      const kind = random(kinds.length)
+      const [range, insert] = kinds[kind]()
+      log.push(`${kind}@${range.start.line}:${range.start.character}`)
+      const offset = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character
+      text = text.slice(0, offset(range.start)) + insert + text.slice(offset(range.end))
+      w.s.edit(w.uri, range, insert)
+      const published = shacl(await w.s.diagnosticsFor(w.uri).catch((e) => Promise.reject(new Error(`${log.join(" ")}: ${e.message}\n${w.s.stderr}`))))
+
+      const now = text.split("\n")
+      const count = now.filter((l) => /^ex:pump\d+ a /.test(l)).length
+      const fresh = await pumpServer(text, count)
+      await fresh.end()
+      const where = `SHACL_EDIT_SEED=${seed}, step ${step} (${log.join(" ")})`
+      const expected = new Set(fresh.results.map(key))
+      for (const d of published) assert.ok(expected.has(key(d)), `${where}: a result at ${key(d)}, where a fresh run has none`)
+      // A result no edit touched is still there.
+      const shown = new Set(published.map(key))
+      for (const d of fresh.results) {
+        let line = d.range.start.line
+        while (!/^ex:pump\d+ a /.test(now[line])) line--
+        const pump = Number(/^ex:pump(\d+)/.exec(now[line])[1])
+        assert.ok(touched.has(pump) || shown.has(key(d)), `${where}: the result of ex:pump${pump} is gone`)
+      }
+      if (step === 23) {
+        // A save validates again: the list is complete.
+        save(w.s, w.uri, path.join(w.dir, "data.ttl"), text)
+        const all = await until(w.s, w.uri, (d) => shacl(d).length === count)
+        assert.deepEqual(shacl(all).map(key).sort(), [...expected].sort(), where)
+      }
+    }
+  } finally {
+    await w.end()
+  }
+})
+
 // The test client answers window/workDoneProgress/create with null (success).
 const PROGRESS = { window: { workDoneProgress: true } }
 

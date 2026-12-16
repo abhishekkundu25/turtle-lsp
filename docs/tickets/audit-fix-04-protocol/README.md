@@ -24,7 +24,7 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 | 14 | [A changed query refreshes the reference lenses it changes](14-lens-channel.md) | `B2/T6/b2-T6-2` | todo | 13, 17 (lock) | **`src/server/refresh.rs`**, **`src/server.rs`** (open, change, close, watched files), `test/lens.test.mjs` |
 | 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | todo | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
 | 16 | [A result ID of a closed file names the text on disk](16-result-ids.md) | `A1/A5/A5-11` | done | — | **`src/server.rs`** (~:1540), **`src/server/tests.rs`** |
-| 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | todo | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
+| 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | done | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
 | 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | todo | 12-17 | `tests/refresh_oracle.rs` (new) |
 | 19 | [One "newest job wins" worker](19-worker-latest.md) | — (plan items O2, O7) | todo | 17, 21 (lock) | `src/worker.rs`, **`src/features/shacl_validate.rs`**, **`src/server/shacl.rs`**, **`src/reasoning/worker.rs`**, `src/reasoning/diagnostics.rs`, **`src/server/reasoning.rs`**, **`src/server/workspace_diagnostics.rs`** |
 | 20 | [The main loop does not wait for a proof, or validate after a query edit](20-main-loop-leftovers.md) | — (plan items P8, P6) | done | — | `src/features/hover.rs`, **`src/ide/display.rs`** (~:32-50), **`src/server.rs`** (~:768, ~:1057-1060, the hover arm), **`src/server/tests.rs`**, `test/reasoning-hover.test.mjs` |
@@ -158,7 +158,30 @@ ticket is written for):
 
 ## Departures
 
-(none yet)
+- **13:** a label or definition entry also carries a 32-bit hash of its
+  text as written (`Keyed::exact`; the entry stays 24 bytes), because the
+  text key folds letter case and outer white space: without it `Apple` to
+  `apple` moves no channel. The diff is the scan `counts::repost` already
+  makes (`src/knowledge/counts.rs`, not in the ticket's file list).
+- **16:** the line "a closed `.rq` file pulled twice gets no `unchanged`
+  answer" is not asserted: at this base a closed query still has a `disk`
+  result ID, and `audit-fix-03` ticket 14 removes it. The class test
+  asserts that `unchanged` is never answered for a report that changed, and
+  states as a table where a full report is answered for one that did not
+  (an undone edit; any index change, for a closed file): "exactly when"
+  cannot hold for an ID that names versions.
+- **17:** the stored results are not moved through an edit composed in the
+  workspace. Each document's results keep the text they are placed on and
+  their bytes in it (`src/server/results.rs`, new); when the document is
+  diagnosed on another text, they move by the difference of the two texts
+  (what both start with and end with). `src/workspace.rs` and
+  `src/workspace/document.rs` are not touched. What changes against the
+  ticket: a full-text `didChange` leaves out only the results in the part
+  that changed; a result that lands after an edit made during its run, a
+  file opened with another text and an undo need no case of their own. The
+  cost is one comparison of the two texts per change of a document that has
+  results (about 23 µs per MB). `relatedInformation` locations and the line
+  numbers written in a reasoning message are not moved.
 
 ## Follow-ups
 

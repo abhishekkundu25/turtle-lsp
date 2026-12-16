@@ -80,6 +80,7 @@ pub(crate) mod progress;
 mod reasoning;
 mod refresh;
 mod registrations;
+mod results;
 mod shacl;
 mod timers;
 pub(crate) mod wire;
@@ -1499,6 +1500,14 @@ impl Server {
     fn diagnostics_for(&mut self, uri: &str) -> Result<Option<Vec<Diagnostic>>, String> {
         let cached_import = !self.ws.is_diagnosed(uri);
         guard("diagnostics", || {
+            // The results of the last runs, moved to the text as it is now.
+            let (shacl, reasoning) = (&mut self.shacl.results, &mut self.reasoning_runs.results);
+            if (shacl.places(uri) || reasoning.places(uri))
+                && let Some(now) = self.ws.analysis(uri)
+            {
+                shacl.follow(uri, &now, self.enc);
+                reasoning.follow(uri, &now, self.enc);
+            }
             let status = |iri: &str| self.imports.statuses().get(iri);
             let imported = |uri: &str| crate::imports::imports_file(self.imports.files(), uri);
             let inputs = DiagnosticInputs {
@@ -1931,13 +1940,13 @@ impl Server {
             self.timers.clear(Timer::ShaclProgress);
             self.progress
                 .end(&self.client, Work::Shacl, "Validation off".into());
-            if self.shacl.clear() {
+            if self.shacl.results.clear() {
                 self.knowledge_changed();
             }
             return;
         };
         if self.spawn == Spawn::Inline {
-            let outcome = shacl::run_inline(&job);
+            let outcome = shacl::run_inline(job);
             self.shacl_outcome(outcome);
             return;
         }
@@ -1966,7 +1975,7 @@ impl Server {
             let summary = shacl::violation_summary(&o.diagnostics, shacl_validate::SKIPPED_CODE);
             self.progress.end(&self.client, Work::Shacl, summary);
         }
-        if self.shacl.set_results(o.diagnostics) {
+        if self.shacl.results.set(o.diagnostics, &o.docs, self.enc) {
             self.knowledge_changed();
         }
     }
@@ -2083,7 +2092,7 @@ impl Server {
             let summary = reasoning::summary(&o.diagnostics);
             self.progress.end(&self.client, Work::Reasoning, summary);
         }
-        if self.reasoning_runs.set_results(o.diagnostics) {
+        if (self.reasoning_runs).set_results(o.diagnostics, &o.docs, self.enc) {
             self.knowledge_changed();
         }
     }

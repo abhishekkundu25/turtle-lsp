@@ -449,6 +449,7 @@ fn outcome(
     crate::reasoning::Outcome {
         generation,
         diagnostics: Default::default(),
+        docs: Vec::new(),
         stopped,
     }
 }
@@ -1186,6 +1187,127 @@ fn an_embedded_open_or_close_validates_once_the_host_pauses() {
         json!({"textDocument": {"uri": "file:///w/a.ttl"}}),
     )]);
     waits(&mut e);
+}
+
+/// Two nodes that break a shape, `ex:a` on line 3 and `ex:b` on line 4.
+const BROKEN: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://e.org/> .\n\
+    ex:S a sh:NodeShape ; sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n\
+    ex:a a ex:T .\nex:b a ex:T .\n";
+
+/// The lines of the SHACL results last published for `uri` in `sent`.
+fn shacl_lines(sent: &[Message], uri: &str) -> Option<Vec<u64>> {
+    sent.iter().rev().find_map(|m| match m {
+        Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+        {
+            let all = n.params["diagnostics"].as_array().unwrap().iter();
+            let shacl = all.filter(|d| d["code"] == "shacl-violation");
+            Some(
+                shacl
+                    .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+                    .collect(),
+            )
+        }
+        _ => None,
+    })
+}
+
+fn change(uri: &str, version: i32, change: Value) -> Message {
+    notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [change]}),
+    )
+}
+
+/// One line, `text`, inserted before line `line`.
+fn line_inserted(line: u32, text: &str) -> Value {
+    let at = json!({"line": line, "character": 0});
+    json!({"range": {"start": at, "end": at}, "text": text})
+}
+
+/// The results of the last validation stay on their statements while the
+/// text changes, edit after edit; one whose text an edit changed is left
+/// out, and the next validation brings it back.
+#[test]
+fn shacl_results_move_with_the_text_until_the_next_validation() {
+    let mut e = embedded();
+    let uri = "file:///w/a.ttl";
+    open(&mut e, uri, BROKEN);
+    e.server.validate_shacl();
+    assert_eq!(shacl_lines(&e.handle(vec![]), uri), Some(vec![3, 4]));
+    e.server.timers.clear(Timer::ShaclTyping);
+
+    // A line above, then a line below, in two steps far apart: the
+    // results between them stay.
+    let sent = e.handle(vec![change(uri, 2, line_inserted(0, "# above\n"))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![4, 5]));
+    let sent = e.handle(vec![change(uri, 3, line_inserted(6, "# below\n"))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![4, 5]));
+    // A client that sends the whole text: what it changed is found. One
+    // more line above, and `ex:a` renamed.
+    let text = format!("# first\n# above\n{BROKEN}# below\n").replace("ex:a a", "ex:aa a");
+    let sent = e.handle(vec![change(uri, 4, json!({"text": text}))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![6]), "ex:b alone");
+    // The same text again changes nothing.
+    let sent = e.handle(vec![change(uri, 5, json!({"text": text}))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![6]));
+    // No validation ran meanwhile; the next one has both again.
+    e.server.validate_shacl();
+    assert_eq!(shacl_lines(&e.handle(vec![]), uri), Some(vec![5, 6]));
+}
+
+/// A validation reads the text as it is when it starts. Its results land
+/// after an edit made while it ran: they are shown on the text as it is now.
+#[test]
+fn results_that_land_after_an_edit_are_shown_where_the_text_is_now() {
+    let (here, host) = wire::memory();
+    let (mut server, _, _) =
+        Server::configure(here, json!({"capabilities": {}}), Spawn::Thread).unwrap();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/a.ttl";
+    let open =
+        json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": BROKEN}});
+    server.handle(notify("textDocument/didOpen", open)).unwrap();
+    // The validation that the open scheduled, as it would run on its thread.
+    let docs: Vec<_> = (server.ws.knowledge().docs())
+        .map(|(_, s, a)| (s, a.clone()))
+        .collect();
+    let job = (server.shacl)
+        .job(docs, server.layers.settings(), server.enc, Vec::new)
+        .expect("shapes to validate");
+    server
+        .handle(change(uri, 2, line_inserted(0, "# above\n# above\n")))
+        .unwrap();
+    server.shacl_outcome(shacl::run_inline(job));
+    server.step(None).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![5, 6]));
+}
+
+/// Results for a file that is not open are placed on the text on disk. The
+/// file is opened with another text: they are shown where that text has
+/// their statements.
+#[test]
+fn results_of_a_closed_file_move_to_the_text_it_is_opened_with() {
+    let dir = temp_dir("results-open");
+    let root = path_to_uri(&dir).unwrap();
+    let mut e = Embedded::start(json!({
+        "capabilities": {},
+        "workspaceFolders": [{"uri": root, "name": "w"}],
+    }))
+    .unwrap()
+    .0;
+    std::fs::write(dir.join("a.ttl"), BROKEN).unwrap();
+    let uri = path_to_uri(&dir.join("a.ttl")).unwrap();
+    e.handle(vec![notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 1}]}),
+    )]);
+    e.server.validate_shacl();
+    assert_eq!(e.server.shacl.diagnostics()[&uri].len(), 2);
+    let sent = open(&mut e, &uri, &format!("# unsaved\n{BROKEN}"));
+    assert_eq!(shacl_lines(&sent, &uri), Some(vec![4, 5]));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
