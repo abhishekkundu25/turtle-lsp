@@ -25,6 +25,15 @@ pub const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub(crate) const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 pub const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 
+/// The IRIs a parse makes (a namespace and a local name, a reference
+/// resolved against the base) total at most this many bytes per byte of
+/// text, plus [`MIN_IRI_BYTES`]: the interner keeps every IRI for good, and
+/// a long namespace or base used by many short names would otherwise make
+/// it keep far more than the text. The budget of the frontends that build
+/// IRIs from parts (RDF/XML, OWL, JSON-LD).
+pub(crate) const IRI_BYTES_PER_BYTE: usize = 16;
+pub(crate) const MIN_IRI_BYTES: usize = 1 << 20;
+
 /// The language a document is written in. One parser reads the first four:
 /// TriG adds graph blocks to Turtle, N-Triples is read as Turtle with every
 /// construct N-Triples forbids reported as an error, and N-Quads is N-Triples

@@ -128,17 +128,12 @@
 use super::tree::{Document, Keyword as K, NodeKind};
 use super::{CODE, MAX_ERRORS, MAX_WARNINGS, STANDARD, more_warnings};
 use crate::syntax::{
-    BlankId, Form, Iri, Node, Parsed, PrefixDecl, RDF, Ref, Role, Severity, Span, Statement,
-    Syntax, SyntaxError, Triple, XSD,
+    BlankId, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, PrefixDecl, RDF, Ref,
+    Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::sync::OnceLock;
-
-/// The IRIs a parse makes total at most this many bytes per byte of text,
-/// plus [`MIN_IRI_BYTES`]: the interner keeps every IRI for good.
-pub(crate) const IRI_BYTES_PER_BYTE: usize = 16;
-pub(crate) const MIN_IRI_BYTES: usize = 1 << 20;
 
 /// The triples of a parse number at most this many per byte of text, plus
 /// [`MIN_TRIPLES`].

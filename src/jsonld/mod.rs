@@ -952,6 +952,27 @@ mod tests {
         assert!(jt <= tt * 4, "JSON-LD {jt:?} vs Turtle {tt:?}");
     }
 
+    /// The lib tests' counter (`owx::timing::work`) counts what a JSON-LD
+    /// parse allocates on this thread: more than nothing, and in proportion
+    /// to the nodes of the document.
+    #[test]
+    fn a_parse_is_counted_by_the_shared_counter() {
+        use crate::owx::timing::work::{counted, doubles};
+        let [small, _] = doubles("nodes", 500, |n| {
+            let nodes: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"@id": "urn:s{i}", "urn:p": "o"}}"#))
+                .collect();
+            let text = format!("[{}]", nodes.join(","));
+            // A first parse interns the IRIs, so the count does not depend
+            // on what other threads interned.
+            drop(parse(&text, None, &NoNetwork::default()));
+            let (p, work) = counted(|| parse(&text, None, &NoNetwork::default()));
+            assert_eq!(p.triples.len(), n);
+            work
+        });
+        assert!(small.allocations > 500, "{small:?}");
+    }
+
     #[test]
     fn the_deepest_json_expands_on_a_small_stack() {
         // As deep as the JSON parser goes (`MAX_DEPTH` levels in all, the

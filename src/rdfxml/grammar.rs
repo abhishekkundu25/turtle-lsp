@@ -134,21 +134,13 @@
 
 use super::xml::{self, Attr, End, Event, Name, Ns, Refs, Scanner, Tag};
 use crate::syntax::{
-    BlankId, Direction, Form, Iri, Node, Parsed, PrefixUse, RDF, Ref, Role, Severity, Span,
-    Statement, Syntax, SyntaxError, Triple, XSD, has_scheme,
+    BlankId, Direction, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, PrefixUse, RDF,
+    Ref, Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD, has_scheme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
 const ITS: &str = "http://www.w3.org/2005/11/its";
-
-/// The IRIs a parse makes (a namespace and a local name, a reference
-/// resolved against the base) total at most this many bytes per byte of
-/// text, plus [`MIN_IRI_BYTES`]: the interner keeps every IRI for good, and
-/// a long namespace or base used by many short names would otherwise make
-/// it keep far more than the text.
-const IRI_BYTES_PER_BYTE: usize = 16;
-const MIN_IRI_BYTES: usize = 1 << 20;
 
 /// The XML literals of a parse (`rdf:parseType="Literal"`, written as
 /// exclusive canonical XML) total at most this many bytes per byte of

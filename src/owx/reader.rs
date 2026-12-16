@@ -41,12 +41,14 @@
 //! from its own; a `nodeID` may be `_:` and an `NCName`.
 
 use super::CODE;
-use crate::ofn::rdf::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES};
 use crate::ofn::signature::{Cat, Entity, Rep, Slot, is_axiom, keyword_in, signature};
 use crate::ofn::tree::{Document, Keyword, Node, NodeKind};
 use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_warnings, shown};
 use crate::rdfxml::xml::{self, Attr, End, Event, Ns, Prolog, Refs, Scanner, Tag};
-use crate::syntax::{Form, Iri, PrefixDecl, Severity, Span, SyntaxError, has_scheme};
+use crate::syntax::{
+    Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, PrefixDecl, Severity, Span, SyntaxError,
+    has_scheme,
+};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 

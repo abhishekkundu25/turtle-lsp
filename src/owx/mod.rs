@@ -69,7 +69,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod timing;
+pub(crate) mod timing;
 
 use crate::syntax::Parsed;
 #[cfg(test)]

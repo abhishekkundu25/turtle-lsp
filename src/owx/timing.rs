@@ -13,10 +13,8 @@
 
 use super::source::OwlXml;
 use super::{CODE, printer, reader};
-use crate::ofn::rdf::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES};
 use crate::rdfxml::xml::{Event, Prolog, Scanner};
-use crate::syntax::Parsed;
-use crate::syntax::SyntaxError;
+use crate::syntax::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES, Parsed, SyntaxError};
 use std::time::{Duration, Instant};
 
 /// The time of each stage of one reading of `text`: the scanner alone,
@@ -177,9 +175,11 @@ const CLOSE: &str = "</Ontology>\n";
 /// The work counted on this thread while [`work::counted`] runs: the lib
 /// test binary's allocator, which counts allocations, the key of the
 /// reader's prefix map, which counts its hashes and comparisons, and the
-/// reader's bases, which count the bytes read through them.
+/// reader's bases, which count the bytes read through them. The counts of
+/// allocations are every module's tests' to use: they are the same on every
+/// machine.
 #[allow(unsafe_code)]
-pub(super) mod work {
+pub(crate) mod work {
     use super::super::reader::Str;
     use std::alloc::{GlobalAlloc, Layout};
     use std::cell::Cell;
@@ -187,7 +187,7 @@ pub(super) mod work {
 
     /// What one reading did.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(in crate::owx) struct Work {
+    pub(crate) struct Work {
         /// Calls to allocate or reallocate.
         pub allocations: u64,
         /// Bytes allocated, and those a reallocation added.
@@ -219,12 +219,28 @@ pub(super) mod work {
     }
 
     /// `f`'s result and the work it did on this thread.
-    pub(in crate::owx) fn counted<T>(f: impl FnOnce() -> T) -> (T, Work) {
+    pub(crate) fn counted<T>(f: impl FnOnce() -> T) -> (T, Work) {
         WORK.set(Work::default());
         ON.set(true);
         let out = f();
         ON.set(false);
         (out, WORK.get())
+    }
+
+    /// `run(n)` and `run(2 * n)` allocate in proportion: the larger at most
+    /// 2.2 times the bytes of the smaller. Returns the work of each.
+    #[track_caller]
+    pub(crate) fn doubles(what: &str, n: usize, run: impl Fn(usize) -> Work) -> [Work; 2] {
+        let [small, big] = [run(n), run(2 * n)];
+        eprintln!("{what}: {small:?} at {n}, {big:?} at {}", 2 * n);
+        assert!(
+            big.bytes as f64 <= small.bytes as f64 * 2.2,
+            "{what}: {} bytes at {}, {} at {n}",
+            big.bytes,
+            2 * n,
+            small.bytes
+        );
+        [small, big]
     }
 
     /// The server's allocator (mimalloc, as `main.rs` sets it), counting on
