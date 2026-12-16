@@ -248,7 +248,7 @@ pub fn rdf_term_rename(
 }
 
 pub(crate) use navigation::{external_prefix_at, external_prefix_uses};
-pub(crate) use rename::{effect as rename_effect, kept_query};
+pub(crate) use rename::{effect as rename_effect, kept_query, prepare_refusal};
 
 /// For an RDF document's `textDocument/rename` of prefix `old` (to `new`)
 /// that a prefixes.ttl declares: adds the edits for the SPARQL documents

@@ -392,3 +392,19 @@ fn a_relative_owl_xml_iri_without_xml_base_stays_relative() {
     w.rename("o.owx", "#Z", 1, "A").edited("back");
     assert_eq!(w.text("o.owx"), owx);
 }
+
+/// A1/A1/A1-05: in an update, `ex:` of the first operation is declared
+/// nowhere, and the second declares its own. A rename at the first one
+/// renames the first operation's names; the second's stay.
+#[test]
+fn an_undeclared_prefix_of_an_update_is_renamed_where_it_is_undeclared() {
+    let update =
+        "INSERT DATA { ex:a ex:p 1 } ;\nPREFIX ex: <urn:x:>\nINSERT DATA { ex:b ex:p 2 }\n";
+    let mut w = Workspace::new("undeclared-prefix", &[("u.ru", update)]);
+    let outcome = w.rename("u.ru", "ex:a", 1, "local");
+    assert_eq!(outcome.edited("an undeclared prefix"), ["u.ru"]);
+    assert_eq!(
+        w.text("u.ru"),
+        "INSERT DATA { local:a local:p 1 } ;\nPREFIX ex: <urn:x:>\nINSERT DATA { ex:b ex:p 2 }\n"
+    );
+}

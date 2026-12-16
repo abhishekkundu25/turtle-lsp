@@ -106,7 +106,7 @@ fn loc(q: &SparqlAnalysis, enc: Encoding, span: Span) -> Option<Location> {
 
 /// The binding of the prefix under the cursor: the `PREFIX` line there,
 /// else the source of the prefixed name's prefix.
-fn source_of(q: &SparqlAnalysis, of: &PrefixOf) -> Option<PrefixSource> {
+pub(super) fn source_of(q: &SparqlAnalysis, of: &PrefixOf) -> Option<PrefixSource> {
     match of {
         PrefixOf::Line(p) => (q.doc.structure().prefixes.iter())
             .position(|d| std::ptr::eq(d, *p))

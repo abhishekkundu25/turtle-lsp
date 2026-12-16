@@ -5,7 +5,7 @@
 //! term rename started in an RDF document.
 
 use super::actions::text_edits;
-use super::navigation::{Target, occurrences, prefix_of, target_at, with_others};
+use super::navigation::{Target, occurrences, prefix_of, source_of, target_at, with_others};
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation::{self as rdf, edited_uri, shown};
 use crate::features::prefixes::Scope;
@@ -47,6 +47,32 @@ pub(crate) fn prepare_rename(
     Some(PrepareRenameResponse::Range(q.range(enc, span)))
 }
 
+/// Why prepareRename refuses at `pos` of `q`: a prefix the query takes
+/// from outside, which a rename there always refuses
+/// ([`external_prefix`]). `prefix_file` gives the prefixes.ttl of `q`.
+pub(crate) fn prepare_refusal(
+    q: &SparqlAnalysis,
+    enc: Encoding,
+    pos: Position,
+    prefix_file: impl FnOnce() -> Option<Arc<Analysis>>,
+) -> Option<String> {
+    let name = super::navigation::external_prefix_at(q, enc, pos)?;
+    Some(external_prefix(&name, prefix_file()))
+}
+
+/// Why prefix `old` of a query, which takes it from outside, is not renamed
+/// there: where it is declared (the prefixes.ttl `prefix_file`, else the
+/// settings).
+fn external_prefix(old: &str, prefix_file: Option<Arc<Analysis>>) -> String {
+    match prefix_file.filter(|pf| pf.parsed.prefixes.iter().any(|p| p.name == old)) {
+        Some(pf) => format!(
+            "prefix '{old}:' is declared in {}; rename it there",
+            shown(&pf.uri)
+        ),
+        None => format!("prefix '{old}:' comes from the turtle.prefixes setting; rename it there"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rename(
     q: &SparqlAnalysis,
@@ -65,10 +91,11 @@ pub(crate) fn rename(
         Target::Var(v) => {
             changes.insert(edited_uri(&q.uri)?, rename_var(q, enc, v, new_name)?);
         }
-        Target::Prefix { name, span, .. } => {
+        Target::Prefix { name, of, .. } => {
+            let source = source_of(q, &of);
             changes.insert(
                 edited_uri(&q.uri)?,
-                rename_prefix(q, enc, &name, span.start, new_name, prefix_file)?,
+                rename_prefix(q, enc, &name, source, new_name, prefix_file)?,
             );
         }
         Target::Term(r) => {
@@ -238,7 +265,7 @@ fn rename_prefix(
     q: &SparqlAnalysis,
     enc: Encoding,
     old: &str,
-    at: u32,
+    source: Option<PrefixSource>,
     new_name: &str,
     prefix_file: Option<Arc<Analysis>>,
 ) -> Result<Vec<TextEdit>, String> {
@@ -247,22 +274,8 @@ fn rename_prefix(
     if !is_pn_prefix(new) {
         return Err(format!("'{new_name}' is not a valid prefix name"));
     }
-    let external = st
-        .refs
-        .iter()
-        .any(|r| r.span.start == at && r.prefix == Some(PrefixSource::External));
-    if external {
-        return Err(
-            match prefix_file.filter(|pf| pf.parsed.prefixes.iter().any(|p| p.name == old)) {
-                Some(pf) => format!(
-                    "prefix '{old}:' is declared in {}; rename it there",
-                    shown(&pf.uri)
-                ),
-                None => format!(
-                    "prefix '{old}:' comes from the turtle.prefixes setting; rename it there"
-                ),
-            },
-        );
+    if source == Some(PrefixSource::External) {
+        return Err(external_prefix(old, prefix_file));
     }
     if new == old {
         return Ok(Vec::new());
@@ -279,12 +292,15 @@ fn rename_prefix(
             shown(&q.uri)
         ));
     }
-    let declared = st.prefixes.iter().any(|p| p.name == old);
+    // The binding at the cursor: the query's declarations of the name, or
+    // none (an undeclared name, in an update an operation that declares it
+    // left alone).
+    let declared = matches!(source, Some(PrefixSource::Declared(_)));
     // Whole tokens: the `old:` of each declaration, each `old:local`.
     let mut reps: Vec<(Span, String)> = st
         .prefixes
         .iter()
-        .filter(|p| p.name == old)
+        .filter(|p| declared && p.name == old)
         .map(|p| renamed_pname(q, p.name_span, old, new))
         .collect();
     reps.extend(
@@ -440,7 +456,7 @@ mod tests {
     fn a_prefix_is_renamed_only_to_a_valid_prefix_name() {
         let text = "PREFIX ex: <http://example.org/>\nSELECT * { ex:a ex:p ?o }\n";
         let q = SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(PrefixMap::default()));
-        let at = text.find("ex:").unwrap() as u32;
+        let at = Some(PrefixSource::Declared(0));
         for bad in ["1x", "a.", "a b", "-a"] {
             assert!(
                 rename_prefix(&q, Encoding::Utf16, "ex", at, bad, None).is_err(),
@@ -475,6 +491,60 @@ mod tests {
         assert_eq!(renamed("ex:b", 1).unwrap(), want);
         let err = renamed("ex:a", 1).unwrap_err();
         assert!(err.contains("turtle.prefixes setting"), "{err}");
+    }
+
+    /// A1-05: the uses of an undeclared prefix are renamed where it is
+    /// undeclared; a later operation's declaration of the name and its uses
+    /// are another prefix.
+    #[test]
+    fn an_undeclared_prefix_is_renamed_where_it_is_undeclared() {
+        let text =
+            "INSERT DATA { ex:a ex:p 1 } ;\nPREFIX ex: <urn:x:>\nINSERT DATA { ex:b ex:p 2 }\n";
+        let q = SparqlAnalysis::new("file:///q.ru".into(), text, Arc::default());
+        let k = Knowledge::default();
+        let pos = q.position(Encoding::Utf8, (text.find("ex:a").unwrap() + 1) as u32);
+        let rdfxml = rdf::RdfXml::Edit;
+        let edit = rename(&q, &k, Encoding::Utf8, pos, "local", None, &[], rdfxml).unwrap();
+        let declared = text.find("PREFIX").unwrap();
+        let want = format!(
+            "{}{}",
+            text[..declared].replace("ex:", "local:"),
+            &text[declared..]
+        );
+        assert_eq!(
+            applied(&q, &edit.changes.unwrap().into_values().next().unwrap()),
+            want
+        );
+    }
+
+    /// b2-T1-6: prepareRename on a prefix the query takes from outside is
+    /// refused with rename's message: from prefixes.ttl, from the settings.
+    #[test]
+    fn prepare_refuses_an_external_prefix() {
+        let text = "PREFIX own: <urn:own:>\nSELECT * { ex:a own:p ?o }\n";
+        let external = PrefixMap::from_iter([("ex".to_string(), "urn:shared:".to_string())]);
+        let q = SparqlAnalysis::new("file:///w/q.rq".into(), text, Arc::new(external));
+        let at = |needle: &str| q.position(Encoding::Utf8, (text.find(needle).unwrap() + 1) as u32);
+        let pf = Arc::new(Analysis::new(
+            "file:///w/prefixes.ttl".into(),
+            "@prefix ex: <urn:shared:> .\n",
+            Arc::default(),
+            false,
+        ));
+        let refused =
+            |pf: Option<Arc<Analysis>>| prepare_refusal(&q, Encoding::Utf8, at("ex:a"), || pf);
+        let from_file = refused(Some(pf.clone())).unwrap();
+        assert!(
+            from_file.contains("prefixes.ttl; rename it there"),
+            "{from_file}"
+        );
+        let from_settings = refused(None).unwrap();
+        assert!(
+            from_settings.contains("turtle.prefixes setting"),
+            "{from_settings}"
+        );
+        let own = prepare_refusal(&q, Encoding::Utf8, at("own:p"), || Some(pf));
+        assert_eq!(own, None);
     }
 
     /// A shared rename edits the names a query takes from outside, and is
@@ -585,14 +655,30 @@ mod tests {
             SparqlAnalysis::new("file:///q.rq".into(), text, Arc::new(PrefixMap::default()))
         };
         let q = query("PREFIX :<http://e/>\nSELECT * { :s :p ?o }\n");
-        let edits = rename_prefix(&q, Encoding::Utf8, "", 7, "ex", None).unwrap();
+        let edits = rename_prefix(
+            &q,
+            Encoding::Utf8,
+            "",
+            Some(PrefixSource::Declared(0)),
+            "ex",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             applied(&q, &edits),
             "PREFIX ex:<http://e/>\nSELECT * { ex:s ex:p ?o }\n"
         );
         // A name glued to the variable before it.
         let q = query("PREFIX : <http://e/>\nSELECT * { ?s:p ?o }\n");
-        let edits = rename_prefix(&q, Encoding::Utf8, "", 7, "ex", None).unwrap();
+        let edits = rename_prefix(
+            &q,
+            Encoding::Utf8,
+            "",
+            Some(PrefixSource::Declared(0)),
+            "ex",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             applied(&q, &edits),
             "PREFIX ex: <http://e/>\nSELECT * { ?s ex:p ?o }\n"

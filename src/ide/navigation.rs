@@ -184,7 +184,8 @@ impl Session<'_> {
     }
 
     /// `textDocument/prepareRename`: `Err` refuses with its message (a
-    /// JSON-LD term of a bundled or remote context), `Ok(None)` is nothing
+    /// JSON-LD term of a bundled or remote context, a query's prefix from
+    /// outside), `Ok(None)` is nothing
     /// to rename at `pos`, no document at `uri` or a view of a file.
     pub(crate) fn prepare_rename(
         &mut self,
@@ -194,10 +195,16 @@ impl Session<'_> {
         if is_view(uri) {
             return Ok(None);
         }
-        let rdfxml = self.rdfxml();
-        match self.doc(uri) {
-            Some(Doc::Rdf(a)) => navigation::prepare_rename(&a, self.enc, pos, rdfxml),
-            Some(Doc::Sparql(q)) => Ok(sparql_features::prepare_rename(&q, self.enc, pos)),
+        let (rdfxml, enc) = (self.rdfxml(), self.enc);
+        match self.find(uri) {
+            Some((_, Doc::Rdf(a))) => navigation::prepare_rename(&a, enc, pos, rdfxml),
+            Some((u, Doc::Sparql(q))) => {
+                let prefix_file = || self.prefix_file_for(&u);
+                match sparql_features::prepare_refusal(&q, enc, pos, prefix_file) {
+                    Some(why) => Err(why),
+                    None => Ok(sparql_features::prepare_rename(&q, enc, pos)),
+                }
+            }
             None => Ok(None),
         }
     }
