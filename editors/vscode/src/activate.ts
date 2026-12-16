@@ -13,8 +13,12 @@ import { QueryResults, queryResultsFeature, type QueryResultsProbe } from "./que
 export type { DocumentFilter }
 
 export interface ClientSetup {
-  /** The documents the server handles. The server starts once one is open or the workspace has an RDF file. */
-  documentSelector: DocumentFilter[]
+  /**
+   * The documents the server handles, in the window's folders as they are
+   * now: asked for each client and each check. The server starts once one
+   * is open or the workspace has an RDF file.
+   */
+  documentSelector(): DocumentFilter[]
   /**
    * Builds a new, not yet started client from `options`, or returns
    * `undefined` after telling the user why there is no server to run. Called
@@ -73,8 +77,9 @@ function clientOptions(
   client: () => BaseLanguageClient | undefined,
   results: QueryResults,
 ): LanguageClientOptions {
+  const selector = setup.documentSelector()
   return {
-    documentSelector: setup.documentSelector,
+    documentSelector: selector,
     // The settings, and the opt-in to formatting and code actions registered
     // for the documents the server writes, completion for every document,
     // and rename for every document but OWL/XML and OWL Functional ones (not
@@ -89,7 +94,7 @@ function clientOptions(
       // stay in our schemes.
       // The client hands this request no token of its own.
       handleRegisterCapability: async (params, next) => {
-        await next(registrationsInSchemes(params, setup.documentSelector), new vscode.CancellationTokenSource().token)
+        await next(registrationsInSchemes(params, selector), new vscode.CancellationTokenSource().token)
       },
       // Run query's result object opens in the query's Query Results panel.
       executeCommand: results.middleware,
@@ -160,7 +165,7 @@ let serverHandle: ServerHandle<BaseLanguageClient> | undefined
 
 export async function activate(context: vscode.ExtensionContext, setup: ClientSetup): Promise<TurtleApi> {
   /** Whether the client sends `doc` to the server. */
-  const served = (doc: vscode.TextDocument): boolean => vscode.languages.match(setup.documentSelector, doc) > 0
+  const served = (doc: vscode.TextDocument): boolean => vscode.languages.match(setup.documentSelector(), doc) > 0
   const results = new QueryResults(context)
   context.subscriptions.push(results)
   const handle = (serverHandle = new ServerHandle<BaseLanguageClient>(() => {

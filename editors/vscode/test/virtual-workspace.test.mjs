@@ -2,7 +2,7 @@
 // virtual file system (src/server.ts `planWorkspace`), and what it tells the user.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { planWorkspace } from "../src/server.ts"
+import { planWorkspace, restartFor } from "../src/server.ts"
 
 const disk = (name) => ({ scheme: "file", authority: "", path: `/work/${name}`, name })
 const github = (repo, authority = "github") => ({ scheme: "vscode-vfs", authority, path: `/${repo}`, name: repo.split("/")[1] })
@@ -72,4 +72,19 @@ test("a virtual window that gains a folder on disk runs the server, and loses it
   assert.equal(planWorkspace([vfs]).runServer, false)
   assert.equal(planWorkspace([vfs, disk]).runServer, true)
   assert.equal(planWorkspace([vfs]).runServer, false)
+})
+
+test("a change of the window's folders on disk restarts the server; a change of its virtual folders only does not", () => {
+  const vfs = github("ex/data")
+  // Added, removed, reordered.
+  assert.equal(restartFor([disk("a")], [disk("a"), disk("b")]), true)
+  assert.equal(restartFor([disk("a"), disk("b")], [disk("a")]), true)
+  assert.equal(restartFor([disk("a"), disk("b")], [disk("b"), disk("a")]), true)
+  // The same list; a virtual folder added to or removed from a window on disk.
+  assert.equal(restartFor([disk("a"), disk("b")], [disk("a"), disk("b")]), false)
+  assert.equal(restartFor([disk("a")], [disk("a"), vfs]), false)
+  assert.equal(restartFor([disk("a"), vfs], [disk("a")]), false)
+  // Whether a server runs at all changes.
+  assert.equal(restartFor([], [vfs]), true)
+  assert.equal(restartFor([vfs], [vfs, disk("a")]), true)
 })

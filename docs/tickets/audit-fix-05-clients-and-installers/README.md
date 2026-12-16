@@ -12,7 +12,7 @@ No ticket of this PR edits Rust.
 | 01 | [A stand-in for the vscode module](01-vscode-host-stand-in.md) | — (test harness) | done | — | `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new) |
 | 02 | [The graph view shows the answer to the question it asked](02-graph-answers.md) | `B2/T8/b2-T8-3`, `B2/T8/b2-T8-4` | done | 01 | **`editors/vscode/src/graph.ts`** (~:124-156), `editors/vscode/src/graph-webview.js`, `editors/vscode/test/graph.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
 | 03 | [The Query Results panel acts on the run it shows](03-query-results-panel.md) | `B2/T8/b2-T8-12`, `B2/T8/b2-T8-13` | done | 01 | `editors/vscode/src/query-results.ts`, `editors/vscode/src/query-results-view.js`, `editors/vscode/test/query-results.test.mjs`, `editors/vscode/test/query-results-panel.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
-| 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | todo | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
+| 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | done | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
 | 05 | [A document opened during activation starts the server](05-activation-open.md) | `B2/T8/b2-T8-5` | todo | 01 | **`editors/vscode/src/activate.ts`** (~:215-224), `editors/vscode/test/activation.test.mjs` (new) |
 | 06 | [The browser's file sync leaves the server with the files that exist](06-web-file-sync.md) | `B2/T8/b2-T8-15`, `B2/T8/b2-T8-16`, `B2/T8/b2-T8-14` | todo | 01, 04 (lock) | `editors/vscode/src/web/files.ts`, **`editors/vscode/src/web/extension.ts`** (~:153-161), **`editors/vscode/src/activate.ts`** (~:15-30, ~:183), **`editors/vscode/src/graph.ts`** (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new) |
 | 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | todo | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
@@ -117,7 +117,24 @@ Open choices that are local to this PR:
 
 ## Departures
 
-(none yet)
+- **05-C, settled by ticket 04 in real VS Code (1.144 and 1.151, test
+  window).** `B2/T8/b2-T8-8` shows in a window that already has several
+  folders: after `updateWorkspaceFolders` adds a local folder,
+  `ASK { <urn:b> <urn:p> <urn:c> }` stays false on `main`
+  (`test/suite-roots.cjs`). In a window of one folder it does not show:
+  VS Code turns the window into an untitled workspace of both folders, and
+  no folder change reaches the running extension (one extension host, no
+  `onDidChangeWorkspaceFolders`, no further request in two minutes). The
+  fix is the same; the finding is "in a multi-root workspace", and the
+  maintainer may lower it from high. The one-folder case is not kept as a
+  test: it waits until the launch times out.
+- **04:** a folder change in a window whose server never started (activated
+  by a JSON file, no RDF file) starts none; on `main` a change that turned
+  the server on or off ran Restart, which starts one.
+- **02:** the page's request matching is in a new
+  `editors/vscode/src/graph-requests.js`, which the page imports, instead
+  of an export of `graph-webview.js` under an `acquireVsCodeApi` guard: the
+  page script stays as it was, and the test loads the small file alone.
 
 ## Follow-ups
 
