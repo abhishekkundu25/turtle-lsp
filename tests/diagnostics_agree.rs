@@ -176,7 +176,8 @@ struct Editor {
     stdin: ChildStdin,
     messages: Receiver<Message>,
     next_id: i32,
-    /// Every `publishDiagnostics` so far, by URI, in order.
+    /// Every `publishDiagnostics` so far, by file ([`below_folder`]), in
+    /// order.
     published: HashMap<String, Vec<Publication>>,
 }
 
@@ -282,7 +283,7 @@ impl Editor {
             };
             match &message {
                 Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
-                    let uri = n.params["uri"].as_str().unwrap().to_string();
+                    let uri = below_folder(n.params["uri"].as_str().unwrap()).to_string();
                     let lines = lines_of_server(&n.params["diagnostics"]);
                     let version = n.params["version"].as_i64();
                     self.published
@@ -324,7 +325,8 @@ impl Editor {
 
     /// The publications for `uri` so far.
     fn publications(&self, uri: &str) -> &[Publication] {
-        self.published.get(uri).map_or(&[], Vec::as_slice)
+        let file = below_folder(uri);
+        self.published.get(file).map_or(&[], Vec::as_slice)
     }
 
     /// Wait until a publication for `uri` after its first `seen` ones is one
@@ -360,6 +362,16 @@ impl Drop for Editor {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The name of the folder of [`closed_files_agree`], up to the process id.
+const FOLDER: &str = "turtle-lsp-closed-agree-";
+
+/// What names a file of that folder in `uri`, however the URI spells what
+/// is above the folder (the server and this test may write a Windows drive
+/// differently): the path from the folder's name on.
+fn below_folder(uri: &str) -> &str {
+    uri.rsplit_once(FOLDER).map_or(uri, |(_, below)| below)
 }
 
 /// The `file:` URI of `path`, as the other integration tests make it: on
@@ -415,7 +427,7 @@ fn checked(root: &Path) -> HashMap<String, Vec<String>> {
 fn closed_files_agree() {
     let rdf = "<http://x/a> foaf:name \"A\" .\n";
     let query = "SELECT ?x WHERE { ?a bad:foo ?b }\n";
-    let root = std::env::temp_dir().join(format!("turtle-lsp-closed-agree-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("{FOLDER}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
