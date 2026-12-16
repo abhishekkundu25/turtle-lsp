@@ -20,7 +20,7 @@
   `out.graphs` is in text order.
 
 **Blocked by:** 07 (the kind function that this ticket caches per subject).
-**Status:** todo.
+**Status:** done.
 **Size:** M.
 
 Files: **`src/features/symbols.rs`** (~:90-165, ~:170-240 and tests), **`src/jsonld/to_rdf.rs`** (~:102-128, ~:323-343; PR 09 edits ~:269-284), `test/display.test.mjs`, `test/nquads.test.mjs`.

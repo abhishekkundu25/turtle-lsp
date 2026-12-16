@@ -15,7 +15,7 @@ built; no test fetches) and differs only in the kind column of datatype
 rows. A datatype the publisher's file does not type goes in
 `data/vocab-patches.tsv` with its reason (AGENTS.md, Release step 4).
 
-**Blocked by:** none. **Status:** todo. **Size:** S in Rust and JavaScript;
+**Blocked by:** none. **Status:** done. **Size:** S in Rust and JavaScript;
 the data diff is generated.
 
 Files: `tools/build-vocab.mjs`, `tools/vocab-lib.mjs`, `data/vocab.tsv` (generated), `data/vocab-patches.tsv` (if needed), `src/vocab.rs` (~:17-60 and the row parser), `src/features/shacl_lint.rs` (~:330-361), `test/vocab-build.test.mjs`, `tests/vocabulary.rs`, `test/shacl-lint.test.mjs`.

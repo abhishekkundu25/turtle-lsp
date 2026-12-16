@@ -25,7 +25,7 @@ class test the ticket or the oracle ticket names.
 | 03 | [One iterator finds the runs of directives](03-directive-runs.md) | `A1/S8/S8-6`, `A1/A4/A4-15`, `B2/T3/b2-T3-11`, `B2/T3/b2-T3-9` | done | — | **`src/features/prefixes.rs`** (new function after ~:495), **`src/features/refactor.rs`** (~:573-616), **`src/features/symbols.rs`** (~:36-49, ~:336-352), `test/display.test.mjs` |
 | 04 | [The declaration keyword is found by search, and the message uses it](04-declaration-keyword.md) | `A1/S1/S1-5`, `A1/S8/S8-10` | done | — | **`src/features/prefixes.rs`** (~:386-397), **`src/features/diagnostics.rs`** (~:652) |
 | 05 | [Two different IRIs are never shown as one name](05-shown-name.md) | `A1/A1/A1-07` | done | — | `src/features/hover.rs` (~:258-269), `test/query-request.test.mjs` |
-| 06 | [The terms of a namespace are a range](06-terms-in.md) | `A1/A3/A3-10`, `A1/A3/A3-13`, `B1/S5/S5b-5` | in progress (A3-10, A3-13 done; S5b-5 waits on a seam: see the report) | — | **`src/knowledge/read.rs`** (~:435-449, one new function), **`src/features/completion.rs`** (~:366-412), **`src/features/completion/ofn.rs`** (~:16-19, ~:63, ~:115-158), `test/project.test.mjs` |
+| 06 | [The terms of a namespace are a range](06-terms-in.md) | `A1/A3/A3-10`, `A1/A3/A3-13`, `B1/S5/S5b-5` | done (A3-10, A3-13); S5b-5 moved to PR 06, see [Departures](#departures) | — | **`src/knowledge/read.rs`** (~:435-449, one new function), **`src/features/completion.rs`** (~:366-412), **`src/features/completion/ofn.rs`** (~:16-19, ~:63, ~:115-158), `test/project.test.mjs` |
 | 07 | [One function says what a type makes its subject](07-term-kind.md) | `B1/S8/B6`, `A1/S10/S10-6`, `A1/A3/A3-4` | done | — | `src/knowledge/facts.rs`, `src/knowledge.rs`, **`src/features/symbols.rs`** (~:13-29), `src/features/hierarchy.rs` (~:44-68), **`src/features/completion.rs`** (~:886-899), **`src/features/completion/ofn.rs`** (~:264-290), `src/extensions/graph.rs` (~:894-903), `src/features/semantic.rs` (~:379-395, optional), `test/hierarchy.test.mjs`, `test/graph.test.mjs` |
 | 08 | [The vocabulary data records datatypes](08-vocab-datatype.md) | `A1/S7/S7-15` | done | — | `tools/build-vocab.mjs`, `tools/vocab-lib.mjs`, `data/vocab.tsv`, `src/vocab.rs`, `src/features/shacl_lint.rs` (~:330-361), `test/vocab-build.test.mjs`, `tests/vocabulary.rs`, `test/shacl-lint.test.mjs` |
 | 09 | [Type and instance lists are built with a set beside them](09-knowledge-sets.md) | `A1/A5/A5-8`, `B2/T2/T2-15`, `B2/T4/b2-T4-5` | done | — | **`src/knowledge/read.rs`** (~:294-320, ~:520-537), `src/features/completion/ranking.rs` (~:457-464, ~:513-529), `src/knowledge/tests.rs` |
@@ -36,7 +36,7 @@ class test the ticket or the oracle ticket names.
 | 14 | [Quoted triples and JSON-LD value objects keep their roles for colour](14-semantic-roles.md) | `B2/T4/b2-T4-9`, `B1/S1/b1-S1-2` | done | — | `src/syntax/parser.rs` (~:1343-1350, ~:1384-1395, ~:1507-1511), `src/syntax/mod.rs` (`Role`), `src/features/semantic.rs` (~:106-246, ~:348-353), `test/lsp.test.mjs` |
 | 15 | [Three lints read the same data wherever it is written](15-lint-readers.md) | `B1/S2/S2b-6`, `A1/S8/S8-7`, `A1/A4/A4-17` | done | 02 | **`src/sparql/features/diagnostics.rs`** (~:72-90), `src/features/curation.rs` (~:300-359), `src/features/skos_structure.rs` (~:149-169), `test/lint.test.mjs` |
 | 16 | [The kind table and the name round trip](16-kind-oracle.md) | — | done | 05, 07, 08, 11 | `test/term-kind.test.mjs` (new), `src/features/hover.rs` (tests) |
-| 17 | [Close-out, PR 07](17-close-out.md) | — | todo | 01-16 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+| 17 | [Close-out, PR 07](17-close-out.md) | — | done | 01-16 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 S, 02 M, 03 M, 04 S,
 05 S, 06 S, 07 M (net deletion), 08 S (plus generated data), 09 S, 10 S,
@@ -129,6 +129,227 @@ edited by this PR.
   still a `String`) and one active source per file in `Knowledge`; the
   index is keyed as PR 01 leaves it, and 06 changes only the namespace
   and term containers.
+
+## Departures
+
+- **01:** `Shortener::split` does not cut the IRI at its last `#`, `/` or
+  `:` plus a list of other endings. It tries each distinct namespace length
+  that leaves a local name, longest first, in a map from namespace to name.
+  The choice is the same as `shorten`'s, with less code. With eight
+  namespaces or fewer, it tries them in order, as before: that is faster for
+  so few. `Shortener` is generic over owned or borrowed names, so that a
+  `Scope` can keep one.
+- **02:** a `Scope` makes its owned index at the second `Scope::shorten`,
+  not at the first (`f2de8700`). A JSON-LD sweep makes a new scope at each
+  use, and the index of such a scope was made for one write. A pass with
+  many uses after the declarations still makes the index once.
+- **03:** Organise prefixes takes the first run of directives only when the
+  run leads the document and holds no `@base` or `VERSION`.
+- **04:** no binary search over the tokens. A Turtle or TriG declaration
+  starts with its keyword, and only `@prefix` starts with `@`, so the
+  keyword is read from the declaration's first byte. A batch analysis keeps
+  no tokens, and it is not made to lex.
+- **05:** the protocol test is in `test/query-request.test.mjs`, as the
+  ticket says, but it reads the names through the hover of the same query.
+  The `turtle/query` answer is SPARQL results JSON, with full IRIs only.
+- **06:** `B1/S5/S5b-5` (decision D7c, the project's prefixes in `.ofn`
+  completion) moved to PR 06. In the server, the `Analysis::external` of a
+  `.ofn` document is always empty: `Workspace::external_prefixes_as` gives
+  prefixes to Turtle and TriG only. The fix needs the project's prefixes
+  passed from `Session::completion` through `complete_in` to
+  `ofn::complete`, which is PR 06's completion seam. The code and its tests
+  (`completion/ofn.rs` and `test/project.test.mjs`) are written; they go to
+  PR 06 with that seam. The finding stays in row 06 above, so that the
+  coverage scripts still find it in one ticket.
+  A3-13 also differs from the ticket: a term goes to every namespace asked
+  that holds it, not only to the longest, so the lists stay as they were.
+  The colon-ended namespaces that hold terms have an index of their own
+  (`Knowledge::colon_namespaces`, kept in `src/knowledge.rs` and
+  `src/knowledge/update.rs`, which are not in the ticket's file list), so
+  `terms_in` of a namespace that ends in `#`, `/` or `:` stays a lookup
+  (`d7317893`).
+- **07:** the one table of meta-classes is wider than the four suffix tests
+  were: the OWL property characteristics, `owl:Restriction`,
+  `owl:DeprecatedClass` and `rdfs:ContainerMembershipProperty` count, so
+  `Knowledge::term_kind` gives a kind to more terms. `guess_kind` keeps
+  `sh:NodeShape` as a class, as before.
+- **08:** the spec's budget "no source URL, version or hash changes" does
+  not hold. The frozen extracts of `csvw`, `dcterms`, `dtype`, `hydra`,
+  `ical`, `rdf` and `time` give kind `D` to the terms their publishers'
+  files type `rdfs:Datatype` (read on 16 December 2026), so the sha256 of
+  those seven rows of `data/vocab-sources.tsv` changes. URLs and versions
+  stay. `data/vocab.tsv` changes in the kind column of 41 rows only. Two
+  behaviour changes follow: `sh:datatype rdf:PlainLiteral` is accepted, and
+  a `schema:` type such as `schema:Date` is flagged, because the schema.org
+  list has no `D` rows.
+- **09:** `push_once` tests membership by a scan while the list has fewer
+  than 16 items, and by the set after that. This keeps short lists, the
+  usual case on the hot `Knowledge::types` path, free of allocation.
+- **11:** the budget "under 100 KB of JSON for the audit's 24 KB file"
+  cannot hold: the file has about 1,000 symbols, and a symbol with its two
+  ranges takes about 250 bytes. The answer is now 247,561 bytes, against
+  11,204,561 on `main` (the shipped binaries of the close-out). The test holds the answer under 300 bytes per symbol and
+  linear in the statements. The kind and detail are kept once per subject
+  only for a subject with more than three types, so a subject with one
+  statement costs what it did.
+- **12:** the expectations of the existing test
+  `jsonld_hints_follow_an_escaped_prefix` moved after the closing quote.
+- **14:** `syntax::Role::Quoted` holds a `syntax::Part`. `Part` is `pub`
+  because `Role` is, and it is not in the "Public interface" list of
+  `src/lib.rs`, because no consumer names it.
+- **15:** the `skos-label-overlap` message names a blank-node concept "A
+  blank node".
+- **16:** the kind table found one more bug (`d9c19a67`): an untyped term
+  that a `SubClassOf` axiom names was offered in every slot of OWL
+  Functional and OWL/XML completion. `ofn::kinds` now asks
+  `Knowledge::term_kind` for a term with no type.
+- **Source size:** the PR adds 863 product lines and removes 371 (net
+  +492; tests +1,418). The largest additions are the shortener index (01),
+  the query sweep (02), the directive runs (03) and `terms_by_namespace`
+  (06). The removed code is named in each commit body.
+
+## Follow-ups
+
+- `knowledge::DocFacts` still reads a triple the parser marked unresolved,
+  for its instances and curated facts (ticket 13 removed it from the label,
+  comment, type and super-class indexes only).
+- Ticket 16 saw a closed document's empty diagnostics publish answer the
+  next open of the same URI in a test. The test uses one file for each lint
+  case; the order of the two publishes is not checked here.
+- `quickfix::Fixer::flagged` moving to `features::prefixes` (out of scope
+  in the spec, it closes no finding).
+- `semanticTokens/full` on the bench's 30,005-line file: measure the
+  branch against `main` on a quiet machine, with a profile of the request
+  (see Validation).
+
+## Validation (17 December 2026)
+
+The checks ran on `f6779503` (PR 07 with `origin/main` 7d408706 merged in;
+the close-out changes documents only), one at a time, each test run under
+`timeout 120`. The test builds were release builds without LTO, as in CI's
+test jobs. Other agents' builds kept the load average between 20 and 60 on
+12 cores for the whole run.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| Library unit tests (`--skip timing_`) | 1,824 passed |
+| `timing_` tests, one thread | 83 passed, in 30 s |
+| Public interface (`--doc`) | 1 passed |
+| The 24 files of `tests/`, one at a time | 159 passed, 1 failed: `vocabulary` `three_corpus_files_get_only_the_listed_unknown_terms` (see below). The longest run took 104 s with its build |
+| `test/*.test.mjs` but `latency`, one file at a time (70 files, `term-kind` among them) | 1,021 passed, 1 pending (`invalid-literal:xml-literal`, still failing), 3 skipped (a Windows-only test, the private fixtures, and the release tag check without `RELEASE_TAG`) |
+| `npm run test:latency` | 13 passed |
+| `node web/build.mjs`, then `web/test/engine.test.mjs` | Passed: engine 3.7 MB gzipped (budget 3.9 MB); 46 passed |
+| VS Code: `npm run build` and the 18 Node test files | 194 passed |
+| `tools/check-vocab.sh` | Passed: the 25 sources were in the cache with their hashes; `data/vocab.tsv` is what they give |
+| `python3 -I docs/audits/2026-12-15/coverage.py`, and the wave C coverage script (`coverage.py 07`) | Both passed: 33 bugs (2 high, 18 medium, 13 low) and 1 duplicate, each in one ticket. Each ID but `B1/S5/S5b-5` (moved to PR 06) is under Unreleased in `CHANGELOG.md` once |
+
+`three_corpus_files_get_only_the_listed_unknown_terms` fails the same way
+on `origin/main` (built from `git archive`, with the same corpus): the
+local copy of `brick.ttl` is newer than the test's list (`rdf:Class` 4
+times, `unit:CentiM_H20_4DEG_C` 12 times, `unit:Kilo-FT3` twice). PR 07
+does not cause it. No `timing_` test failed, so no rerun was needed.
+
+### Benchmark against `main`
+
+`origin/main` (7d408706) and this branch were built with the shipped
+profile (`cargo build --release --locked`, fat LTO), each in its own target
+folder; a copy of the `main` binary was the A/A control. `node
+bench/perf.mjs --only
+typed-completion,near-miss,requests-100k,undeclared-prefix,editing,document-symbol-rss,big-file-peak,big-functional`
+ran 10 rounds, with the order of `main`, branch and control rotated each
+round. Each cell is the minimum and the median over the 10 runs of the
+row's p50 (ms), or of its memory figure. Load average 33 to 58.
+
+| Row | main min / median | branch min / median | control min / median | Verdict |
+|---|---|---|---|---|
+| initialize (200 files x 200 subjects in workspace) | 4.7 / 12.2 | 3.1 / 7.95 | 5 / 13.05 | same |
+| initial index merged (workspace/symbol answered) | 58.5 / 86.8 | 45.8 / 91.4 | 49.6 / 94.45 | same |
+| didOpen -> diagnostics (30005 lines) | 10.7 / 14 | 12.3 / 15.35 | 12.9 / 15.9 | same |
+| keystroke -> diagnostics | 5.1 / 5.2 | 5 / 5.3 | 5 / 5.3 | same |
+| server RSS after indexing + open + edits (MB) | 160 / 164.5 | 158 / 166.5 | 160 / 166 | same |
+| completion after 'foaf:' | 0.6 / 1 | 0.5 / 0.75 | 0.6 / 0.8 | same |
+| completion at empty position | 0.2 / 0.45 | 0.2 / 0.55 | 0.2 / 0.5 | same |
+| completion of a predicate, ranked by type | 1.1 / 1.65 | 1.1 / 1.7 | 1.1 / 1.6 | same |
+| completion of an object, ranked by range | 1.3 / 1.8 | 1.3 / 1.75 | 1.7 / 1.95 | same |
+| definition of ex:p0 | 0.1 / 0.4 | 0.1 / 0.5 | 0.1 / 0.45 | same |
+| documentSymbol | 15.8 / 16.25 | 14.7 / 15.4 | 15.9 / 16.15 | faster |
+| semanticTokens/full (30005 lines) | 10.8 / 11 | 10.8 / 11.3 | 10.5 / 10.9 | unclear: 0 to 3 % above `main` (see below) |
+| inlayHint (100-line range, labels: all) | 0.3 / 0.55 | 0.4 / 0.65 | 0.4 / 0.6 | same |
+| format (30005 lines) | 11.3 / 12.4 | 11.5 / 12.55 | 12 / 12.25 | same |
+| run query (join over the workspace) | 37.6 / 39.5 | 35.1 / 39.05 | 36.4 / 38.5 | same |
+| server RSS at the end (MB) | 187 / 206.5 | 186 / 210.5 | 181 / 192 | same |
+| near-miss: server RSS after indexing a 7000-term namespace (MB) | 25 / 25 | 25 / 25 | 25 / 25 | same |
+| near-miss: didOpen -> diagnostics (1000 IRIs vs 7000 terms) | 36.2 / 55.2 | 24.1 / 51 | 30 / 47.75 | same |
+| near-miss: keystroke -> diagnostics | 5.4 / 5.7 | 4 / 5.75 | 4.6 / 5.75 | same |
+| OWL Functional: didOpen -> diagnostics (3182 classes, 1.2 MB) | 27.9 / 30.9 | 28.8 / 34.65 | 29.3 / 32.9 | same |
+| OWL Functional: keystroke -> diagnostics (3182 classes, 1.2 MB) | 29.9 / 45.3 | 20.7 / 36.75 | 29.6 / 40.7 | same |
+| OWL Functional: server RSS after the edits (MB) | 104 / 117.5 | 112 / 119.5 | 112 / 120 | same |
+| big file: peak memory of format --check (2492901 bytes) (B per input byte) | 54.4 / 54.4 | 54.4 / 54.4 | 54.4 / 54.4 | same |
+| big file: peak memory of check --no-shacl (2492901 bytes) (B per input byte) | 41.7 / 41.7 | 41.6 / 41.7 | 41.7 / 41.7 | same |
+| typed completion: initial index of 40000 described subjects | 45.4 / 88.8 | 26.9 / 62.75 | 36 / 74.65 | same |
+| typed completion: object of ex:partOf (range ex:Widget) | 1.4 / 1.65 | 1.1 / 1.7 | 1.2 / 1.65 | same |
+| typed completion: predicate of an ex:Widget | 0.7 / 1 | 0.5 / 1 | 0.7 / 0.9 | same |
+| typed completion: a word as object of ex:partOf, 40 more prefixes | 14.3 / 30.5 | 6.7 / 9.45 | 12.1 / 22.65 | faster (about 3 times) |
+| typed completion: JSON-LD key ex: over the ex: namespace | 18.8 / 48.95 | 12.6 / 43.8 | 15.4 / 43.25 | same |
+| typed completion: JSON-LD key word w under @vocab | 32.9 / 100.15 | 25.6 / 59.5 | 36.6 / 79.15 | same |
+| typed completion: SPARQL word as object of ex:partOf | 6.9 / 7.3 | 4.7 / 7.3 | 6.8 / 7.35 | same |
+| typed completion: server RSS (MB) | 105 / 170 | 153 / 172 | 121 / 174 | same |
+| documentSymbol (100000 triples) | 62.2 / 150.55 | 56.9 / 122.3 | 76.9 / 90.95 | same |
+| documentSymbol on a 100k-triple file: RSS before the first request (MB) | 135 / 138.5 | 133 / 137.5 | 134 / 136.5 | same |
+| documentSymbol on a 100k-triple file: RSS after 20 requests (MB) | 85 / 139.5 | 93 / 139 | 136 / 139 | same |
+| semanticTokens/range of 60 lines (100000 triples) | 0.2 / 0.3 | 0.1 / 0.4 | 0.2 / 0.45 | same |
+| completion of a predicate outside any string (100000 triples) | 0.4 / 0.75 | 0.3 / 1.2 | 1 / 1.3 | same |
+| hover on a predicate outside any string (100000 triples) | 0.1 / 0.4 | 0.1 / 0.5 | 0.1 / 0.5 | same |
+| completion inside an sh:select query (100000 triples) | 2.9 / 4.7 | 2.1 / 4.85 | 4.3 / 4.65 | same |
+| undeclared prefixes: didOpen -> diagnostics (20000 lines) | 147.5 / 378.65 | 153.1 / 285.8 | 208.9 / 238.05 | same |
+| undeclared prefixes: keystroke -> diagnostics (20000 lines) | 141.2 / 322.15 | 167.2 / 290.6 | 187.1 / 243.45 | same |
+| undeclared prefixes: server RSS at the end (MB) | 360 / 376 | 375 / 451 | 355 / 410.5 | same |
+| check: 20000-line undeclared-prefix file | 83.8 / 93.05 | 78.7 / 90.9 | 80.9 / 91.05 | same |
+
+Verdicts: "same" means the gap between branch and `main` is no larger than
+the gap between the control and `main`, or a rank test over the runs does
+not tell them apart. Two rows are faster: the typed completion with 40 more
+prefixes (`B2/T2/T2-14`) and `documentSymbol`. `big-file-peak` stays under
+the budget of 64 bytes per input byte (54.4 and 41.7). In
+`document-symbol-rss` the memory after 20 requests is 1.01 times the memory
+before, on both binaries (budget 1.3).
+
+Rows rerun alone, because they looked slower in the 10 rounds:
+
+- `undeclared-prefix` (12 and 15 more rounds, 37 runs of each binary in
+  all): the server's memory at the end has medians of 409 MB (`main`), 441
+  MB (branch) and 410 MB (control), with runs of each from 277 to 553 MB in
+  steps of about 32 MB. A rank test gives z = 0.72 between branch and
+  `main` and 0.38 between control and `main`: no difference. Open and
+  keystroke times are the same.
+- `big-functional` (12 and 15 more rounds, 37 runs): the open of the
+  Functional file has medians of 33.0, 34.1 and 33.8 ms in the last 15
+  rounds (`main`, branch, control): the same.
+- `editing` (15 more rounds): every row the same but
+  `semanticTokens/full`, whose median is 11.6 ms on the branch, 11.2 on
+  `main` and 11.2 on the control.
+
+`semanticTokens/full` on the 30,005-line file was then measured alone: one
+server per binary in the bench's workspace, 100 requests each, 6 to 9
+rounds, the binaries in rotation. The branch's median was 0.01 to 0.35 ms
+above `main`'s in four runs (0 to 3 %); the control's was 0.08 ms below to
+0.03 ms above. The two changes of this PR in that path are
+`semantic::meta_type`, which now takes an `Iri` and reads its text up to
+five times (ticket 07), and the test for the object of a quoted `rdf:type`
+on each reference (ticket 14). A build with `meta_type` reading the text
+once, and one without the quoted test as well, did not close the gap in a
+consistent way: in one run the first took half of it, in the next all
+five binaries were within 0.3 ms. The gap is at the edge of what this
+loaded machine can measure, and its cause is not found. A run on a quiet
+machine, with a profile of the request, decides it.
+
+`check --format json` on one `@prefix` line and N uses of an undeclared
+`foaf:` (`A1/S1/S1-5`), shipped binaries, 3 runs each: N = 20,000 takes
+2.0 s on `main` and 0.45 s on the branch; N = 40,000 takes 5.6 to 7.5 s on
+`main` and the control, and 0.9 to 1.2 s on the branch. The answer for the audit's outline
+input (one subject, 1,000 types, 24 KB) is 247,561 bytes of JSON, against
+11,204,561 on `main`.
 
 ## Coverage
 
