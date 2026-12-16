@@ -56,6 +56,8 @@ pub(super) fn stamp_of(path: &Path) -> Option<Stamp> {
 pub(super) struct Touched {
     uris: rustc_hash::FxHashSet<String>,
     dirs: Vec<PathBuf>,
+    /// [`Workspace::context_changes`] when the index began.
+    context_changes: u64,
 }
 
 impl Workspace {
@@ -166,15 +168,27 @@ impl Workspace {
     /// undo it with what the index read before.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn expect_initial_index(&mut self) {
-        self.touched = Some(Touched::default());
+        self.touched = Some(Touched {
+            context_changes: self.context_changes,
+            ..Touched::default()
+        });
     }
 
     /// Add the initial index, built elsewhere, without the files and
     /// folders that changed on disk since [`Workspace::expect_initial_index`]
     /// (those are as the changes left them), and files indexed meanwhile.
-    pub(crate) fn merge_initial_index(&mut self, files: Vec<Parsed>) {
-        let touched = self.touched.take().unwrap_or_default();
-        let files = files
+    /// What the index read may be out of date for more than those: a file
+    /// read with prefixes that differ now, or one that asked for a context
+    /// when a context changed since, is left to parse again.
+    pub(crate) fn merge_initial_index(&mut self, files: Vec<Parsed>) -> Effects {
+        // No index was expected (a test, the embedded server): no context
+        // changed under it.
+        let touched = self.touched.take().unwrap_or_else(|| Touched {
+            context_changes: self.context_changes,
+            ..Touched::default()
+        });
+        let contexts_moved = touched.context_changes != self.context_changes;
+        let files: Vec<Parsed> = files
             .into_iter()
             .filter(|Parsed { uri, .. }| {
                 !touched.uris.contains(uri)
@@ -182,7 +196,34 @@ impl Workspace {
                         .is_some_and(|p| touched.dirs.iter().any(|d| p.starts_with(d)))
             })
             .collect();
+        // The index's maps are another workspace's: equal ones are told by
+        // value, once per pair (a folder's files share one map).
+        let mut equal: FxHashMap<(*const PrefixMap, *const PrefixMap), bool> = FxHashMap::default();
+        let mut reparse = Vec::new();
+        for Parsed {
+            uri,
+            analysis,
+            asked,
+        } in &files
+        {
+            if self.open.contains_key(uri) || self.disk.contains_key(uri) {
+                continue;
+            }
+            let was = &analysis.external;
+            let now = self.external_prefixes_as(uri, analysis.parsed.syntax);
+            let same = *equal
+                .entry((Arc::as_ptr(&now), Arc::as_ptr(was)))
+                .or_insert_with(|| *now == **was);
+            if !same || (contexts_moved && !asked.is_empty()) {
+                reparse.extend(uri_to_path(uri));
+            }
+        }
         self.add_disk(files, false);
+        Effects {
+            data: true,
+            reparse,
+            ..Effects::knowledge()
+        }
     }
 
     fn touch(&mut self, uri: &str) {
@@ -233,8 +274,9 @@ impl Workspace {
     /// they were when the parse began, and parsed with the prefixes they
     /// have now. A file that asked for contexts while one changed (a fetch
     /// arrived, a context file was saved) is parsed again here: the change
-    /// found no record of its new uses. How many were replaced.
-    pub(crate) fn add_reparsed(&mut self, files: Vec<Reparsed>) -> usize {
+    /// found no record of its new uses. Knowledge and the data changed when
+    /// any was replaced.
+    pub(crate) fn add_reparsed(&mut self, files: Vec<Reparsed>) -> Effects {
         let mut current = Vec::new();
         let mut again = Vec::new();
         for Reparsed { file, was, changes } in files {
@@ -256,12 +298,17 @@ impl Workspace {
                 current.push(file);
             }
         }
-        let n = current.len() + again.len();
+        if current.is_empty() && again.is_empty() {
+            return Effects::default();
+        }
         self.add_disk(current, true);
         if !again.is_empty() {
             self.index_paths(again);
         }
-        n
+        Effects {
+            data: true,
+            ..Effects::knowledge()
+        }
     }
 
     /// Bring the index up to date with the file at `path`, which changed on

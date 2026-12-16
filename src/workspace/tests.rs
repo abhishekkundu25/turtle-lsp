@@ -973,6 +973,58 @@ fn what_changed_before_the_initial_index_landed_is_not_undone_by_it() {
     assert!(ws.touched.is_none());
 }
 
+/// Parse `fx.reparse` and merge it, as the server does off its main loop.
+fn apply_reparse(ws: &mut Workspace, fx: Effects) {
+    let jobs = ws.prefix_jobs(fx.reparse);
+    let parsed = ws.reader().parse(jobs);
+    ws.add_reparsed(parsed);
+}
+
+/// A1/S9/S9-9: the index thread read `a.ttl` with the prefixes.ttl of that
+/// moment; the file changed before the index landed, and the merge says
+/// which files to parse again. A merge with nothing changed names none.
+#[test]
+fn a_prefix_file_changed_before_the_initial_index_lands_reaches_the_files_it_serves() {
+    let root = TempDir::new("pre-merge-prefixes");
+    let roots = vec![root.0.clone()];
+    let pf = write(&root.0, "prefixes.ttl", "@prefix ex: <http://old.org/> .\n");
+    let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+    // A folder with a prefixes.ttl of its own is not served.
+    write(
+        &root.0,
+        "own/prefixes.ttl",
+        "@prefix two: <http://two.org/> .\n",
+    );
+    write(&root.0, "own/b.ttl", "two:s two:p two:o .\n");
+    let read = || {
+        Workspace::new(roots.clone(), PrefixMap::default())
+            .parse_paths(Workspace::scan_roots(&roots))
+    };
+
+    // The control: nothing changed, so nothing is parsed a second time.
+    let mut ws = Workspace::new(roots.clone(), PrefixMap::default());
+    ws.expect_initial_index();
+    assert_eq!(ws.merge_initial_index(read()), knowledge_and_data());
+    assert!(ws.knowledge().is_described("http://old.org/Thing"));
+
+    let mut ws = Workspace::new(roots.clone(), PrefixMap::default());
+    ws.expect_initial_index();
+    let files = read();
+    std::fs::write(&pf, "@prefix ex: <http://new.org/ns#> .\n").unwrap();
+    ws.files_changed(&[(pf, Change::Changed)]);
+    let fx = ws.merge_initial_index(files);
+    assert_eq!(
+        fx,
+        Effects {
+            reparse: vec![a],
+            ..knowledge_and_data()
+        }
+    );
+    apply_reparse(&mut ws, fx);
+    assert!(ws.knowledge().is_described("http://new.org/ns#Thing"));
+    assert!(!ws.knowledge().is_described("http://old.org/Thing"));
+}
+
 #[test]
 fn a_panic_in_analysis_is_that_document_s_error_not_the_end_of_the_server() {
     let quiet = QuietPanics::new();
@@ -1091,7 +1143,7 @@ fn prefixes_are_cached_by_file_and_a_change_reaches_only_the_files_it_serves() {
     // The reparse lands only for files still as they were and with today's prefixes.
     let jobs = ws.prefix_jobs(stale);
     let parsed = ws.reader().parse(jobs);
-    assert_eq!(ws.add_reparsed(parsed), 2);
+    assert_eq!(ws.add_reparsed(parsed), knowledge_and_data());
     assert!(ws.disk[&uri(&files[0])].external.contains_key("three"));
 
     // A prefixes.ttl created later takes over the files below it.
@@ -1111,7 +1163,7 @@ fn prefixes_are_cached_by_file_and_a_change_reaches_only_the_files_it_serves() {
     ws.settings_prefixes
         .insert("later".into(), "http://later.org/".into());
     ws.prefixes_changed(None);
-    assert_eq!(ws.add_reparsed(parsed), 0);
+    assert_eq!(ws.add_reparsed(parsed), Effects::default());
 }
 
 #[cfg(windows)]
@@ -3005,7 +3057,7 @@ fn a_rejected_prefix_reparse_does_not_hide_an_open_document_from_its_context() {
     ws.open_doc(d.clone(), open.clone(), 1);
     ws.analysis(&d);
     let parsed = ws.reader().parse(jobs);
-    assert_eq!(ws.add_reparsed(parsed), 0);
+    assert_eq!(ws.add_reparsed(parsed), Effects::default());
     std::fs::write(&b, named_in("b2")).unwrap();
     ws.files_changed(&[(b, Change::Changed)]);
 
@@ -3036,6 +3088,33 @@ fn a_file_rewritten_during_the_initial_index_follows_its_new_context() {
     ws.merge_initial_index(files);
     std::fs::write(&c, named_in("c2")).unwrap();
     ws.files_changed(&[(c, Change::Changed)]);
+
+    let mut fresh = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    fresh.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    let want = triples_of(&mut fresh, &d);
+    assert_eq!(predicates(&want), ["http://example.org/c2#name"]);
+    assert_eq!(triples_of(&mut ws, &d), want);
+}
+
+/// B1/S9/B1-S9-7: the initial index reads closed D with context C as it
+/// was; C changes on disk before the index lands, when no record names D
+/// as its user yet. The merge lists D to parse again.
+#[test]
+fn a_context_changed_during_the_initial_index_reaches_its_closed_users() {
+    let root = TempDir::new("c1-index-context");
+    let c = write(&root.0, "c.jsonld", &named_in("c"));
+    let path = write(&root.0, "d.jsonld", &using("c.jsonld"));
+    let d = uri(&path);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.expect_initial_index();
+    let mut index = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    index.use_shared_contexts(ws.shared_contexts());
+    let files = index.parse_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    std::fs::write(&c, named_in("c2")).unwrap();
+    ws.files_changed(&[(c, Change::Changed)]);
+    let fx = ws.merge_initial_index(files);
+    assert_eq!(fx.reparse, [path]);
+    apply_reparse(&mut ws, fx);
 
     let mut fresh = Workspace::new(vec![root.0.clone()], PrefixMap::default());
     fresh.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));

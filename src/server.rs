@@ -1258,12 +1258,8 @@ impl Server {
     fn reindexed(&mut self, done: Result<Vec<crate::workspace::Reparsed>, String>) {
         match done {
             Ok(files) => {
-                if self.ws.add_reparsed(files) > 0 {
-                    self.apply(Effects {
-                        data: true,
-                        ..Effects::knowledge()
-                    });
-                }
+                let fx = self.ws.add_reparsed(files);
+                self.apply(fx);
             }
             Err(msg) => self.client.warn(msg),
         }
@@ -1453,12 +1449,9 @@ impl Server {
                 Vec::new()
             }
         };
-        self.ws.merge_initial_index(files);
+        let fx = self.ws.merge_initial_index(files);
         self.index.set_merged();
-        self.apply(Effects {
-            data: true,
-            ..Effects::knowledge()
-        });
+        self.apply(fx);
     }
 
     /// Answers that look across the workspace (definition, references, rename,

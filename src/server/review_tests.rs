@@ -142,6 +142,53 @@ fn prefixes_and_a_data_file_changed_together_parse_the_data_once_with_the_new_pr
     );
 }
 
+/// A1/S9/S9-9: the server applies what the merge of the initial index
+/// returns. `a.ttl` was read with the prefixes.ttl that changed before the
+/// index landed; it is parsed again, and `references` then finds the term
+/// in it.
+#[test]
+fn a_file_the_index_read_with_old_prefixes_is_parsed_again_after_the_merge() {
+    let dir = Dir::new("merge-prefixes");
+    let prefixes = dir.0.join("prefixes.ttl");
+    let (a, b) = (dir.0.join("a.ttl"), dir.0.join("b.ttl"));
+    std::fs::write(&prefixes, "@prefix ex: <http://old.example/> .\n").unwrap();
+    std::fs::write(&a, "ex:Thing a ex:Class .\n").unwrap();
+    std::fs::write(
+        &b,
+        "<http://new.example/ns#Thing> a <http://x.example/C> .\n",
+    )
+    .unwrap();
+    let (mut s, _client) = server_at(&dir.0, Value::Null);
+    s.ws.expect_initial_index();
+    let roots = s.ws.roots().to_vec();
+    let files = Workspace::new(roots.clone(), Default::default())
+        .parse_paths(Workspace::scan_roots(&roots));
+    std::fs::write(&prefixes, "@prefix ex: <http://new.example/ns#> .\n").unwrap();
+    s.watched_files_changed(vec![event(&prefixes, FileChangeType::CHANGED)]);
+    s.merge_index(Ok(files));
+    let done = s
+        .index
+        .reparsed()
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the merge left a.ttl to parse again");
+    s.reindexed(done);
+    let answer = s
+        .request(Request::new(
+            1.into(),
+            "textDocument/references".into(),
+            json!({
+                "textDocument": {"uri": path_to_uri(&b).unwrap()},
+                "position": {"line": 0, "character": 5},
+                "context": {"includeDeclaration": true},
+            }),
+        ))
+        .unwrap()
+        .unwrap();
+    let found: Vec<Value> = serde_json::from_str(&answer).unwrap();
+    let in_a = path_to_uri(&a).unwrap();
+    assert!(found.iter().any(|l| l["uri"] == in_a.as_str()), "{answer}");
+}
+
 /// A workspace-diagnostics thread that cannot start turns them off with
 /// a warning, instead of panicking; a settings change turns them on again.
 #[test]
