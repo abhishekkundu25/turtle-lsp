@@ -2678,7 +2678,7 @@ mod tests {
             "ex".to_string(),
             "http://example.org/".to_string(),
         )]));
-        let body: String = (0..200)
+        let body: String = (0..20)
             .map(|i| format!("ex:s{i} ex:p ex:o{i} .\n"))
             .collect();
         let workspace = |n: usize| {
@@ -2705,16 +2705,17 @@ mod tests {
             took
         };
         // The two sizes in turn, the best of each: the machine's load
-        // moves both alike.
-        let (n, two_n) = (workspace(200), workspace(400));
+        // moves both alike. Small files keep both in the caches, so that
+        // the check measures the work and not the memory.
+        let (n, two_n) = (workspace(150), workspace(300));
         let (mut small, mut large) = (f64::MAX, f64::MAX);
         for _ in 0..7 {
             small = small.min(once(&n));
             large = large.min(once(&two_n));
         }
         assert!(
-            large <= 2.2 * small + 0.002,
-            "200 files took {small:.4} s, 400 took {large:.4} s"
+            large <= 2.2 * small + 0.0002,
+            "150 files took {small:.4} s, 300 took {large:.4} s"
         );
     }
 
