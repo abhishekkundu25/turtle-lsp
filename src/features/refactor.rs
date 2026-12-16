@@ -201,7 +201,7 @@ fn each_shortenable(a: &Analysis, mut f: impl FnMut(&Ref, String) -> bool) {
     let mut scope = Sweep::new(a);
     for r in a.parsed.refs.iter().filter(|r| r.form == Form::Iri) {
         if written_absolute(a, r)
-            && let Some(pname) = shorten(&r.iri, scope.at(r.span.start))
+            && let Some(pname) = scope.at(r.span.start).shorten(&r.iri)
             && !f(r, pname)
         {
             return;
