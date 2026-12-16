@@ -42,7 +42,12 @@ pub fn code_actions(
     let uri = &params.text_document.uri;
     let only = params.context.only.as_deref();
     let mut out = Vec::new();
+    // An edit that would change what the file is read as is not offered
+    // (`resolve` checks the lazy ones).
     let mut push = |kind: CodeActionKind, title: String, edits: Option<Vec<TextEdit>>, data| {
+        if edits.as_ref().is_some_and(|e| !keeps_kind(a, enc, e)) {
+            return;
+        }
         out.push(CodeActionOrCommand::CodeAction(CodeAction {
             title,
             kind: Some(kind),
@@ -1096,6 +1101,33 @@ mod tests {
             organised("file:///t/a.rdf", absolute).as_deref(),
             Some("\n<urn:s> <urn:p> <urn:o> .\n")
         );
+    }
+
+    /// Neon review of PR 08: the refactorings offered with their edit keep
+    /// what a sniffed file is read as, as `resolve` does for the lazy ones.
+    /// Shortening the first IRI of this `.owl` file with a workspace prefix
+    /// `Ontology:` would make it read as OWL Manchester syntax.
+    #[test]
+    fn refactorings_keep_the_syntax_a_sniffed_file_is_read_as() {
+        let text = "<http://example.org/a> <http://example.org/p> <http://example.org/o> .\n";
+        let mut ws = PrefixMap::default();
+        ws.insert("Ontology".into(), "http://example.org/".into());
+        let a = Analysis::new("file:///t/a.owl".into(), text, Arc::new(ws), true);
+        assert_eq!(Syntax::of_content(text), a.parsed.syntax);
+        let read_as: Vec<_> = code_actions(&a, Encoding::Utf16, &params(&a, 1), false)
+            .into_iter()
+            .filter_map(|x| match x {
+                CodeActionOrCommand::CodeAction(c) => Some(c),
+                CodeActionOrCommand::Command(_) => None,
+            })
+            .filter_map(|c| {
+                let edits = c.edit?.changes?.into_values().next()?;
+                let new = apply(&a, Encoding::Utf16, &edits);
+                Some((c.title, Syntax::of_content(&new)))
+            })
+            .filter(|(_, s)| *s != a.parsed.syntax)
+            .collect();
+        assert_eq!(read_as, []);
     }
 
     /// A statement under repair records no uses: its prefixed names still
