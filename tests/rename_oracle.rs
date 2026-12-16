@@ -919,3 +919,33 @@ fn a_query_base_reads_against_the_base_before_it() {
         .edited("a relative IRI under two bases");
     assert_eq!(w.text("u.ru"), u.replace("<A>", "<B>"));
 }
+
+/// Re-check 5: a JSON-LD map whose `@index` gives the property `rdf:value`
+/// says that IRI at the map, with its text in the definition: a rename
+/// of it edits the definition (in the document's context, or in a context
+/// file), and the graph reads the new property.
+#[test]
+fn a_json_ld_index_property_of_the_rdf_vocabulary_is_renamed_in_its_definition() {
+    let a = "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n<urn:s> rdf:value 1 .\n";
+    let own = r#"{"@context":{"@version":1.1,"rdf":"http://www.w3.org/1999/02/22-rdf-syntax-ns#","items":{"@id":"urn:items","@container":"@index","@index":"rdf:value"}},"@id":"urn:box","items":{"first":{"@id":"urn:item1"}}}"#;
+    let ctx = r#"{"@context":{"@version":1.1,"rdf":"http://www.w3.org/1999/02/22-rdf-syntax-ns#","items":{"@id":"urn:items","@container":"@index","@index":"rdf:value"}}}"#;
+    let user = r#"{"@context":"ctx.jsonld","@id":"urn:box","items":{"first":{"@id":"urn:item1"}}}"#;
+    for (i, files) in [
+        vec![("a.ttl", a), ("d.jsonld", own)],
+        vec![("a.ttl", a), ("ctx.jsonld", ctx), ("d.jsonld", user)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut w = Workspace::new(&format!("index-rdf-{i}"), &files);
+        let outcome = w.rename("a.ttl", "rdf:value", 5, "<urn:rank>");
+        assert!(matches!(&outcome, Outcome::Edited(_)), "{i}: {outcome:?}");
+        w.assert_graph(
+            "d.jsonld",
+            &[
+                "<urn:box> <urn:items> <urn:item1> .",
+                "<urn:item1> <urn:rank> \"first\" .",
+            ],
+        );
+    }
+}

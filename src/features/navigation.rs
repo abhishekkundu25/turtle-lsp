@@ -1624,11 +1624,24 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
             Node::Blank(_) => false,
         }
     }
+    // A JSON-LD map whose `@index` gives `old` says it at the map, and its
+    // text is the definition's, which the rename edits.
+    let indexed = a.parsed.syntax == Syntax::JsonLd && {
+        use crate::jsonld::source::ContextRole;
+        let ix = &a.source_index;
+        let index = |c: &&crate::jsonld::source::ContextString| c.role == ContextRole::Index;
+        let gives = |c: &crate::jsonld::source::ContextString| {
+            ix.use_at(c.span.start)
+                .is_some_and(|u| u.iri.as_deref() == Some(old))
+        };
+        ix.context_strings.iter().filter(index).any(gives)
+            || !crate::jsonld::rename::index_definitions(ix, old).is_empty()
+    };
     // A subject has no span of its own: its statement's (`()` is rdf:nil).
     let statement = |t: &crate::syntax::Triple| a.parsed.statements.get(t.statement as usize);
     let at = (a.parsed.triples.iter())
         .filter_map(|t| match statement(t).map(|s| s.span) {
-            _ if t.p == iri && !within(t.p_span) => Some(t.p_span.start),
+            _ if t.p == iri && !indexed && !within(t.p_span) => Some(t.p_span.start),
             _ if names(&t.o, iri) && !within(t.o_span) => Some(t.o_span.start),
             Some(span) if names(&t.s, iri) && !within(span) => Some(span.start),
             _ => None,
