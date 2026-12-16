@@ -1328,6 +1328,57 @@ fn many_short_chains_are_no_long_chain() {
 }
 
 #[test]
+fn paths_between_filters_and_binds_are_separate_chains() {
+    for op in ["/", "|"] {
+        for between in ["FILTER(?o{i} != 1)", "BIND(1 AS ?b{i})"] {
+            let body: String = (0..2_100)
+                .map(|i| {
+                    format!(
+                        "?s ex:a{op}ex:b ?o{i} {} ",
+                        between.replace("{i}", &i.to_string())
+                    )
+                })
+                .collect();
+            let found =
+                syntax_on_main_stack(format!("PREFIX ex: <http://e/> SELECT * {{ {body} }}"));
+            assert!(found.is_empty(), "{op} {between}: {found:?}");
+        }
+    }
+}
+
+/// Every clause that can stand between two triples ends the path before it.
+#[test]
+fn every_clause_between_triples_ends_a_path() {
+    for between in [
+        "FILTER(?o != 1)",
+        "BIND(1 AS ?b{i})",
+        "OPTIONAL { ?s ex:c ?x{i} }",
+        "MINUS { ?s ex:c ?x }",
+        "GRAPH ?g { ?s ex:c ?x{i} }",
+        "SERVICE <http://e/q> { ?s ex:c ?x{i} }",
+        "VALUES ?v{i} { 1 }",
+        "{ SELECT ?s WHERE { ?s ex:c ?x } }",
+    ] {
+        let body: String = (0..2_100)
+            .map(|i| {
+                format!(
+                    "?s ex:a/ex:b ?o{i} {} ",
+                    between.replace("{i}", &i.to_string())
+                )
+            })
+            .collect();
+        let text = format!("PREFIX ex: <http://e/> SELECT * {{ {body} }}");
+        assert_eq!(too_complex(&text), None, "{between}");
+    }
+    // One path of 2,001 slashes is still refused.
+    let long = format!(
+        "SELECT * {{ ?s <http://e/a>{} ?o }}",
+        "/<http://e/a>".repeat(2_001)
+    );
+    assert!(too_complex(&long).is_some());
+}
+
+#[test]
 fn too_complex_names_a_long_chain_for_callers_outside_documents() {
     for kind in ["||", "/", "!"] {
         let why = too_complex(&chain_query(kind, 20_000));
