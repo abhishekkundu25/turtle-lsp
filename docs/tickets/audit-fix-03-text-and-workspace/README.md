@@ -18,7 +18,7 @@ PR wave B (built at the same time as PRs 04 and 05, after PRs 01 and 02).
 | 08 | [A prefixes.ttl has a saved state and a live state](08-prefix-file-state.md) | `B1/S9/B1-S9-5`, `B1/S9/B1-S9-6`, `A1/S9/S9-7`, `A1/A5/A5-6`, `A1/A5/A5-2` | done | — (`audit-fix-01/12-doc-key`) | **`src/workspace/prefixes.rs`**, **`src/workspace/disk.rs`** (~:394-409), **`src/workspace.rs`** (`open_doc_from`, `edited`), **`src/workspace/tests.rs`**, `test/query-cli.test.mjs` |
 | 09 | [A cross-file request waits for the parses it depends on](09-cross-file-barrier.md) | `A1/S9/S9-8` (+dup `A1/A5/A5-7`), `B2/T1/b2-T1-12` | done | 06; `audit-fix-01/12-doc-key` | `src/server/index.rs`, **`src/server.rs`** (`reindex_in_background`, `settle_cross_file`, the cross-file arms of `request`), **`src/workspace/contexts.rs`**, **`src/workspace.rs`** (one field), `src/server/tests.rs`, **`src/workspace/tests.rs`**, `test/prefix-rename.test.mjs`, `test/jsonld.test.mjs` |
 | 10 | [A clean check does not scan every file once per file](10-clean-batch.md) | `B2/T5/b2-T5-9` | done | 04, 08, 09 (lock only) | **`src/workspace.rs`** (`knowledge`), **`src/workspace/prefixes.rs`** (two lines), **`src/workspace/contexts.rs`**, `src/batch.rs`, **`src/workspace/tests.rs`** |
-| 11 | [Workspace replay oracle](11-workspace-replay-oracle.md) | — (class test of 06 to 09) | todo | 06, 07, 08, 09 | `src/workspace/replay_tests.rs` (new), **`src/workspace.rs`** (one `mod` line) |
+| 11 | [Workspace replay oracle](11-workspace-replay-oracle.md) | — (class test of 06 to 09) | done | 06, 07, 08, 09 | `src/workspace/replay_tests.rs` (new), **`src/workspace.rs`** (one `mod` line) |
 | 12 | [The file-kind table, as a fixture every client can read](12-file-kinds-fixture.md) | `B1/S9/B1-S9-8` | done | — | `data/file-kinds.json` (new), `src/workspace/kinds.rs`, **`src/server.rs`** (~:98-102, ~:1588), **`test/protocol.test.mjs`** |
 | 13 | [A prefix file has one name rule](13-prefix-file-name.md) | `B1/S9/B1-S9-1` | done | 08 | **`src/workspace/prefixes.rs`**, **`src/workspace/tests.rs`**, `test/cli.test.mjs` |
 | 14 | [A closed query has one answer, whoever asks](14-closed-query-diagnostics.md) | `B2/T5/b2-T5-4`, `B2/T6/b2-T6-13` (+dup `B2/T5/b2-T5-5`) | done | — (`audit-fix-01/12-doc-key`) | `src/workspace/sparql_files.rs`, **`src/workspace/disk.rs`** (~:84, visibility), `src/server/workspace_diagnostics.rs`, `src/ide/mod.rs`, **`src/server.rs`** (~:1543), `test/workspace-diagnostics.test.mjs`, `tests/diagnostics_agree.rs` |
@@ -130,7 +130,62 @@ otherwise.
 
 ## Departures
 
-(none yet)
+Lane 03b (tickets 06 to 11, 13 and 14):
+
+- **08, the live state.** It is `Workspace::live_prefixes` (by directory)
+  beside `PrefixEntry` (the saved state), not a field of it. An open
+  `prefixes.ttl` that is not on disk must not hide the saved one above it
+  from the closed files. So the closed files look up the file on disk
+  (cached by directory, as before) and the open documents the nearest of
+  the open one and the one on disk. No cache is cleared when a
+  `prefixes.ttl` is opened or closed.
+- **08, the saved state is the file's.** A save reads the file, not the
+  buffer. Two existing tests follow the model:
+  `an_edit_to_an_open_prefix_file_reaches_open_documents_now_and_indexed_files_on_save`
+  writes the file before `save_doc`, and
+  `analyses_after_edits_match_a_fresh_open` opens a `prefixes.ttl` whose
+  prefix its text does not use (an unsaved one now supplies its prefixes).
+- **08, what is outdated.** `reset_open_below` outdates only the open
+  documents whose prefixes differ now from those of their analysis, on
+  every path (an edit, a save, a close, a disk event).
+- **07.** A deleted path that was an indexed file is not tried as a folder.
+  The server resolves the imports again for every `Deleted` event, not only
+  for a folder: it cannot tell the two apart.
+- **09.** The table test reads the arms of `Server::request` from the source
+  text to hold the table complete. The requests of `src/extensions/` are
+  not in it and do not settle. A disk event for an open context file reads
+  the file only while the context is unsettled (the echo of a save parses
+  nothing twice). Commit `dc7012b4`, found by the oracle: a closed user that
+  the index thread or a reparse parsed while its context file was open is
+  marked for `settle_contexts`.
+- **13.** A link named `prefixes.ttl` is still a prefix file: for a link
+  the directory is listed for the exact name.
+- **14.** `Session::find` gives a closed query to every request, not only
+  to the pull. `scan_reaches` needed no change of visibility.
+  `closed_files_agree` drives the stdio binary (`Embedded` has no
+  workspace-diagnostics pass); `TURTLE_LSP_BIN` names another binary.
+- **10.** `Workspace::stale` is the one writer of the set; `edited` calls it
+  after an open or a change (no line inside `change_doc`).
+- **11, controls.** One fix disabled in the working tree at a time, default
+  run (`REPLAY_SEED=1592591121 REPLAY_ITERS=2000`): the random test fails
+  at the sequence named (`REPLAY_ONLY`), and the fixed case of the finding
+  fails too.
+  - 07: a folder named as a file, 28; its prefix file, 167; its context
+    file, 280.
+  - 08: closed files read the live prefixes, 100; an entry that a lookup
+    read counts as announced, 38; the disk event of an open `prefixes.ttl`
+    is skipped, 15.
+  - 06: the merge does not compare prefixes, 53; nor contexts, 115.
+  - 09: an edit does not mark its context, 31; a user parsed off the main
+    loop is not marked, 74.
+  - `A1/A5/A5-2` and `A1/A5/A5-6` are rules that a fresh workspace shares,
+    so the random test cannot see them: their fixed cases assert the rule
+    itself and fail with the fix disabled.
+  - `A1/S9/S9-8` is the server's barrier (class test:
+    `every_request_that_reads_other_files_settles_first`); the oracle's
+    driver settles as the server does. `B2/T7/b2-T7-11` is the server's
+    too: the generator writes and deletes the catalog and its folder, and
+    the workspace has nothing to compare for it.
 
 ## Follow-ups
 
