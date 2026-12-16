@@ -18,7 +18,7 @@ what holds them. Sizes are changed source lines without tests: S under about 100
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [Opening the same folder again keeps unsaved edits](01-reopen-folder.md) | B2/T10/b2-T10-7 | done (168f02ac) | — | **`web/app/editor.js`** (`addFile` ~:142-148, `importEntries` ~:646-675, `openInPlace` ~:683-705), `web/app/files.js` (`refreshed`, new), `web/test/editor.test.mjs`, `web/test/app-modules.test.mjs` |
-| 02 | [A browser save that failed is said, and leaving asks](02-failed-browser-save.md) | B2/T10/b2-T10-8 | done (fc455485) | 01 | **`web/app/editor.js`** (`saveAll` ~:792-798, `beforeunload` ~:1707-1709), `web/app/workspace-store.js` (`atRisk`, new getter ~:266), `web/test/editor-workspace.test.mjs` |
+| 02 | [A browser save that failed is said, and leaving asks](02-failed-browser-save.md) | B2/T10/b2-T10-8 | done (fc455485, 7ba00587) | 01 | **`web/app/editor.js`** (`saveAll` ~:792-798, `beforeunload` ~:1707-1709), `web/app/workspace-store.js` (`atRisk`, new getter ~:266), `web/test/editor-workspace.test.mjs` |
 | 03 | [A linked folder moved into another keeps its disk folder](03-linked-roots.md) | B2/T10/b2-T10-11 (decision D6b) | done (fb638bf1) | 02 | **`web/app/editor.js`** (`rootOf` ~:113-116), `web/test/editor.test.mjs` |
 | 04 | [Replace All replaces every match](04-replace-all.md) | B2/T10/b2-T10-4 | done (879b56ca) | — | `web/app/search.js` (~:9-10, ~:86-123, ~:186-198, ~:238), `web/test/editor-search.test.mjs` |
 | 05 | [A fetched import is valid in its syntax and keeps its base](05-fetch-import.md) | B2/T10/b2-T10-9, B2/T10/b2-T10-10 | done (1617dd72) | 03 | **`web/app/editor.js`** (`fetchImport` ~:849-889), `web/test/editor.test.mjs` |

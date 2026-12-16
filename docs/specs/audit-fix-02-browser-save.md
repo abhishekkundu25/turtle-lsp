@@ -72,7 +72,7 @@ four ways.
 4. As that user, I want my unsaved text still there after a reload.
 5. As an Editor user whose browser refuses storage, I want Save All to say that my files are not kept and what to do, so that I do not trust a save that did not happen.
 6. As that user, I want the browser to ask before I leave or reload the page, so that I can export first.
-7. As an Editor user whose storage works, I want no question when I leave right after typing, so that the page does not nag.
+7. As an Editor user, I want the page to ask before I leave while text is not yet kept (a write waiting for its 300 ms pause, under way, refused or in conflict), so that no reload loses text without a word. Leaving after the text is kept raises no question. (Changed after review: the first build kept the unwritten text in the layout record on `pagehide` to avoid the question; the review found that this could restore old text over newer writes, so it was removed.)
 8. As an Editor user with two linked folders, I want to drag one into the other and have each file still save to its own disk folder. (Decision D6b.)
 9. As an Editor user, I want Replace All to replace every match in every file, also past what the list shows, so that no occurrence is left behind.
 10. As an Editor user, I want the result count to say when it was cut, so that I know the list is not all.

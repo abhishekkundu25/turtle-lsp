@@ -15,11 +15,11 @@ One place knows how much of the workspace is kept: the store
 (~:266-268):
 
 - `atRisk`: whether text here would be lost if the page went now. True
-  when `unsaved` is not empty and the tab is not the owner, or the last
-  write failed, or there are conflicts. False while a write is only
-  waiting for its timer or under way with no failure: `pagehide` flushes
-  that (~:1715), and a question on every keystroke's debounce would be
-  wrong.
+  when the last write failed or `unsaved` is not empty (waiting for its
+  timer, under way, refused or in conflict), for an owner and for a
+  reader. A reader's `unsaved` holds only its own edits. (Changed after
+  review: a write waiting for its timer counts, because a write started on
+  `pagehide` may not finish; see the README's departures.)
 
 Then:
 
@@ -43,11 +43,10 @@ Files: **`web/app/editor.js`** (the two hunks above), `web/app/workspace-store.j
   are not kept. Reload: a `beforeunload` dialog is raised (counted with
   the page's `dialog` event). Fails on `main` (`Save All: No unsaved
   changes`, `prompts: 0`).
-- [ ] In the same file: with storage working, typing and then leaving
-  inside the debounce raises no dialog, and the text is there after the
-  reload.
+- [x] In the same file: with storage working, typing and then leaving
+  inside the debounce either keeps the text or asks first.
 - [ ] Store test beside `the workspace store: the files of a write under
-  way are listed as not kept until it settles…` (~:636): `atRisk` is false
+  way are listed as not kept until it settles…` (~:636): `atRisk` is true
   while waiting and while writing, true after a refused write and after a
   conflict, true for a reader with unsaved paths, false again after a
   write that succeeds.
