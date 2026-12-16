@@ -629,3 +629,28 @@ fn an_unused_prefix_is_not_renamed_to_underscore() {
         .refusal("a prefix renamed to `_`");
     assert!(message.contains("'_'"), "{message}");
 }
+
+/// Review 09, 5: a prefix rename started in the context file reaches the
+/// uses of a term whose key is written with the prefix, in each document.
+#[test]
+fn a_prefix_rename_in_a_context_file_reaches_its_compact_keys_in_users() {
+    let ctx = r#"{"@context":{"ex":"http://example.org/","ex:nick":{"@type":"@id"}}}"#;
+    let doc = r#"{"@context":"ctx.jsonld","@id":"http://example.org/a","ex:nick":"http://example.org/b"}"#;
+    let mut w = Workspace::new(
+        "prefix-from-file",
+        &[("ctx.jsonld", ctx), ("doc.jsonld", doc)],
+    );
+    let graph = ["<http://example.org/a> <http://example.org/nick> <http://example.org/b> ."];
+    w.assert_graph("doc.jsonld", &graph);
+    let outcome = w.rename("ctx.jsonld", "\"ex\":", 1, "e");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["ctx.jsonld".into(), "doc.jsonld".into()])
+    );
+    assert_eq!(w.text("ctx.jsonld"), ctx.replace("\"ex", "\"e"));
+    assert_eq!(
+        w.text("doc.jsonld"),
+        doc.replace("\"ex:nick\"", "\"e:nick\"")
+    );
+    w.assert_graph("doc.jsonld", &graph);
+}

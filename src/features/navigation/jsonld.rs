@@ -340,6 +340,10 @@ pub(crate) fn term_rename(
             let edits =
                 rename::term_edits(&r, &a.text, ix, Some(t.definition), &|_| false, Some(d.key))?;
             out.push_spans(&a.uri, &a.text, enc, edits)?;
+            // When the document is a context file, its users too.
+            if r.prefix {
+                file_keys = rename::keys_with_prefix(ix, t.definition);
+            }
             // The document's own key: a view of a file is not the file.
             (normalize_uri(&a.uri), Vec::new())
         }
