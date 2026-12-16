@@ -81,7 +81,12 @@ pub(super) fn complete(
         return CompletionResponse::Array(vec![]);
     };
     let at = super::typed_term(a, k, offset as u32);
-    let (cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes, at);
+    let (mut cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes, at);
+    // A name a `(` follows is a constructor's: only another one fits.
+    let paren = expected::paren_follows(text, e.word.end);
+    if paren {
+        cands.retain(|c| c.kind == CompletionItemKind::KEYWORD);
+    }
     let incomplete = incomplete || cut;
     let header = std::cell::OnceCell::new();
     let mut items = items(cands, replace, &prefixes, DIRECTIVE, |p, ns| {
@@ -95,7 +100,7 @@ pub(super) fn complete(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
-    if snippets && !expected::paren_follows(text, e.word.end) {
+    if snippets && !paren {
         for item in &mut items {
             snippet(item);
         }
@@ -389,6 +394,29 @@ mod tests {
              Declaration(NamedIndividual(:p1))\n\
              {axioms}\n)\n"
         )
+    }
+
+    /// Oracle finding O1: on a constructor's name, which a `(` follows,
+    /// only another constructor fits: a term there leaves the operands
+    /// behind (`:Hose(:feeds :Pump)`).
+    #[test]
+    fn a_name_before_a_paren_is_replaced_by_keywords_only() {
+        for axiom in [
+            "SubClassOf(:Pump |ObjectSomeValuesFrom(:feeds :Pump))",
+            "SubClassOf(:Pump Ob|jectSomeValuesFrom(:feeds :Pump))",
+        ] {
+            let items = at_doc(&onto(axiom)).items();
+            assert!(
+                items.iter().any(|i| i.label == "ObjectAllValuesFrom"),
+                "{axiom}"
+            );
+            let terms: Vec<_> = items
+                .iter()
+                .filter(|i| i.kind != Some(CompletionItemKind::KEYWORD))
+                .map(|i| &i.label)
+                .collect();
+            assert!(terms.is_empty(), "{axiom}: {terms:?}");
+        }
     }
 
     /// Oracle finding (glue): a term written where a string starts at the
