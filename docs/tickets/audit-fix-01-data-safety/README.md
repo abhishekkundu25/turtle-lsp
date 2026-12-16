@@ -160,7 +160,7 @@ changed hot path is no slower than `main` within the run-to-run spread.
 - **10.** The sweep found bugs in the code of 06, 07 and 08. They are fixed
   in `900ef98e`, each with a unit test on the reduced input, before the
   sweep's own commit (`70046706`). The sweep has four shards; its default
-  run is one pass over every offset of 20 fixed texts and the JSON-LD
+  run is one pass over every offset of 22 fixed texts and the JSON-LD
   corpus, and `CHAOS_ITERS` beyond the pass asks in mutated texts at 16
   offsets each. It fails on `4739fa2c` with `CHAOS_SEED=1592590369
   CHAOS_ITERS=495`, `CHAOS_ONLY=0` (T2-01), `6` (T2-10) and `16` (S3-15).
@@ -261,6 +261,11 @@ From lane A (01-10):
   not read (`2f073722`).
 - The token scan of `context_edit` (above). An empty gap after a value
   with no comma gets no key slot, as before.
+- `Tokens::reaches` (`context_edit.rs` ~:146-151): a parent context with
+  no term and `"@propagate": false` can still receive a prefix when the
+  child node gets its own non-propagating type- or property-scoped
+  context (its `at.previous()` is then set). Rare: the prefix stays
+  undefined and the diagnostic shows it. Not fixed in PR 01.
 
 ## Validation (16 December 2026)
 
