@@ -38,20 +38,24 @@ pub(crate) fn read_settings_file(root: &Path) -> Result<Option<Value>, String> {
     file.take(SETTINGS_FILE_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    settings_file(bytes, &path.display().to_string()).map(Some)
+}
+
+/// The settings in `bytes`, the contents of a `turtle-lsp.json` that the
+/// messages call `name`, as [`read_settings_file`] reads them.
+pub(crate) fn settings_file(bytes: Vec<u8>, name: &str) -> Result<Value, String> {
     if bytes.len() as u64 > SETTINGS_FILE_MAX_BYTES {
         return Err(format!(
-            "{}: larger than {} MB",
-            path.display(),
+            "{name}: larger than {} MB",
             SETTINGS_FILE_MAX_BYTES >> 20
         ));
     }
-    let text =
-        String::from_utf8(bytes).map_err(|_| format!("{}: not valid UTF-8", path.display()))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not valid UTF-8"))?;
     // A leading byte order mark is no character of the file.
     match serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text)) {
-        Ok(v @ Value::Object(_)) => Ok(Some(v)),
-        Ok(_) => Err(format!("{}: expected a JSON object", path.display())),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(v @ Value::Object(_)) => Ok(v),
+        Ok(_) => Err(format!("{name}: expected a JSON object")),
+        Err(e) => Err(format!("{name}: {e}")),
     }
 }
 

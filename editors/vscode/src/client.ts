@@ -189,71 +189,24 @@ export function configurationChange(settings: Record<string, unknown>): { settin
 }
 
 /**
- * The keys a settings file may lower but not raise: past the default, or 0
- * (no limit), they take the default. `imports.network` it may not set at
- * all. As the native server reads `turtle-lsp.json` (`Layer::File` in
- * src/settings.rs): any repository can ship one.
+ * Reloads of `turtle-lsp.json`, one at a time in the order asked, so the
+ * last save is the one in force: each reads the file with `read` (its text,
+ * or null when there is none) and hands that to `send`. A read that fails
+ * sends nothing: the last file sent stays. Returns the function that asks
+ * for a reload, which settles once it is done.
  */
-const FILE_LIMITS = ["query.timeoutSeconds", "query.maxRows", "query.maxBufferedRows", "shacl.maxTriples", "reasoning.maxTriples"]
-
-/**
- * The settings of a parsed `turtle-lsp.json` (keys nested or dotted,
- * optionally inside a top-level `"turtle"` object), as nested objects, with
- * the file's limits applied: `defaultOf(key)` is the manifest's default for
- * `turtle.<key>`. `ignored` names the keys the file asked for and did not get.
- */
-export function settingsFile(file: Record<string, unknown>, defaultOf: (key: string) => unknown): { settings: Record<string, unknown>; ignored: string[] } {
-  const settings: Record<string, unknown> = {}
-  const walk = (o: Record<string, unknown>, at: string[]): void => {
-    for (const [k, v] of entries(o)) {
-      const path = [...at, ...k.split(".")]
-      if (path.some(isUnsafeKey)) continue
-      if (path[0] === "turtle") path.shift()
-      if (path.length === 0) {
-        if (isObject(v)) walk(v, [])
-      } else if (path[0] === "prefixes") {
-        // A prefix name may hold dots; a prefixes object is one value.
-        if (path.length > 1) put(settings, ["prefixes", path.slice(1).join(".")], v)
-        else if (isObject(v)) for (const [name, iri] of entries(v)) put(settings, ["prefixes", name], iri)
-      } else if (isObject(v)) walk(v, path)
-      else put(settings, path, v)
+export function settingsFileReloads(read: () => Promise<string | null>, send: (text: string | null) => unknown): () => Promise<void> {
+  let last = Promise.resolve()
+  const reload = async (): Promise<void> => {
+    let text: string | null
+    try {
+      text = await read()
+    } catch {
+      return
     }
+    await send(text)
   }
-  walk(file, [])
-  const ignored: string[] = []
-  const imports = settings.imports
-  if (isObject(imports) && "network" in imports) {
-    if (imports.network === true) ignored.push("imports.network")
-    delete imports.network
-  }
-  for (const key of FILE_LIMITS) {
-    const [group, name] = key.split(".")
-    const at = settings[group]
-    const limit = defaultOf(key)
-    if (!isObject(at) || typeof at[name] !== "number" || typeof limit !== "number") continue
-    const n = at[name] as number
-    if (n <= 0 || n > limit) {
-      at[name] = limit
-      ignored.push(key)
-    }
-  }
-  return { settings, ignored }
-}
-
-/**
- * `over` (the user's settings) layered on `under` (a settings file's), as the
- * native server applies its layers in turn: objects merge key by key, the
- * lint lists add up, and `prefixes` set in `over` replaces the whole map.
- */
-export function layered(under: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = Object.fromEntries(entries(under))
-  for (const [k, v] of entries(over)) {
-    const below = Object.hasOwn(out, k) ? out[k] : undefined
-    if (k !== "prefixes" && isObject(v) && isObject(below)) out[k] = layered(below, v)
-    else if (Array.isArray(v) && Array.isArray(below)) out[k] = [...new Set([...below, ...v])]
-    else out[k] = v
-  }
-  return out
+  return () => (last = last.then(reload, reload))
 }
 
 /** Sets `value` at `path` in `target`, making the objects on the way; a path with an unsafe key sets nothing. */

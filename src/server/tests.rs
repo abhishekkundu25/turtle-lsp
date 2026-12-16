@@ -1774,6 +1774,121 @@ fn a_query_thread_that_cannot_start_answers_its_request_once() {
     );
 }
 
+/// What a client sees of `server`'s settings: the diagnostics of `uri`
+/// (code: message), its formatted text, and the warnings shown, from
+/// `sent` and a formatting request. `root` is cut from the warnings.
+fn seen(
+    server: &mut Server,
+    sent: &[Message],
+    uri: &str,
+    root: &str,
+) -> (Vec<String>, String, Vec<String>) {
+    let diagnostics = published(sent, uri).unwrap_or_default();
+    let codes = sent
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::Notification(n)
+                if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+            {
+                Some(n.params["diagnostics"].as_array().unwrap().clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+        .iter()
+        .map(|d| {
+            format!(
+                "{}: {}",
+                d["code"].as_str().unwrap_or_default(),
+                d["message"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(codes.len(), diagnostics.len());
+    let warnings = sent
+        .iter()
+        .filter_map(|m| match m {
+            Message::Notification(n) if n.method == "window/showMessage" => {
+                Some(n.params["message"].as_str().unwrap().replace(root, ""))
+            }
+            _ => None,
+        })
+        .collect();
+    let params =
+        json!({"textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": true}});
+    let req = Request::new(99.into(), "textDocument/formatting".into(), params);
+    let formatted = server.request(req).unwrap().unwrap_or_default();
+    (codes, formatted, warnings)
+}
+
+/// The browser's `turtle-lsp.json`, handed to an embedded server, reads as
+/// the file on disk reads for a server on threads: for each file, the same
+/// diagnostics on one probe, the same formatting and the same warnings.
+#[test]
+fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
+    let probe = "@prefix un: <http://example.org/unused#> .\n@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:a rdfs:label \"A\" ; ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7 .\nex:b rdfs:label \"A\" ; rdfs:labl \"B\" .\n";
+    let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(1 << 20));
+    let files: Vec<Option<String>> = [
+        None,
+        Some(r#"{"lint": {"ignore": ["unused-prefix"]}}"#),
+        Some(r#"{"lint.ignore": ["unused-prefix"]}"#),
+        Some(r#"{"turtle": {"lint": {"ignore": ["unused-prefix"]}}}"#),
+        Some(r#"{"turtle.lint.ignore": ["unused-prefix"]}"#),
+        Some(r#"{"lint": {"ignore": ["unused-prefix"]}, "lint.ignore": ["unknown-term"]}"#),
+        Some(r#"{"lint": {"enable": ["missing-definition"], "undescribedTerms": false}}"#),
+        Some(r#"{"format": {"lineWidth": 30}}"#),
+        Some(r#"{"format.lineWidth": 30, "prefixes": {"zz": "http://zz.example/"}}"#),
+        Some(r#"{"shacl": {"maxTriples": 0}, "reasoning": {"maxTriples": 0}}"#),
+        Some(r#"{"query": {"maxRows": 0, "maxBufferedRows": 0, "timeoutSeconds": 0}}"#),
+        Some(r#"{"shacl.maxTriples": 99999999999, "query.maxRows": -1}"#),
+        Some(r#"{"query": {"timeoutSeconds": 1e300}, "imports": {"network": true}}"#),
+        Some("\u{feff}{\"format.lineWidth\": 30}"),
+        Some("[1, 2]"),
+        Some("{ broken"),
+    ]
+    .into_iter()
+    .map(|f| f.map(str::to_owned))
+    .chain([Some(big)])
+    .collect();
+    for (row, file) in files.into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "turtle-lsp-settings-file-{}-{row}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = &file {
+            std::fs::write(dir.join("turtle-lsp.json"), text).unwrap();
+        }
+        let root = path_to_uri(&dir).unwrap();
+        let uri = format!("{root}/probe.ttl");
+        let open = notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": probe}}),
+        );
+
+        // On threads, the file on disk at the root.
+        let (here, host) = wire::memory();
+        let params = json!({"processId": null, "rootUri": root, "capabilities": {}});
+        let (mut threaded, _, _) = Server::configure(here, params, Spawn::Thread).unwrap();
+        threaded.merge_index(Ok(Vec::new()));
+        threaded.start();
+        threaded.handle(open.clone()).unwrap();
+        threaded.step(None).unwrap();
+        let sent: Vec<Message> = host.try_iter().collect();
+        let on_disk = seen(&mut threaded, &sent, &uri, &format!("{}/", dir.display()));
+
+        // Embedded, the file handed over.
+        let mut e = embedded();
+        let mut sent = e.set_settings_file(file.clone());
+        sent.extend(e.handle(vec![open]));
+        let handed = seen(&mut e.server, &sent, &uri, "");
+        assert_eq!(handed, on_disk, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// Each answer is the text of the `Value` the same result makes (what
 /// lsp-server wrote): the result itself, not wrapped or reordered.
 #[test]

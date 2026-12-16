@@ -202,7 +202,7 @@ test("the server's registered selector, in the client's schemes, leaves .owl, .r
   // settings in initialize only, and pass the narrowing to the client.
   assert.equal(rust.match(/OPT_IN: &str = "([^"]*)"/)[1], OPT_IN)
   const activate = fs.readFileSync(new URL("../src/activate.ts", import.meta.url), "utf8")
-  assert.match(activate, /initializationOptions: \{ \.\.\.settingsFor\(context, setup\), \[OPT_IN\]: true \}/)
+  assert.match(activate, /initializationOptions: \{ \.\.\.settingsFor\(context\), \[OPT_IN\]: true \}/)
   assert.equal(activate.match(/OPT_IN/g).length, 2, "OPT_IN is sent in initialize only (the import and initializationOptions)")
   assert.match(activate, /handleRegisterCapability: .*\n.*registrationsInSchemes\(params, setup\.documentSelector\)/)
 })

@@ -13,7 +13,7 @@
 //! [`Layers::commit`] makes them current.
 
 use super::client::Client;
-use crate::settings::{Layer, SETTINGS_FILE, Settings, read_settings_file};
+use crate::settings::{Layer, SETTINGS_FILE, Settings, read_settings_file, settings_file};
 use lsp_server::RequestId;
 use lsp_types::request::Request as _;
 use lsp_types::{ConfigurationItem, ConfigurationParams};
@@ -120,6 +120,15 @@ impl Layers {
         error
     }
 
+    /// `turtle-lsp.json` as a host without the disk read it (`None`: there
+    /// is none), read as [`Layers::reload_file`] reads the file on disk.
+    pub(super) fn set_file(&mut self, text: Option<String>) -> Option<String> {
+        let read = text.map(|t| settings_file(t.into_bytes(), SETTINGS_FILE));
+        let (file, error) = file_layer(read.transpose());
+        self.file = file;
+        error
+    }
+
     /// Ask the client for its `turtle` section, when it can answer.
     pub(super) fn request_config(&mut self, client: &mut Client) {
         if !self.config_pull {
@@ -182,19 +191,25 @@ impl Layers {
 /// show for it, if any: Null when there is no root, no file, or a bad file;
 /// the warning names the keys of a good file that it may not set.
 pub(super) fn read_file(root: Option<&PathBuf>) -> (Value, Option<String>) {
-    match root.map(|r| read_settings_file(r)) {
-        Some(Ok(Some(v))) => {
+    file_layer(root.map_or(Ok(None), |r| read_settings_file(r)))
+}
+
+/// The settings layer of a settings file as read, and the warning to show
+/// for it, as [`read_file`] says.
+fn file_layer(read: Result<Option<Value>, String>) -> (Value, Option<String>) {
+    match read {
+        Ok(Some(v)) => {
             let (_, ignored) = Settings::layered([(Layer::File, &v)]);
             let warning = ignored
                 .message(SETTINGS_FILE)
                 .map(|m| format!("turtle-lsp: {m}"));
             (v, warning)
         }
-        Some(Err(e)) => (
+        Err(e) => (
             Value::Null,
             Some(format!("turtle-lsp: {e}; its settings are ignored")),
         ),
-        _ => (Value::Null, None),
+        Ok(None) => (Value::Null, None),
     }
 }
 

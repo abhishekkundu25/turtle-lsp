@@ -6,7 +6,7 @@
 // a worker).
 import * as vscode from "vscode"
 import type { BaseLanguageClient, LanguageClientOptions } from "vscode-languageclient"
-import { configurationChange, layered, OPT_IN, RDF_GLOB, registrationsInSchemes, ServerHandle, settingsFrom, type DocumentFilter } from "./client"
+import { configurationChange, OPT_IN, RDF_GLOB, registrationsInSchemes, ServerHandle, settingsFrom, type DocumentFilter } from "./client"
 import { advertisesGraph, GraphProbe, graphProbe, registerGraphCommand } from "./graph"
 import { QueryResults, queryResultsFeature, type QueryResultsProbe } from "./query-results"
 
@@ -21,12 +21,6 @@ export interface ClientSetup {
    * on every start and restart.
    */
   createClient(options: LanguageClientOptions): BaseLanguageClient | undefined
-  /**
-   * Settings beneath the user's, where the server cannot read them itself
-   * (the browser's `turtle-lsp.json`). The server is sent the new settings
-   * when they change.
-   */
-  baseSettings?: { current(): Record<string, unknown>; onDidChange: vscode.Event<void> }
 }
 
 /** Exposed for the integration tests. */
@@ -44,23 +38,22 @@ export interface TurtleApi {
  * The `turtle.*` settings the server reads, as nested objects: the ones the
  * user set (not the defaults the manifest contributes, which would override
  * `turtle-lsp.json`), with network imports off and the reasoning rules the
- * user's own in an untrusted workspace, over the entry's `base` settings.
+ * user's own in an untrusted workspace.
  */
-function settingsFor(context: vscode.ExtensionContext, setup: ClientSetup): Record<string, unknown> {
+function settingsFor(context: vscode.ExtensionContext): Record<string, unknown> {
   const manifest = context.extension.packageJSON
   const config = vscode.workspace.getConfiguration("turtle")
-  const user = settingsFrom({
+  return settingsFrom({
     properties: manifest.contributes.configuration.properties,
     restricted: manifest.capabilities.untrustedWorkspaces.restrictedConfigurations,
     inspect: (key) => config.inspect(key),
     trusted: vscode.workspace.isTrusted,
   })
-  return layered(setup.baseSettings?.current() ?? {}, user)
 }
 
 /** Sends the server its settings; the section replaces the ones it started with. */
-async function sendSettings(context: vscode.ExtensionContext, setup: ClientSetup, client: BaseLanguageClient | undefined): Promise<void> {
-  if (client?.isRunning()) await client.sendNotification("workspace/didChangeConfiguration", configurationChange(settingsFor(context, setup)))
+async function sendSettings(context: vscode.ExtensionContext, client: BaseLanguageClient | undefined): Promise<void> {
+  if (client?.isRunning()) await client.sendNotification("workspace/didChangeConfiguration", configurationChange(settingsFor(context)))
 }
 
 /**
@@ -79,7 +72,7 @@ function clientOptions(
     // for the documents the server writes, completion for every document,
     // and rename for every document but OWL/XML and OWL Functional ones (not
     // a setting).
-    initializationOptions: { ...settingsFor(context, setup), [OPT_IN]: true },
+    initializationOptions: { ...settingsFor(context), [OPT_IN]: true },
     // Later changes reach the server as workspace/didChangeConfiguration.
     synchronize: { configurationSection: "turtle" },
     outputChannelName: "Turtle",
@@ -96,10 +89,10 @@ function clientOptions(
       workspace: {
         // The client would send the whole section, defaults included, which
         // beats turtle-lsp.json at the server. Send the user's settings instead.
-        didChangeConfiguration: () => sendSettings(context, setup, client()),
+        didChangeConfiguration: () => sendSettings(context, client()),
         // The same settings for a server that asks for its section.
         configuration: (params, token, next) =>
-          params.items.every((i) => i.section === "turtle") ? params.items.map(() => settingsFor(context, setup)) : next(params, token),
+          params.items.every((i) => i.section === "turtle") ? params.items.map(() => settingsFor(context)) : next(params, token),
       },
       window: {
         // A server without the result object writes the results as a
@@ -206,7 +199,6 @@ export async function activate(context: vscode.ExtensionContext, setup: ClientSe
       return run(() => handle.restart())
     }),
     vscode.commands.registerCommand("turtle.showReferences", showReferences),
-    ...(setup.baseSettings ? [setup.baseSettings.onDidChange(() => sendSettings(context, setup, handle.client()))] : []),
     // Trust decides what the server may fetch, and on the desktop which binary may run.
     vscode.workspace.onDidGrantWorkspaceTrust(async () => {
       if (wantedServer) await vscode.commands.executeCommand("turtle.restartServer")

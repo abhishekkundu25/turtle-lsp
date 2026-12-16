@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createEngine } from "../../../web/app/engine.js"
-import { createHandler } from "../src/web/handler.ts"
+import { createHandler, SETTINGS_FILE_TEXT } from "../src/web/handler.ts"
 import { OPT_IN } from "../src/client.ts"
 
 const WASM = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "web", "app", "engine.wasm")
@@ -232,6 +232,29 @@ test("an opened document gets its diagnostics, under the client's URI", { skip }
   const list = c.diagnostics(A)
   assert.ok(list?.some((d) => /nope/.test(d.message)), JSON.stringify(list))
   assert.ok(!c.posted.some((m) => JSON.stringify(m).includes("file:///workspace")), "no server URI reaches the client")
+})
+
+test("turtle-lsp.json's text is the settings file of the server, and of the next one", { skip }, async () => {
+  const c = await client()
+  await initialize(c)
+  const text = `${PREFIX}@prefix un: <http://example.org/unused#> .\nex:x a ex:Thing .\n`
+  const codes = () => [...new Set((c.diagnostics(A) ?? []).map((d) => d.code))].sort()
+  c.open(A, text)
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"])
+  c.notify(SETTINGS_FILE_TEXT, { text: '{"lint": {"ignore": ["unused-prefix"]}, "turtle.lint.ignore": ["undescribed-term"]}' })
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  // A new session (the client's restart) reads the same file.
+  await c.request("shutdown")
+  c.notify("exit")
+  await initialize(c)
+  c.open(A, text)
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  c.notify(SETTINGS_FILE_TEXT, { text: null })
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"])
 })
 
 test("hover", { skip }, async () => {

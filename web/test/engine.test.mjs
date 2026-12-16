@@ -788,3 +788,18 @@ test("query: each sample reasoning query answers as its comment says, off, defau
   const count = (r) => Number(rows("12-how-much-added.rq", r)[0].match(/\d+/)[0])
   assert.ok(count("off") < count("default") && count("default") < count("complete"))
 })
+
+// --- the browser's settings file -----------------------------------------------
+
+test("nested and dotted lint lists in a settings file are both in force", () => {
+  engine.call("lsp_start", { params: { processId: null, rootUri: null, capabilities: {} } })
+  const uri = "file:///work/a.ttl"
+  const text = '@prefix un: <http://example.org/unused#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n<urn:a> rdfs:labl "A" .\n'
+  const codes = (out) => out.messages.findLast((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri)?.params.diagnostics.map((d) => d.code).sort()
+  const opened = engine.call("lsp", { messages: [{ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "turtle", version: 1, text } } }] })
+  assert.deepEqual(codes(opened), ["unknown-term", "unused-prefix"])
+  const file = { lint: { ignore: ["unused-prefix"] }, "lint.ignore": ["unknown-term"] }
+  assert.deepEqual(codes(engine.call("lsp_settings_file", { text: JSON.stringify(file) })), [])
+  // No file: its lists are gone.
+  assert.deepEqual(codes(engine.call("lsp_settings_file", { text: null })), ["unknown-term", "unused-prefix"])
+})

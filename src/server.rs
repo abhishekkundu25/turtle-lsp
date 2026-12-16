@@ -1343,7 +1343,14 @@ impl Server {
     /// `turtle-lsp.json` changed on disk: read it again. An invalid file
     /// warns and counts as absent.
     fn reload_settings_file(&mut self) {
-        if let Some(e) = self.layers.reload_file(self.ws.roots().first()) {
+        let warning = self.layers.reload_file(self.ws.roots().first());
+        self.settings_file_read(warning);
+    }
+
+    /// The settings file was read again, with `warning` about it: show it,
+    /// and act on the new settings.
+    fn settings_file_read(&mut self, warning: Option<String>) {
+        if let Some(e) = warning {
             self.client.warn(e);
         }
         self.relayer_settings();

@@ -437,6 +437,49 @@ fn a_null_configuration_answer_clears_the_section() {
     assert_eq!(codes(&client.sent), ["unused-prefix"]);
 }
 
+/// The browser's `turtle-lsp.json`, handed to the embedded server, is the
+/// layer under the client's settings, as the file on disk is: the client's
+/// section goes over it, its lint lists add up with the client's, and
+/// without it the defaults are back.
+#[test]
+fn an_embedded_server_layers_a_settings_file_under_the_client_section() {
+    let dir = Dir::new("embedded-file");
+    let file = dir.write("a.ttl", "");
+    let text = "@prefix un: <http://example.org/unused#> .\n@prefix ex: <http://e.org/> .\nex:s ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7, ex:o8 .\n";
+    let mut client = Client::start(None, Value::Null);
+    let codes = |sent: &[Message]| -> Vec<String> {
+        let last = sent.iter().rev().find_map(|m| match m {
+            Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                Some(n.params["diagnostics"].clone())
+            }
+            _ => None,
+        });
+        last.expect("diagnostics published")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = client.open(&file, text);
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+    let wide = client.formatted_lines(&file);
+    let sent = client.server.set_settings_file(Some(
+        r#"{"lint": {"ignore": ["unused-prefix"]}, "format.lineWidth": 30}"#.into(),
+    ));
+    assert_eq!(codes(&sent), Vec::<String>::new());
+    let narrow = client.formatted_lines(&file);
+    assert!(narrow > wide, "{narrow} lines at 30 columns, {wide} at 100");
+    // The client's section goes over the file; the lists add up.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"format": {"lineWidth": 100}, "lint.ignore": ["syntax"]}}}),
+    );
+    assert_eq!(client.formatted_lines(&file), wide);
+    let sent = client.server.set_settings_file(None);
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+}
+
 #[test]
 fn errors_in_a_request_do_not_stop_the_server_and_it_keeps_answering() {
     let dir = Dir::new("errors");

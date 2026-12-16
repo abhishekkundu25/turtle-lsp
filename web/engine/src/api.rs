@@ -42,6 +42,9 @@ pub fn handle(request: &str) -> String {
         "lsp_start" => lsp_start(req["params"].clone()),
         "lsp" => lsp(&req["messages"]),
         "lsp_tick" => lsp_tick(),
+        "lsp_settings_file" => {
+            with_server(|s| s.set_settings_file(req["text"].as_str().map(str::to_owned)))
+        }
         op => Err(format!("unknown operation '{op}'")),
     };
     match answer {
