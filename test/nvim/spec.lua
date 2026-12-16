@@ -167,6 +167,38 @@ local function clients_of(b)
   end, vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp", _uninitialized = true }))
 end
 
+-- Waits until each loaded file buffer turtle_lsp serves (by file type, or
+-- an ontology buffer by name) has an initialized client, and no client is
+-- still starting; false if that takes longer than TIMEOUT. A check that
+-- disables waits for this first: vim.lsp.enable("turtle_lsp", false) stops
+-- only the clients that are initialized, and an enable starts the clients
+-- of the open buffers a tick later.
+local function all_up()
+  local filetypes = vim.lsp.config["turtle_lsp"].filetypes
+  local function served(b)
+    local name = vim.api.nvim_buf_get_name(b):lower()
+    return vim.api.nvim_buf_is_loaded(b)
+      and vim.bo[b].buftype == ""
+      and (vim.tbl_contains(filetypes, vim.bo[b].filetype) or name:match("%.owl$") or name:match("%.rdf$") or name:match("%.owx$"))
+  end
+  return vim.wait(TIMEOUT, function()
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      local up = vim.tbl_filter(function(c)
+        return c.initialized
+      end, clients_of(b))
+      if served(b) and #up == 0 then
+        return false
+      end
+    end
+    for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
+      if not c.initialized and not c:is_stopped() then
+        return false
+      end
+    end
+    return true
+  end, 20)
+end
+
 -- Disables turtle_lsp and waits until its clients have stopped.
 local function disable()
   vim.lsp.enable("turtle_lsp", false)
@@ -738,6 +770,7 @@ check("an ontology buffer open across disable and enable gets its client back", 
   vim.cmd.edit(vim.fn.fnameescape(plain))
   local other = vim.api.nvim_get_current_buf()
   local ok, err = pcall(function()
+    assert(all_up(), "a served buffer has no client before the disable")
     disable()
     enable()
     local back = vim.wait(TIMEOUT, function()
@@ -824,6 +857,7 @@ check("a root lookup that ends after the server was disabled starts nothing", fu
   local dir = rootless_dir()
   local saved = vim.lsp.config["turtle_lsp"].root_dir
   local ok, err = pcall(function()
+    assert(all_up(), "a served buffer has no client before the disable")
     vim.fn.writefile({ '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>' }, dir .. "/late.owl")
     vim.lsp.config("turtle_lsp", {
       root_dir = function(_, on_dir)
@@ -876,6 +910,8 @@ check("after any sequence of buffer and server events, each served buffer has th
     for _, kind in ipairs({ "ttl", "owl", "rootless" }) do
       if not seq.only or seq.only == kind then
         local row = kind .. ": " .. table.concat(seq, ", ")
+        -- The row starts with every client up (the row before re-enabled).
+        assert(all_up(), row .. ": a served buffer has no client before the row")
         local base = temp_dir()
         vim.fn.mkdir(base .. "/a/.git", "p")
         vim.fn.mkdir(base .. "/b/.git", "p")
@@ -967,13 +1003,6 @@ check("after any sequence of buffer and server events, each served buffer has th
         if not vim.lsp.is_enabled("turtle_lsp") then
           enable()
         end
-        -- The next row starts with every client up (a disable leaves one
-        -- that is still starting).
-        vim.wait(TIMEOUT, function()
-          return #vim.tbl_filter(function(c)
-            return not c.initialized and not c:is_stopped()
-          end, vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) == 0
-        end, 20)
       end
     end
   end
