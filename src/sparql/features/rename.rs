@@ -11,7 +11,7 @@ use crate::features::navigation::{self as rdf, edited_uri, shown};
 use crate::features::prefixes::Scope;
 use crate::knowledge::Knowledge;
 use crate::rdfxml::rename::{Effect, Refusal, line};
-use crate::sparql::{Form, PrefixSource, VarOcc};
+use crate::sparql::{Form, PrefixSource, TermRef, VarOcc};
 use crate::syntax::has_scheme;
 use crate::syntax::names::{is_pn_chars_u, is_pn_prefix};
 use crate::syntax::names::{is_pn_local, shorten};
@@ -293,30 +293,19 @@ fn rename_prefix(
             shown(&q.uri)
         ));
     }
-    // The binding at the cursor: the query's declarations of the name, or
-    // none (an undeclared name, in an update an operation that declares it
-    // left alone).
-    let declared = matches!(source, Some(PrefixSource::Declared(_)));
-    // Whole tokens: the `old:` of each declaration, each `old:local`.
-    let mut reps: Vec<(Span, String)> = st
-        .prefixes
-        .iter()
-        .filter(|p| declared && p.name == old)
+    // The binding at the cursor: one `PREFIX` line and the names it binds,
+    // or the names declared nowhere (in an update, an operation that
+    // declares the name is left alone).
+    let line = match source {
+        Some(PrefixSource::Declared(i)) => st.prefixes.get(i as usize),
+        _ => None,
+    };
+    // Whole tokens: the `old:` of the declaration, each `old:local`.
+    let mut reps: Vec<(Span, String)> = (line.into_iter())
         .map(|p| renamed_pname(q, p.name_span, old, new))
         .collect();
-    reps.extend(
-        st.refs
-            .iter()
-            .filter(|r| {
-                prefix_of(q, r) == Some(old)
-                    && match r.prefix {
-                        Some(PrefixSource::Declared(_)) => declared,
-                        Some(PrefixSource::Undeclared) => !declared,
-                        Some(PrefixSource::External) | None => false,
-                    }
-            })
-            .map(|r| renamed_pname(q, r.span, old, new)),
-    );
+    let bound = |r: &&TermRef| r.prefix == source && prefix_of(q, r) == Some(old);
+    reps.extend((st.refs.iter().filter(bound)).map(|r| renamed_pname(q, r.span, old, new)));
     kept(q, text_edits(q, enc, reps))
 }
 
@@ -614,6 +603,30 @@ mod tests {
             applied(&q, &edit.changes.unwrap().into_values().next().unwrap()),
             want
         );
+    }
+
+    /// Review finding 8: an update that declares `ex:` twice has two
+    /// prefixes: a rename at the first edits its declaration and the uses
+    /// it binds, not the second's.
+    #[test]
+    fn a_prefix_declared_twice_is_renamed_by_its_binding() {
+        let text = "PREFIX ex: <urn:a:>\nINSERT DATA { ex:a ex:p 1 } ;\nPREFIX ex: <urn:b:>\nINSERT DATA { ex:b ex:p 2 }\n";
+        let q = SparqlAnalysis::new("file:///q.ru".into(), text, Arc::default());
+        let k = Knowledge::default();
+        let rdfxml = rdf::RdfXml::Edit;
+        let second = text.find("PREFIX ex: <urn:b:>").unwrap();
+        let want = format!(
+            "{}{}",
+            text[..second].replace("ex:", "e1:"),
+            &text[second..]
+        );
+        for needle in ["PREFIX ex:", "ex:a"] {
+            let at = text.find(needle).unwrap() + needle.find("ex").unwrap() + 1;
+            let pos = q.position(Encoding::Utf8, at as u32);
+            let edit = rename(&q, &k, Encoding::Utf8, pos, "e1", None, &[], rdfxml).unwrap();
+            let edits = edit.changes.unwrap().into_values().next().unwrap();
+            assert_eq!(applied(&q, &edits), want, "{needle}");
+        }
     }
 
     /// b2-T1-6: prepareRename on a prefix the query takes from outside is
