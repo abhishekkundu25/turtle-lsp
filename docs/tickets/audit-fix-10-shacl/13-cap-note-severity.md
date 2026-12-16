@@ -8,7 +8,7 @@ are not shown". A document with 1,001 warnings gains an error. The note
 takes the most severe severity among the hidden findings and says how many
 are hidden.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/features/diagnostics.rs`** (`syntax_errors` ~:574-624 and its tests ~:1061, ~:1105), `src/owx/mod.rs` (the pinned text in `the_editor_caps_the_errors_under_their_code`), `test/lsp.test.mjs` (~:97).
 

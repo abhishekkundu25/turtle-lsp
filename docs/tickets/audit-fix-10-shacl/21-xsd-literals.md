@@ -20,7 +20,7 @@
   (`components` ~:359-381): `PT1.S` and `PT.5S` are refused.
 
 **Blocked by:** none (01 changes one visibility in the file: separate
-hunk). **Status:** todo. **Size:** S (about 40 lines).
+hunk). **Status:** done. **Size:** S (about 40 lines).
 
 Files: **`src/shacl/literal.rs`** (~:189-258, ~:359-381, ~:417-462), `test/invalid-literal.test.mjs`.
 

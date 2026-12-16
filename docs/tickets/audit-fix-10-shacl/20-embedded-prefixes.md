@@ -18,7 +18,7 @@
   `declarations_in` takes it, and an index of another document is built
   once per request, only when a query asks. Both full scans are deleted.
 
-**Blocked by:** 17 (lock: `shacl_lint/sparql.rs`). **Status:** todo.
+**Blocked by:** 17 (lock: `shacl_lint/sparql.rs`). **Status:** done.
 **Size:** M (about 90 lines).
 
 Files: `src/features/embedded.rs` (~:125-289), **`src/features/shacl_lint/sparql.rs`** (~:71, one call), `test/shacl-sparql-editor.test.mjs`.
