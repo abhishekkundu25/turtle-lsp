@@ -74,10 +74,11 @@ pub(crate) enum DropReason {
     /// A key the active context does not define: not a term, a compact IRI,
     /// an absolute IRI or a keyword, and no `@vocab` to map it.
     UndefinedTerm,
-    /// A key whose term the context maps to `null`, on purpose.
+    /// A key, a type or a `@vocab`-coerced value that is a term the context
+    /// maps to `null`, on purpose.
     NullTerm,
-    /// A key, `@id` or `@type` value of the form `@word` that is not a
-    /// keyword (reserved, so ignored).
+    /// A key, `@id` or type of the form `@word` that is not a keyword
+    /// (reserved, so ignored).
     KeywordLike,
     /// An IRI (an `@id`, a type, a datatype, a key or a graph name) that is
     /// not a well-formed absolute IRI: the triples it is in are dropped.

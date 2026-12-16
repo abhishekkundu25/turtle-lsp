@@ -361,6 +361,16 @@ fn is_alias_with(ctx: &ActiveContext, key: &str, kw: &str) -> bool {
     ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(kw)
 }
 
+/// Why IRI expansion gave nothing for `s` (a key, a type, an `@id`): it
+/// only looks like a keyword, or it is a term the context maps to `null`.
+fn null_reason(s: &str) -> DropReason {
+    if has_keyword_form(s) {
+        DropReason::KeywordLike
+    } else {
+        DropReason::NullTerm
+    }
+}
+
 /// Where the colon of `s` is, in bytes of `s`, when `s` is a prefixed name:
 /// a compact IRI whose prefix is a defined prefix term.
 fn pname_colon(ctx: &ActiveContext, s: &str) -> Option<u32> {
@@ -708,12 +718,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             let Some((expanded, form)) =
                 self.expand_use(ctx, key, kspan, UseRole::Key, false, true)
             else {
-                let reason = if has_keyword_form(key) {
-                    DropReason::KeywordLike
-                } else {
-                    DropReason::NullTerm
-                };
-                self.drop(kspan, reason);
+                self.drop(kspan, null_reason(key));
                 continue;
             };
             if is_keyword(&expanded) {
@@ -837,7 +842,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                             iri: IriUse { iri, span, form },
                             key: kspan,
                         }),
-                        None => self.drop(span, DropReason::KeywordLike),
+                        None => self.drop(span, null_reason(s)),
                     }
                 }
                 r.keys |= bit;
@@ -1128,7 +1133,10 @@ impl<'a> Expander<'a, '_, '_, '_> {
             let expanded_index = expand_iri(ctx, index, false, true);
             let none = expanded_index.as_deref() == Some("@none");
             if container.contains(Container::TYPE) {
-                self.expand_use(ctx, index, ispan, UseRole::Type, false, true);
+                let used = self.expand_use(ctx, index, ispan, UseRole::Type, false, true);
+                if used.is_none() {
+                    self.drop(ispan, null_reason(index));
+                }
             }
             let values = self.element(&map_ctx, Some(p), &im.value, true).into_vec();
             for mut item in values {
@@ -1332,7 +1340,8 @@ impl<'a> Expander<'a, '_, '_, '_> {
     }
 
     /// An `@id` (document-relative; with `@vocab` for a `@vocab`-coerced
-    /// value). One that looks like a keyword expands to `null`: it keeps
+    /// value). One that looks like a keyword, or is a term mapped to
+    /// `null`, expands to `null`: it keeps
     /// what is written (which no IRI starts with: `@`), so the node converts
     /// to nothing.
     fn id(&mut self, ctx: &ActiveContext, s: &'a str, span: Span, vocab: bool) -> IriUse {
@@ -1342,7 +1351,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
         match self.expand_use(ctx, s, span, UseRole::Id, true, vocab) {
             Some((iri, form)) => IriUse { iri, span, form },
             None => {
-                self.drop(span, DropReason::KeywordLike);
+                self.drop(span, null_reason(s));
                 IriUse {
                     iri: Arc::from(s),
                     span,

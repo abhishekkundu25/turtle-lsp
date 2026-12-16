@@ -57,8 +57,10 @@ fn at(text: &str, span: Span) -> &str {
         .unwrap_or_default()
 }
 
-/// The lints for what JSON-LD dropped from `text`.
-pub(crate) fn dropped(text: &str, dropped: &[Dropped]) -> Vec<Finding> {
+/// The lints for what JSON-LD dropped from `text`, whose source index is
+/// `index`: an invalid IRI is named as expansion made it (a term's IRI, a
+/// compact or relative IRI in full), not as the text spells it.
+pub(crate) fn dropped(text: &str, dropped: &[Dropped], index: &SourceIndex) -> Vec<Finding> {
     dropped
         .iter()
         .filter_map(|d| {
@@ -79,6 +81,8 @@ pub(crate) fn dropped(text: &str, dropped: &[Dropped]) -> Vec<Finding> {
                     ),
                 ),
                 DropReason::InvalidIri => {
+                    let used = index.use_at(d.span.start).filter(|u| u.span == d.span);
+                    let written = used.and_then(|u| u.iri.as_deref()).unwrap_or(written);
                     let mut m = format!("Invalid IRI '{written}'");
                     if let Err(e) = oxiri::Iri::parse(written) {
                         m.push_str(&format!(": {e}"));
@@ -236,7 +240,7 @@ mod tests {
 
     fn findings(text: &str) -> Vec<(&'static str, Severity, Span)> {
         let d = parse_document(text, Some(BASE), &NoNetwork::default());
-        dropped(text, &d.dropped)
+        dropped(text, &d.dropped, &d.index)
             .into_iter()
             .map(|f| (f.code, f.severity, f.span))
             .collect()
@@ -403,6 +407,99 @@ mod tests {
         );
     }
 
+    /// The message of each finding of `text`.
+    fn messages(text: &str) -> Vec<String> {
+        let d = parse_document(text, Some(BASE), &NoNetwork::default());
+        let found = dropped(text, &d.dropped, &d.index);
+        found.into_iter().map(|f| f.message).collect()
+    }
+
+    #[test]
+    fn a_type_or_vocab_value_mapped_to_null_is_not_reported() {
+        // c4 and c4b of the audit: a `@type` value, a `@vocab`-coerced one.
+        for text in [
+            r#"{"@context": {"@vocab": "http://example.org/", "gone": null}, "@id": "http://example.org/a", "@type": "gone", "p": 1}"#,
+            r#"{"@context": {"@vocab": "http://example.org/", "gone": null, "p": {"@type": "@vocab"}}, "@id": "http://example.org/a", "p": "gone"}"#,
+        ] {
+            assert_eq!(messages(text), [""; 0], "{text}");
+        }
+        // What only looks like a keyword is still reported there.
+        for text in [
+            r#"{"@context": {"@vocab": "http://example.org/"}, "@id": "http://example.org/a", "@type": "@gone", "p": 1}"#,
+            r#"{"@context": {"@vocab": "http://example.org/", "p": {"@type": "@vocab"}}, "@id": "http://example.org/a", "p": "@gone"}"#,
+        ] {
+            assert_eq!(
+                messages(text),
+                ["'@gone' looks like a keyword but is not one, so JSON-LD ignores it"],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_iri_from_a_term_names_the_iri() {
+        // c5 of the audit: the key is the term, the IRI is its definition's.
+        let text = r#"{"@context": {"name": "http://exa mple.org/name"}, "@id": "http://example.org/a", "name": "x"}"#;
+        assert_eq!(
+            messages(text),
+            [
+                "Invalid IRI 'http://exa mple.org/name': Invalid IRI code point ' '. JSON-LD drops what it is in"
+            ]
+        );
+        // A relative IRI is named as resolved, with what is wrong in it.
+        let text = r#"{"@id": "a b", "http://example.org/p": 1}"#;
+        assert_eq!(
+            messages(text),
+            [
+                "Invalid IRI 'file:///x/a b': Invalid IRI code point ' '. JSON-LD drops what it is in"
+            ]
+        );
+    }
+
+    /// Every invalid IRI is named as the index records it at its span, with
+    /// what is wrong in that IRI: over the W3C toRdf inputs and each way of
+    /// writing an IRI (in full, compact, through a term, `@vocab`-relative,
+    /// relative to the base).
+    #[test]
+    fn an_invalid_iri_is_named_as_the_index_records_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/jsonld/toRdf");
+        let mut texts: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with("-in.jsonld"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(texts.len() > 300, "{}", texts.len());
+        texts.push(LINTS.to_string());
+        texts.push(
+            r#"{"@context": {"@vocab": "http://exa mple.org/v/", "ex": "http://exa mple.org/", "name": "http://example.org/na me", "ref": {"@id": "http://example.org/ref", "@type": "@id"}},
+  "@id": "a b", "@type": ["ex:T", "U", "http://example.org/a b"], "name": 1, "ex:p": 2, "word": 3, "ref": ["c d", "ex:o"]}"#
+                .to_string(),
+        );
+        let mut seen = 0;
+        for text in &texts {
+            let d = parse_document(text, Some(BASE), &NoNetwork::default());
+            for f in dropped(text, &d.dropped, &d.index) {
+                if f.code != INVALID_IRI {
+                    continue;
+                }
+                let u = d.index.use_at(f.span.start).filter(|u| u.span == f.span);
+                let Some(iri) = u.and_then(|u| u.iri.as_deref()) else {
+                    continue;
+                };
+                seen += 1;
+                let error = oxiri::Iri::parse(iri).expect_err("an invalid IRI");
+                assert_eq!(
+                    f.message,
+                    format!("Invalid IRI '{iri}': {error}. JSON-LD drops what it is in"),
+                    "{} in {text}",
+                    at(text, f.span)
+                );
+            }
+        }
+        assert!(seen >= 10, "{seen}");
+    }
+
     #[test]
     fn keys_the_context_defines_are_not_undefined() {
         // LINTS_CLEAN and VOCAB_KEYS of test/jsonld-fixtures.mjs.
@@ -430,7 +527,7 @@ mod tests {
         let text = r#"{"@context": {"@vocab": "http://ex.org/"}, "@id": "relative", "p": {"@id": "other"}}"#;
         let d = parse_document(text, None, &NoNetwork::default());
         assert!(!d.dropped.is_empty());
-        assert_eq!(dropped(text, &d.dropped), []);
+        assert_eq!(dropped(text, &d.dropped, &d.index), []);
     }
 
     #[test]
