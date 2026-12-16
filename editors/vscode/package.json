@@ -276,7 +276,7 @@
           "type": "integer",
           "default": 2000000,
           "minimum": 0,
-          "markdownDescription": "The most triples reasoning reads: the workspace's and its loaded imports'. Past it, reasoning is skipped, with a note.",
+          "markdownDescription": "The most triples reasoning reads: the workspace's and its loaded imports'. Past it, reasoning is skipped, with a note. `0` for no limit.",
           "scope": "resource"
         },
         "turtle.reasoning.diagnostics": {

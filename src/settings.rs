@@ -66,9 +66,9 @@ pub fn seconds(n: f64) -> Option<Duration> {
 pub enum Layer {
     /// `turtle-lsp.json`: any repository can ship one, so it cannot turn on
     /// `imports.network` or set `query.timeoutSeconds`, `query.maxRows`,
-    /// `query.maxBufferedRows` or `shacl.maxTriples` beyond their defaults
-    /// (0, "no limit", counts as beyond). A value past the default is
-    /// replaced by the default.
+    /// `query.maxBufferedRows`, `shacl.maxTriples` or `reasoning.maxTriples`
+    /// beyond their defaults (0, "no limit", counts as beyond). A value past
+    /// the default is replaced by the default.
     File,
     /// The editor (`initializationOptions`, the configuration section) and
     /// the command-line flags: the user's own choice.
@@ -331,7 +331,7 @@ impl Settings {
             }
             ["shacl", "enabled"] => set_bool(&mut self.shacl_enabled, v),
             ["shacl", "maxTriples"] => {
-                if let Some(n) = v.as_u64() {
+                if let Some(n) = v.as_u64().map(no_limit_at_zero) {
                     if file && n > SHACL_MAX_TRIPLES {
                         ig.untrusted("shacl.maxTriples");
                     }
@@ -348,7 +348,7 @@ impl Settings {
                 }
             }
             ["reasoning", "maxTriples"] => {
-                if let Some(n) = v.as_u64() {
+                if let Some(n) = v.as_u64().map(no_limit_at_zero) {
                     if file && n > REASONING_MAX_TRIPLES {
                         ig.untrusted("reasoning.maxTriples");
                     }
@@ -441,6 +441,11 @@ impl Settings {
             }
         }
     }
+}
+
+/// A triple limit as written: 0 is no limit.
+fn no_limit_at_zero(n: u64) -> u64 {
+    if n == 0 { u64::MAX } else { n }
 }
 
 fn prefix_name(k: &str) -> String {
@@ -756,6 +761,50 @@ mod tests {
         let (s, ig) = layered(Layer::Client, json!({"query.timeoutSeconds": 0}));
         assert_eq!(s.query_timeout, None);
         assert!(ig.is_empty());
+    }
+
+    /// For every limit: `0` is no limit from the editor, and past the
+    /// default (so the default, and named) from the settings file.
+    #[test]
+    fn zero_means_no_limit_for_every_limit_from_the_client_and_never_from_the_file() {
+        // The limit stored, None for none.
+        type Stored = fn(&Settings) -> Option<u64>;
+        let limits: [(&str, u64, Stored); 5] = [
+            ("shacl.maxTriples", 2_000_000, |s| {
+                (s.shacl_max_triples != u64::MAX).then_some(s.shacl_max_triples)
+            }),
+            ("reasoning.maxTriples", 2_000_000, |s| {
+                (s.reasoning_max_triples != u64::MAX).then_some(s.reasoning_max_triples)
+            }),
+            ("query.maxRows", 1000, |s| {
+                s.query_max_rows.map(|n| n as u64)
+            }),
+            ("query.maxBufferedRows", 10_000_000, |s| {
+                s.query_max_buffered_rows.map(|n| n as u64)
+            }),
+            ("query.timeoutSeconds", 30, |s| {
+                s.query_timeout.map(|d| d.as_secs())
+            }),
+        ];
+        for (key, default, stored) in limits {
+            // (layer, value written, value stored, the file is told no)
+            let table = [
+                (Layer::Client, 0, None, false),
+                (Layer::Client, 1, Some(1), false),
+                (Layer::Client, default, Some(default), false),
+                (Layer::Client, default + 1, Some(default + 1), false),
+                (Layer::File, 0, Some(default), true),
+                (Layer::File, 1, Some(1), false),
+                (Layer::File, default, Some(default), false),
+                (Layer::File, default + 1, Some(default), true),
+            ];
+            for (layer, written, expected, refused) in table {
+                let (s, ig) = layered(layer, json!({ key: written }));
+                let row = format!("{key} = {written} from {layer:?}");
+                assert_eq!(stored(&s), expected, "{row}");
+                assert_eq!(ig.untrusted == [key], refused, "{row}: {ig:?}");
+            }
+        }
     }
 
     #[test]

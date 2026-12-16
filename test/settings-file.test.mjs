@@ -189,6 +189,14 @@ test("a turtle-lsp.json that asks for unlimited queries or a 1e300-second timeou
   await done(s, ws)
 })
 
+test("a turtle-lsp.json that sets maxTriples to 0 keeps the default limit and warns", async () => {
+  const ws = workspace(JSON.stringify({ shacl: { maxTriples: 0 }, reasoning: { maxTriples: 0 } }))
+  const { s } = await session(ws)
+  assert.equal(s.messages.length, 1, JSON.stringify(s.messages))
+  assert.match(s.messages[0].message, /ignored .*shacl\.maxTriples.*reasoning\.maxTriples|ignored .*reasoning\.maxTriples.*shacl\.maxTriples/)
+  await done(s, ws)
+})
+
 test("a turtle-lsp.json over 1 MB warns and is ignored", async () => {
   const ws = workspace(JSON.stringify({ "lint.undescribedTerms": false, pad: "x".repeat(1 << 20) }))
   const { s, diags } = await session(ws)

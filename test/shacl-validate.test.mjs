@@ -231,6 +231,17 @@ test("over shacl.maxTriples, each file with shapes explains the skip", async () 
   }
 })
 
+test("shacl.maxTriples 0 validates, whatever the size", async () => {
+  const w = await session({ initializationOptions: { shacl: { maxTriples: 0 } } })
+  try {
+    w.s.open(w.pump, BAD)
+    const d = shacl(await until(w.s, w.pump, (d) => shacl(d).length > 0))
+    assert.deepEqual(d.map((x) => [x.code, x.message]), [["shacl-violation", MESSAGE]])
+  } finally {
+    await w.end()
+  }
+})
+
 test("shacl.enabled false: no validation", async () => {
   const w = await session({ initializationOptions: { shacl: { enabled: false } } })
   const file = path.join(w.dir, "data", "pump.ttl")
