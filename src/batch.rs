@@ -727,13 +727,17 @@ impl<'a> Input<'a> {
         // Inline: the browser has no threads.
         let mut found =
             reasoning::run_inline(&reasoning::Shared::new(Spawn::Inline), &job).findings();
-        // The note is on every file; the first in the input keeps it.
+        // The note is on every file; the first by URI keeps it, whichever
+        // files are named and in which order.
         let note = |d: &Diagnostic| matches!(&d.code, Some(lsp_types::NumberOrString::String(c)) if c == reasoning::SKIPPED_CODE);
-        let mut kept = false;
-        for (_, uri) in &self.names {
-            if let Some(ds) = found.get_mut(uri) {
-                ds.retain(|d| !(kept && note(d)));
-                kept |= ds.iter().any(note);
+        let first = found
+            .iter()
+            .filter(|(_, ds)| ds.iter().any(note))
+            .map(|(uri, _)| uri.clone())
+            .min();
+        for (uri, ds) in &mut found {
+            if Some(uri) != first.as_ref() {
+                ds.retain(|d| !note(d));
             }
         }
         found
@@ -1137,6 +1141,45 @@ mod tests {
         // What analyse_on_disk passes.
         let cli = analyse_in(&files, &Settings::default(), &opts, None, None);
         assert_eq!(syntax(&cli), 1500);
+    }
+
+    /// A skipped reasoning run is told once, on the same file whichever
+    /// files are named and in which order (ticket 23's settings oracle):
+    /// `check b.ttl` and `check .` put it on a.ttl.
+    #[test]
+    fn a_skipped_reasoning_run_is_told_on_the_same_file_in_any_order() {
+        let settings = Settings::from_layers([(
+            crate::settings::Layer::Client,
+            &serde_json::json!({"reasoning": {"diagnostics": true, "maxTriples": 1}}),
+        )]);
+        let opts = Options {
+            fixes: false,
+            ..Options::default()
+        };
+        let a = "<http://e/a> <http://e/p> 1 .\n";
+        let b = "<http://e/b> <http://e/p> 2 .\n";
+        for files in [
+            [file("a.ttl", a), file("b.ttl", b)],
+            [file("b.ttl", b), file("a.ttl", a)],
+            [
+                file("b.ttl", b),
+                BatchFile::named("a.ttl", a.to_string(), true),
+            ],
+        ] {
+            let r = analyse(&files, &settings, &opts);
+            let told: Vec<&str> = r
+                .files
+                .iter()
+                .zip(&files)
+                .filter(|(f, _)| {
+                    f.problems
+                        .iter()
+                        .any(|p| code(p) == Some("reasoning-skipped"))
+                })
+                .map(|(_, input)| input.name.as_str())
+                .collect();
+            assert_eq!(told, ["a.ttl"]);
+        }
     }
 
     #[test]
