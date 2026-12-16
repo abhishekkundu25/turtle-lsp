@@ -1,6 +1,11 @@
 # Audit fix 06: completion that follows the grammar
 
-Status: planned. Tickets:
+Status: tickets 01-12 done on `fix/audit-06-completion`. All 32 findings
+and their 9 duplicates are closed, and so are 11 more bugs that the
+completion oracle (ticket 11) found. Two points are open: PR 07's part
+S5b-5 lands in this PR after PR 07 merges, and the maintainer decides
+whether an `sh:select` string not yet closed gets SPARQL completion (user
+story 23). Tickets, departures, open points and validation:
 [../tickets/audit-fix-06-completion/](../tickets/audit-fix-06-completion/README.md).
 PR 06 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation F5,

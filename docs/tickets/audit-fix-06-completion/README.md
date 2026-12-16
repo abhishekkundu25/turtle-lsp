@@ -31,7 +31,7 @@ class test the ticket or the oracle ticket names.
 | 09 | [A SPARQL item replaces what was typed and nothing else](09-sparql-edits.md) | `B2/T2/T2-19`, `B2/T2/T2-06`, `A1/A1/A1-06` | done | — | **`src/sparql/features/completion.rs`** (~:79-232), `src/features/embedded.rs` (~:557-604, if needed), `test/sparql-completion.test.mjs`, `test/shacl-sparql-editor.test.mjs` |
 | 10 | [SPARQL slots inside paths, collections and after GRAPH](10-sparql-slots.md) | `B1/S2/S2b-4`, `B1/S2/S2b-5` | done | — | **`src/sparql/features/completion.rs`** (~:330-410, ~:473-537), `test/sparql-completion.test.mjs` |
 | 11 | [The completion oracle](11-completion-oracle.md) | — | done | 01-10 | `tests/completion_oracle.rs` (new), **`tests/chaos.rs`** (~:838-858) |
-| 12 | [Close-out, PR 06](12-close-out.md) | — | todo | 01-11 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+| 12 | [Close-out, PR 06](12-close-out.md) | — | done | 01-11 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 M (net deletion), 02 M,
 03 S, 04 M, 05 M, 06 S, 07 M, 08 M, 09 M, 10 S, 11 tests only, 12 docs
@@ -256,3 +256,139 @@ same places in under 3 s). Where the ticket leaves room:
   anything but a group of its own.
 - `xml_completions_keep_the_parse` (`tests/chaos.rs`) checks an
   attribute-name item with a value written in it; its exemption is gone.
+
+## Open points
+
+- **PR 07, ticket 06, part S5b-5** (project prefixes in OWL Functional
+  completion) lands in this PR after PR 07 merges. It edits
+  `src/features/completion/ofn.rs`, which this PR also edits. The code is
+  in `wt/d7c-pending/` of the planning scratchpad (`d7c.diff`, with the
+  whole `ofn.rs` and `test/project.test.mjs` as they are with it). It is
+  not applied here: PR 07 is not on `main` yet.
+- **Decision for the maintainer: completion in an `sh:select` string not
+  yet closed** (user story 23). Ticket 07's gate holds the cursor in a
+  string that is not closed, so such a string now gets no completion. On
+  `main` it got Turtle terms, never SPARQL: the embedded query reads only
+  a closed literal. Checked with one request in
+  `sh:select """SELECT $this WHERE { $this ex:p ?o . FI` on both binaries:
+  `main` offers 16 Turtle terms (`rdf:first`, `foaf:firstName`, …), the
+  branch offers nothing; with the string closed, both offer `FILTER` first
+  and the same 17 items. Should a string not yet closed get SPARQL
+  completion? That needs the embedded query to read an open literal up to
+  the end of the text or the cursor; it is not built.
+
+## Validation (17 December 2026)
+
+The checks ran on `1cb2b527` (ticket 11 and `origin/main` 7d408706 merged
+in; the close-out changes documents only), one at a time, each test run
+under `timeout 120`. Native test builds were release builds without LTO,
+as in CI's test jobs. The machine was shared with other agents' builds
+and benchmarks: load average 33 to 53 on 12 CPUs.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| Library unit tests (`--skip timing_`) | 1,836 passed |
+| `timing_` tests, one thread | 68 of 70 passed; the two failures are flakes under load that fail on `main` too (below) |
+| `tests/`, 25 files one at a time (`completion_oracle` among them) | 167 passed, 1 failed: `vocabulary::three_corpus_files_get_only_the_listed_unknown_terms`, which fails the same way on `main` (below). `completion_oracle` 9 passed in 3.7 s, `chaos` 71 passed |
+| Public interface (`--doc`) | 1 passed |
+| 70 Node files in `test/`, one at a time (`latency` with one thread) | 1,034 passed, 1 todo (still pending), 0 failed |
+| `node web/build.mjs`, then `web/test/engine.test.mjs` | Built; 46 passed |
+| VS Code: `npm run build` and the 18 Node test files | 194 passed |
+| `python3 -I docs/audits/2026-12-15/coverage.py`, and the PR's coverage script (`SP/waveC/coverage.py 06`) | Both passed: 32 distinct bugs (0 critical, 2 high, 20 medium, 10 low) and 9 merged duplicates, each in exactly one ticket. Each of the 41 IDs is under Unreleased in `CHANGELOG.md` once |
+| Processes after the runs | No `turtle-lsp` process of these runs left |
+
+Failures, each compared with `main` (`origin/main` 7d408706, its test
+binaries built the same way in a separate target folder):
+
+- `reasoning::worker::tests::timing_a_costly_type_stops_only_itself`: alone,
+  1 of 3 runs passed on the branch and 2 of 3 on `main`.
+- `workspace::tests::timing_typing_in_the_middle_of_a_big_file_is_spliced`:
+  alone, 2 of 3 passed on the branch and 1 of 3 on `main`. Both tests are
+  wall-clock checks of code this PR does not touch; lanes 06a and 06b saw
+  them fail on the wave's base too.
+- `vocabulary::three_corpus_files_get_only_the_listed_unknown_terms` fails
+  on `main` with the same message: `brick.ttl` of the local corpus
+  (downloaded in October) has terms the test does not list
+  (`unit:CentiM_H20_4DEG_C`, `unit:Kilo-FT3`, `rdf:Class`). It reads the
+  corpus, not the code of this PR.
+- The first `query_budget` run timed out while cargo waited for a lock
+  held by the benchmark builds; run again alone, it passed (2 tests).
+
+### Benchmark
+
+`node bench/perf.mjs` against `origin/main`, on the loaded machine, not a
+quiet one: a departure from the ticket's "quiet machine, three runs". Both
+binaries were built with the shipped profile (`cargo build --release
+--locked`, fat LTO), each in its own target folder; a second copy of the
+`main` binary is the A/A control. Each round runs `main`, the branch and
+the control once, the order rotated by one each round; `TURTLE_LSP_BIN`
+selects the binary (a run with a binary that does not exist fails, so the
+selection is real). First 12 rounds of `--only
+typed-completion,xml-completion,requests-100k,editing`; then `editing`,
+`typed-completion` and `xml-completion` again alone, 24 rounds each. The
+table gives the 24-round figures where they exist. Each figure is the p50
+of one run, in ms; min and median are over the rounds.
+
+| Scenario | Row | Rounds | `main` min / median | Branch min / median | Control min / median |
+|---|---|---|---|---|---|
+| editing | `initialize` | 24 | 3.1 / 11.8 | 3.5 / 12.1 | 3.6 / 12.6 |
+| editing | `index-ready` | 24 | 33 / 88.1 | 38.9 / 86.4 | 43.3 / 76.2 |
+| editing | `open` | 24 | 10.7 / 15.9 | 11.7 / 15.2 | 11.5 / 16 |
+| editing | `keystroke` | 24 | 3.8 / 5.3 | 4.7 / 5.3 | 4.9 / 5.3 |
+| editing | `completion-prefixed` | 24 | 0.4 / 0.8 | 0.5 / 0.8 | 0.5 / 0.9 |
+| editing | `completion-empty` | 24 | 0.2 / 0.4 | 0.2 / 0.5 | 0.2 / 0.4 |
+| editing | `completion-predicate` | 24 | 0.7 / 1.6 | 1 / 1.6 | 1.1 / 1.6 |
+| editing | `completion-object` | 24 | 1 / 1.7 | 1.3 / 1.7 | 1.1 / 1.6 |
+| editing | `definition` | 24 | 0.1 / 0.4 | 0.1 / 0.3 | 0.1 / 0.3 |
+| editing | `document-symbol` | 24 | 14.2 / 16.6 | 15.6 / 16.7 | 15.7 / 16.9 |
+| editing | `semantic-tokens` | 24 | 9.6 / 11.2 | 10.7 / 11.3 | 10.5 / 11.3 |
+| editing | `inlay-hint` | 24 | 0.2 / 0.5 | 0.2 / 0.6 | 0.2 / 0.6 |
+| editing | `format` | 24 | 10 / 12.3 | 11.6 / 12.4 | 11.2 / 12.1 |
+| editing | `run-query` | 24 | 36.1 / 39.8 | 35.2 / 40.2 | 34.8 / 39.4 |
+| typed-completion | `typed-index` | 24 | 37.3 / 66.7 | 32.3 / 67.6 | 28.4 / 58.9 |
+| typed-completion | `typed-object` | 24 | 1.3 / 1.7 | 1.2 / 1.7 | 1.3 / 1.7 |
+| typed-completion | `typed-predicate` | 24 | 0.6 / 1 | 0.5 / 1 | 0.6 / 1 |
+| typed-completion | `typed-object-word` | 24 | 12.5 / 25.1 | 10.4 / 26.6 | 11.7 / 22.4 |
+| typed-completion | `typed-jsonld-prefixed` | 24 | 21.7 / 54.3 | 13.3 / 54.8 | 16.1 / 46.2 |
+| typed-completion | `typed-jsonld-word` | 24 | 28.6 / 101.5 | 31.1 / 99.8 | 26.8 / 89.6 |
+| typed-completion | `typed-sparql-word` | 24 | 6.1 / 7.7 | 6.7 / 7.6 | 6.3 / 7.6 |
+| xml-completion | `owx-completion` | 24 | 12.6 / 20.3 | 10.6 / 17.2 | 12.4 / 16.9 |
+| xml-completion | `owx-completion-middle` | 24 | 9.4 / 12.3 | 6.5 / 11.9 | 10.2 / 13.3 |
+| xml-completion | `rdfxml-completion` | 24 | 11.7 / 24.5 | 10 / 22 | 12.5 / 25.3 |
+| xml-completion | `rdfxml-completion-middle` | 24 | 6.6 / 9.7 | 7.3 / 9.7 | 7.6 / 9.7 |
+| requests-100k | `semantic-tokens-range-100k` | 12 | 0.4 / 0.5 | 0.1 / 0.5 | 0.1 / 0.4 |
+| requests-100k | `completion-100k` | 12 | 0.9 / 1.2 | 0.7 / 1.1 | 0.6 / 1 |
+| requests-100k | `hover-100k` | 12 | 0.2 / 0.4 | 0.1 / 0.4 | 0.1 / 0.3 |
+| requests-100k | `embedded-completion-100k` | 12 | 4.5 / 4.8 | 4.2 / 4.8 | 4.1 / 4.8 |
+
+No row is slower on the branch than the gap between `main` and the
+control. The rows with a wide spread (`index-ready`, `typed-index`, the
+JSON-LD rows, `typed-object-word`, the first request of each XML file)
+move by as much between `main` and its own copy as between `main` and the
+branch. In the 12-round run three short rows read 0.1 to 0.2 ms higher on
+the branch (`completion-prefixed` 0.9 against 0.8, `completion-predicate`
+1.7 against 1.5, `typed-predicate` 1.0 against 0.9); in the 24-round runs
+alone their medians are equal. In the 24-round run `completion-empty` reads
+0.5 on the branch against 0.4 on `main` and on the control. The bench
+reports to 0.1 ms, which limits these rows, so the three Turtle completion
+requests of `editing` were measured again at a finer grain: the bench's
+`big.ttl` (5,000 subjects) with the same last line, 300 requests a round
+after 30 not counted, 8 rotated rounds, the p50 of each round in µs:
+
+| Request | `main` min / median | Branch min / median | Control min / median |
+|---|---|---|---|
+| `ex:new a ` (`completion-empty`, 6 items) | 197 / 461 | 330 / 472 | 218 / 566 |
+| `ex:new a foaf:Person ; ` (44 items) | 729 / 988 | 595 / 1,007 | 550 / 1,018 |
+| `ex:new a foaf:` (75 items) | 681 / 772 | 691 / 785 | 461 / 669 |
+
+The branch is 11 to 19 µs over `main`, inside the 30 to 105 µs between
+`main` and its own copy. The request is mostly the round trip over stdio:
+the walk of the statement (`place_at`) and the typed-term check
+(`typed_term`) were measured in process by lane 06b at 0.06 and 0.16 µs.
+
+Every row returns the same number of items and bytes on both binaries
+(one `--json` run of each), except `embedded-completion-100k`: 89 items on
+the branch, 90 on `main`. The item that went is `UNION`, at the start of a
+pattern after a triple's `.`, which the oracle's fix of `06/11` removes on
+purpose (`UNION` follows a group only).

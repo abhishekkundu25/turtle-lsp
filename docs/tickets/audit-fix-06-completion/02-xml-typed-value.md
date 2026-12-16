@@ -17,7 +17,7 @@ filled in `at` ~:153) and the OWL/XML `Expected::Iri`
 scope at the cursor (the `xml:base` chain, else the document's URL).
 
 **Blocked by:** 01 (same two `expected` files), 06 (same functions in
-`completion/rdfxml.rs` and `completion/owx.rs`). **Status:** todo.
+`completion/rdfxml.rs` and `completion/owx.rs`). **Status:** done.
 **Size:** M.
 
 Files: **`src/features/completion/rdfxml.rs`** (~:461-692), **`src/features/completion/owx.rs`** (~:265-380), **`src/rdfxml/expected.rs`** (~:40-62 and the value arm of `at`), **`src/owx/expected.rs`** (~:61-88 and the value arms of `at`), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs`.

@@ -56,7 +56,7 @@ but the shape checks (mistakes in the shapes themselves) do not run on them.
 ## Features
 
 - **Diagnostics**: syntax errors with recovery (one mistake does not hide the rest of the file; past 1,000 in one file, the editor shows the first 1,000 and one error that says there are more, and `turtle-lsp check` reports them all), undeclared/unused/duplicate prefixes, unknown or deprecated terms of well-known vocabularies (matched by namespace IRI, with "did you mean"), invalid IRIs and language tags, and ill-typed literals (`"twelve"^^xsd:integer`, `"2021-02-29"^^xsd:date`: a value not valid for its XSD datatype or `rdf:JSON`). With `diagnostics.workspace` on, files that are not open are checked too, in the background, as `turtle-lsp check` checks them.
-- **Completion**: after `prefix:`, terms of that namespace from 80+ bundled vocabularies and from your workspace, ranked by position (classes after `a`, properties in predicate position). Properties a SHACL shape requires for the subject's class come first ("required by …"), then properties whose `rdfs:domain` fits; after a property, instances of its range (or `sh:class`) come first and `sh:in` values are offered. Typing a bare local name (`Pers`) finds `foaf:Person`. Completing a well-known prefix that is not declared adds its `@prefix` line.
+- **Completion**: after `prefix:`, terms of that namespace from 80+ bundled vocabularies and from your workspace, ranked by position (classes after `a`, properties in predicate position). Properties a SHACL shape requires for the subject's class come first ("required by …"), then properties whose `rdfs:domain` fits; after a property, instances of its range (or `sh:class`) come first and `sh:in` values are offered. Typing a bare local name (`Pers`) finds `foaf:Person`. Completing a well-known prefix that is not declared adds its `@prefix` line. On the name of a prefix declaration it offers prefix names, then the namespace of a well-known one. Nothing is offered in a comment, an IRI or a string other than a SHACL query, or after a complete object, where only `;`, `,` or `.` can come.
 - **Hover**: label, comment, types and where a term is described.
 - **Navigation**: go to definition (where a resource is the subject), type definition (the resource's class), implementation (a class's instances and subclasses), references, rename across files, document highlight. On the prefix part of `ex:a`, these work on the prefix. A rename's new name reads the same in every file: a local name, `prefix:local`, `<IRI>`, or a bare absolute IRI (with `://`, or a scheme that is no declared prefix, as `urn:ex:a`). A rename edits the RDF/XML, OWL Functional and OWL/XML files that use the IRI too, each use in its own form, or refuses the whole rename with the file, the line and the reason (see [RDF/XML and Protégé files](#rdfxml-and-protégé-files-owl-rdf)). "N references" above each subject a file describes (code lenses; `codeLens.references` turns them off).
 - **Semantic highlighting and label hints**: IRIs are coloured by what they denote (class, property, individual, datatype), and an opaque name such as `ex:P0042` can show its label after it.
@@ -404,7 +404,8 @@ ex:S sh:sparql [ sh:prefixes ex:P ; sh:select """
 VS Code and the browser editor show suggestions as you type in Turtle and
 TriG strings (`editor.quickSuggestions` with `"strings": "on"` for
 `[turtle]` and `[trig]`); other editors may need their own setting for
-completion inside strings.
+completion inside strings. Completion in a query string starts once the
+string is closed: in a string not yet closed, nothing is offered.
 
 ## JSON-LD
 
@@ -612,18 +613,22 @@ completion edit them.
 - **Completion**: Ctrl+Space reads the elements open at the cursor, so it
   works while the file is half typed. After `<` where a node element goes
   (inside `rdf:RDF`, or in `rdf:parseType="Collection"`), it offers
-  `rdf:Description` and the classes; where a property element goes, the
-  properties, ranked by the node's types as Turtle ranks predicates. Each
+  `rdf:Description` and the classes; where a property element goes,
+  `rdf:li` and the properties, ranked by the node's types as Turtle ranks
+  predicates. Names RDF/XML keeps for its syntax are not offered there. Each
   name uses a prefix in scope (a name in the default namespace is bare); a
   local name that is no XML name is left out. In `rdf:about` it offers the
   subjects the workspace describes, in `rdf:resource` the IRIs the property
   takes (classes for `rdf:type` and `rdfs:subClassOf`), and in
   `rdf:datatype` the datatypes, each as a full IRI, or as `&name;local`
   after a reference to an entity the DOCTYPE declares. Part of an IRI or
-  of a local name narrows the list. A term of a well-known vocabulary
-  (SKOS, Dublin Core, FOAF, …) whose namespace has no prefix in scope adds
-  `xmlns:p="…"` to the root element's start tag on accept. Nothing is
-  offered in a comment, text, `rdf:parseType="Literal"` content, the
+  of a local name narrows the list, also with an XML escape in it or as a
+  relative reference (`#Pu`, against `xml:base` or the file's URL). On a
+  property element, an attribute that sets the object is offered only
+  when the element has no content that sets it. A term of a well-known
+  vocabulary (SKOS, Dublin Core, FOAF, …) whose namespace has no prefix in
+  scope adds `xmlns:p="…"` to the root element's start tag on accept.
+  Nothing is offered in a comment, text, `rdf:parseType="Literal"` content, the
   prolog or an attribute name. In VS Code, press Ctrl+Space inside an
   attribute value: VS Code's XML language does not suggest inside strings
   while you type.
@@ -726,7 +731,8 @@ as Functional syntax. Only completion and rename edit it: nothing formats or fix
   `turtle-lsp check` on it about 0.1 s and 300 MB.
 - **Completion**: Ctrl+Space offers what the grammar takes at the cursor,
   read from the tokens before it, so it works while an axiom is half
-  typed: the axiom keywords inside `Ontology( … )`, and inside a construct
+  typed: the keywords inside `Ontology( … )` in the order the grammar
+  takes them (no `Import` after an axiom), and inside a construct
   the expressions its next operand may be with the entities of the slot's
   kind (classes where a class expression goes, object properties, data
   properties, datatypes, individuals, annotation properties). After
@@ -735,7 +741,8 @@ as Functional syntax. Only completion and rename edit it: nothing formats or fix
   well-known ones once a letter is typed). A term whose prefix the file does not declare adds its
   `Prefix(p:=<…>)` line after the others. With snippets, a keyword comes
   with its operands as placeholders. Nothing is offered in a full IRI
-  (`<http://…`), a string or a comment.
+  (`<http://…`), a string or a comment, right before a string, or after
+  the `)` that closes the ontology.
 - **Rename**: a rename of a term the file uses edits it, and a rename can
   start in it, each use in its own form, or the whole rename is refused
   with the file, the line and the reason. See [RDF/XML and Protégé
@@ -903,7 +910,8 @@ as it reads OWL Functional syntax: only completion and rename edit it.
   in `ObjectProperty`) as full IRIs, and in `datatypeIRI` the datatypes;
   in an `abbreviatedIRI` value, or an `AbbreviatedIRI` element's text,
   `prefix:local` names over the prefixes the `Prefix` elements declare.
-  Part of an IRI or of a local name narrows the list. A term of a
+  Part of an IRI or of a local name narrows the list, also with an XML
+  escape in it or as a relative reference (`#Pu`). A term of a
   well-known prefix the document does not declare adds its `<Prefix
   name="…" IRI="…"/>` on accept, after the last `Prefix` element (or first
   in `Ontology`). With snippets, an entity's element is written whole
