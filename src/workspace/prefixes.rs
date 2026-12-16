@@ -32,17 +32,26 @@ pub(super) fn is_prefix_uri(uri: &str) -> bool {
         && !super::is_view(uri)
 }
 
-/// Whether the directory entry that `candidate` (a `prefixes.ttl` path that
-/// is a file) opens has that name: a volume that ignores letter case opens
-/// `Prefixes.ttl` for it too. The real name is the resolved path's, or, for
-/// a link (whose resolved path is the target's), the directory's own.
-fn opens_a_prefix_file(candidate: &Path) -> bool {
-    let named = |p: std::io::Result<PathBuf>| p.is_ok_and(|p| is_prefix_path(&p));
-    named(candidate.canonicalize())
-        || candidate.parent().is_some_and(|dir| {
-            std::fs::read_dir(dir)
-                .is_ok_and(|mut entries| entries.any(|e| named(e.map(|e| e.path()))))
+/// Whether a prefix file is at `file` (a path named `prefixes.ttl`): the
+/// directory has an entry of exactly that name, and it is a file or a link
+/// to one. The one test of it, for the search, for an event and for the
+/// stamp: a volume that ignores letter case opens `Prefixes.ttl` for the
+/// path too, which is no prefix file. The entry's name first, then its
+/// target: for a file it is the resolved path's name; for a link (whose
+/// resolved path is the target's) the directory says it.
+fn prefix_file_at(file: &Path) -> bool {
+    let Ok(entry) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    let exact = if entry.file_type().is_symlink() {
+        let listed = file.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+        listed.is_some_and(|mut entries| {
+            entries.any(|e| e.is_ok_and(|e| is_prefix_name(&e.file_name())))
         })
+    } else {
+        file.canonicalize().is_ok_and(|real| is_prefix_path(&real))
+    };
+    exact && file.is_file()
 }
 
 /// A prefixes.ttl's saved state: the file's prefixes, as read.
@@ -273,7 +282,7 @@ impl Workspace {
     pub(super) fn prefix_file_announced(&self, file: &Path) -> bool {
         self.prefix_files
             .get(file)
-            .is_some_and(|e| e.announced && e.stamp == stamp_of(file))
+            .is_some_and(|e| e.announced && prefix_file_at(file) && e.stamp == stamp_of(file))
     }
 
     /// A prefixes.ttl at `file` was created, changed or deleted on disk,
@@ -300,7 +309,7 @@ impl Workspace {
                     return Vec::new();
                 }
                 self.prefix_files.remove(file);
-                if file.is_file() {
+                if prefix_file_at(file) {
                     self.read_prefix_file(file, true);
                 }
             }
@@ -373,8 +382,7 @@ pub(crate) fn find_prefix_file(roots: &[PathBuf], dir: &Path) -> Option<PathBuf>
         let candidate = d.join(PREFIX_FILE);
         // Inside the workspace the file must really be there: a link to a
         // file outside is not read.
-        candidate.is_file()
-            && opens_a_prefix_file(&candidate)
+        prefix_file_at(&candidate)
             && (!in_root || crate::imports::fs_policy_path(&candidate, roots).is_ok())
     })
     .map(|d| d.join(PREFIX_FILE))

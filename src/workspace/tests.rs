@@ -1251,6 +1251,74 @@ fn a_prefix_file_in_another_letter_case_is_treated_the_same_on_every_volume() {
     }
 }
 
+/// The name rule holds after the first lookup too. On a volume that
+/// ignores letter case, `prefixes.ttl` still opens the file after it was
+/// renamed to `Prefixes.ttl`, with the stamp it had: the rename is the end
+/// of the prefix file all the same, and a rename back is a new one.
+#[test]
+fn a_prefix_file_renamed_to_another_letter_case_is_gone_and_renamed_back_is_there() {
+    let root = TempDir::new("prefix-case-rename");
+    let exact = write(
+        &root.0,
+        "prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let other = root.0.join("Prefixes.ttl");
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let open = root.0.join("open.ttl");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![exact.clone(), a.clone()]);
+    ws.open_doc(uri(&open), "ex:a ex:p ex:b .\n".into(), 1);
+    assert_eq!(
+        (undeclared(&mut ws, &a), undeclared(&mut ws, &open)),
+        (0, 0)
+    );
+    // An event was handled for the file as it is: its stamp is announced.
+    ws.files_changed(&[(exact.clone(), Change::Changed)]);
+
+    for (round, (from, to, want)) in [(&exact, &other, 3), (&other, &exact, 0)]
+        .into_iter()
+        .cycle()
+        .take(4)
+        .enumerate()
+    {
+        std::fs::rename(from, to).unwrap();
+        let fx = ws.files_changed(&[
+            (from.clone(), Change::Deleted),
+            (to.clone(), Change::Created),
+        ]);
+        apply_reparse(&mut ws, fx);
+        assert_eq!(
+            undeclared(&mut ws, &a),
+            want,
+            "round {round}, the closed file"
+        );
+        assert_eq!(
+            undeclared(&mut ws, &open),
+            want,
+            "round {round}, the open one"
+        );
+    }
+}
+
+/// A link named `Prefixes.ttl` is no prefix file, whatever its target is
+/// called: the directory entry's own name is the one that counts.
+#[cfg(unix)]
+#[test]
+fn a_link_in_another_letter_case_to_a_prefix_file_is_no_prefix_file() {
+    let root = TempDir::new("prefix-case-link");
+    let target = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    std::os::unix::fs::symlink(&target, root.0.join("Prefixes.ttl")).unwrap();
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone()]);
+    assert_eq!(undeclared(&mut ws, &a), 3);
+}
+
 #[cfg(windows)]
 #[test]
 fn vscode_and_url_spellings_of_a_windows_path_match() {
