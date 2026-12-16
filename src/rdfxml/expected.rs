@@ -1248,6 +1248,9 @@ mod tests {
             format!("{open}<ex:p |>{close}"),
             format!("{open}<ex:p |"),
             format!("{open}<ex:p |\n    <ex:q>text</ex:q>{close}"),
+            // CI chaos (seed 1592590361, iteration 26153): a `<` that
+            // starts no tag after it is not its content yet either.
+            format!("{open}<ex:p |\n    <{close}"),
         ] {
             assert_eq!(
                 attrs(&marked),

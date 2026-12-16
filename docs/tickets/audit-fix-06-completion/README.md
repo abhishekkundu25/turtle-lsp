@@ -259,6 +259,9 @@ same places in under 3 s). Where the ticket leaves room:
   anything but a group of its own.
 - `xml_completions_keep_the_parse` (`tests/chaos.rs`) checks an
   attribute-name item with a value written in it; its exemption is gone.
+  Named allowance: in a tag still being typed, both sides are read with
+  the tag closed empty where it is cut (ticket 04: what follows is not
+  its content yet).
 
 ## Open points
 

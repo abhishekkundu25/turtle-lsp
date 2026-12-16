@@ -838,11 +838,24 @@ fn xml_completions_keep_the_parse(
         // An attribute-name edit without snippets writes `attr=""`: it is
         // checked with a value written in, as the user goes on to type one.
         let mut main = main;
-        if item.kind == Some(lsp_types::CompletionItemKind::FIELD) {
+        let attribute = item.kind == Some(lsp_types::CompletionItemKind::FIELD);
+        if attribute {
             main.new_text = with_value(&main.new_text);
         }
+        // In a tag still being typed (a `<` or the end of the text cuts it),
+        // what follows is not its content yet (ticket 04): both sides are
+        // read with the tag closed empty where it is cut.
+        let close = span
+            .map(|(_, e)| e as usize)
+            .filter(|&e| attribute && !complete_start_tag(text, 0, e))
+            .map(|e| {
+                let cut = text[e..].find('<').map_or(text.len(), |i| e + i);
+                let at = a.position(enc, cut as u32);
+                TextEdit::new(lsp_types::Range::new(at, at), "/>".into())
+            });
         let mut edits = vec![main.clone()];
         edits.extend(added.into_iter().flatten().cloned());
+        edits.extend(close.clone());
         let after = applied(a, text, enc, &edits)
             .unwrap_or_else(|m| panic!("completion '{label}' {m}: {edits:?}"));
         // Fixing a broken closing tag in an already-broken document can let
@@ -854,6 +867,10 @@ fn xml_completions_keep_the_parse(
             continue;
         }
         let (was, original) = match (name, complete, added) {
+            _ if close.is_some() => {
+                let closed = applied(a, text, enc, close.as_slice()).unwrap();
+                (errors(&read(&closed)), false)
+            }
             (false, _, _) | (true, true, _) => (before.clone(), true),
             (true, false, None) => continue,
             (true, false, Some(_)) => (
