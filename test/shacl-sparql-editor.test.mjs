@@ -103,3 +103,22 @@ test("outside the query completion stays Turtle", async () => {
   assert.ok(!l.includes("OPTIONAL"), l.slice(0, 20).join(", "))
   assert.ok(l.includes("sh:"), l.slice(0, 20).join(", "))
 })
+
+test("a keyword of two words in the query is not written twice", async () => {
+  const text = shapes.replace("FILTER NOT EXISTS", "FILTER NO EXISTS")
+  s.change(uri, text)
+  await s.diagnosticsFor(uri)
+  try {
+    const res = await s.request("textDocument/completion", { textDocument: { uri }, position: positionOf(text, "FILTER NO") })
+    const item = res.items.find((i) => i.label === "NOT EXISTS")
+    assert.ok(item, labels(res).slice(0, 20).join(", "))
+    const lines = text.split("\n")
+    const { start, end } = item.textEdit.range
+    assert.equal(start.line, end.line)
+    lines[start.line] = lines[start.line].slice(0, start.character) + item.textEdit.newText + lines[start.line].slice(end.character)
+    assert.match(lines[start.line], /FILTER NOT EXISTS \{ \$this my:next \?n \}/)
+  } finally {
+    s.change(uri, shapes)
+    await s.diagnosticsFor(uri)
+  }
+})

@@ -12,11 +12,12 @@
 //! - `prefix:` and part of a local name: the terms of that namespace, as in
 //!   Turtle (the bundled vocabulary's and those the workspace uses), of the
 //!   kinds the slot takes;
-//! - anything else: the keywords, then the prefixes (declared, and
-//!   well-known ones once something is typed), the terms of the declared
-//!   namespaces of the right kinds, and, from two characters typed,
-//!   vocabulary terms by local name. The keywords and prefixes keep their
-//!   places under the cap of 200 when the terms alone would fill it.
+//! - anything else: the keywords, then the prefixes (declared, the
+//!   project's, and well-known ones once something is typed), the terms
+//!   of the declared namespaces of the right kinds, and, from two
+//!   characters typed, vocabulary terms by local name. The keywords and
+//!   prefixes keep their places under the cap of 200 when the terms alone
+//!   would fill it.
 //!
 //! A term's kinds: an IRI of the reserved vocabulary has those section 2.4
 //! of the structural specification allows; else those its types in the
@@ -24,7 +25,8 @@
 //! its bundled vocabulary's (a class, any property, an individual); else
 //! any property for one used as a predicate, and any kind for the rest.
 //!
-//! A term whose prefix the document does not declare adds its
+//! A term whose prefix the document does not declare (the project's, from
+//! `prefixes.ttl` or the setting, or a well-known one) adds its
 //! `Prefix( … )` declaration on accept, after the others
 //! ([`crate::ofn::expected::Header`]). With snippets, a keyword is written
 //! with its operands as placeholders. A full IRI (`<http://…`) gets
@@ -54,6 +56,7 @@ pub(super) fn complete(
     enc: Encoding,
     offset: usize,
     snippets: bool,
+    project: &PrefixMap,
 ) -> CompletionResponse {
     let text: &str = &a.text;
     let Some(e) = expected::at(text, &a.parsed, offset as u32) else {
@@ -62,6 +65,15 @@ pub(super) fn complete(
     let typed = &text[e.word.start as usize..offset];
     let replace = a.range(enc, e.word);
     let prefixes = expected::prefixes(&a.parsed);
+    // The project's prefixes are written as the declared ones are, and add
+    // their declaration on accept; a declared name wins.
+    let known = if project.is_empty() {
+        std::borrow::Cow::Borrowed(&prefixes)
+    } else {
+        let mut known = project.clone();
+        known.extend(prefixes.iter().map(|(p, ns)| (p.clone(), ns.clone())));
+        std::borrow::Cow::Owned(known)
+    };
     // The terms, and the keywords and prefixes, which keep their places
     // under the cap: a slot of a large ontology has more than it of terms.
     let mut extras = Vec::new();
@@ -78,10 +90,16 @@ pub(super) fn complete(
             }
         }
     }
-    let Some(cands) = terms(k, typed, &e.iris, &prefixes, &mut extras) else {
+    let Some(cands) = terms_with(k, typed, &e.iris, &prefixes, &known, &mut extras) else {
         return CompletionResponse::Array(vec![]);
     };
-    let (cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes);
+    let at = super::typed_term(a, k, offset as u32);
+    let (mut cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes, at);
+    // A name a `(` follows is a constructor's: only another one fits.
+    let paren = e.paren;
+    if paren {
+        cands.retain(|c| c.kind == CompletionItemKind::KEYWORD);
+    }
     let incomplete = incomplete || cut;
     let header = std::cell::OnceCell::new();
     let mut items = items(cands, replace, &prefixes, DIRECTIVE, |p, ns| {
@@ -95,12 +113,15 @@ pub(super) fn complete(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
-    let paren_follows = text[e.word.end as usize..].trim_start().starts_with('(');
-    if snippets && !paren_follows {
+    if text[..e.word.start as usize].trim_end().ends_with("^^") {
+        super::no_lang_string(&mut items);
+    }
+    if snippets && !paren {
         for item in &mut items {
             snippet(item);
         }
     }
+    super::spaced(&mut items, replace, text, e.word.end as usize);
     debug_assert!(items.len() <= LIMIT);
     CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
@@ -120,6 +141,20 @@ pub(super) fn terms(
     prefixes: &PrefixMap,
     extras: &mut Vec<Candidate>,
 ) -> Option<Vec<Candidate>> {
+    terms_with(k, typed, iris, prefixes, prefixes, extras)
+}
+
+/// [`terms`], where `known` is `declared` and the prefixes that may be
+/// written undeclared (the project's): a prefix, and a term written with
+/// one, adds its declaration on accept, as a well-known one does.
+fn terms_with(
+    k: &Knowledge,
+    typed: &str,
+    iris: &Iris,
+    declared: &PrefixMap,
+    known: &PrefixMap,
+    extras: &mut Vec<Candidate>,
+) -> Option<Vec<Candidate>> {
     let slot = slot_of(iris);
     let fits = |iri: &str, vocab: Option<TermKind>| fits(k, iris, iri, vocab);
     let promoted = |_: Iri| false;
@@ -131,15 +166,19 @@ pub(super) fn terms(
         if *iris == Iris::None {
             return None;
         }
-        return prefixed_terms(k, pfx, local, slot, prefixes, Some(best), &fits);
+        let mut cands = prefixed_terms(k, pfx, local, slot, known, Some(best), &fits)?;
+        declare(&mut cands, declared, known);
+        return Some(cands);
     }
     let mut cands = Vec::new();
     if *iris != Iris::None {
         // The well-known prefixes once something is typed, as in Turtle.
-        prefix_candidates(extras, typed, prefixes, DIRECTIVE, false);
+        let from = extras.len();
+        prefix_candidates(extras, typed, known, DIRECTIVE, false);
+        declare(&mut extras[from..], declared, known);
         // The terms of the declared namespaces, read in one pass.
         let mut seen = FxHashSet::default();
-        let named: Vec<(&str, &str)> = prefixes
+        let named: Vec<(&str, &str)> = declared
             .iter()
             .map(|(p, ns)| (p.as_str(), ns.as_str()))
             .filter(|(_, ns)| seen.insert(*ns))
@@ -160,7 +199,8 @@ pub(super) fn terms(
                 &is_pn_local,
             ));
         }
-        local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
+        local_name_candidates(&mut cands, typed, slot, known, &fits);
+        declare(&mut cands, declared, known);
         // A term of a namespace in scope is found twice: keep the first.
         let mut labels = FxHashSet::default();
         cands.retain(|c| labels.insert(c.label.clone()));
@@ -168,8 +208,25 @@ pub(super) fn terms(
     Some(cands)
 }
 
+/// Each of `cands` written with a prefix that `known` binds and
+/// `declared` does not adds that declaration on accept.
+fn declare(cands: &mut [Candidate], declared: &PrefixMap, known: &PrefixMap) {
+    if known.len() == declared.len() {
+        return;
+    }
+    for c in cands {
+        if let Some((p, _)) = c.label.split_once(':')
+            && !declared.contains_key(p)
+            && let Some(ns) = known.get(p)
+        {
+            c.import = Some((p.to_string(), ns.clone()));
+        }
+    }
+}
+
 /// The terms `cands` and the other candidates `extras` (keywords,
-/// prefixes) ranked where `iris` are expected, the terms cut so that the
+/// prefixes) ranked where `iris` are expected, without the term `at`
+/// being typed ([`super::typed_term`]), the terms cut so that the
 /// others keep their places under the cap, merged in that order; and
 /// whether some were left out.
 pub(super) fn listed(
@@ -179,11 +236,12 @@ pub(super) fn listed(
     iris: &Iris,
     k: &Knowledge,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
     let slot = slot_of(iris);
     let ranked = ranking::Ranking::default;
-    let mut incomplete = finish(&mut cands, ranked(), slot, typed, k, prefixes);
-    incomplete |= finish(&mut extras, ranked(), slot, typed, k, prefixes);
+    let mut incomplete = finish(&mut cands, ranked(), slot, typed, k, prefixes, at);
+    incomplete |= finish(&mut extras, ranked(), slot, typed, k, prefixes, at);
     let room = LIMIT.saturating_sub(extras.len());
     if cands.len() > room {
         cands.truncate(room);
@@ -424,6 +482,158 @@ mod tests {
         )
     }
 
+    /// A literal's datatype is never `rdf:langString`: a literal with
+    /// `^^` has no language tag, and with none it is an error.
+    #[test]
+    fn a_literal_s_datatype_is_not_rdf_lang_string() {
+        for (axiom, other) in [
+            ("DataPropertyAssertion(:power :p1 \"1\"^^rdf:lang|)", None),
+            (
+                "DataPropertyAssertion(:power :p1 \"1\"^^rdf:|)",
+                Some("rdf:PlainLiteral"),
+            ),
+        ] {
+            let labels = at_doc(&onto(axiom)).labels();
+            let found = other.is_none_or(|o| labels.iter().any(|l| l == o));
+            assert!(found, "{axiom}: {labels:?}");
+            assert!(
+                !labels.iter().any(|l| l == "rdf:langString"),
+                "{axiom}: {labels:?}"
+            );
+        }
+    }
+
+    /// Oracle finding O1: on a constructor's name, which a `(` follows,
+    /// only another constructor fits: a term there leaves the operands
+    /// behind (`:Hose(:feeds :Pump)`).
+    #[test]
+    fn a_name_before_a_paren_is_replaced_by_keywords_only() {
+        for axiom in [
+            "SubClassOf(:Pump |ObjectSomeValuesFrom(:feeds :Pump))",
+            "SubClassOf(:Pump Ob|jectSomeValuesFrom(:feeds :Pump))",
+        ] {
+            let items = at_doc(&onto(axiom)).items();
+            assert!(
+                items.iter().any(|i| i.label == "ObjectAllValuesFrom"),
+                "{axiom}"
+            );
+            let terms: Vec<_> = items
+                .iter()
+                .filter(|i| i.kind != Some(CompletionItemKind::KEYWORD))
+                .map(|i| &i.label)
+                .collect();
+            assert!(terms.is_empty(), "{axiom}: {terms:?}");
+        }
+    }
+
+    /// Neon review: a `(` after `HasKey`'s class slot opens the key list,
+    /// not the operands of a name typed there: the classes are offered.
+    #[test]
+    fn a_key_list_after_the_cursor_is_no_operand_list() {
+        for axiom in ["HasKey(| (:feeds) ())", "HasKey(|(:feeds) ())"] {
+            let labels = at_doc(&onto(axiom)).labels();
+            for want in [":Pump", "ObjectUnionOf"] {
+                assert!(labels.iter().any(|l| l == want), "{axiom}: {labels:?}");
+            }
+        }
+        // A name written before it is a constructor's.
+        let items = at_doc(&onto("HasKey(O|bjectUnionOf(:Pump) (:feeds) ())")).items();
+        assert!(
+            items
+                .iter()
+                .all(|i| i.kind == Some(CompletionItemKind::KEYWORD))
+        );
+        assert!(!items.is_empty());
+    }
+
+    /// Oracle finding: with nothing typed before a string that fills the
+    /// construct's last slot, no term or keyword fits: nothing is offered
+    /// (a term was one operand too many, `:Pump rdf:nil "pump"`).
+    #[test]
+    fn nothing_is_offered_before_a_string() {
+        for axiom in [
+            "AnnotationAssertion(:note :Pump |\"pump\")",
+            "AnnotationAssertion(:note :Pump |\"pump\"@en)",
+            // Neon review: white space or a comment before the string.
+            "AnnotationAssertion(:note :Pump | \"pump\")",
+            "AnnotationAssertion(:note :Pump | # c\n\"pump\")",
+            "DataPropertyAssertion(:power :p1 | \"1\")",
+            "DataOneOf(| \"a\")",
+        ] {
+            assert_eq!(
+                at_doc(&onto(axiom)).labels(),
+                Vec::<String>::new(),
+                "{axiom}"
+            );
+        }
+        // Typed text before it is still completed.
+        let labels = at_doc(&onto("AnnotationAssertion(:note :Pu|\"pump\")")).labels();
+        assert!(labels.iter().any(|l| l == ":Pump"), "{labels:?}");
+    }
+
+    /// Neon review: where a construct's next slot is followed by one a
+    /// string fills (a value after its property), the slot is offered, and
+    /// an item accepted is not joined to the string.
+    #[test]
+    fn a_slot_before_a_string_s_slot_is_offered() {
+        let ontology =
+            |a: &str| format!("Prefix(:=<http://example.org/o#>)\nOntology(<urn:o> {a})\n");
+        for (text, label, written) in [
+            (
+                ontology("Annotation(|\"pump\")"),
+                "rdfs:label",
+                "rdfs:label ",
+            ),
+            (
+                onto("SubClassOf(:Pump DataHasValue(|\"1\"^^xsd:integer))"),
+                ":power",
+                ":power ",
+            ),
+            (
+                onto("SubClassOf(:Pump DataHasValue(| \"1\"))"),
+                ":power",
+                ":power",
+            ),
+            (
+                onto(
+                    "SubClassOf(:Pump DataHasValue(:power DatatypeRestriction(xsd:integer |\"1\")))",
+                ),
+                "xsd:minInclusive",
+                "xsd:minInclusive ",
+            ),
+            // Neon re-check: slots still to fill before the string's.
+            (onto("DataPropertyAssertion(| \"1\")"), ":power", ":power"),
+            (
+                onto("NegativeDataPropertyAssertion(| \"1\")"),
+                ":power",
+                ":power",
+            ),
+            (onto("AnnotationAssertion(| \"pump\")"), ":note", ":note"),
+            (
+                onto("DLSafeRule(Body(DataPropertyAtom(| \"1\")) Head())"),
+                ":power",
+                ":power",
+            ),
+            (
+                onto("SubClassOf(:Pump DataSomeValuesFrom(:power DatatypeRestriction(| \"1\")))"),
+                "xsd:integer",
+                "xsd:integer",
+            ),
+            (
+                ontology("Annotation(| \"pump\")"),
+                "Annotation",
+                "Annotation",
+            ),
+        ] {
+            let at = at_doc(&text);
+            let item = at.item(label);
+            let Some(CompletionTextEdit::Edit(e)) = item.text_edit else {
+                panic!("{text}: no edit")
+            };
+            assert_eq!(e.new_text, written, "{text}");
+        }
+    }
+
     #[test]
     fn a_prefixed_name_offers_the_terms_of_its_namespace() {
         let text = onto("SubClassOf(:Pump skos:Con|)");
@@ -604,7 +814,8 @@ mod tests {
 
     #[test]
     fn the_keywords_follow_the_grammar() {
-        // Before the ontology, its header; inside it, its items.
+        // Before the ontology, its header; inside it, its items: after the
+        // axioms, axioms only.
         let labels = at("Prefix(:=<http://example.org/o#>)\n|", &[]).labels();
         assert_eq!(labels, ["Prefix", "Ontology"]);
         let text = onto("|");
@@ -613,13 +824,19 @@ mod tests {
             "Declaration",
             "SubClassOf",
             "EquivalentClasses",
-            "Import",
-            "Annotation",
             "DLSafeRule",
         ] {
             assert!(labels.iter().any(|l| l == want), "{want} not in {labels:?}");
         }
-        for not in ["ObjectSomeValuesFrom", "Class", "Prefix", ":Pump", "skos:"] {
+        for not in [
+            "ObjectSomeValuesFrom",
+            "Class",
+            "Prefix",
+            ":Pump",
+            "skos:",
+            "Import",
+            "Annotation",
+        ] {
             assert!(!labels.iter().any(|l| l == not), "{not} in {labels:?}");
         }
         // After a declaration among the items (an error), still the items.
@@ -672,6 +889,61 @@ mod tests {
             let items = at.list(true).items;
             let sub = items.iter().find(|i| i.label == "SubClassOf").unwrap();
             assert_eq!(text(sub), "SubClassOf", "{written}");
+        }
+    }
+
+    /// Story 18: a `(` after a comment is the keyword's too.
+    #[test]
+    fn a_snippet_sees_the_paren_after_a_comment() {
+        let at = at_doc(&onto("SubCl| # the pump\n(:Pump owl:Thing)"));
+        let items = at.list(true).items;
+        let sub = items.iter().find(|i| i.label == "SubClassOf").unwrap();
+        let Some(CompletionTextEdit::Edit(e)) = &sub.text_edit else {
+            panic!("no edit")
+        };
+        assert_eq!(e.new_text, "SubClassOf");
+        assert_eq!(sub.insert_text_format, None);
+    }
+
+    /// Story 15: each item offered among the ontology's items, written with
+    /// operands, is read where it stands: no item out of its phase.
+    #[test]
+    fn an_offered_item_is_read_in_its_phase() {
+        let operand = |_: usize, name: &str| {
+            match name {
+                "literal" | "value" => "\"x\"",
+                "n" => "1",
+                "entity" => "Class(<urn:C>)",
+                "(objectProperties)" | "(dataProperties)" => "()",
+                "Body()" => "Body()",
+                "Head()" => "Head()",
+                _ => "<urn:x>",
+            }
+            .to_string()
+        };
+        let label = "<http://www.w3.org/2000/01/rdf-schema#label>";
+        for items in [
+            String::new(),
+            "Import(<urn:i>)\n".into(),
+            format!("Annotation({label} \"x\")\n"),
+            "Declaration(Class(<urn:X>))\n".into(),
+        ] {
+            let marked = format!("Ontology(<urn:o>\n{items}|\n)\n");
+            let offered = at_doc(&marked).labels();
+            for kw in offered
+                .iter()
+                .filter_map(|l| crate::ofn::tree::Keyword::of(l))
+            {
+                let text = marked.replace('|', &super::written(kw, &operand));
+                let parsed = crate::ofn::parse(&text, None);
+                let out_of_phase: Vec<_> = parsed
+                    .errors
+                    .iter()
+                    .filter(|e| e.message().contains("comes before"))
+                    .map(|e| e.message())
+                    .collect();
+                assert_eq!(out_of_phase, Vec::<&str>::new(), "{text}");
+            }
         }
     }
 
@@ -886,6 +1158,56 @@ mod tests {
         assert!(
             large <= 2.2 * small + 1.0,
             "150 prefixes, 6,000 terms {small:.2} ms; 300 and 12,000 {large:.2} ms"
+        );
+    }
+
+    /// B1/S5/S5b-5 (decision D7c): the project's prefixes (prefixes.ttl,
+    /// the setting), which the server passes beside the document, are
+    /// offered as the well-known ones are: the prefix, its namespace's
+    /// terms, and on accept the `Prefix(…)` line. A declared name wins.
+    #[test]
+    fn a_project_prefix_is_offered_and_declared_on_accept() {
+        let project: crate::syntax::PrefixMap = [
+            ("ws".to_string(), "http://ws.example.org/".to_string()),
+            (String::new(), "http://other.example.org/".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let ws = "@prefix ws: <http://ws.example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nws:Widget a owl:Class .\n";
+        let items = |text: &str| {
+            let at = at(text, &[("file:///w/ws.ttl", ws)]);
+            match super::super::complete_with(
+                &at.a,
+                &at.k,
+                Encoding::Utf16,
+                at.pos,
+                false,
+                &project,
+            ) {
+                CompletionResponse::List(l) => l.items,
+                CompletionResponse::Array(items) => items,
+            }
+        };
+        let item = |text: &str, label: &str| {
+            let items = items(text);
+            let labels: Vec<_> = items.iter().map(|i| i.label.clone()).collect();
+            items
+                .into_iter()
+                .find(|i| i.label == label)
+                .unwrap_or_else(|| panic!("{label} not in {labels:?}"))
+        };
+        let head = "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\n";
+        let line = "Prefix(ws:=<http://ws.example.org/>)\n";
+        let widget = item(&format!("{head}Declaration(Class(ws:|\n)\n"), "ws:Widget");
+        assert_eq!(added(&widget).2, line);
+        // Typed without its colon, the prefix itself, with its line.
+        let prefix = item(&format!("{head}Declaration(Class(w|\n)\n"), "ws:");
+        assert_eq!(added(&prefix).2, line);
+        // The document's `:` is not the project's.
+        let own = items(&format!("{head}Declaration(Class(:|\n)\n"));
+        assert!(
+            own.iter().all(|i| i.additional_text_edits.is_none()),
+            "{own:?}"
         );
     }
 

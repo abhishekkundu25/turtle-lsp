@@ -250,3 +250,20 @@ test("a duplicate prefix's fix is titled for what it removes", async () => {
   const fix = actions.find((a) => a.kind === "quickfix")
   assert.equal(apply(text, fix.edit.changes[uri]), `${OWL}<http://x/a> a owl:Thing .\n`)
 })
+
+test("no completion in a comment or an open string adds a prefix", async () => {
+  for (const [name, text] of [
+    ["comment.ttl", "<urn:s> <urn:p> <urn:o> .\n# see foaf:Per"],
+    ["open-string.ttl", '<urn:s> <urn:p> "foaf:Per'],
+  ]) {
+    const uri = uriOf(path.join(ws, name))
+    s.open(uri, text)
+    const lines = text.split("\n")
+    const position = { line: lines.length - 1, character: lines.at(-1).length }
+    const res = await s.request("textDocument/completion", { textDocument: { uri }, position })
+    s.close(uri)
+    const items = Array.isArray(res) ? res : (res?.items ?? [])
+    assert.deepEqual(items.filter((i) => i.additionalTextEdits).map((i) => i.label), [], name)
+    assert.deepEqual(items.map((i) => i.label), [], name)
+  }
+})

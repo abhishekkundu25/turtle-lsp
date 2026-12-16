@@ -168,6 +168,73 @@ describe("completion in an OWL/XML document", () => {
     assert.deepEqual(labels(res), [])
   })
 
+  // Audit A1/S6/S6-1: with white space after the cursor and none before it,
+  // the item was written against the closing quote.
+  test("an attribute accepted right after a closing quote keeps the tag well formed", async () => {
+    const errors = async (text) => {
+      s.change(uri, text)
+      return (await s.diagnosticsFor(uri, 10000)).filter((d) => d.severity === 1).map((d) => `${d.code}: ${d.message}`)
+    }
+    const root = '<Ontology xmlns="http://www.w3.org/2002/07/owl#"'
+    const lit = '<Declaration><Class IRI="http://example.org/o#A"/></Declaration><DataHasValue><DataProperty IRI="http://example.org/o#p"/><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#string"'
+    const cases = [
+      // The root's attributes one per line, as Protégé writes them.
+      [completeAll, ONTO.replace(`${root} `, `${root}|\n     `)],
+      [completeAll, ONTO.replace(`${root} `, `${root}| `)],
+      [complete, `${lit}| >a</Literal></DataHasValue>`],
+      [complete, '<Declaration><Class IRI="#A"|/></Declaration>'],
+    ]
+    for (const [how, typed] of cases) {
+      const { res, text } = await how(typed)
+      const before = await errors(text)
+      for (const item of res?.items ?? []) {
+        const edit = { ...item.textEdit, newText: item.textEdit.newText.replace("$0", "x") }
+        const accepted = applyEdits(text, [edit, ...(item.additionalTextEdits ?? [])])
+        assert.deepEqual(await errors(accepted), before, `${item.label}: ${accepted.split("\n").find((l) => l.includes(edit.newText))}`)
+      }
+    }
+    // With a space before the cursor the attributes are offered.
+    const spaced = await completeAll(ONTO.replace(`${root} `, `${root} | `))
+    assert.deepEqual(labels(spaced.res), ["versionIRI", "xml:base", "xml:lang"])
+  })
+
+  // Audit A1/A3/A3-1: the reader joins the runs, so an item that replaces
+  // the first one would write another IRI than the one picked.
+  test("nothing in an <IRI> text that a comment, a CDATA section or a processing instruction splits", async () => {
+    const assertion = '<AnnotationAssertion><AnnotationProperty abbreviatedIRI=":feeds"/>'
+    const rest = "</IRI><Literal>x</Literal></AnnotationAssertion>"
+    for (const tail of ["<!--c-->mp", "<![CDATA[mp]]>", "<?pi x?>mp"]) {
+      const { res } = await complete(`${assertion}<IRI>http://example.org/o#Pu|${tail}${rest}`)
+      assert.deepEqual(labels(res), [], tail)
+    }
+    const { res, text, position } = await complete(`${assertion}<IRI>http://example.org/o#Pu|${rest}`)
+    const pump = (res?.items ?? []).find((i) => i.label === "http://example.org/o#Pump")
+    assert.ok(pump, labels(res).join(", "))
+    assert.equal(applyEdits(text, [pump.textEdit]).split("\n")[position.line], `    ${assertion}<IRI>http://example.org/o#Pump${rest}`)
+  })
+
+  // Audit A1/S6/S6-2 and B1/S6/S6-K1: the typed IRI is matched as the reader
+  // reads it, and the item keeps what was typed as it was written.
+  test("a relative reference and a value with an escape are completed as they were typed", async () => {
+    const based = ONTO.replace('ontologyIRI="http://example.org/o"', 'ontologyIRI="http://example.org/o" xml:base="http://example.org/o"').replace(
+      "\n\n</Ontology>",
+      '\n    <Declaration><Class IRI="http://example.org/q?a=1&amp;b#Pulley"/></Declaration>\n\n</Ontology>',
+    )
+    const cases = [
+      ['<Declaration><Class IRI="#Pu|"/></Declaration>', "#Pump", "http://example.org/o#Pump"],
+      ['<AnnotationAssertion><AnnotationProperty abbreviatedIRI=":feeds"/><IRI>#Pu|</IRI><Literal>x</Literal></AnnotationAssertion>', "#Pump", "http://example.org/o#Pump"],
+      ['<Declaration><Class IRI="http://example.org/q?a=1&amp;b#Pu|"/></Declaration>', "http://example.org/q?a=1&amp;b#Pulley", "http://example.org/q?a=1&b#Pulley"],
+    ]
+    for (const [typed, label, iri] of cases) {
+      const marked = based.replace("\n\n</Ontology>", `\n    ${typed}\n</Ontology>`)
+      const { res, text, position } = await completeAll(marked)
+      const item = (res?.items ?? []).find((i) => i.label === label)
+      assert.ok(item, `${label} in ${labels(res).join(", ")}: ${typed}`)
+      assert.equal(item.data?.iri, iri)
+      assert.equal(applyEdits(text, [item.textEdit]).split("\n")[position.line].trim(), typed.replace(/[^"'>]*\|/, label))
+    }
+  })
+
   test("closing tag and attribute names", async () => {
     const end = await complete('<SubClassOf><Class abbreviatedIRI=":Pump"/></|')
     assert.deepEqual(labels(end.res), ["SubClassOf"])

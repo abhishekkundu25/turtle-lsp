@@ -30,6 +30,7 @@
 //! the ranking, the items and resolve are Functional syntax's and Turtle's.
 
 use super::ofn::{fits, listed, slot_of, terms, written};
+use super::rdfxml::{Typed, base_in};
 use super::{
     Best, Candidate, Slot, finish, fuzzy, items, local_name_candidates, namespace_terms_where,
     ranking,
@@ -38,6 +39,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::{Knowledge, namespace_of};
 use crate::ofn::expected::Iris;
 use crate::owx::expected::{self, Element, Expected, Form, Leaf, Names, escaped};
+use crate::rdfxml::xml::cursor::Document;
 use crate::syntax::{Iri, Parsed, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
 use lsp_types::*;
@@ -61,7 +63,12 @@ pub(super) fn complete(
         Some(Expected::Attributes { span, attrs }) => {
             Some(attributes(a, enc, offset, span, &attrs, snippets))
         }
-        Some(Expected::Iri { span, iris, form }) => iri(a, k, enc, offset, span, &iris, form),
+        Some(Expected::Iri {
+            span,
+            iris,
+            form,
+            bases,
+        }) => iri(a, k, enc, offset, span, &iris, form, &bases),
         None => None,
     };
     match list {
@@ -112,6 +119,7 @@ fn named(
         typed,
         k,
         &none,
+        None,
     );
     let replace = a.range(enc, name);
     let mut items = items(cands, replace, &none, DIRECTIVE, |_, _| None::<TextEdit>);
@@ -262,6 +270,7 @@ fn snippet(qualified: &str, el: Element) -> String {
 
 /// The IRIs `iris` an IRI at `span`, typed up to `offset`, may be, written
 /// in `form`.
+#[allow(clippy::too_many_arguments)]
 fn iri(
     a: &Analysis,
     k: &Knowledge,
@@ -270,15 +279,17 @@ fn iri(
     span: Span,
     iris: &Iris,
     form: Form,
+    bases: &[String],
 ) -> Option<CompletionList> {
     let text: &str = &a.text;
     let typed = &text[span.start as usize..offset];
     let declared = declared(&a.parsed);
+    let at = super::typed_term(a, k, offset as u32);
     let (cands, incomplete, filters) = match form {
         Form::Abbreviated { root } => {
             let mut extras = Vec::new();
             let cands = terms(k, typed, iris, &declared, &mut extras)?;
-            let (mut cands, cut) = listed(cands, extras, typed, iris, k, &declared);
+            let (mut cands, cut) = listed(cands, extras, typed, iris, k, &declared, at);
             // A term whose `<Prefix>` cannot be added is not offered.
             let added = |c: &Candidate| {
                 c.import
@@ -298,7 +309,11 @@ fn iri(
             (cands, cut || !typed.contains(':'), None)
         }
         Form::Full => {
-            let (cands, filters) = full(k, typed, iris, &declared);
+            let base = base_in(a.parsed.document_base.as_deref(), bases);
+            let escape = |s: &str| escaped(s).into_owned();
+            let decoded = Document::read(text).decoded(typed);
+            let typed = Typed::new(typed, &decoded, base.as_ref(), &escape);
+            let (cands, filters) = full(k, &typed, iris, &declared, at);
             (cands, true, filters)
         }
     };
@@ -311,7 +326,8 @@ fn iri(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
-    for item in &mut items {
+    // A full IRI is written escaped already ([`Typed::write`]).
+    for item in items.iter_mut().filter(|_| form != Form::Full) {
         if let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit
             && let std::borrow::Cow::Owned(e) = escaped(&edit.new_text)
         {
@@ -322,6 +338,12 @@ fn iri(
         for (item, filter) in items.iter_mut().zip(filters) {
             item.filter_text = Some(filter);
         }
+    }
+    // A literal's `datatypeIRI`, the one attribute so named.
+    let before = text[..span.start as usize].trim_end_matches(['"', '\'']);
+    let attr = before.trim_end().strip_suffix('=').unwrap_or("");
+    if attr.trim_end().ends_with("datatypeIRI") {
+        super::no_lang_string(&mut items);
     }
     Some(CompletionList {
         is_incomplete: incomplete,
@@ -346,10 +368,13 @@ fn declared(parsed: &Parsed) -> PrefixMap {
 /// the client to filter on (it filters on what the value holds).
 fn full(
     k: &Knowledge,
-    typed: &str,
+    value: &Typed<'_>,
     iris: &Iris,
     declared: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, Option<Vec<String>>) {
+    // Matched as the reader reads it; written as it was typed.
+    let typed: &str = &value.read;
     let slot = slot_of(iris);
     let fits = |iri: &str, vocab: Option<TermKind>| {
         (vocab.is_some() || oxiri::Iri::parse(iri).is_ok()) && fits(k, iris, iri, vocab)
@@ -402,7 +427,7 @@ fn full(
     }
     let mut seen = FxHashSet::default();
     cands.retain(|c| c.iri.as_ref().is_some_and(|i| seen.insert(i.clone())));
-    let (mut cands, _) = listed(cands, Vec::new(), local, iris, k, declared);
+    let (mut cands, _) = listed(cands, Vec::new(), local, iris, k, declared, at);
     let filters = (!typed.contains(':')).then(|| {
         cands
             .iter()
@@ -416,7 +441,7 @@ fn full(
     });
     for c in &mut cands {
         if let Some(iri) = &c.iri {
-            c.label = iri.clone();
+            c.label = value.write(iri);
         }
         c.import = None;
     }
@@ -772,6 +797,25 @@ mod tests {
         );
     }
 
+    /// A literal's datatype is never `rdf:langString`: the language is
+    /// `xml:lang`'s, and with none the literal is an error.
+    #[test]
+    fn a_literal_s_datatype_is_not_rdf_lang_string() {
+        let assertion = "<DataPropertyAssertion><DataProperty abbreviatedIRI=\":power\"/><NamedIndividual abbreviatedIRI=\":p1\"/>";
+        for literal in [
+            "<Literal datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#lang|\">1</Literal>",
+            "<Literal datatypeIRI = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#|'>1</Literal>",
+        ] {
+            let body = format!("{assertion}{literal}</DataPropertyAssertion>");
+            has(
+                &at_doc(&onto(&body)).labels(),
+                &[],
+                &["http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"],
+                literal,
+            );
+        }
+    }
+
     /// A3-4, as `ofn` tests it: a functional data property is no object
     /// property.
     #[test]
@@ -838,11 +882,32 @@ mod tests {
         // The vocabularies' by local name, from two characters.
         let labels = at(&bare("Th|"), &others).labels();
         has(&labels, &["http://www.w3.org/2002/07/owl#Thing"], &[], "Th");
-        // An IRI with `&` is escaped in the value.
+        // An IRI with `&` is escaped in the value and in the label.
         let turtle = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/q?a=1&b=2#C> a owl:Class .\n";
         let at = at(&bare("|"), &[("file:///w/q.ttl", turtle)]);
-        let item = at.item("http://example.org/q?a=1&b=2#C");
+        let item = at.item("http://example.org/q?a=1&amp;b=2#C");
         assert_eq!(text_of(&item), "http://example.org/q?a=1&amp;b=2#C");
+    }
+
+    /// Story 19: the reader reads the value being typed as a term of the
+    /// document; it is no candidate unless something else names it.
+    #[test]
+    fn the_value_being_typed_is_not_offered() {
+        let doc = |more: &str| {
+            onto(&format!(
+                "<Declaration><Class IRI=\"http://example.org/Purchase\"/></Declaration>\n{more}<SubClassOf><Class IRI=\"http://example.org/Purch|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>"
+            ))
+        };
+        let labels = at_doc(&doc("")).labels();
+        has(
+            &labels,
+            &["http://example.org/Purchase"],
+            &["http://example.org/Purch"],
+            "typed",
+        );
+        let named = "<Declaration><Class IRI=\"http://example.org/Purch\"/></Declaration>\n";
+        let labels = at_doc(&doc(named)).labels();
+        has(&labels, &["http://example.org/Purch"], &[], "named");
     }
 
     /// Stories 11, 12 and 13: `prefix:local` over the prefixes the document
@@ -1471,6 +1536,119 @@ mod tests {
                 item.label
             );
         }
+    }
+
+    /// Audit A1/A3/A3-1 (with A1/S6/S6-3, B1/S6/S6-K2, B2/T2/T2-05): the
+    /// reader joins the text runs of an `<IRI>` element across a comment, a
+    /// CDATA section and a processing instruction. An item replaces one run,
+    /// so where markup follows the run nothing is offered: the IRI picked
+    /// would not be the IRI written.
+    #[test]
+    fn no_whole_value_item_where_markup_splits_the_iri_text() {
+        let assertion = "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>";
+        for tail in [
+            "<!-- c -->Tail",
+            "<![CDATA[Tail]]>",
+            "<?pi x?>Tail",
+            // The audit's trigger: the comment in the middle of the name.
+            "<!--c-->mp",
+        ] {
+            let text = onto(&format!(
+                "{assertion}<IRI>http://example.org/o#Pu|{tail}</IRI><Literal>x</Literal></AnnotationAssertion>"
+            ));
+            let labels = at_doc(&text).labels();
+            assert!(labels.is_empty(), "{tail}: {labels:?}");
+            let text = onto(&format!(
+                "{assertion}<AbbreviatedIRI>:Pu|{tail}</AbbreviatedIRI><Literal>x</Literal></AnnotationAssertion>"
+            ));
+            let labels = at_doc(&text).labels();
+            assert!(labels.is_empty(), "{tail}: {labels:?}");
+        }
+        // One run to the end tag, to the end of the text or to the next
+        // element: offered, and the IRI written is the one picked.
+        for tail in [
+            "</IRI><Literal>x</Literal></AnnotationAssertion>",
+            "",
+            "\n<Literal>x</Literal>",
+        ] {
+            let text = onto(&format!("{assertion}<IRI>http://example.org/o#Pu|{tail}"));
+            let at = at_doc(&text.replace("\n</Ontology>\n", ""));
+            let pump = at.item("http://example.org/o#Pump");
+            let after = at.accepted(&pump);
+            assert!(after.contains("<IRI>http://example.org/o#Pump"), "{after}");
+        }
+    }
+
+    /// Audit A1/S6/S6-2, B1/S6/S6-K1: a full IRI being typed is matched as
+    /// the reader reads it (its references expanded, a relative reference
+    /// resolved against the `xml:base` in scope or the document's URL), and
+    /// an item keeps what was typed as it was written.
+    #[test]
+    fn a_relative_or_escaped_iri_is_matched_as_it_is_read() {
+        let based = |axioms: &str| {
+            onto(&format!(
+                "<Declaration><Class IRI=\"#Pulley\"/></Declaration>\n    <Declaration><Class IRI=\"http://example.org/q?a=1&amp;b#Pulley\"/></Declaration>\n    {axioms}"
+            ))
+            .replace(
+                "ontologyIRI=\"http://example.org/o\"",
+                "ontologyIRI=\"http://example.org/o\" xml:base=\"http://example.org/pumps\"",
+            )
+        };
+        let assertion = "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>";
+        for (axiom, label, iri) in [
+            (
+                "<SubClassOf><Class IRI=\"#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                "<SubClassOf><Class IRI='#|'/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                format!("{assertion}<IRI>#Pu|</IRI><Literal>x</Literal></AnnotationAssertion>"),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                "<SubClassOf><Class IRI=\"http://example.org/q?a=1&amp;b#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "http://example.org/q?a=1&amp;b#Pulley",
+                "http://example.org/q?a=1&b#Pulley",
+            ),
+            (
+                format!("{assertion}<IRI>http://example.org/q?a=1&amp;b#|</IRI><Literal>x</Literal></AnnotationAssertion>"),
+                "http://example.org/q?a=1&amp;b#Pulley",
+                "http://example.org/q?a=1&b#Pulley",
+            ),
+            // A nearer `xml:base`, resolved against the root's.
+            (
+                "<SubClassOf xml:base=\"valves\"><Class IRI=\"pumps#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "pumps#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+        ] {
+            let at = at_doc(&based(&axiom));
+            let item = at.item(label);
+            assert_eq!(item.data, Some(serde_json::json!({ "iri": iri })), "{axiom}");
+            let after = at.accepted(&item);
+            assert!(after.contains(&format!("{label}\"")) || after.contains(&format!("{label}'")) || after.contains(&format!("{label}<")), "{after}");
+            assert_eq!(errors(&after), errors(&at.text), "{after}");
+            // The document reads the item's IRI where it was accepted.
+            let a = Analysis::new(URI.into(), &after, Arc::default(), true);
+            let offset = a.offset(Encoding::Utf16, at.pos).unwrap();
+            let read = a.ref_at(offset).map(|r| r.iri.to_string());
+            assert_eq!(read.as_deref(), Some(iri), "{after}");
+        }
+        // With no `xml:base`, the document's URL.
+        let text = onto(
+            "<Declaration><Class IRI=\"#Pulley\"/></Declaration>\n    <SubClassOf><Class IRI=\"#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>",
+        );
+        let item = at_doc(&text).item("#Pulley");
+        assert_eq!(
+            item.data,
+            Some(serde_json::json!({ "iri": format!("{URI}#Pulley") }))
+        );
     }
 
     /// Where the root's start tag is cut by a `<` in a value, no `<Prefix>`

@@ -13,7 +13,7 @@ statement of this document, another source, a bundled vocabulary).
 `completion/owx.rs::iri` (~:265-333), pass the reference at the cursor; the
 filter is not repeated in each.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/features/completion.rs`** (`finish` ~:642-682 and one test; tickets 07 and 08 and PR 07 edit other functions), **`src/features/completion/rdfxml.rs`** (the two call sites), **`src/features/completion/owx.rs`** (one call site), `test/rdfxml-completion.test.mjs`.
 
