@@ -82,6 +82,70 @@ test("RDF 1.2 tokens", () => {
   assert.equal(scopeOf(t, "<<("), "punctuation.section.triple-term.turtle")
 })
 
+test("an IRI with a Unicode escape is one IRI, not a comment", () => {
+  const iri = "<http://example.org/\\u0061#b>"
+  for (const [g, src] of [
+    [grammar, `${iri} <urn:p> "A" .`],
+    [ntriples, `${iri} <urn:p> "A" .`],
+    [sparql, `ASK { ${iri} <urn:p> "A" }`],
+  ]) {
+    const t = scopes(src, g)
+    assert.ok(scopeOf(t, iri)?.startsWith("markup.underline.link.iri."), JSON.stringify(t))
+    assert.ok(!t.some(([, scope]) => scope.startsWith("comment.")), JSON.stringify(t))
+  }
+})
+
+// Each IRIREF of `src` (not in a string or a comment): its tokens with an
+// IRI scope, and the IRIs that have another.
+function iriScopes(src, g) {
+  const IRIREF = /(?<!<)<(?:[^<>"{}|^`\\\x00-\x20]|\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8})*>/g
+  const wrong = []
+  let state = vsctm.INITIAL
+  for (const line of src.split(/\r?\n/)) {
+    const r = g.tokenizeLine(line, state)
+    state = r.ruleStack
+    for (const m of line.matchAll(IRIREF)) {
+      const [from, to] = [m.index, m.index + m[0].length]
+      const toks = r.tokens.filter((t) => t.startIndex < to && t.endIndex > from)
+      const first = toks[0].scopes.at(-1)
+      if (/^(string|comment)\./.test(first) || toks[0].scopes.some((s) => s.startsWith("string."))) continue
+      if (!toks.every((t) => t.scopes.at(-1).startsWith("markup.underline.link.iri.")) || toks[0].startIndex !== from || toks.at(-1).endIndex !== to) {
+        wrong.push(`${m[0]}: ${toks.map((t) => t.scopes.at(-1)).join(" ")}`)
+      }
+    }
+  }
+  return wrong
+}
+
+// The files a W3C manifest lists as positive syntax or evaluation tests.
+function positives(dir, types) {
+  const manifest = fs.readFileSync(new URL("manifest.ttl", dir), "utf8")
+  const re = new RegExp(`(?:${types})\\b[\\s\\S]*?mf:action\\s*<([^>]+)>`, "g")
+  return [...manifest.matchAll(re)].map((m) => new URL(m[1], dir))
+}
+
+test("every IRIREF of the W3C Turtle and SPARQL positive syntax tests is one IRI", () => {
+  const w3c = new URL("../../../tests/w3c/", import.meta.url)
+  const suites = [
+    [grammar, ["rdf-tests/rdf11/rdf-turtle/", "rdf-tests/rdf12/rdf-turtle/syntax/", "rdf-tests/rdf12/rdf-turtle/eval/"], "TestTurtlePositiveSyntax|TestTurtleEval"],
+    [sparql, ["sparql-tests/sparql11/syntax-query/", "sparql-tests/sparql11/syntax-fed/", "sparql-tests/sparql12/syntax/", "sparql-tests/sparql12/syntax-triple-terms-positive/"], "PositiveSyntaxTest11|PositiveSyntaxTest"],
+  ]
+  let files = 0
+  for (const [g, dirs, types] of suites) {
+    for (const d of dirs) {
+      const dir = new URL(d, w3c)
+      if (!fs.existsSync(new URL("manifest.ttl", dir))) continue
+      for (const file of positives(dir, types)) {
+        if (!fs.existsSync(file)) continue
+        files++
+        const wrong = iriScopes(fs.readFileSync(file, "utf8"), g)
+        assert.deepEqual(wrong, [], file.pathname)
+      }
+    }
+  }
+  assert.ok(files > 100, `${files} files`)
+})
+
 test("TriG: graph blocks, GRAPH, and Turtle inside", () => {
   const t = scopes('GRAPH ex:g {\n  ex:s a ex:B ; ex:p "x { y }"@en {| ex:src ex:s |} .\n}\nex:h { ex:a ex:p graph:x }', trig)
   assert.equal(scopeOf(t, "GRAPH"), "keyword.other.graph.trig")

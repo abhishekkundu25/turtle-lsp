@@ -38,7 +38,7 @@
       ]
     },
     "iri": {
-      "match": "<(?!<)[^<>\"{}|^`\\\\\\s]*>",
+      "match": "<(?!<)(?:[^<>\"{}|^`\\\\\\s]|\\\\u[0-9A-Fa-f]{4}|\\\\U[0-9A-Fa-f]{8})*>",
       "name": "markup.underline.link.iri.turtle"
     },
     "string": {
