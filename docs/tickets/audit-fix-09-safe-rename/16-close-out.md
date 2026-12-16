@@ -19,9 +19,10 @@ Files: `CHANGELOG.md`, `README.md` (rename section only), `ARCHITECTURE.md`, `do
 - [x] `node bench/perf.mjs --only editing` on a quiet machine, three runs, against the base: the rename row and its spread recorded here beside the parse time of the edited files; the row grows by no more than that parse time.
 - [x] The S4-1 input: the time before and after recorded here.
 - [x] The coverage script of the README passes; the test counts are recorded here.
-- [x] The CHANGELOG lines of PRs 06, 07 and 08 are kept when this branch is rebased on `main`.
+- [ ] The CHANGELOG lines of PRs 06, 07 and 08 are kept when this branch is rebased on `main`.
 
 Done: the results are in the README's "Validation" section. The
 `editing` scenario has no rename row, so the rename rows come from the
-lanes' rename scripts, run beside it; `main` holds no lines of PRs 06, 07
-or 08 yet, and the merge of `main` kept every line it has.
+lanes' rename scripts, run beside it; the last box is open: `main` holds no
+lines of PRs 06, 07 or 08 yet, so they are to check at the next merge of
+`main`.

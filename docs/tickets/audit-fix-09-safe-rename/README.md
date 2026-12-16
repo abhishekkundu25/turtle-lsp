@@ -254,8 +254,8 @@ during the test runs.
 | Library unit tests (`--skip timing_`) | 1,817 passed |
 | `timing_` tests, one thread | 75 passed |
 | Public interface (`--doc`) | 1 passed |
-| The 26 files of `tests/`, one at a time | 198 passed, 1 failed: `vocabulary`'s `three_corpus_files_get_only_the_listed_unknown_terms` (`brick.ttl` gives `unit:Kilo-FT3`, `unit:CentiM_H20_4DEG_C` and `rdf:Class` that the list does not have). It fails the same way on `main` with the same corpus: the linked `test/corpus` is not the version the list was made for. `rename_oracle` 19 and `rename_oracle_jsonld` 21 passed, `chaos` 71 |
-| 69 Node files (`test/*.test.mjs` but `latency`), one at a time | 1,022 passed, 3 skipped (a Windows-only `nvim-plugin` case, `versions` without `RELEASE_TAG`, `real` without the private fixtures), 1 pending (`invalid-literal`, as on `main`). `refactor` failed once, see Departures; it passes after its fix |
+| The 26 files of `tests/`, one at a time | 198 passed, 1 failed: `vocabulary`'s `three_corpus_files_get_only_the_listed_unknown_terms` (`brick.ttl` gives `unit:Kilo-FT3`, `unit:CentiM_H20_4DEG_C` and `rdf:Class` that the list does not have). It fails the same way on `main` with the same corpus, so it is not this PR's; the likely cause (not checked) is that the linked `test/corpus` is not the version the list was made for. `rename_oracle` 19 and `rename_oracle_jsonld` 21 passed, `chaos` 71 |
+| 69 Node files (`test/*.test.mjs` but `latency`), one at a time | 1,022 passed, 3 skipped (a Windows-only `nvim-plugin` case, `versions` without `RELEASE_TAG`, `real` without the private fixtures), 1 pending (`invalid-literal:xml-literal`, still failing, so not to promote; the file is the same as on `main`). `refactor` failed once, see Departures; it passes after its fix |
 | `npm run test:latency` | 13 passed |
 | `node web/build.mjs` | Passed |
 | `web/test/*.test.mjs`, one file at a time, `editor.test.mjs` in four parts by test name (11, 11, 11 and 12 of its 45 tests) | 23 files, 369 passed |
@@ -268,8 +268,10 @@ during the test runs.
 
 `main` (`7d408706`) and the branch (`04514ff3`) were built with the
 shipped profile (fat LTO), each in its own target folder, and a copy of
-the `main` binary served as a control. The machine was quiet (load
-average 4 to 9, no build). Twelve rounds, the order of the three binaries
+the `main` binary served as a control. No build or test ran beside the
+benchmark, but the machine was not quiet as AGENTS.md means it (load
+average 4 to 9, other agents' work); the control measures that noise.
+Twelve rounds, the order of the three binaries
 rotated in each round: the rename scripts of the lanes (`ab.mjs`: "one",
 a file of 20,000 triples with 20 uses; "many", 200 files of 1,000 triples
 with one use each; 30 renames and 30 references per binary and round),
@@ -280,8 +282,8 @@ the median of the rounds' p50 in ms, with the range of the rounds.
 
 | Row | `main` | Branch | Control | Verdict |
 |---|---|---|---|---|
-| rename, one | 1.27 (1.26-1.35) | 1.29 (1.26-2.94) | 1.27 (1.26-2.09) | Same work, no regression by the rule. The branch was slower in 9 of 12 paired rounds, by 0.025 ms (median), the control by 0.000 |
-| rename, many | 6.14 (6.08-6.37) | 6.19 (6.10-6.66) | 6.13 (6.08-6.35) | Same work, no regression by the rule. The branch was slower in 10 of 12 paired rounds, by 0.045 ms (0.7%, median), the control by 0.000 |
+| rename, one | 1.27 (1.26-1.35) | 1.29 (1.26-2.94) | 1.27 (1.26-2.09) | Same work, slower by about 0.8%: small but repeatable (see below) |
+| rename, many | 6.14 (6.08-6.37) | 6.19 (6.10-6.66) | 6.13 (6.08-6.35) | Same work, slower by about 0.5%: small but repeatable (see below) |
 | references, one and many | 0.08 and 0.27 | 0.09 and 0.27 | 0.09 and 0.27 | Parity |
 | rename, shapes | 0.10 (0.09-0.13) | 1.02 (1.01-1.03) | 0.09 (0.09-0.14) | New work: the branch renames the 300 queries and checks them, about 3 µs a use. `main` left them |
 | references, shapes | 0.08 (0.08-0.10) | 0.30 (0.30-0.32) | 0.09 (0.08-0.10) | New work: the 300 query uses are listed, about 0.7 µs a use |
@@ -289,14 +291,23 @@ the median of the rounds' p50 in ms, with the range of the rounds.
 | references, broken | 0.08 | 0.08 | 0.08 | Parity |
 | `editing`: initialize, index-ready, open, keystroke, the four completions, definition, document-symbol, semantic-tokens, inlay-hint, format, run-query, the two RSS rows | | | | Parity: each branch-to-`main` ratio is within 0.93 to 1.02, and the control's within 0.96 to 1.07. Index-ready: 22.50, 22.85 and 22.75 ms (one sample a run) |
 
-The "one" and "many" renames do the same edits as on `main` and add the
-check. A Turtle term rename is proved by its tokens, so the check reads
-no file again; the 0.02 to 0.05 ms that the paired rounds show is that
-proof and its bookkeeping, far below the parse time of the edited files
-(the `open` row parses a 30,005-line file in 6.4 ms). The gap is inside
-the range of the single rounds, so it is no regression by the rule
-"clearly bigger than the gap to the control", but it is consistent in
-sign; see the open points.
+The "one" and "many" renames make the same edits as on `main`. In the
+twelve rounds the branch was slower in 9 and 10 of 12 paired rounds, the
+control in none. To settle it, 24 more rotated rounds of `ab.mjs` ran
+with 60 renames per binary and round (load average 4 to 8):
+
+| Row | `main` p50 (min) | Branch p50 (min) | Control p50 (min) | Branch minus `main`, paired | Control minus `main`, paired |
+|---|---|---|---|---|---|
+| rename, one | 1.26 (1.24) | 1.27 (1.25) | 1.26 (1.24) | +0.01 ms; p50 higher in 17 of 24 rounds, min in 15 | 0.00 ms; 6 and 7 of 24 |
+| rename, many | 6.09 (6.05) | 6.12 (6.08) | 6.09 (6.05) | +0.03 ms; p50 higher in 18 of 24 rounds, min in 21 | +0.01 and 0.00 ms; 13 and 10 of 24 |
+
+The gap is small (0.5% to 0.8%, far below the 6.4 ms parse of a
+30,005-line file in the `open` row) but repeatable, and the control's is
+not: by the maintainer's rule of no regression, this is a regression of
+about 0.01 to 0.03 ms. Its cause was not measured. The lane's profile
+(no LTO) put a 0.3 ms gap of the 200-file rename in the lexer's code
+generation, and found everything the check adds under 0.05 samples a
+rename; it did not look at the shipped profile at this resolution.
 
 The S4-1 input (`blocked-quadratic.mjs` of the audit), one rename each,
 shipped profile: at 10,000, 20,000 and 40,000 quotes of the shorter IRI
@@ -317,11 +328,14 @@ use and +0.19 ms.
    of SHACL shapes and checks them: on 300 queries, 0.10 to 1.02 ms
    (about 3 µs a use); their references 0.08 to 0.30 ms (about 0.7 µs a
    use). A Turtle file with a syntax error reads the statements error
-   recovery skipped: +0.19 ms on 20,000 triples. A plain term rename
-   shows 0.02 to 0.05 ms (under 2%) more in most paired rounds: the token
-   proof of the check, which every rename now has. Accept these, or ask
-   for a cheaper form.
-2. **New refusals for RDF's and XSD's IRIs.** The rule "a document that
+   recovery skipped: +0.19 ms on 20,000 triples. Accept these, or ask for
+   a cheaper form.
+2. **A same-work rename row is slower.** A term rename that `main` makes
+   the same way is 0.01 ms (one file of 20,000 triples, 0.8%) and 0.03 ms
+   (200 files, 0.5%) slower, in most of 24 paired rounds; the control is
+   not. The cause was not measured. Decide whether to profile it on the
+   shipped profile before the merge, or to accept it.
+3. **New refusals for RDF's and XSD's IRIs.** The rule "a document that
    says the IRI with no text refuses the rename" reads a query's tokens:
    a rename of `xsd:integer` is refused while any query of the workspace
    holds a number (`LIMIT 10` too), of `xsd:string` while one holds a
@@ -329,7 +343,7 @@ use and +0.19 ms.
    holds a parenthesis (`FILTER (…)` too). The refusal names the file and
    line. A finer rule would read the query's algebra; renaming these IRIs
    is rare.
-3. **Follow-ups the lanes listed:**
+4. **Follow-ups the lanes listed:**
    - An `@index` property defined in a remote context is refused, not
      renamed.
    - A rename started inside a SHACL query literal answers "nothing to
@@ -355,8 +369,9 @@ use and +0.19 ms.
    - `bench/perf.mjs` has no rename row. The scripts used here are
      `$SP/wt/tmp09x/ab.mjs` and `ab2.mjs`; a rename scenario in the
      benchmark would keep these rows.
-4. **PR 07 (#236).** It changes `sparql_term_edits` in
+5. **PR 07 (#236).** It changes `sparql_term_edits` in
    `src/sparql/features/rename.rs`, which this PR also rewrites. Whichever
    lands second merges the other: keep PR 07's indexed scope and
    shortener, and this PR's own-prefix, relative-IRI and no-text rules,
-   then run the rename tests.
+   then run the rename tests. When this README was written, `main` had
+   one more commit (#237, CI only), not merged here.
