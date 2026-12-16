@@ -236,6 +236,12 @@ impl Workspace {
         }
     }
 
+    /// The prefixes.ttl files with a saved state whose path `wanted` accepts.
+    pub(super) fn prefix_files_where(&self, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let files = self.prefix_files.keys();
+        files.filter(|f| wanted(f)).cloned().collect()
+    }
+
     /// Whether a change of the prefixes.ttl at `file`, as it is on disk now,
     /// was handled already: the event that says so again (the watcher's echo
     /// of a save) is no change.

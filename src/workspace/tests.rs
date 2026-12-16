@@ -1197,8 +1197,7 @@ fn a_prefix_file_event_after_a_lazy_read_still_reaches_the_other_files() {
     assert_eq!(fx.reparse, std::slice::from_ref(&z));
     apply_reparse(&mut ws, fx);
     for f in [&a, &z] {
-        let indexed = ws.indexed_analysis(&uri(f)).unwrap();
-        assert!(indexed.parsed.errors.is_empty(), "{f:?}");
+        assert_eq!(undeclared(&mut ws, f), 0, "{f:?}");
     }
     // The same event again (the echo of a save) changes nothing.
     assert_eq!(
@@ -2088,7 +2087,7 @@ fn an_indexed_file_parsed_again_reads_the_saved_prefixes_not_the_unsaved_ones() 
     for f in [&one, &two, &three] {
         let indexed = ws.indexed_analysis(&uri(f)).unwrap();
         assert!(indexed.external.contains_key("ex"), "{f:?}");
-        assert!(indexed.parsed.errors.is_empty(), "{f:?}");
+        assert_eq!(undeclared(&mut ws, f), 0, "{f:?}");
     }
     // An open document reads the unsaved prefixes.
     ws.open_doc(uri(&one), data.into(), 1);
@@ -2098,6 +2097,7 @@ fn an_indexed_file_parsed_again_reads_the_saved_prefixes_not_the_unsaved_ones() 
             .external
             .contains_key("other")
     );
+    assert_eq!(undeclared(&mut ws, &one), 3);
 }
 
 /// A1/S9/S9-7: a prefixes.ttl open in a tab changes on disk (a pull). The
@@ -2175,7 +2175,7 @@ fn a_new_unsaved_prefix_file_supplies_prefixes_to_open_documents() {
     let deep = uri(&root.0.join("sub/deep.ttl"));
     ws.open_doc(a.clone(), data.into(), 1);
     ws.open_doc(deep.clone(), data.into(), 1);
-    assert!(ws.analysis(&a).unwrap().external.is_empty());
+    assert_eq!(undeclared(&mut ws, &root.0.join("a.ttl")), 3);
 
     let pf = uri(&root.0.join("prefixes.ttl"));
     let fx = ws.open_doc(
@@ -2187,7 +2187,8 @@ fn a_new_unsaved_prefix_file_supplies_prefixes_to_open_documents() {
     for open in [&a, &deep] {
         let now = ws.analysis(open).unwrap();
         assert!(now.external.contains_key("ex"), "{open}");
-        assert!(now.parsed.errors.is_empty(), "{open}");
+        let diagnostics = kept_diagnostics(&mut ws, open);
+        assert_eq!(count(&diagnostics, "undeclared-prefix"), 0, "{open}");
     }
     ws.files_changed(&[(closed.clone(), Change::Changed)]);
     assert!(
@@ -2211,7 +2212,7 @@ fn a_new_unsaved_prefix_file_supplies_prefixes_to_open_documents() {
 
     // Closed without a save: its prefixes are gone with the buffer.
     ws.close_doc(&pf);
-    assert!(ws.analysis(&a).unwrap().external.is_empty());
+    assert_eq!(undeclared(&mut ws, &root.0.join("a.ttl")), 3);
 }
 
 /// An edit of an open prefixes.ttl that leaves its prefixes as they were (a
@@ -2281,6 +2282,35 @@ fn closing_a_context_file_with_unsaved_edits_reaches_its_users() {
     assert_eq!(ws.close_doc(&uri(&ctx)), knowledge_and_data());
     assert_eq!(triples(&mut ws), 1);
     assert!(!Arc::ptr_eq(&before, &indexed(&ws)));
+}
+
+/// A1/S9/S9-6: the context file of a deleted folder goes with it. The
+/// documents that use it, open and closed, say that the context is gone.
+#[test]
+fn a_deleted_folder_takes_its_context_file_along() {
+    let root = TempDir::new("fx-folder-context");
+    write(&root.0, "ctx/ctx.jsonld", CTX);
+    let uses = USES_CTX.replace("ctx.jsonld", "ctx/ctx.jsonld");
+    let closed = write(&root.0, "b.jsonld", &uses);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    let user = uri(&root.0.join("data.jsonld"));
+    ws.open_doc(user.clone(), uses, 1);
+    assert_eq!(context_errors(&mut ws, &user), Vec::<String>::new());
+
+    std::fs::remove_dir_all(root.0.join("ctx")).unwrap();
+    let before = INDEX_PASSES.with(|c| c.get());
+    let fx = ws.files_changed(&[(root.0.join("ctx"), Change::Deleted)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![root.0.join("ctx")],
+            ..knowledge_and_data()
+        }
+    );
+    assert_eq!(INDEX_PASSES.with(|c| c.get()) - before, 1);
+    assert_eq!(context_errors(&mut ws, &user).len(), 1);
+    assert_eq!(context_errors(&mut ws, &uri(&closed)).len(), 1);
 }
 
 /// JSON-LD documents that name one context file under different spellings
@@ -2550,6 +2580,72 @@ fn a_deleted_folder_forgets_the_files_below_it() {
     );
 }
 
+/// B2/T6/b2-T6-12: a deleted path is a folder whatever its name says. One
+/// `Deleted` event for a folder named as a file of a watched kind removes
+/// the files indexed below it. A deleted file that was indexed is a file:
+/// nothing is parsed for it.
+#[test]
+fn a_deleted_folder_named_like_a_file_forgets_the_files_below_it() {
+    for name in ["vocab.json", "data.ttl", "q.rq"] {
+        let root = TempDir::new("fx-folder-as-file");
+        let below = write(&root.0, &format!("{name}/a.ttl"), TTL);
+        let kept = write(&root.0, "kept.ttl", TTL);
+        let plain = write(&root.0, "plain.ttl", TTL);
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![below.clone(), kept.clone(), plain.clone()]);
+        let gone = root.0.join(name);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+        assert_eq!(
+            fx,
+            Effects {
+                on_disk: vec![gone],
+                closed_files: name == "q.rq",
+                ..knowledge_and_data()
+            },
+            "{name}"
+        );
+        assert!(!ws.is_indexed(&uri(&below)), "{name}");
+        assert!(ws.knowledge().get(&uri(&below)).is_none(), "{name}");
+        assert!(ws.is_indexed(&uri(&kept)), "{name}");
+
+        std::fs::remove_file(&plain).unwrap();
+        let before = INDEX_PASSES.with(|c| c.get());
+        ws.files_changed(&[(plain.clone(), Change::Deleted)]);
+        assert_eq!(INDEX_PASSES.with(|c| c.get()), before);
+        assert!(!ws.is_indexed(&uri(&plain)) && ws.is_indexed(&uri(&kept)));
+    }
+}
+
+/// A1/S9/S9-5: the prefixes.ttl of a deleted folder goes with it. A file
+/// made later in a folder of that name does not get its prefixes, and an
+/// open document below it is analyzed again without them.
+#[test]
+fn a_deleted_folder_takes_its_prefix_file_along() {
+    let root = TempDir::new("fx-folder-prefixes");
+    let data = "ex:a ex:p ex:b .\n";
+    write(
+        &root.0,
+        "sub/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let a = write(&root.0, "sub/a.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    assert_eq!(undeclared(&mut ws, &a), 0);
+    let unsaved = root.0.join("sub/unsaved.ttl");
+    ws.open_doc(uri(&unsaved), data.into(), 1);
+    assert_eq!(undeclared(&mut ws, &unsaved), 0);
+
+    std::fs::remove_dir_all(root.0.join("sub")).unwrap();
+    let fx = ws.files_changed(&[(root.0.join("sub"), Change::Deleted)]);
+    assert!(fx.knowledge && fx.data, "{fx:?}");
+    assert_eq!(undeclared(&mut ws, &unsaved), 3);
+    write(&root.0, "sub/a.ttl", data);
+    ws.files_changed(&[(a.clone(), Change::Created)]);
+    assert_eq!(undeclared(&mut ws, &a), 3);
+}
+
 /// One watcher batch that deletes a folder and then creates a file in it
 /// (as `git checkout` can) keeps the new file indexed.
 #[test]
@@ -2669,6 +2765,12 @@ fn fresh_diagnostics(ws: &Workspace, uri: &str) -> Vec<Diagnostic> {
         Encoding::Utf16,
         &inputs,
     )
+}
+
+/// How many undeclared prefixes the diagnostics of the document at `path`
+/// (open, or indexed) report.
+fn undeclared(ws: &mut Workspace, path: &Path) -> usize {
+    count(&kept_diagnostics(ws, &uri(path)), "undeclared-prefix")
 }
 
 fn count(ds: &[Diagnostic], code: &str) -> usize {

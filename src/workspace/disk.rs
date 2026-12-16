@@ -381,8 +381,11 @@ impl Workspace {
         had
     }
 
-    /// The directories `dirs` were deleted or renamed: drop the files indexed
-    /// below them, in one pass over the index. Whether there were any.
+    /// The directories `dirs` were deleted or renamed: drop all that the
+    /// workspace holds below them. The indexed files, in one pass over the
+    /// index; then the prefixes.ttl files, as deleted ones; then the
+    /// JSON-LD context files, whose users are analyzed or parsed again.
+    /// Whether there was anything.
     pub(crate) fn remove_under_any(&mut self, dirs: &[PathBuf]) -> bool {
         if dirs.is_empty() {
             return false;
@@ -391,21 +394,28 @@ impl Workspace {
             t.dirs.extend(dirs.iter().cloned());
         }
         let dirs: rustc_hash::FxHashSet<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let below = |p: &Path| p.ancestors().skip(1).any(|a| dirs.contains(a));
         if let Some(files) = &mut self.sparql_files {
-            files.retain(|p, _| !p.ancestors().skip(1).any(|a| dirs.contains(a)));
+            files.retain(|p, _| !below(p));
         }
         let gone: Vec<String> = self
             .disk
             .keys()
-            .filter(|uri| {
-                uri_to_path(uri).is_some_and(|p| p.ancestors().skip(1).any(|a| dirs.contains(a)))
-            })
+            .filter(|uri| uri_to_path(uri).is_some_and(|p| below(&p)))
             .cloned()
             .collect();
         for uri in &gone {
             self.forget_disk(uri);
         }
-        !gone.is_empty()
+        let prefix_files = self.prefix_files_where(below);
+        for file in &prefix_files {
+            self.prefixes_changed(Some(file));
+        }
+        // A parse on its way may have read a context that went with them.
+        self.context_changes += 1;
+        let contexts =
+            self.contexts_changed(|url| uri_to_path(url).is_some_and(|p| below(&p)), true);
+        !gone.is_empty() || !prefix_files.is_empty() || contexts
     }
 
     /// Files changed on disk, as the client's watchers report. JSON-LD
@@ -427,19 +437,24 @@ impl Workspace {
         let mut sparql_paths: Vec<PathBuf> = Vec::new();
         let mut reindex: Vec<PathBuf> = Vec::new();
         for (path, change) in changes {
-            // A deleted path that no watched kind of file names may be a
-            // folder, and the files indexed below it are gone with it.
-            if *change == Change::Deleted && !is_watched_file(path) {
-                if self.watched_dir(path) {
-                    gone_dirs.push(path.clone());
+            let key = path_to_uri(path).unwrap_or_default();
+            // A deleted path may be a folder, whatever its name says (only
+            // an indexed file was a file for sure), and what the workspace
+            // holds below it is gone with it.
+            if *change == Change::Deleted && self.watched_dir(path) && !self.disk.contains_key(&key)
+            {
+                gone_dirs.push(path.clone());
+                // Listed below when its name is an RDF file's or a query's.
+                if !is_rdf_file(path) && !is_sparql_path(path) {
                     fx.on_disk.push(path.clone());
                 }
+            }
+            if *change == Change::Deleted && !is_watched_file(path) {
                 continue;
             }
             if is_catalog(path) {
                 continue;
             }
-            let key = path_to_uri(path).unwrap_or_default();
             let open = self.open.get(&key);
             // A JSON-LD context file on disk. The open copy wins while it
             // differs from the file; once it is the file's text (the editor

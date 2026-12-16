@@ -1208,10 +1208,10 @@ impl Server {
                 self.reload_settings_file();
                 continue;
             }
-            if is_import_source(&path) {
+            if is_import_source(&path) || ch.typ == FileChangeType::DELETED {
                 // A catalog, or an `.owl` or `.rdf` file a catalog may map
                 // an import to (an indexed file too: the workspace reads it
-                // below).
+                // below). A deleted path may be a folder that held one.
                 self.imports.retry();
             }
             let change = match ch.typ {

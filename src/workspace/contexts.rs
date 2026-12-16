@@ -254,7 +254,13 @@ impl Workspace {
         // A use is recorded under the file the loader reads too. The changed
         // file's is asked for when the disk changed, not on a keystroke.
         let read = if disk { read_key(&key) } else { None };
-        let users = self.context_users(|u| u == key || read.as_deref() == Some(u));
+        self.contexts_changed(|u| u == key || read.as_deref() == Some(u), disk)
+    }
+
+    /// [`Workspace::context_changed`] for every context URL that `wanted`
+    /// accepts: their users are parsed again in one pass.
+    pub(super) fn contexts_changed(&mut self, wanted: impl Fn(&str) -> bool, disk: bool) -> bool {
+        let users = self.context_users(wanted);
         let mut paths = Vec::new();
         for u in &users {
             if let Some(d) = self.open.get_mut(u) {
