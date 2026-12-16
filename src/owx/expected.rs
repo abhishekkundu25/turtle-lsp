@@ -35,8 +35,9 @@
 //! `AbbreviatedIRI` element takes any. Nothing is expected in a comment, the
 //! prolog, an end tag, an attribute name, a literal's text, any other value
 //! (a `nodeID`, a prefix's), a value cut by a line break, an `IRI`
-//! element's text past its first run, or outside an `Ontology` in OWL's
-//! namespace.
+//! element's text that markup splits (past its first run, or before a
+//! comment, a CDATA section or a processing instruction), or outside an
+//! `Ontology` in OWL's namespace.
 
 pub(crate) use super::reader::{Element, Leaf};
 use super::reader::{Phase, element, takes};
@@ -211,9 +212,12 @@ pub(crate) fn at(text: &str, offset: usize) -> Option<Expected> {
         }
         At::Text(span) => {
             let e = inner.last()?;
-            // Its first run only, after its start tag: past a wrong end tag
-            // the element is still open, and its text is all its runs.
-            if span.start != e.tag.span.end {
+            // Its one run only. Its first, after its start tag: past a wrong
+            // end tag the element is still open, and its text is all its
+            // runs. And its last: a comment, a CDATA section or a processing
+            // instruction after it continues the text the reader joins.
+            let rest = &text[span.end as usize..];
+            if span.start != e.tag.span.end || rest.starts_with("<!") || rest.starts_with("<?") {
                 return None;
             }
             let abbreviated = match owl(&e.tag.name)? {
@@ -287,10 +291,12 @@ fn has_attr(tag: &xml::Tag<'_>, name: &str) -> bool {
     }
 }
 
+/// The attributes the root's start tag may take next: a `versionIRI` only
+/// beside an `ontologyIRI`, as the reader takes it.
 fn ontology_attrs(tag: &xml::Tag<'_>) -> Vec<&'static str> {
     ["ontologyIRI", "versionIRI", "xml:base", "xml:lang"]
         .into_iter()
-        .filter(|n| !has_attr(tag, n))
+        .filter(|n| !has_attr(tag, n) && (*n != "versionIRI" || has_attr(tag, "ontologyIRI")))
         .collect()
 }
 
@@ -630,9 +636,11 @@ pub(crate) fn form(el: Element) -> (&'static [&'static str], bool) {
 /// The insertion that declares the prefix `name` as `ns`: a `<Prefix>`
 /// element, in the prefix form of the root's name (`<owl:Prefix>` in
 /// `<owl:Ontology>`), on a line of its own after the last one the reader
-/// declared, indented as it is; with none, after the root's start tag
-/// `root`, indented as the line after it. Only for a name [`declarable`]
-/// says yes to.
+/// declared, indented as it is, and after a comment that follows that one
+/// on its line; before the entity reference that one was read from (what
+/// else the entity holds comes after it); with none, after the root's
+/// start tag `root`, indented as the line after it. Only for a name
+/// [`declarable`] says yes to.
 pub(crate) fn declare(
     text: &str,
     parsed: &Parsed,
@@ -656,11 +664,27 @@ pub(crate) fn declare(
     let root = root.end;
     let (at, indent) = match parsed.prefixes.last() {
         Some(p) => {
-            let start = p.span.start as usize;
+            let (start, end) = (p.span.start as usize, p.span.end as usize);
             let line = text[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
             let indent = &text[line..start];
-            let blank = indent.trim_start_matches([' ', '\t']).is_empty();
-            (p.span.end, if blank { indent } else { "" })
+            let indent = if indent.trim_start_matches([' ', '\t']).is_empty() {
+                indent
+            } else {
+                ""
+            };
+            // Read from an entity, it has the span of the reference.
+            if text[start..].starts_with('&') {
+                return (p.span.start, format!("{element}{}{indent}", newline(text)));
+            }
+            let rest = &text[end..];
+            let comment = rest.trim_start_matches([' ', '\t']);
+            let after = comment
+                .strip_prefix("<!--")
+                .and_then(|c| c.find("-->"))
+                .map_or(0, |close| {
+                    rest.len() - comment.len() + "<!--".len() + close + "-->".len()
+                });
+            ((end + after) as u32, indent)
         }
         None => {
             let after = &text[root as usize..];
@@ -1288,6 +1312,42 @@ mod tests {
         );
     }
 
+    /// Audit B2/T2/T2-16: the reader refuses a `versionIRI` on an ontology
+    /// with no `ontologyIRI`, so it is offered only beside one.
+    #[test]
+    fn version_iri_needs_an_ontology_iri() {
+        let attrs = |tag: &str| match at_text(tag) {
+            Some(Expected::Attributes { attrs, .. }) => attrs,
+            other => panic!("{tag}: {other:?}"),
+        };
+        let owl = "xmlns=\"http://www.w3.org/2002/07/owl#\"";
+        assert_eq!(
+            attrs(&format!("<Ontology {owl} |/>")),
+            ["ontologyIRI", "xml:base", "xml:lang"]
+        );
+        assert_eq!(
+            attrs(&format!(
+                "<Ontology {owl} xml:base=\"http://example.org/\" |>"
+            )),
+            ["ontologyIRI", "xml:lang"]
+        );
+        assert_eq!(
+            attrs(&format!(
+                "<Ontology {owl} ontologyIRI=\"http://example.org/o\" |>"
+            )),
+            ["versionIRI", "xml:base", "xml:lang"]
+        );
+        // The reader's own words for what the first two would give.
+        let parsed = super::super::parse(
+            &format!("<Ontology {owl} versionIRI=\"http://example.org/v1\"/>"),
+            None,
+        );
+        assert_eq!(
+            parsed.errors[0].message(),
+            "A versionIRI needs an ontologyIRI (structural specification, section 3.1)"
+        );
+    }
+
     /// The tags after the cursor are read as the scanner reads them
     /// ([`xml::raw_attrs`]): the first child of the ontology after it that
     /// the scanner reads in OWL's namespace caps what is offered. Each of
@@ -1401,6 +1461,74 @@ mod tests {
         assert_eq!(
             new,
             "\r\n  <Prefix name=\"a\" IRI=\"http://example.org/a?b&amp;c#\"/>"
+        );
+    }
+
+    /// Audit A1/A3/A3-11: the last `<Prefix>` read from an entity has the
+    /// reference's span, and what else the entity holds comes after it, so
+    /// the new one goes before the reference. Audit B1/S6/S6-N4: a comment
+    /// that follows the last `<Prefix>` on its line stays with it.
+    #[test]
+    fn a_prefix_is_declared_outside_an_entity_and_after_a_trailing_comment() {
+        let parsed = |text: &str| super::super::parse(text, None);
+        let skos = "<Prefix name=\"skos\" IRI=\"http://www.w3.org/2004/02/skos/core#\"/>";
+        let check = |text: &str, want: &str| {
+            let p = parsed(text);
+            let ontology = text.find("<Ontology").unwrap();
+            let end = ontology + text[ontology..].find('>').unwrap() + 1;
+            let root = Span::new(ontology as u32, end as u32);
+            assert!(
+                declarable(text, &p, root)
+                    .is_some_and(|taken| !taken.contains(&"skos".to_string()))
+            );
+            let (at, new) = declare(
+                text,
+                &p,
+                root,
+                "skos",
+                "http://www.w3.org/2004/02/skos/core#",
+            );
+            let after = format!("{}{new}{}", &text[..at as usize], &text[at as usize..]);
+            assert_eq!(after, want);
+            let re = parsed(&after);
+            let declared = re.prefixes.iter().filter(|d| d.name == "skos").count();
+            assert_eq!(declared, 1, "{after}");
+            let messages = |p: &Parsed| -> Vec<String> {
+                p.errors.iter().map(|e| e.message().to_string()).collect()
+            };
+            assert_eq!(messages(&re), messages(&p), "{after}");
+        };
+        let root = "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">";
+        let class = "<Declaration><Class abbreviatedIRI=\"x:C\"/></Declaration>";
+        // A3-11's trigger: the entity holds a prefix, then an axiom.
+        let doctype = "<!DOCTYPE Ontology [<!ENTITY h '<Prefix name=\"x\" IRI=\"urn:x:\"/><Declaration><Class IRI=\"urn:C\"/></Declaration>'>]>";
+        check(
+            &format!("{doctype}{root}&h;{class}</Ontology>"),
+            &format!("{doctype}{root}{skos}\n&h;{class}</Ontology>"),
+        );
+        // The reference on a line of its own: the new element takes its
+        // place and its indentation.
+        check(
+            &format!("{doctype}\n{root}\n    &h;\n    {class}\n</Ontology>\n"),
+            &format!("{doctype}\n{root}\n    {skos}\n    &h;\n    {class}\n</Ontology>\n"),
+        );
+        // S6-N4's trigger: a comment after the last `<Prefix>`, to the next
+        // line.
+        let x = "<Prefix name=\"x\" IRI=\"urn:x:\"/>";
+        check(
+            &format!("{root}\n  {x} <!-- the default\n  one -->\n  {class}\n</Ontology>\n"),
+            &format!(
+                "{root}\n  {x} <!-- the default\n  one -->\n  {skos}\n  {class}\n</Ontology>\n"
+            ),
+        );
+        check(
+            &format!("{root}\n  {x}\t<!-- x -->\n  {class}\n</Ontology>\n"),
+            &format!("{root}\n  {x}\t<!-- x -->\n  {skos}\n  {class}\n</Ontology>\n"),
+        );
+        // A comment on the next line is not the prefix's.
+        check(
+            &format!("{root}\n  {x}\n  <!-- the classes -->\n  {class}\n</Ontology>\n"),
+            &format!("{root}\n  {x}\n  {skos}\n  <!-- the classes -->\n  {class}\n</Ontology>\n"),
         );
     }
 

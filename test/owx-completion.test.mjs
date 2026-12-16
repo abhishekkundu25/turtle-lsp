@@ -198,6 +198,21 @@ describe("completion in an OWL/XML document", () => {
     assert.deepEqual(labels(spaced.res), ["versionIRI", "xml:base", "xml:lang"])
   })
 
+  // Audit A1/A3/A3-1: the reader joins the runs, so an item that replaces
+  // the first one would write another IRI than the one picked.
+  test("nothing in an <IRI> text that a comment, a CDATA section or a processing instruction splits", async () => {
+    const assertion = '<AnnotationAssertion><AnnotationProperty abbreviatedIRI=":feeds"/>'
+    const rest = "</IRI><Literal>x</Literal></AnnotationAssertion>"
+    for (const tail of ["<!--c-->mp", "<![CDATA[mp]]>", "<?pi x?>mp"]) {
+      const { res } = await complete(`${assertion}<IRI>http://example.org/o#Pu|${tail}${rest}`)
+      assert.deepEqual(labels(res), [], tail)
+    }
+    const { res, text, position } = await complete(`${assertion}<IRI>http://example.org/o#Pu|${rest}`)
+    const pump = (res?.items ?? []).find((i) => i.label === "http://example.org/o#Pump")
+    assert.ok(pump, labels(res).join(", "))
+    assert.equal(applyEdits(text, [pump.textEdit]).split("\n")[position.line], `    ${assertion}<IRI>http://example.org/o#Pump${rest}`)
+  })
+
   test("closing tag and attribute names", async () => {
     const end = await complete('<SubClassOf><Class abbreviatedIRI=":Pump"/></|')
     assert.deepEqual(labels(end.res), ["SubClassOf"])

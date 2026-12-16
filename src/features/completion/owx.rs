@@ -1456,6 +1456,47 @@ mod tests {
         }
     }
 
+    /// Audit A1/A3/A3-1 (with A1/S6/S6-3, B1/S6/S6-K2, B2/T2/T2-05): the
+    /// reader joins the text runs of an `<IRI>` element across a comment, a
+    /// CDATA section and a processing instruction. An item replaces one run,
+    /// so where markup follows the run nothing is offered: the IRI picked
+    /// would not be the IRI written.
+    #[test]
+    fn no_whole_value_item_where_markup_splits_the_iri_text() {
+        let assertion = "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>";
+        for tail in [
+            "<!-- c -->Tail",
+            "<![CDATA[Tail]]>",
+            "<?pi x?>Tail",
+            // The audit's trigger: the comment in the middle of the name.
+            "<!--c-->mp",
+        ] {
+            let text = onto(&format!(
+                "{assertion}<IRI>http://example.org/o#Pu|{tail}</IRI><Literal>x</Literal></AnnotationAssertion>"
+            ));
+            let labels = at_doc(&text).labels();
+            assert!(labels.is_empty(), "{tail}: {labels:?}");
+            let text = onto(&format!(
+                "{assertion}<AbbreviatedIRI>:Pu|{tail}</AbbreviatedIRI><Literal>x</Literal></AnnotationAssertion>"
+            ));
+            let labels = at_doc(&text).labels();
+            assert!(labels.is_empty(), "{tail}: {labels:?}");
+        }
+        // One run to the end tag, to the end of the text or to the next
+        // element: offered, and the IRI written is the one picked.
+        for tail in [
+            "</IRI><Literal>x</Literal></AnnotationAssertion>",
+            "",
+            "\n<Literal>x</Literal>",
+        ] {
+            let text = onto(&format!("{assertion}<IRI>http://example.org/o#Pu|{tail}"));
+            let at = at_doc(&text.replace("\n</Ontology>\n", ""));
+            let pump = at.item("http://example.org/o#Pump");
+            let after = at.accepted(&pump);
+            assert!(after.contains("<IRI>http://example.org/o#Pump"), "{after}");
+        }
+    }
+
     /// Where the root's start tag is cut by a `<` in a value, no `<Prefix>`
     /// can go after it: a term that needs one is not offered.
     #[test]
