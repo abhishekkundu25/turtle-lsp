@@ -1246,44 +1246,45 @@ mod tests {
         );
     }
 
-    /// "Change to" a full IRI after `<` leaves `<` the operator: the query parses.
+    /// "Change to" a full IRI after `<` leaves `<` the operator: the query
+    /// parses. The workspace describes `<http://e/label~>`, which no prefixed
+    /// name spells, so "did you mean" for `ex:labell` is the full IRI.
     #[test]
     fn a_change_to_a_full_iri_keeps_the_operator_apart() {
-        let text = "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:typo) }\n";
-        let q = crate::analysis::SparqlAnalysis::new("file:///t/q.rq".into(), text, Arc::default());
-        let at = text.find("ex:typo").unwrap() as u32;
-        let mut d = Diagnostic {
-            range: Range::new(
-                q.position(Encoding::Utf8, at),
-                q.position(Encoding::Utf8, at + 7),
-            ),
-            code: Some(NumberOrString::String("unknown-term".into())),
-            source: Some(SOURCE.into()),
-            ..Default::default()
-        };
-        FixData::Replace {
-            replace: "<http://f/type>".into(),
-            was: "ex:typo".into(),
+        let mut vocab = String::from("@prefix ex: <http://e/> .\n<http://e/label~> ex:p \"x\" .\n");
+        for t in [
+            "p", "alpha", "beta", "gamma", "delta", "kappa", "omega", "sigma",
+        ] {
+            vocab.push_str(&format!("ex:{t} ex:p \"x\" .\n"));
         }
-        .attach(&mut d);
+        let v = Analysis::new("file:///t/vocab.ttl".into(), &vocab, Arc::default(), false);
+        let mut k = Knowledge::default();
+        k.set(
+            "file:///t/vocab.ttl",
+            crate::knowledge::Source::Disk,
+            Arc::new(v),
+        );
+        let text = "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:labell) }\n";
+        let q = crate::analysis::SparqlAnalysis::new("file:///t/q.rq".into(), text, Arc::default());
+        let diagnostics =
+            crate::sparql::features::diagnostics(&q, &k, Encoding::Utf8, &Default::default());
         let params = CodeActionParams {
             text_document: TextDocumentIdentifier {
                 uri: "file:///t/q.rq".parse().unwrap(),
             },
-            range: d.range,
+            range: Range::default(),
             context: CodeActionContext {
-                diagnostics: vec![d],
+                diagnostics,
                 ..Default::default()
             },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let k = Knowledge::default();
         let actions = crate::sparql::features::code_actions(&q, &k, Encoding::Utf8, &params, false);
         let out = applied_to_query(&q, actions, "Change to");
         assert_eq!(
             out,
-            "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<<http://f/type>) }\n"
+            "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<<http://e/label~>) }\n"
         );
         assert!(
             spargebra::SparqlParser::new().parse_query(&out).is_ok(),

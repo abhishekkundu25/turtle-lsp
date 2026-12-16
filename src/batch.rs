@@ -28,8 +28,7 @@ use crate::sparql::features as sparql_features;
 use crate::syntax::{PrefixMap, Severity, Syntax};
 use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
-    CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
-    Diagnostic, DiagnosticSeverity, Position, Range, TextDocumentIdentifier, TextEdit, Uri,
+    CodeAction, CodeActionKind, Diagnostic, DiagnosticSeverity, Position, Range, TextEdit, Uri,
 };
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -813,52 +812,21 @@ impl<'a> Input<'a> {
         let Ok(doc_uri) = uri.parse::<Uri>() else {
             return Vec::new();
         };
-        let mut out = Vec::with_capacity(diags.len());
-        if self.ws.is_sparql(uri) {
+        let fixes: Vec<Vec<CodeAction>> = if self.ws.is_sparql(uri) {
             let Some(q) = self.ws.sparql(uri) else {
                 return Vec::new();
             };
-            for d in diags {
-                let params = CodeActionParams {
-                    text_document: TextDocumentIdentifier {
-                        uri: doc_uri.clone(),
-                    },
-                    range: d.range,
-                    context: CodeActionContext {
-                        diagnostics: vec![d.clone()],
-                        only: Some(vec![CodeActionKind::QUICKFIX]),
-                        trigger_kind: None,
-                    },
-                    work_done_progress_params: Default::default(),
-                    partial_result_params: Default::default(),
-                };
-                let actions =
-                    sparql_features::code_actions(&q, self.ws.knowledge(), enc, &params, false);
-                // A fix for this diagnostic, not "add all missing prefixes".
-                let mine = actions.into_iter().filter_map(|action| match action {
-                    CodeActionOrCommand::CodeAction(c)
-                        if c.diagnostics
-                            .as_ref()
-                            .is_some_and(|ds| ds.len() == 1 && ds[0] == *d) =>
-                    {
-                        Some(c)
-                    }
-                    _ => None,
-                });
-                out.push(self.as_fixes(d, mine));
-            }
-            return out;
-        }
-        let Some(a) = self.ws.analysis(uri) else {
-            return Vec::new();
+            let fixer = sparql_features::Fixer::new(&q, self.ws.knowledge(), enc, &doc_uri);
+            diags.iter().map(|d| fixer.for_diagnostic(d)).collect()
+        } else {
+            let Some(a) = self.ws.analysis(uri) else {
+                return Vec::new();
+            };
+            let fixer = Fixer::new(&a, self.ws.knowledge(), enc, &doc_uri);
+            diags.iter().map(|d| fixer.for_diagnostic(d)).collect()
         };
-        let k = self.ws.knowledge();
-        let fixer = Fixer::new(&a, k, enc, &doc_uri);
-        let fixes: Vec<Vec<CodeAction>> = diags.iter().map(|d| fixer.for_diagnostic(d)).collect();
-        for (d, actions) in diags.iter().zip(fixes) {
-            out.push(self.as_fixes(d, actions));
-        }
-        out
+        let as_fixes = |(d, actions)| self.as_fixes(d, actions);
+        diags.iter().zip(fixes).map(as_fixes).collect()
     }
 
     /// `actions`, the code actions for `d`, as fixes: the quick fixes that
