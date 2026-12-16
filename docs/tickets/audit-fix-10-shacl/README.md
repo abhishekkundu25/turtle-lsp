@@ -274,9 +274,11 @@ Each has a recommendation the ticket is written for.
   validation, runs each size once to warm up, then alternates the two
   sizes for seven rounds and compares the medians: the size timed first
   in a process ran about two times faster on the loaded machine, and the
-  minimum picked a lone fast round. At load 24 the rounds give 2.0 to 2.1
-  times; at load 50 the larger size loses more to cache contention (2.4
-  to 2.6 times) and the test fails. The work is linear: the SHACL part of
+  minimum picked a lone fast round. It allows 5 ms more, as the other
+  scaling tests do. At load 24 the rounds give 2.0 to 2.1 times; at load
+  18 the plain 2.2 failed 2 runs in 5 (2.25x and 2.27x); with the 5 ms it
+  passed 2 runs in 5 at load 40, where the larger size loses more to cache
+  contention (2.4 to 3.2 times). The work is linear: the SHACL part of
   `check` (`check` minus `check --no-shacl`) retires 0.27e9, 0.49e9 and
   0.99e9 instructions for 20,000, 40,000 and 80,000 children. One run on a
   quiet machine is needed before merge.
@@ -299,9 +301,10 @@ Each has a recommendation the ticket is written for.
   subclass of `sh:NodeShape`, `rdfs:subClassOf`, a second value of a
   custom parameter, a triple of a node that a shape names but that has no
   triples, `owl:imports` of a `sh:prefixes` node, and a cell of a list
-  named by an IRI; `Added::new` counts the last two too, so a dataset with
-  `owl:imports` or `rdfs:subClassOf` compiles afresh, as every dataset did
-  before. Also added: what each shape reads (`Reaches::known`) is kept
+  named by an IRI; `Added::new` counts the last two too. A dataset with
+  `rdfs:subClassOf`, or with `owl:imports` when the shapes have a query,
+  compiles afresh, as every dataset did before; `owl:imports` does not
+  widen the dataset's focus nodes (a query's shape has no bound already). Also added: what each shape reads (`Reaches::known`) is kept
   with the compile, and a run keeps one list of documents instead of a
   copy per dataset. `validate_dataset` takes `Option<&Compiled>`: `None`
   compiles the overlay, as before (the engine tests). The line

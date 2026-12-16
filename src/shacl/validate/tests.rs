@@ -1845,7 +1845,8 @@ fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> (f64,
 /// A4-12: the siblings were found again for each child, with a scan of a
 /// growing list: cubic in the children (base, best of three with the
 /// parse: 0.137 s for 1,600 children, 0.851 s for 3,200). Now twice the
-/// children take at most 2.2 times the time (median of seven rounds);
+/// children take at most 2.2 times the time plus 5 ms (median of seven
+/// rounds);
 /// N = 80,000, as 1,600 take about 2 ms.
 #[test]
 fn timing_disjoint_qualified_siblings_compile_in_linear_time() {
@@ -1875,7 +1876,7 @@ fn timing_disjoint_qualified_siblings_compile_in_linear_time() {
     };
     let (n, two_n) = median_alternating(&mut || validate(&small), &mut || validate(&large));
     assert!(n >= 0.02, "{n}");
-    assert!(two_n <= 2.2 * n, "{n} {two_n}");
+    assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
 }
 
 /// A child of two parents has the qualified value shapes of both as
