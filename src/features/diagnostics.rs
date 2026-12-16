@@ -9,6 +9,7 @@ use super::quickfix::{FixData, PrefixCandidate, add_prefix_note, prefix_candidat
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld;
 use crate::knowledge::Knowledge;
+use crate::syntax::names::is_pn_local;
 use crate::syntax::{Family, Form, Iri, Ref, Role, Severity, Span, Syntax, SyntaxError};
 use crate::vocab::VOCABS;
 use crate::workspace::{PREFIX_FILE, file_uri_name};
@@ -50,9 +51,9 @@ pub(crate) struct TermUse<'a, K> {
     pub(crate) iri: K,
     /// The prefix as written, for a prefixed name (`foaf` in `foaf:name`).
     pub(crate) prefix: Option<&'a str>,
-    /// JSON-LD: the IRI is written in full in a string, as this text (an
-    /// absolute IRI, or a word `@vocab` or the base completes), so a fix
-    /// keeps that spelling, without angle brackets.
+    /// JSON-LD: the string the IRI is written in (a compact IRI, an
+    /// absolute IRI, or a word `@vocab` or the base completes): a fix
+    /// writes a string too, never angle brackets.
     pub(crate) bare: Option<&'a str>,
 }
 
@@ -62,13 +63,48 @@ pub(crate) struct TermUse<'a, K> {
 /// document `text` (the fix data keeps what is written at the use). `mk`
 /// builds a diagnostic at a span (or a [`Found`]). No hint where `warned`,
 /// the spans [`own_deprecations`] reported, has the use's span: that
-/// warning says it.
+/// warning says it. The fix writes the suggested IRI as [`respelt`] does.
 pub(crate) fn vocabulary_terms<'a, K, D>(
     uses: impl Iterator<Item = TermUse<'a, K>>,
     text: &str,
     k: &Knowledge,
     warned: &FxHashSet<crate::syntax::Span>,
     mk: &impl Fn(crate::syntax::Span, DiagnosticSeverity, &str, String) -> D,
+    out: &mut Vec<D>,
+) where
+    K: std::ops::Deref<Target = str> + crate::syntax::IriKey,
+    D: BorrowMut<Diagnostic>,
+{
+    let spell = |u: &TermUse<'a, K>, target: &str| Some(respelt(u, text, target));
+    vocabulary_terms_spelt(uses, text, k, warned, mk, &spell, out);
+}
+
+/// The prefixed name that spells the IRI `target` with the prefix of the
+/// use `u` in `text`, else `<target>`. The prefix stands for the use's IRI
+/// minus the local name written after it, which may hold the start of the
+/// term (`f: <http://xmlns.com/foaf/0.1/na>` in `f:mee`): the new local
+/// name is `target` minus that namespace.
+fn respelt<K: std::ops::Deref<Target = str>>(u: &TermUse<K>, text: &str, target: &str) -> String {
+    let (start, end) = (u.span.start as usize, u.span.end as usize);
+    u.prefix
+        .and_then(|p| {
+            let namespace = u.iri.strip_suffix(text.get(start + p.len() + 1..end)?)?;
+            let local = target.strip_prefix(namespace)?;
+            is_pn_local(local).then(|| format!("{p}:{local}"))
+        })
+        .unwrap_or_else(|| format!("<{target}>"))
+}
+
+/// [`vocabulary_terms`], where `spell(use, target)` is what the fix writes
+/// in place of the use so that it reads as the IRI `target`; `None`, or
+/// the text that is there, attaches no fix.
+fn vocabulary_terms_spelt<'a, K, D>(
+    uses: impl Iterator<Item = TermUse<'a, K>>,
+    text: &str,
+    k: &Knowledge,
+    warned: &FxHashSet<crate::syntax::Span>,
+    mk: &impl Fn(crate::syntax::Span, DiagnosticSeverity, &str, String) -> D,
+    spell: &dyn Fn(&TermUse<'a, K>, &str) -> Option<String>,
     out: &mut Vec<D>,
 ) where
     K: std::ops::Deref<Target = str> + crate::syntax::IriKey,
@@ -118,17 +154,13 @@ pub(crate) fn vocabulary_terms<'a, K, D>(
                     // The namespace as the use has it, which may be another
                     // spelling of the vocabulary's: the rest of the IRI.
                     let ns = &u.iri[..u.iri.len() - local.len()];
-                    let replacement = match (u.prefix, u.bare) {
-                        (Some(p), _) => format!("{p}:{s}"),
-                        (None, Some(written)) => bare_replacement(&u.iri, written, ns, s),
-                        (None, None) => format!("<{ns}{s}>"),
-                    };
-                    let was = text.get(u.span.start as usize..u.span.end as usize);
-                    FixData::Replace {
-                        replace: replacement,
-                        was: was.unwrap_or_default().to_string(),
+                    let was = text
+                        .get(u.span.start as usize..u.span.end as usize)
+                        .unwrap_or_default();
+                    if let Some(replace) = spell(&u, &format!("{ns}{s}")).filter(|r| r != was) {
+                        let was = was.to_string();
+                        FixData::Replace { replace, was }.attach(d.borrow_mut());
                     }
-                    .attach(d.borrow_mut());
                 }
                 d.borrow_mut().message = msg;
                 out.push(d);
@@ -175,15 +207,85 @@ where
     warned
 }
 
-/// What replaces `written`, a JSON-LD string that spells `iri` in full or
-/// as its end (a `@vocab` word), so it spells `namespace` + `local`: the
-/// same beginning stays implied, else the full IRI.
-fn bare_replacement(iri: &str, written: &str, namespace: &str, local: &str) -> String {
-    let target = format!("{namespace}{local}");
-    iri.strip_suffix(written)
-        .and_then(|implied| target.strip_prefix(implied))
-        .filter(|r| !r.is_empty())
-        .map_or_else(|| target.clone(), str::to_string)
+/// What a JSON-LD fix writes in place of the string of the use `u` of `a`,
+/// so that it reads as the IRI `target` in the context at the use: the
+/// spelling the use has (its prefix, or the beginning `@vocab` or the base
+/// implies), else the full IRI. Each is expanded there as the use is; a
+/// spelling that gives another IRI (a term of the context takes the word)
+/// is not written, and `None` when neither gives `target`.
+fn jsonld_spelling(a: &Analysis, u: &TermUse<Iri>, target: &str) -> Option<String> {
+    let written = u.bare?;
+    let ctx = a.source_index.context_at(u.span.start)?;
+    let like_the_use = match u.prefix {
+        Some(_) => Some(respelt(u, &a.text, target)).filter(|r| !r.starts_with('<')),
+        None => u.iri.strip_suffix(written).and_then(|implied| {
+            let rest = target.strip_prefix(implied)?;
+            (!rest.is_empty()).then(|| rest.to_string())
+        }),
+    };
+    // How the string is expanded (relative to the document, to `@vocab`):
+    // every way that gives the use its IRI now. None does for the IRI of a
+    // term definition read in another context: then every way must agree.
+    let ways = [(false, true), (true, true), (true, false)];
+    let gives = |s: &str, (document, vocab): (bool, bool), iri: &str| {
+        jsonld::context::expand_iri(ctx, s, document, vocab).as_deref() == Some(iri)
+    };
+    let as_the_use: Vec<_> = ways
+        .into_iter()
+        .filter(|&w| gives(written, w, &u.iri))
+        .collect();
+    let (ways, spellings) = match as_the_use.is_empty() {
+        true => (ways.to_vec(), None),
+        false => (as_the_use, like_the_use),
+    };
+    spellings
+        .into_iter()
+        .chain([target.to_string()])
+        .find(|s| ways.iter().all(|&w| gives(s, w, target)))
+}
+
+/// Takes the fix from each finding of `found` (those of a JSON-LD document
+/// `a`) that would write a key its object has already, or the key another
+/// fix writes in that object: the JSON reader keeps one member per key, so
+/// the other value would be lost.
+fn no_colliding_keys(a: &Analysis, found: &mut [Found]) {
+    let replace = |f: &Found| match FixData::of(&f.diagnostic) {
+        Some(FixData::Replace { replace, .. }) => Some(replace),
+        _ => None,
+    };
+    if !found.iter().any(|f| replace(f).is_some()) {
+        return;
+    }
+    let doc = jsonld::json::parse(&a.text);
+    // Per object (by its `{`): how many members have each key, and how
+    // many fixes write it.
+    let mut keys: FxHashMap<(u32, String), u32> = FxHashMap::default();
+    let mut objects: FxHashSet<u32> = FxHashSet::default();
+    let mut in_keys: Vec<(usize, (u32, String))> = Vec::new();
+    for (i, f) in found.iter().enumerate() {
+        let Some(new_key) = replace(f) else { continue };
+        let path = jsonld::json::path_to(&doc, &a.text, f.span.start);
+        let (Some(object), jsonld::json::At::Key(Some(member))) = (path.objects.last(), path.at)
+        else {
+            continue;
+        };
+        if member.key_inner != f.span {
+            continue;
+        }
+        let at = object.open.start;
+        if objects.insert(at) {
+            for m in &object.members {
+                *keys.entry((at, m.key.to_string())).or_default() += 1;
+            }
+        }
+        *keys.entry((at, new_key.clone())).or_default() += 1;
+        in_keys.push((i, (at, new_key)));
+    }
+    for (i, key) in in_keys {
+        if keys[&key] > 1 {
+            found[i].diagnostic.data = None;
+        }
+    }
 }
 
 /// How many syntax errors and warnings of a Turtle, TriG, N-Triples or
@@ -801,6 +903,21 @@ pub(crate) fn term_uses<'a>(
     (vocab, own)
 }
 
+/// [`Check::TermUses`] of `a`, whatever its syntax: the findings of
+/// [`vocabulary_terms`], then those of [`own_deprecations`].
+pub(crate) fn term_findings(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<Found>) {
+    match a.parsed.syntax {
+        Syntax::JsonLd => jsonld_term_uses(a, k),
+        Syntax::Turtle
+        | Syntax::TriG
+        | Syntax::NTriples
+        | Syntax::NQuads
+        | Syntax::RdfXml
+        | Syntax::OwlFunctional
+        | Syntax::OwlXml => term_uses(a, k, a.parsed.refs.iter().filter(|r| !a.is_end_tag(r))),
+    }
+}
+
 /// [`Check::TermUses`] for a JSON-LD document: a term of the context at its
 /// definition, anything else as written.
 pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<Found>) {
@@ -816,22 +933,19 @@ pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<
     });
     let warned = own_deprecations(uses, &a.text, k, &mk, &mut own);
     let iris = jsonld::lint::vocabulary_iris(&a.text, &a.parsed.refs, &a.used_terms);
-    let uses = iris.iter().map(|w| match w.form {
-        Form::PName { prefix_len } => TermUse {
-            span: w.span,
-            iri: w.iri,
-            prefix: text_at(a, w.span, prefix_len),
-            bare: None,
+    let uses = iris.iter().map(|w| TermUse {
+        span: w.span,
+        iri: w.iri,
+        prefix: match w.form {
+            Form::PName { prefix_len } => text_at(a, w.span, prefix_len),
+            _ => None,
         },
-        _ => TermUse {
-            span: w.span,
-            iri: w.iri,
-            prefix: None,
-            bare: text_at(a, w.span, w.span.end - w.span.start),
-        },
+        bare: text_at(a, w.span, w.span.end - w.span.start),
     });
+    let spell = |u: &TermUse<Iri>, target: &str| jsonld_spelling(a, u, target);
     let mut vocab = Vec::new();
-    vocabulary_terms(uses, &a.text, k, &warned, &mk, &mut vocab);
+    vocabulary_terms_spelt(uses, &a.text, k, &warned, &mk, &spell, &mut vocab);
+    no_colliding_keys(a, &mut vocab);
     (vocab, own)
 }
 
@@ -1296,24 +1410,128 @@ mod tests {
         assert_eq!(at, ["old", "ex:old"], "{got:?}");
     }
 
+    /// The `data.replace` of the one `unknown-term` finding of `text`.
+    fn jsonld_replace(text: &str) -> Option<String> {
+        let mut found = jsonld(text);
+        found.retain(|f| f.0 == "unknown-term");
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0).3
+    }
+
     #[test]
-    fn a_bare_replacement_keeps_what_is_implied() {
+    fn a_jsonld_fix_keeps_what_the_spelling_implies() {
+        let doc = |vocab: &str, key: &str| {
+            format!(
+                r#"{{"@context":{{"@vocab":"{vocab}"}},"@id":"http://ex.org/x","@type":"{key}"}}"#
+            )
+        };
         let schema = "http://schema.org/";
-        let r = |iri, written| bare_replacement(iri, written, schema, "Person");
-        assert_eq!(r("http://schema.org/Persn", "Persn"), "Person");
+        let replace = |vocab, key| jsonld_replace(&doc(vocab, key));
+        assert_eq!(replace(schema, "Persn").as_deref(), Some("Person"));
         assert_eq!(
-            r("http://schema.org/Persn", "http://schema.org/Persn"),
-            "http://schema.org/Person"
+            replace(schema, "http://schema.org/Persn").as_deref(),
+            Some("http://schema.org/Person")
         );
-        // Written escaped, or under another namespace: the full IRI.
+        // Written escaped: the full IRI.
         assert_eq!(
-            r("http://schema.org/Persn", "Pers\\u006E"),
-            "http://schema.org/Person"
+            replace(schema, "Pers\\u006E").as_deref(),
+            Some("http://schema.org/Person")
+        );
+        // The vocabulary's other spelling of its namespace stays.
+        assert_eq!(
+            replace("https://schema.org/", "Persn").as_deref(),
+            Some("Person")
+        );
+    }
+
+    /// B2/T3/b2-T3-2: the word a fix would write is a term of the context
+    /// with another IRI: the fix writes the full IRI, which reads as the
+    /// suggested term.
+    #[test]
+    fn a_jsonld_spelling_fix_expands_to_the_suggested_iri() {
+        let rdfs = "http://www.w3.org/2000/01/rdf-schema#";
+        let text = format!(
+            r#"{{"@context":{{"@vocab":"{rdfs}","label":"http://example.org/other"}},"labl":"first"}}"#
+        );
+        assert_eq!(jsonld_replace(&text), Some(format!("{rdfs}label")));
+        // With no such term, the word.
+        let text = format!(r#"{{"@context":{{"@vocab":"{rdfs}"}},"labl":"first"}}"#);
+        assert_eq!(jsonld_replace(&text).as_deref(), Some("label"));
+    }
+
+    /// B2/T3/b2-T3-1: a fix that would write a key its object has, or the
+    /// key another fix writes there, would leave two members with one key,
+    /// and the reader keeps one: neither finding carries a fix.
+    #[test]
+    fn a_spelling_fix_never_writes_a_key_the_object_has() {
+        use DiagnosticSeverity as S;
+        let doc = |members: &str| {
+            format!(
+                r#"{{"@context":{{"@vocab":"http://schema.org/","rdfs":"http://www.w3.org/2000/01/rdf-schema#"}},{members}}}"#
+            )
+        };
+        let unknown = |members: &str| -> Vec<_> {
+            let mut found = jsonld(&doc(members));
+            found.retain(|f| f.0 == "unknown-term");
+            found
+        };
+        assert_eq!(
+            unknown(r#""name":"a","nam":"b""#),
+            [d("unknown-term", S::WARNING, "nam", None)]
         );
         assert_eq!(
-            bare_replacement("https://schema.org/Persn", "Persn", schema, "Person"),
-            "http://schema.org/Person"
+            unknown(r#""rdfs:labl":"first","rdfs:label":"second""#),
+            [d("unknown-term", S::WARNING, "rdfs:labl", None)]
         );
+        // Two misspellings of one term: neither is fixed.
+        assert_eq!(
+            unknown(r#""rdfs:labl":"a","rdfs:lable":"b""#),
+            [
+                d("unknown-term", S::WARNING, "rdfs:labl", None),
+                d("unknown-term", S::WARNING, "rdfs:lable", None)
+            ]
+        );
+        // The same key in another object is no collision, nor is a value.
+        assert_eq!(
+            unknown(r#""nam":"b","http://example.org/p":{"name":"a","@type":"Persn"}"#),
+            [
+                d("unknown-term", S::WARNING, "nam", Some("name")),
+                d("unknown-term", S::WARNING, "Persn", Some("Person"))
+            ]
+        );
+    }
+
+    /// B2/T3/b2-T3-3: the prefix's namespace holds the start of the term.
+    /// The fix writes the rest of the suggested IRI after the prefix, so
+    /// the name reads as that IRI in the scope at the use.
+    #[test]
+    fn a_prefix_that_holds_the_start_of_the_term_is_not_repeated() {
+        let text =
+            "@prefix f: <http://xmlns.com/foaf/0.1/na> .\n<http://example.org/s> f:mee \"X\" .\n";
+        let a = Analysis::new("file:///x/a.ttl".into(), text, Arc::default(), false);
+        let fixes: Vec<_> = diagnostics(&a, &Knowledge::default(), Encoding::Utf8)
+            .into_iter()
+            .filter(|d| d.code == Some(NumberOrString::String("unknown-term".into())))
+            .filter_map(|d| d.data?["replace"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(fixes, ["f:me"]);
+        let scope = crate::features::prefixes::Scope::at(&a, text.find("f:mee").unwrap() as u32);
+        assert_eq!(
+            format!("{}me", scope.get("f").unwrap()),
+            "http://xmlns.com/foaf/0.1/name"
+        );
+        // Where the namespace does not hold the suggested IRI: in full.
+        let text =
+            "@prefix f: <http://xmlns.com/foaf/0.1/x> .\n<http://example.org/s> f:name \"X\" .\n";
+        let a = Analysis::new("file:///x/a.ttl".into(), text, Arc::default(), false);
+        let fixes: Vec<_> = diagnostics(&a, &Knowledge::default(), Encoding::Utf8)
+            .into_iter()
+            .filter_map(|d| d.data?["replace"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(fixes, ["<http://xmlns.com/foaf/0.1/name>"]);
+        // The same in a JSON-LD compact IRI.
+        let text = r#"{"@context":{"f":{"@id":"http://xmlns.com/foaf/0.1/na","@prefix":true}},"f:mee":"X"}"#;
+        assert_eq!(jsonld_replace(text).as_deref(), Some("f:me"));
     }
 
     /// The `unknown-term` warnings of `text`, a document of `syntax` open in

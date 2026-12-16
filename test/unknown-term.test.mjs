@@ -80,6 +80,41 @@ ex:alice a foaf:Gadget ;
   assert.equal(apply(text, fix.edit.changes[uri]).split("\n")[9], '  foaf:name "Alice" ;')
 })
 
+// The client sends the diagnostic it has; the text may have changed since.
+test("a spelling fix asked for after the prefix was bound to another namespace does nothing", async () => {
+  const doc = (ns) => `@prefix s: <${ns}> .\n<http://example.org/a> s:nam "x" .\n`
+  const uri = uriOf(path.join(ws, "stale.ttl"))
+  s.open(uri, doc("http://schema.org/"))
+  const [d] = unknown(await s.diagnosticsFor(uri))
+  assert.deepEqual(d.data, { replace: "s:name", was: "s:nam" })
+  const changes = async () => {
+    const actions = await s.request("textDocument/codeAction", { textDocument: { uri }, range: d.range, context: { diagnostics: [d] } })
+    return actions.filter((a) => a.title.startsWith("Change to")).map((a) => a.title)
+  }
+  assert.deepEqual(await changes(), ["Change to 's:name'"])
+  // The same bytes: `s:nam` is a term of another namespace now.
+  s.change(uri, doc("http://schemb.org/"))
+  assert.deepEqual(await changes(), [])
+  s.close(uri)
+})
+
+// The fix would leave two members with the key "rdfs:label": a JSON reader
+// keeps the last one, and the first value would be lost.
+test("JSON-LD: a misspelt key gets no fix when its object has the right key too", async () => {
+  const doc = (members) => `{"@context":{"rdfs":"http://www.w3.org/2000/01/rdf-schema#"},"@id":"http://example.org/a",${members}}\n`
+  const fixes = async (name, members) => {
+    const uri = uriOf(path.join(ws, name))
+    s.open(uri, doc(members), "jsonld")
+    const found = unknown(await s.diagnosticsFor(uri))
+    const actions = await s.request("textDocument/codeAction", { textDocument: { uri }, range: found[0].range, context: { diagnostics: found } })
+    s.close(uri)
+    return [found.map((d) => d.data?.replace ?? null), actions.filter((a) => a.title.startsWith("Change to")).map((a) => a.title)]
+  }
+  assert.deepEqual(await fixes("both.jsonld", `"rdfs:labl":"first","rdfs:label":"second"`), [[null], []])
+  assert.deepEqual(await fixes("twice.jsonld", `"rdfs:labl":"first","rdfs:lable":"second"`), [[null, null], []])
+  assert.deepEqual(await fixes("alone.jsonld", `"rdfs:labl":"first"`), [["rdfs:label"], ["Change to 'rdfs:label'"]])
+})
+
 test("GeoSPARQL functions are not unknown terms, in Turtle or SPARQL", async () => {
   const geof = "http://www.opengis.net/def/function/geosparql/"
   const ttl = uriOf(path.join(ws, "geo.ttl"))

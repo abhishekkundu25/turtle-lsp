@@ -24,7 +24,7 @@ class test the ticket or the oracle ticket names.
 | 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | todo | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
 | 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | todo | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
 | 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | done | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
-| 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | todo | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
+| 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | done | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
 | 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | todo | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
 | 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | todo | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
 | 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | todo | — | `src/imports/mod.rs` (~:613-640) |
@@ -154,6 +154,30 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   20,000 findings. On one 300 KB line, and from about 20,000 lines up, the
   analysis of the query itself (with no fixes asked) grows faster than its
   size; that is not the fixer and not in this PR.
+
+- **05, the live set** is one cell per code (`unknown-term`,
+  `undescribed-term`, `label-whitespace`), each filled by the check that
+  reports the code and only when a diagnostic of that code is asked: a
+  file of label fixes does not pay for the term checks.
+- **05, how a JSON-LD spelling is verified.** The index does not say
+  whether a string was expanded relative to the document or to `@vocab`.
+  `jsonld_spelling` takes every way of the three that gives the use its
+  IRI now and requires the new spelling to give the suggested IRI in each
+  (as `jsonld::rename::rewrite_use` does with the use's role). Where none
+  does (a definition read in another context), only the full IRI is
+  written, and only if it reads back in all three.
+- **05, `src/features/kept.rs`** (not in the ticket's list, in no ticket of
+  waves C and D): `Kept::of` calls the new `diagnostics::term_findings`
+  for the choice between `term_uses` and `jsonld_term_uses`, which the
+  fixer needs too. 12 lines less there, no behaviour change.
+- **05, `bare_replacement`** is gone with its unit test; its cases are
+  `a_jsonld_fix_keeps_what_the_spelling_implies`, through the diagnostics.
+- **05 changes a test of 01:** the trigger of
+  `a_fix_that_writes_the_same_text_is_not_counted` was b2-T3-3 itself (a
+  fix that wrote `ex:name` over `ex:name`). After 05 no producer attaches
+  such a fix, so the rule is tested on the round's edits directly (the one
+  test that reads `EditTransaction`), and the old input is
+  `a_term_fix_under_a_prefix_that_holds_its_start_is_applied_once`.
 
 ## Coverage
 

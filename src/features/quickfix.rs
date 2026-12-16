@@ -7,10 +7,10 @@
 //! the one file-wide action. [`code_actions`] answers `textDocument/codeAction`
 //! with both.
 
-use super::diagnostics::SOURCE;
+use super::diagnostics::{self, Found, SOURCE};
 use super::prefixes::{declaration_edit, declaration_keyword, declarations_edit};
 use crate::analysis::{Analysis, Encoding};
-use crate::features::curation::LABEL_WHITESPACE;
+use crate::features::curation::{self, LABEL_WHITESPACE};
 use crate::features::refactor::text_edits_in;
 use crate::jsonld;
 use crate::jsonld::context_edit::Tokens;
@@ -244,6 +244,9 @@ pub(crate) struct Fixer<'a> {
     flagged: OnceCell<Flagged>,
     /// The JSON-LD document's tokens, where a `@context` member is added.
     json: OnceCell<Tokens<'a>>,
+    /// [`Fixer::replaceable`]: the replacements `unknown-term`,
+    /// `undescribed-term` and `label-whitespace` propose now.
+    replacements: [OnceCell<FxHashSet<(Span, String)>>; 3],
 }
 
 /// The spans of the prefix declarations the diagnostics flag in the document
@@ -270,6 +273,7 @@ impl<'a> Fixer<'a> {
             tokens: OnceCell::new(),
             flagged: OnceCell::new(),
             json: OnceCell::new(),
+            replacements: Default::default(),
         }
     }
 
@@ -282,10 +286,40 @@ impl<'a> Fixer<'a> {
         (start <= end).then(|| Span::new(start, end))
     }
 
-    /// The span `r` names, when the text there is still `was`.
-    fn written(&self, r: Range, was: &str) -> Option<Span> {
-        let span = self.span(r)?;
-        (self.a.text.get(span.start as usize..span.end as usize) == Some(was)).then_some(span)
+    /// Whether the document as it is now has a finding of `code` at `span`
+    /// whose fix writes `replace`: a client's diagnostic is fixed only
+    /// where one is. One made for an older text can name the same bytes
+    /// where they are no label any more, or a name another prefix binding
+    /// gives another IRI. The findings of a code are made once, by the
+    /// check that reports them.
+    fn replaceable(&self, code: &str, span: Span, replace: &str) -> bool {
+        let (a, k) = (self.a, self.k);
+        let of = |found: &Found| match FixData::of(&found.diagnostic) {
+            Some(FixData::Replace { replace, .. }) => Some((found.span, replace)),
+            _ => None,
+        };
+        let live = match code {
+            "unknown-term" => self.replacements[0].get_or_init(|| {
+                diagnostics::term_findings(a, k)
+                    .0
+                    .iter()
+                    .filter_map(of)
+                    .collect()
+            }),
+            crate::features::lint::CODE => self.replacements[1].get_or_init(|| {
+                let found = crate::features::lint::undescribed_terms(a, k, self.enc);
+                let spans = found.into_iter().filter_map(|diagnostic| {
+                    let span = self.span(diagnostic.range)?;
+                    of(&Found { span, diagnostic })
+                });
+                spans.collect()
+            }),
+            _ => self.replacements[2].get_or_init(|| {
+                let found = curation::whitespace(a, 0..a.parsed.triples.len());
+                found.iter().filter_map(|(_, f)| of(f)).collect()
+            }),
+        };
+        live.contains(&(span, replace.to_string()))
     }
 
     /// The declarations `unused-prefix` and `duplicate-prefix` flag now, as
@@ -510,20 +544,22 @@ impl<'a> Fixer<'a> {
                 vec![self.quick(title.to_string(), d, edits, true)]
             }
             "unknown-term" | crate::features::lint::CODE => {
-                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(span) = self.written(d.range, &was) else {
+                let live = |s: &Span| self.replaceable(code, *s, &replace);
+                let Some(span) = self.span(d.range).filter(live) else {
                     return Vec::new();
                 };
                 let edits = self.text_edits(vec![(span, replace.clone())]);
                 vec![self.quick(format!("Change to '{replace}'"), d, edits, true)]
             }
             LABEL_WHITESPACE => {
-                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(span) = self.written(d.range, &was) else {
+                let live = |s: &Span| self.replaceable(code, *s, &replace);
+                let Some(span) = self.span(d.range).filter(live) else {
                     return Vec::new();
                 };
                 let edits = match a.parsed.syntax.family() {
@@ -1393,6 +1429,31 @@ mod tests {
         ] {
             assert_eq!(replayed(text, text), [title], "{text}");
         }
+    }
+
+    /// A1/A4/A4-13: a `label-whitespace` fix is made for a label. Replayed
+    /// on a text where the same bytes are the value of another property,
+    /// it would rewrite data: no fix.
+    #[test]
+    fn a_label_fix_replayed_on_a_literal_that_is_no_label_gets_no_fix() {
+        let head = "@prefix ex: <http://example.org/> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let label = format!("{head}ex:a rdfs:label \" x \" .\n");
+        let code = format!("{head}ex:a ex:code    \" x \" .\n");
+        assert_eq!(label.find("\" x \""), code.find("\" x \""));
+        let trims = |fixes: Vec<String>| fixes.iter().any(|t| t.starts_with("Trim"));
+        assert!(!trims(replayed(&label, &code)));
+        assert!(trims(replayed(&label, &label)));
+    }
+
+    /// A spelling fix is made for the IRI the name had. After the prefix
+    /// binds another namespace, the same bytes name another term: no fix.
+    #[test]
+    fn a_spelling_fix_replayed_under_another_prefix_binding_gets_no_fix() {
+        let doc = |ns: &str| format!("@prefix s: <{ns}> .\n<urn:a> s:nam \"x\" .\n");
+        let (schema, other) = (doc("http://schema.org/"), doc("http://schemb.org/"));
+        assert_eq!(replayed(&schema, &other), Vec::<String>::new());
+        assert_eq!(replayed(&schema, &schema), ["Change to 's:name'"]);
     }
 
     /// A position converts exactly only where it names a character boundary

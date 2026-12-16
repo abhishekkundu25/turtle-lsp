@@ -1737,15 +1737,34 @@ mod tests {
         assert_eq!((out.applied, out.left), (2, 0));
     }
 
-    /// A fix whose edit writes the text that is there changes nothing: it
-    /// is not counted. Here the prefix's namespace holds the `x` of the
-    /// unknown `schema:xname`, so "did you mean 'name'" is written
-    /// `ex:name`, as it is.
+    /// An edit that writes the text that is there changes nothing: its fix
+    /// is not counted. No producer attaches such a fix today (the last one
+    /// was B2/T3/b2-T3-3, below), so this reads the round's edits directly.
     #[test]
     fn a_fix_that_writes_the_same_text_is_not_counted() {
+        let files = [file("a.ttl", "<urn:s> <urn:p> <urn:o> .\n")];
+        let mut round = EditTransaction::new(&files);
+        let same = round.add(vec![(0, 1, 6, "urn:s".to_string())]);
+        assert!(matches!(same, Added::Nothing));
+        let other = round.add(vec![(0, 1, 6, "urn:t".to_string())]);
+        assert!(matches!(other, Added::Taken));
+        let texts = round.commit();
+        assert_eq!(texts[0].as_deref(), Some("<urn:t> <urn:p> <urn:o> .\n"));
+    }
+
+    /// B2/T3/b2-T3-3 through `fix_all`: the prefix's namespace holds the
+    /// `x` of the unknown `schema:xname`. "Did you mean 'name'" was written
+    /// `ex:name`, the text that was there, and each of the 20 rounds
+    /// counted it. Now the fix writes the IRI in full, once, which leaves
+    /// the prefix unused.
+    #[test]
+    fn a_term_fix_under_a_prefix_that_holds_its_start_is_applied_once() {
         let text = "@prefix ex: <http://schema.org/x> .\n<http://x/a> ex:name \"a\" .\n";
         let out = fix_all(&[file("a.ttl", text)], &Settings::default(), true);
-        assert_eq!((out.applied, out.files[0].text.as_str()), (0, text));
+        assert_eq!(
+            (out.applied, out.files[0].text.as_str()),
+            (2, "<http://x/a> <http://schema.org/name> \"a\" .\n")
+        );
     }
 
     /// The rounds are capped. A JSON-LD context takes one new member per
