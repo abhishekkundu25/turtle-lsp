@@ -1898,7 +1898,14 @@ fn analyses_after_edits_match_a_fresh_open() {
              ex:a ex:p \"\u{e9}\" .\rex:b ex:q ex:c .\n{long}\nex:d ex:p ex:e .\n"
     );
     let mut ws = Workspace::default();
-    let uri = "file:///w/a.ttl";
+    // Without a drive, Windows makes no path of a `file:` URI, and the
+    // prefix file's folder is found by path.
+    let w = if cfg!(windows) {
+        "file:///C:/w"
+    } else {
+        "file:///w"
+    };
+    let uri = &format!("{w}/a.ttl");
     ws.open_doc(uri.into(), text, 1);
     assert_as_fresh(&mut ws, uri, "open");
     let edited = |ws: &Workspace| matches!(ws.open[uri].analyzed, Analyzed::Edited { .. });
@@ -1955,7 +1962,7 @@ fn analyses_after_edits_match_a_fresh_open() {
     // New prefixes (none the text uses, so a fresh open of the text alone
     // reads the same): analyzed again from the same text, then edited.
     ws.open_doc(
-        "file:///w/prefixes.ttl".into(),
+        format!("{w}/prefixes.ttl"),
         "@prefix other: <http://e/> .\n".into(),
         1,
     );
@@ -3070,7 +3077,13 @@ fn an_edit_in_one_statement_checks_only_its_window_again() {
 /// gives the diagnostics a fresh workspace gives.
 #[test]
 fn knowledge_analyses_each_stale_open_document_once_whatever_outdated_it() {
-    let at = |name: &str| format!("file:///w/{name}");
+    // Without a drive, Windows makes no path of a `file:` URI.
+    let w = if cfg!(windows) {
+        "file:///C:/w"
+    } else {
+        "file:///w"
+    };
+    let at = |name: &str| format!("{w}/{name}");
     let (a, nt, pf) = (at("a.ttl"), at("b.nt"), at("prefixes.ttl"));
     let (ctx, user, own) = (at("ctx.jsonld"), at("d.jsonld"), at("e.jsonld"));
     let mut ws = Workspace::default();
