@@ -355,7 +355,7 @@ fn workspace() -> Vec<Doc> {
 /// without, what each document shows, and the refresh requests.
 fn sequence(seed: u64, i: usize, pulls: bool) -> Result<(), String> {
     let mut rng = Rng(seed ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let (busy, timed) = (i % 2 == 1, !pulls && (i / 8) % TIMED == 0);
+    let (busy, timed) = (i % 2 == 1, !pulls && (i / 8).is_multiple_of(TIMED));
     let mut client = Client::start(options());
     let mut docs = workspace();
     // Something to show from the start.
