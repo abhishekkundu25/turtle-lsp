@@ -516,8 +516,9 @@ impl Knowledge {
             if !parents.contains(k) {
                 continue;
             }
+            // Heads no longer than the key were matched above.
             for &t in &n.terms {
-                for &l in lengths.iter().filter(|&&l| l < t.len()) {
+                for &l in lengths.iter().filter(|&&l| k.len() < l && l < t.len()) {
                     if let Some(to) = t.get(..l).and_then(|head| inner.get(head)) {
                         for &i in to {
                             out[i].push(t);

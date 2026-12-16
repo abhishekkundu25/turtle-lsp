@@ -638,6 +638,7 @@ fn the_terms_of_several_namespaces_are_each_ones_terms() {
             body.push_str(&format!("{t} a owl:Class .\n"));
         }
     }
+    body.push_str("<http://ex.org/P1:10> a owl:Class .\n");
     put_ttl(&mut k, "a", &body);
     let all: Vec<Iri> = k
         .namespaces
@@ -651,6 +652,7 @@ fn the_terms_of_several_namespaces_are_each_ones_terms() {
         "http://purl.obolibrary.org/obo/",
         "http://ex.org/",
         "http://ex.org/P1",
+        "http://ex.org/P1:1",
         "urn:x:",
         "urn:x:1:",
         "http://nowhere.org/",
