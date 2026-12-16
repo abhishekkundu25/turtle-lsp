@@ -213,7 +213,7 @@ where
 /// implies), else the full IRI. Each is expanded there as the use is; a
 /// spelling that gives another IRI (a term of the context takes the word)
 /// is not written, and `None` when neither gives `target`.
-fn jsonld_spelling(a: &Analysis, u: &TermUse<Iri>, target: &str) -> Option<String> {
+pub(crate) fn jsonld_spelling(a: &Analysis, u: &TermUse<Iri>, target: &str) -> Option<String> {
     let written = u.bare?;
     let ctx = a.source_index.context_at(u.span.start)?;
     let like_the_use = match u.prefix {
@@ -245,15 +245,19 @@ fn jsonld_spelling(a: &Analysis, u: &TermUse<Iri>, target: &str) -> Option<Strin
 }
 
 /// Takes the fix from each finding of `found` (those of a JSON-LD document
-/// `a`) that would write a key its object has already, or the key another
-/// fix writes in that object: the JSON reader keeps one member per key, so
-/// the other value would be lost.
-fn no_colliding_keys(a: &Analysis, found: &mut [Found]) {
-    let replace = |f: &Found| match FixData::of(&f.diagnostic) {
+/// `a`, each with the span it covers) that would write a key its object
+/// has already, or the key another fix writes in that object: the JSON
+/// reader keeps one member per key, so the other value would be lost.
+pub(crate) fn no_colliding_keys<'d>(
+    a: &Analysis,
+    found: impl Iterator<Item = (Span, &'d mut Diagnostic)>,
+) {
+    let replace = |d: &Diagnostic| match FixData::of(d) {
         Some(FixData::Replace { replace, .. }) => Some(replace),
         _ => None,
     };
-    if !found.iter().any(|f| replace(f).is_some()) {
+    let mut found: Vec<_> = found.filter(|(_, d)| replace(d).is_some()).collect();
+    if found.is_empty() {
         return;
     }
     let doc = jsonld::json::parse(&a.text);
@@ -262,14 +266,14 @@ fn no_colliding_keys(a: &Analysis, found: &mut [Found]) {
     let mut keys: FxHashMap<(u32, String), u32> = FxHashMap::default();
     let mut objects: FxHashSet<u32> = FxHashSet::default();
     let mut in_keys: Vec<(usize, (u32, String))> = Vec::new();
-    for (i, f) in found.iter().enumerate() {
-        let Some(new_key) = replace(f) else { continue };
-        let path = jsonld::json::path_to(&doc, &a.text, f.span.start);
+    for (i, (span, d)) in found.iter().enumerate() {
+        let Some(new_key) = replace(d) else { continue };
+        let path = jsonld::json::path_to(&doc, &a.text, span.start);
         let (Some(object), jsonld::json::At::Key(Some(member))) = (path.objects.last(), path.at)
         else {
             continue;
         };
-        if member.key_inner != f.span {
+        if member.key_inner != *span {
             continue;
         }
         let at = object.open.start;
@@ -283,7 +287,7 @@ fn no_colliding_keys(a: &Analysis, found: &mut [Found]) {
     }
     for (i, key) in in_keys {
         if keys[&key] > 1 {
-            found[i].diagnostic.data = None;
+            found[i].1.data = None;
         }
     }
 }
@@ -945,7 +949,7 @@ pub(crate) fn jsonld_term_uses(a: &Analysis, k: &Knowledge) -> (Vec<Found>, Vec<
     let spell = |u: &TermUse<Iri>, target: &str| jsonld_spelling(a, u, target);
     let mut vocab = Vec::new();
     vocabulary_terms_spelt(uses, &a.text, k, &warned, &mk, &spell, &mut vocab);
-    no_colliding_keys(a, &mut vocab);
+    no_colliding_keys(a, vocab.iter_mut().map(|f| (f.span, &mut f.diagnostic)));
     (vocab, own)
 }
 
