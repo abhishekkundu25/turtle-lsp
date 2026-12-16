@@ -204,58 +204,206 @@ fn a_client_that_does_not_return_data_gets_the_edit_at_once() {
     assert!(all.get("edit").is_some(), "{all}");
 }
 
+/// A described term: a label, a definition with Markdown in it, an IRI.
+const DESCRIBED: &str = "@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Pump a rdfs:Class ;\n  rdfs:label \"Pump\" ;\n  rdfs:comment \"Moves *water* with `power`, see [docs](http://e.org/docs).\" .\nex:p1 a ex:Pump .\n";
+
+/// The hover on `ex:Pump` in `uri` and the documentation of the completion
+/// item `ex:Pump` offers there: (kind, text) each.
+fn documentation(e: &mut Embedded, uri: &str) -> [(String, String); 2] {
+    open(e, uri, DESCRIBED);
+    let at = json!({"textDocument": {"uri": uri}, "position": Position::new(5, 12)});
+    let hover = ask(e, 2, "textDocument/hover", at.clone());
+    let list = ask(e, 3, "textDocument/completion", at);
+    let items = list
+        .get("items")
+        .unwrap_or(&list)
+        .as_array()
+        .unwrap()
+        .clone();
+    let item = items
+        .into_iter()
+        .find(|i| i["label"] == "ex:Pump" || i["label"] == "Pump")
+        .unwrap_or_else(|| panic!("no ex:Pump in {list}"));
+    let resolved = ask(e, 4, "completionItem/resolve", item);
+    let pair = |v: &Value| {
+        (
+            v["kind"].as_str().unwrap_or_default().to_owned(),
+            v["value"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    [pair(&hover["contents"]), pair(&resolved["documentation"])]
+}
+
+/// A client that reads only plain text gets plain text: the label, the IRI
+/// and the definition, without Markdown's marks.
+#[test]
+fn a_plaintext_client_gets_plaintext_hover_and_completion_documentation() {
+    let mut e = embedded_with(json!({"textDocument": {
+        "hover": {"contentFormat": ["plaintext"]},
+        "completion": {"completionItem": {"documentationFormat": ["plaintext"]}},
+    }}));
+    for (kind, text) in documentation(&mut e, "file:///w/d.ttl") {
+        assert_eq!(kind, "plaintext", "{text}");
+        for part in [
+            "Pump",
+            "http://e.org/Pump",
+            "Moves water with power, see docs (http://e.org/docs).",
+        ] {
+            assert!(text.contains(part), "{part:?} not in {text:?}");
+        }
+        for mark in ["**", "`", "](", "_"] {
+            assert!(!text.contains(mark), "{mark:?} in {text:?}");
+        }
+    }
+}
+
+/// Hover on the start of every word of each small fixture of the nine
+/// syntaxes and of the queries, for a client that reads plain text only:
+/// each answer is plain text and holds no Markdown mark.
+#[test]
+fn no_plaintext_answer_holds_markdown() {
+    let mut e = embedded_with(json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut dirs = vec![
+        root.join("test/fixtures"),
+        root.join("editors/vscode/test/fixtures/web"),
+    ];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_none_or(|n| n != "real") {
+                    dirs.push(path);
+                }
+            } else if path.metadata().unwrap().len() < 8 << 10
+                && path.extension().is_some_and(|x| {
+                    [
+                        "ttl", "trig", "nt", "nq", "jsonld", "rdf", "owl", "owx", "ofn", "rq",
+                    ]
+                    .contains(&x.to_str().unwrap())
+                })
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let marks = ["**", "`", "](", "~~", " _", "_\n"];
+    let (mut syntaxes, mut answers) = (std::collections::BTreeSet::new(), 0);
+    for path in &files {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let uri = path_to_uri(path).unwrap();
+        e.handle(vec![notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "", "version": 1, "text": text}}),
+        )]);
+        for (line, l) in text.lines().enumerate() {
+            // Each word, and each quoted value (XML attributes).
+            let starts = l.char_indices().filter(|&(i, c)| {
+                !c.is_whitespace()
+                    && (i == 0 || l[..i].ends_with(char::is_whitespace) || l[..i].ends_with('"'))
+            });
+            for (i, _) in starts {
+                let character = l[..i].encode_utf16().count() as u32 + 1;
+                let at = json!({"textDocument": {"uri": uri}, "position": Position::new(line as u32, character)});
+                let hover = ask(&mut e, 2, "textDocument/hover", at);
+                if hover.is_null() {
+                    continue;
+                }
+                let (kind, value) = (
+                    &hover["contents"]["kind"],
+                    hover["contents"]["value"].as_str().unwrap(),
+                );
+                assert_eq!(kind, "plaintext", "{uri}:{line}:{character}: {hover}");
+                for mark in marks {
+                    assert!(
+                        !format!("{value}\n").contains(mark),
+                        "{mark:?} at {uri}:{line}:{character}: {value}"
+                    );
+                }
+                syntaxes.insert(path.extension().unwrap().to_owned());
+                answers += 1;
+            }
+        }
+    }
+    assert_eq!(syntaxes.len(), 10, "{syntaxes:?}");
+    assert!(answers > 500, "{answers} answers");
+}
+
 /// The capability matrix: for each set of capabilities a client declares,
 /// each answer uses only the shapes the client said it accepts. Each row
 /// names the capabilities; each check is written by hand for its request.
 #[test]
 fn every_answer_fits_what_the_client_said_it_accepts() {
-    struct Client {
-        name: &'static str,
-        capabilities: Value,
-        /// The client resolves edits and sends `data` back.
-        lazy_edits: bool,
+    /// `b` merged into `a`, objects key by key.
+    fn merge(a: &mut Value, b: &Value) {
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                for (k, v) in b {
+                    merge(a.entry(k.clone()).or_insert(Value::Null), v);
+                }
+            }
+            (a, b) => *a = b.clone(),
+        }
     }
-    let code_action = |extra: Value| {
-        let mut c = json!({"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}}});
-        c.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        json!({"textDocument": {"codeAction": c}})
-    };
-    let clients = [
-        Client {
-            name: "nothing",
-            capabilities: json!({}),
-            lazy_edits: false,
-        },
-        Client {
-            name: "resolveSupport alone",
-            capabilities: code_action(json!({"resolveSupport": {"properties": ["edit"]}})),
-            lazy_edits: false,
-        },
-        Client {
-            name: "dataSupport alone",
-            capabilities: code_action(json!({"dataSupport": true})),
-            lazy_edits: false,
-        },
-        Client {
-            name: "resolveSupport and dataSupport",
-            capabilities: code_action(
-                json!({"resolveSupport": {"properties": ["edit"]}, "dataSupport": true}),
-            ),
-            lazy_edits: true,
-        },
+    // Each capability the answers below depend on, by name.
+    let parts = [
+        (
+            "resolveSupport",
+            json!({"textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}),
+        ),
+        (
+            "dataSupport",
+            json!({"textDocument": {"codeAction": {"dataSupport": true}}}),
+        ),
+        (
+            "plaintext hover",
+            json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}),
+        ),
+        (
+            "plaintext documentation",
+            json!({"textDocument": {"completion": {"completionItem": {"documentationFormat": ["plaintext"]}}}}),
+        ),
     ];
+    let names: Vec<&str> = parts.iter().map(|(n, _)| *n).collect();
+    // Nothing; each alone; the two of lazy edits; all.
+    let mut rows: Vec<Vec<&str>> = vec![Vec::new()];
+    rows.extend(names.iter().map(|n| vec![*n]));
+    rows.push(vec!["resolveSupport", "dataSupport"]);
+    rows.push(names.clone());
     let uri = "file:///w/iris.ttl";
-    for c in clients {
-        let mut e = embedded_with(c.capabilities);
+    for row in rows {
+        let mut capabilities = json!({"textDocument": {"codeAction": {
+            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}}
+        }}});
+        for (name, part) in &parts {
+            if row.contains(name) {
+                merge(&mut capabilities, part);
+            }
+        }
+        let has = |name: &str| row.contains(&name);
+        let mut e = embedded_with(capabilities);
         open(&mut e, uri, IRIS);
         // Code action: an edit the client cannot resolve comes with the action.
         let all = action(&mut e, 2, uri, "Shorten all IRIs in file");
-        assert_eq!(all.get("edit").is_none(), c.lazy_edits, "{}: {all}", c.name);
+        let lazy = has("resolveSupport") && has("dataSupport");
+        assert_eq!(all.get("edit").is_none(), lazy, "{row:?}: {all}");
         // Code action resolve: the action comes back with its edit.
         let resolved = ask(&mut e, 3, "codeAction/resolve", all);
-        assert!(resolved["edit"].is_object(), "{}: {resolved}", c.name);
+        assert!(resolved["edit"].is_object(), "{row:?}: {resolved}");
+        // Hover and completion resolve: Markdown unless the client reads
+        // plain text only.
+        let [(hover, _), (documentation, _)] = documentation(&mut e, "file:///w/d.ttl");
+        let kind = |plain: bool| if plain { "plaintext" } else { "markdown" };
+        assert_eq!(hover, kind(has("plaintext hover")), "{row:?}");
+        assert_eq!(
+            documentation,
+            kind(has("plaintext documentation")),
+            "{row:?}"
+        );
     }
 }
 

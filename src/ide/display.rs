@@ -13,8 +13,8 @@ use crate::features::{hierarchy, hover, inlay, lens, semantic, symbols};
 use crate::sparql::features as sparql_features;
 use crate::workspace::{SparqlFreshness, normalize_uri};
 use lsp_types::{
-    CodeLens, DocumentSymbol, FoldingRange, Hover, InlayHint, Position, Range, SemanticTokens,
-    SemanticTokensLegend, SymbolInformation, TypeHierarchyItem,
+    CodeLens, DocumentSymbol, FoldingRange, Hover, HoverContents, InlayHint, Position, Range,
+    SemanticTokens, SemanticTokensLegend, SymbolInformation, TypeHierarchyItem,
 };
 use std::sync::Arc;
 
@@ -44,10 +44,19 @@ impl Session<'_> {
             _ => None,
         };
         let k = self.ws.knowledge();
-        match doc {
+        let (mut hover, wait) = match doc {
             Doc::Rdf(a) => hover::hover_or_wait(&a, k, self.enc, pos, reasoning, patience),
             Doc::Sparql(q) => (sparql_features::hover(&q, k, self.enc, pos), None),
+        };
+        if let Some(Hover {
+            contents: HoverContents::Markup(m),
+            ..
+        }) = &mut hover
+            && self.plain_hover
+        {
+            super::plain::plain(m);
         }
+        (hover, wait)
     }
 
     /// `textDocument/documentSymbol`, nested.

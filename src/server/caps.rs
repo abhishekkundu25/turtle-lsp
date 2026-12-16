@@ -1,7 +1,7 @@
 //! What the client declared it accepts, read once from its `initialize`
 //! params: each answer asks this value, not the params.
 
-use lsp_types::InitializeParams;
+use lsp_types::{InitializeParams, MarkupKind};
 use serde_json::Value;
 
 /// The client's capabilities that shape the server's answers.
@@ -17,6 +17,12 @@ pub(super) struct ClientCaps {
     /// (`workspace.workspaceEdit.changeAnnotationSupport`, with
     /// `documentChanges`): a rename asks to confirm its RDF/XML edits.
     pub(super) change_annotations: bool,
+    /// The client reads hovers as plain text only: it lists formats for
+    /// them (`hover.contentFormat`) and Markdown is not one.
+    pub(super) plain_hover: bool,
+    /// The same for completion documentation
+    /// (`completionItem.documentationFormat`).
+    pub(super) plain_documentation: bool,
 }
 
 impl ClientCaps {
@@ -42,10 +48,27 @@ impl ClientCaps {
             && raw
                 .pointer("/capabilities/workspace/workspaceEdit/changeAnnotationSupport")
                 .is_some_and(Value::is_object);
+        // Only Markdown has marks to lose; no list is the protocol's default.
+        let plain = |formats: Option<&Vec<MarkupKind>>| {
+            formats.is_some_and(|f| !f.is_empty() && !f.contains(&MarkupKind::Markdown))
+        };
+        let plain_hover = plain(
+            text_document
+                .and_then(|t| t.hover.as_ref())
+                .and_then(|h| h.content_format.as_ref()),
+        );
+        let plain_documentation = plain(
+            text_document
+                .and_then(|t| t.completion.as_ref())
+                .and_then(|c| c.completion_item.as_ref())
+                .and_then(|i| i.documentation_format.as_ref()),
+        );
         ClientCaps {
             resolve_edits,
             snippets,
             change_annotations,
+            plain_hover,
+            plain_documentation,
         }
     }
 }

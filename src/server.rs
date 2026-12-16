@@ -1667,6 +1667,7 @@ impl Server {
         .with_reasoning(self.reasoning.as_ref())
         .with_snippets(self.caps.snippets)
         .with_change_annotations(self.caps.change_annotations)
+        .with_plain_text(self.caps.plain_hover, self.caps.plain_documentation)
     }
 
     /// The answer to `req`, its result as JSON text: None when it is
