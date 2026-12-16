@@ -428,7 +428,7 @@ impl DocFacts {
         // One summary per run of triples about one IRI subject, in text
         // order: a subject's triples mostly come together.
         let mut curated: Vec<(Iri, Curated)> = Vec::with_capacity(a.defs.len());
-        let read = &curation().read;
+        let (read, linking) = (&curation().read, &curation().linking);
         let mut firsts = vec![u32::MAX; a.parsed.statements.len()];
         // (key, value) pairs of `instances`, `subs`, `domain` and `range`.
         let mut links: [Vec<(Iri, Iri)>; 4] = Default::default();
@@ -456,6 +456,10 @@ impl DocFacts {
                 };
                 if reads {
                     curate(c, t);
+                } else if t.unresolved && linking.contains(&t.p) {
+                    // Other documents' lints read a path or a SKOS link
+                    // from the triples as written: a change for them.
+                    c.links = c.links.wrapping_add(link_hash(t));
                 }
             }
             if t.p == v.target_class

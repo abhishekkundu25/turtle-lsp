@@ -691,12 +691,19 @@ fn an_unresolved_triple_describes_nothing() {
          ex:z a zz:F .\n\
          ex:w rdfs:seeAlso zz:o ; a owl:Class ; rdfs:label \"Right label\" .\n\
          @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
-         zz:S a sh:NodeShape ; sh:targetClass ex:C .\n",
+         zz:S a sh:NodeShape ; sh:targetClass ex:C .\n\
+         zz:t rdfs:label \"Other label\" .\n<zz:t> a owl:Class .\n",
     );
+    // `<zz:t>` is a term; the unresolved `zz:t` gives it no label.
+    assert!(k.is_term("zz:t"));
+    assert!(k.labelled("Other label", None).is_empty());
     assert!(!k.is_term("zz:x"));
     assert_eq!(k.term_kind("zz:x"), 0);
     assert!(k.labelled("Wrong label", None).is_empty());
-    assert_eq!(names(k.instances(&vocab::get().owl_class)), ["ex:w"]);
+    assert_eq!(
+        names(k.instances(&vocab::get().owl_class)),
+        ["ex:w", "zz:t"]
+    );
     assert!(k.instances("zz:F").is_empty());
     assert!(k.subs("zz:C").is_empty());
     assert!(!k.is_term("http://ex.org/y"));
@@ -1494,6 +1501,21 @@ fn a_type_gives_the_kind_of_its_meta_class() {
     assert_eq!(k.term_kind("http://ex.org/t"), TERM_PROPERTY);
     assert_eq!(k.term_kind("http://ex.org/b"), 0);
     assert_eq!(k.term_kind("http://ex.org/o"), 0);
+}
+
+/// The shape lint of another document reads a `sh:path` from the triples
+/// as written ([`path_elsewhere`](crate::features::shacl_lint)), so a path
+/// under an undeclared prefix is a change for other documents too.
+#[test]
+fn an_unresolved_path_is_a_change_other_documents_read() {
+    let mut k = Knowledge::default();
+    let sh = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+    put_ttl(&mut k, "b", &format!("{sh}zz:s ex:p 1 .\n"));
+    k.changes();
+    let before = k.described_generation();
+    put_ttl(&mut k, "b", &format!("{sh}zz:s ex:p 1 ; sh:path ex:o .\n"));
+    assert!(k.described_generation() > before);
+    assert_eq!(k.changes().links.clone(), [Iri::intern("zz:s")]);
 }
 
 /// What the shape lint and the SKOS checks of another document read of a
