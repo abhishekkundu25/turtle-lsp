@@ -432,6 +432,9 @@ enum Body {
 /// own or an open element's. One that closes nothing the scanner passes
 /// over, and what follows it is the body.
 fn body(text: &str, tag: &Tag<'_>, open: &[Element<'_>]) -> Body {
+    if tag.empty {
+        return Body::Empty;
+    }
     let mut after = text.get(tag.span.end as usize..).unwrap_or("");
     loop {
         after = after.trim_start_matches(|c: char| c.is_ascii_whitespace());
@@ -448,7 +451,7 @@ fn body(text: &str, tag: &Tag<'_>, open: &[Element<'_>]) -> Body {
         let name = &end[..end.bytes().position(xml::ends_name).unwrap_or(end.len())];
         name == tag.name.raw || open.iter().any(|e| e.tag.name.raw == name)
     };
-    if tag.empty || after.is_empty() || after.strip_prefix("</").is_some_and(closes) {
+    if after.is_empty() || after.strip_prefix("</").is_some_and(closes) {
         Body::Empty
     } else if after.starts_with('<') && !after.starts_with("<![CDATA[") {
         Body::Markup
@@ -1169,6 +1172,35 @@ mod tests {
             Some(Slot::Attribute(attrs)) => attrs,
             other => panic!("{marked}: {other:?}"),
         }
+    }
+
+    /// Neon re-check: an empty element has no body to read, so what
+    /// follows it is not scanned (an unclosed comment runs to the end).
+    #[test]
+    fn timing_an_empty_element_s_body_is_not_scanned() {
+        let open = format!("{HEAD}  <rdf:Description rdf:about=\"{EX}s\">\n    <ex:p |/>");
+        let rest = "x".repeat(4 << 20);
+        let cost = |after: &str| {
+            let marked = format!("{open}{after}{rest}");
+            let offset = marked.find('|').expect("a cursor");
+            let text = marked.replacen('|', "", 1);
+            let doc = Document::read(&text);
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    for _ in 0..20 {
+                        std::hint::black_box(at(&text, &doc, offset));
+                    }
+                    t.elapsed()
+                })
+                .min()
+                .expect("five rounds")
+        };
+        let (closed, open_comment) = (cost("<!-- c -->"), cost("<!-- c "));
+        assert!(
+            open_comment < closed * 3,
+            "closed {closed:?}, unclosed {open_comment:?}"
+        );
     }
 
     /// Audit A1/A2/A2-07: a property element holds one object. Where its
