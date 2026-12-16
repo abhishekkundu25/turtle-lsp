@@ -1031,3 +1031,24 @@ fn timing_doubling_nested_contexts_overflow_quickly() {
     let many = format!(r#"{{"@context": [{}]}}"#, vec![r#""c1""#; 200].join(","));
     run_shared(&cache, &loader, &many).unwrap();
 }
+
+#[test]
+fn a_compact_iri_splits_at_its_first_colon() {
+    for (s, want) in [
+        ("ex:a", Some(("ex", "a"))),
+        ("ex:", Some(("ex", ""))),
+        ("a:b:c", Some(("a", "b:c"))),
+        ("a:/b", Some(("a", "/b"))),
+        ("@type:x", Some(("@type", "x"))),
+        // No prefix, a blank node identifier, `scheme://…`, no colon.
+        (":a", None),
+        ("_:b", None),
+        ("_:", None),
+        ("http://x", None),
+        ("1a://x", None),
+        ("@type", None),
+        ("", None),
+    ] {
+        assert_eq!(compact_split(s), want, "{s:?}");
+    }
+}

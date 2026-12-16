@@ -45,7 +45,8 @@
 
 use super::context::{
     ActiveContext, Container, ContextError, Direction, Options, Processor, ScopedContext,
-    expand_iri, has_keyword_form, is_absolute_iri, is_blank_node, is_keyword, resolve_iri,
+    TermDefinition, compact_split, expand_iri, has_keyword_form, is_absolute_iri, is_blank_node,
+    is_keyword, resolve_iri,
 };
 use super::json::{self, Json, Member, Object, Value};
 use super::source::{Builder, SourceIndex, Use, UseKind, UseRole};
@@ -363,19 +364,9 @@ fn is_alias_with(ctx: &ActiveContext, key: &str, kw: &str) -> bool {
 /// Where the colon of `s` is, in bytes of `s`, when `s` is a prefixed name:
 /// a compact IRI whose prefix is a defined prefix term.
 fn pname_colon(ctx: &ActiveContext, s: &str) -> Option<u32> {
-    if let Some(colon) = s.find(':').filter(|&i| i > 0) {
-        let (prefix, suffix) = (&s[..colon], &s[colon + 1..]);
-        if prefix != "_"
-            && !suffix.starts_with("//")
-            && ctx.term(s).is_none()
-            && ctx
-                .term(prefix)
-                .is_some_and(|d| d.prefix && d.iri.is_some())
-        {
-            return Some(colon as u32);
-        }
-    }
-    None
+    let (prefix, _) = compact_split(s)?;
+    let defined = |d: &TermDefinition| d.prefix && d.iri.is_some();
+    (ctx.term(s).is_none() && ctx.term(prefix).is_some_and(defined)).then_some(prefix.len() as u32)
 }
 
 impl<'a> Expander<'a, '_, '_, '_> {

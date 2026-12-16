@@ -290,6 +290,16 @@ pub(crate) fn is_absolute_iri(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
+/// The prefix and the suffix of `s` when it has the form of a compact IRI
+/// (IRI Expansion, 6.1 and 6.2): a colon after the first character, a
+/// prefix that is not `_` (a blank node identifier) and a suffix that does
+/// not start with `//` (`scheme://…`). Whether the prefix is a term is the
+/// caller's question.
+pub(crate) fn compact_split(s: &str) -> Option<(&str, &str)> {
+    let (prefix, suffix) = s.split_once(':')?;
+    (!prefix.is_empty() && prefix != "_" && !suffix.starts_with("//")).then_some((prefix, suffix))
+}
+
 pub(crate) fn is_blank_node(s: &str) -> bool {
     s.starts_with("_:")
 }
@@ -830,20 +840,21 @@ fn expand_from_step_4(
     {
         return d.iri.as_deref().map(str::to_string);
     }
-    if let Some(colon) = value.find(':').filter(|&i| i > 0) {
-        let (prefix, suffix) = (&value[..colon], &value[colon + 1..]);
-        if prefix == "_" || suffix.starts_with("//") {
-            return Some(value.to_string());
+    match compact_split(value) {
+        Some((prefix, suffix)) => {
+            if let Some(d) = active.terms.get(prefix)
+                && d.prefix
+                && let Some(iri) = &d.iri
+            {
+                return Some(format!("{iri}{suffix}"));
+            }
+            if is_absolute_iri(value) {
+                return Some(value.to_string());
+            }
         }
-        if let Some(d) = active.terms.get(prefix)
-            && d.prefix
-            && let Some(iri) = &d.iri
-        {
-            return Some(format!("{iri}{suffix}"));
-        }
-        if is_absolute_iri(value) {
-            return Some(value.to_string());
-        }
+        // 6.2: a blank node identifier, or `scheme://…`, as it is.
+        None if value.find(':').is_some_and(|i| i > 0) => return Some(value.to_string()),
+        None => {}
     }
     if vocab && let Some(v) = &active.vocab {
         return Some(format!("{v}{value}"));
@@ -1862,10 +1873,8 @@ impl<'l> Processor<'l> {
         // 6.3, ahead of 4-5: every local entry is defined by the end anyway.
         // Not for what 6.2 returns as is: a blank node identifier, or an IRI
         // whose suffix starts with `//`.
-        if let Some(colon) = value.find(':').filter(|&i| i > 0)
-            && &value[..colon] != "_"
-            && !value[colon + 1..].starts_with("//")
-            && let Some(e) = f.local.get(&value[..colon])
+        if let Some((prefix, _)) = compact_split(value)
+            && let Some(e) = f.local.get(prefix)
             && defined.get(e.key) != Some(&true)
         {
             self.define(result, f, e.key, defined)?;

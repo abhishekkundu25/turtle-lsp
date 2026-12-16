@@ -28,7 +28,9 @@
 //! is refused. Strings are compared as JSON reads them, escapes decoded,
 //! and written with [`json::escape`].
 
-use super::context::{ActiveContext, ContextCache, Processor, TermDefinition, expand_iri};
+use super::context::{
+    ActiveContext, ContextCache, Processor, TermDefinition, compact_split, expand_iri,
+};
 use super::json::{self, Json, Value};
 use super::source::{ContextString, DefId, Definition, Origin, SourceIndex, Use, UseKind, UseRole};
 use super::{NoNetwork, expand};
@@ -461,12 +463,10 @@ fn term_is_iri(term: &str) -> bool {
 /// The forms of `new` for a definition's IRI written `written`: compact
 /// with the same prefix, `@vocab`-relative for a word, else none (absolute).
 fn definition_forms(ctx: &ActiveContext, written: &str, new: &str) -> Vec<String> {
-    match written.split_once(':') {
-        Some((p, rest)) if !rest.starts_with("//") && ctx.term(p).is_some_and(|d| d.prefix) => {
-            compact_forms(ctx, new, Some(p))
-        }
-        Some(_) => Vec::new(),
-        None => {
+    match compact_split(written) {
+        Some((p, _)) if ctx.term(p).is_some_and(|d| d.prefix) => compact_forms(ctx, new, Some(p)),
+        _ if written.contains(':') => Vec::new(),
+        _ => {
             let mut f: Vec<String> = vocab_form(ctx, new).into_iter().collect();
             f.extend(compact_forms(ctx, new, None));
             f
@@ -548,11 +548,7 @@ pub(crate) fn term_edits(
     let mut edits: Vec<(Span, String)> = Vec::new();
     let changed = |what: &str| format!("'{}' is written differently {what}", r.term);
     let new = r.new.to_string();
-    let prefixed = |s: &str, name: &str| {
-        s.strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .is_some_and(|rest| !rest.starts_with("//"))
-    };
+    let prefixed = |s: &str, name: &str| compact_split(s).is_some_and(|(p, _)| p == name);
     let prefix_part = |span: Span| Span::new(span.start, span.start + r.term.len() as u32);
     if let Some(key) = key {
         if raw(text, key) != Some(r.term) {
@@ -662,11 +658,7 @@ fn context_refs(
             continue;
         };
         let s = json::value(raw);
-        let after = |name: &str| {
-            s.strip_prefix(name)
-                .and_then(|rest| rest.strip_prefix(':'))
-                .filter(|rest| !rest.starts_with("//"))
-        };
+        let after = |name: &str| compact_split(&s).filter(|(p, _)| *p == name);
         // A term of that name is defined here, the one renamed or not.
         if !c.role.names_a_term() && s == term {
             continue;
@@ -1343,6 +1335,19 @@ mod tests {
         let text = r#"{"@context":{"@vocab":"https://example.org/","p":"urn:prop"},"@id":"urn:s","p":1,"urn:x":{"\u0072":2}}"#;
         let e = rename_term(text, "p", "r").unwrap_err();
         assert!(e.contains("already used"), "{e}");
+    }
+
+    /// `_:b` is a blank node identifier, not a compact IRI with the prefix
+    /// `_`: it does not take the name `_` from a term.
+    #[test]
+    fn a_blank_node_identifier_is_no_use_of_a_term_named_underscore() {
+        let text = r#"{"@context":{"name":"urn:name","knows":{"@id":"urn:knows","@type":"@id"}},"@id":"_:b","name":"B","knows":"_:c"}"#;
+        let after = rename_term(text, "name", "_").unwrap();
+        assert_eq!(after, text.replace(r#""name":"#, r#""_":"#),);
+        // In a context too.
+        let text = r#"{"@context":{"name":"urn:name","node":"_:n"},"@id":"urn:s","name":"B"}"#;
+        let after = rename_term(text, "name", "_").unwrap();
+        assert_eq!(after, text.replace(r#""name":"#, r#""_":"#));
     }
 
     #[test]

@@ -24,7 +24,7 @@
 //! (`unknown-term`, `deprecated-term`) look: a term of the context is
 //! checked once, at the IRI its definition writes, not at each use.
 
-use super::context::is_absolute_iri;
+use super::context::{compact_split, is_absolute_iri};
 use super::source::{ContextRole, SourceIndex, UseKind};
 use super::{DropReason, Dropped, UsedTerm};
 use crate::syntax::{Form, Iri, Ref, Severity, Span};
@@ -219,17 +219,10 @@ pub(crate) fn vocabulary_iris(text: &str, refs: &[Ref], used: &[UsedTerm]) -> Ve
 /// How `written` spells `iri`: a compact IRI when what follows its colon
 /// ends the IRI, else in full.
 fn form_of(written: &str, iri: &str) -> Form {
-    match written.find(':') {
-        Some(i)
-            if i > 0
-                && written != iri
-                && !written[i + 1..].starts_with("//")
-                && iri.ends_with(&written[i + 1..]) =>
-        {
-            Form::PName {
-                prefix_len: i as u32,
-            }
-        }
+    match compact_split(written) {
+        Some((prefix, suffix)) if written != iri && iri.ends_with(suffix) => Form::PName {
+            prefix_len: prefix.len() as u32,
+        },
         _ => Form::Iri,
     }
 }
@@ -262,6 +255,101 @@ mod tests {
         assert_eq!(text.matches(s).count(), 1, "{s}");
         let i = text.find(s).unwrap() as u32;
         Span::new(i, i + s.len() as u32)
+    }
+
+    /// Every string with a colon that expansion reads as a key, a type or
+    /// an `@id` is one thing to the index ([`UseKind`]), to expansion (the
+    /// reference's [`Form`] and IRI) and to the lint ([`form_of`]), and
+    /// that thing is what [`compact_split`] says: over the W3C expand
+    /// inputs, and the shapes that are no compact IRI under a `@vocab`.
+    #[test]
+    fn the_index_expansion_and_the_lint_agree_on_compact_iris() {
+        use crate::jsonld::context::expand_iri;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/jsonld/expand");
+        let mut texts: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with("-in.jsonld"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(texts.len() > 300, "{}", texts.len());
+        texts.push(
+            r#"{"@context": {"@vocab": "http://example.org/v/", "ex": "http://example.org/", "a": "http://example.org/a/", "_": "http://example.org/u/", "t": {"@id": "ex:t", "@type": "@vocab"}},
+  "@id": "_:b", "@type": ["ex:T", "a:b:c", "1a://x", ":a", "_:t"],
+  "ex:p": 1, "a:b:c": 2, "1a://x": 3, ":a": 4, "_:p": 5, "http://example.org/q": 6,
+  "t": ["ex:o", "a:b:c", "1a://x", ":a", "_:o", "http://example.org/o"]}"#
+                .to_string(),
+        );
+        let (mut colons, mut compact) = (0, 0);
+        for text in &texts {
+            let d = parse_document(text, Some(BASE), &NoNetwork::default());
+            for u in &d.index.uses {
+                let written = at(text, u.span);
+                if !written.contains(':') || written.contains('\\') {
+                    continue;
+                }
+                colons += 1;
+                let what = format!("{written:?} ({:?}) in {text}", u.kind);
+                let split = compact_split(written);
+                let prefix_len = match u.kind {
+                    UseKind::Compact { prefix_len, .. } => Some(prefix_len),
+                    _ => None,
+                };
+                compact += usize::from(prefix_len.is_some());
+                // The index: a compact IRI splits where the rule splits.
+                match u.kind {
+                    UseKind::Compact { .. } => {
+                        assert_eq!(split.map(|(p, _)| p.len() as u32), prefix_len, "{what}")
+                    }
+                    UseKind::BlankNode => assert!(split.is_none() && written.starts_with("_:")),
+                    UseKind::Absolute | UseKind::VocabRelative | UseKind::Relative => {
+                        let ctx = d.index.context_at(u.span.start).expect("a context");
+                        let prefix = split
+                            .and_then(|(p, _)| ctx.term(p).filter(|d| d.prefix && d.iri.is_some()));
+                        assert!(prefix.is_none(), "{what}");
+                    }
+                    UseKind::Keyword | UseKind::Alias { .. } | UseKind::Term { .. } => continue,
+                }
+                // Expansion: where the reference at the span is a prefixed
+                // name, it has the index's colon. (The key of an index map
+                // that names a property is written in full for expansion,
+                // whatever its form.)
+                for r in d.parsed.refs.iter().filter(|r| r.span == u.span) {
+                    if let Form::PName { prefix_len: p } = r.form {
+                        assert_eq!(Some(p), prefix_len, "{what}");
+                    }
+                }
+                let Some(iri) = u.iri.as_deref() else {
+                    continue;
+                };
+                // IRI Expansion outside the walk: the same IRI, whichever
+                // flags gave it.
+                let ctx = d.index.context_at(u.span.start).expect("a context");
+                let expansions = [(false, false), (false, true), (true, false), (true, true)]
+                    .map(|(doc, vocab)| expand_iri(ctx, written, doc, vocab));
+                if prefix_len.is_some() || u.kind == UseKind::BlankNode {
+                    assert!(
+                        expansions.iter().all(|e| e.as_deref() == Some(iri)),
+                        "{what}: {expansions:?}"
+                    );
+                }
+                // The lint: a compact IRI is one for it too, and what is
+                // written in full is not.
+                match u.kind {
+                    UseKind::Compact { prefix_len, .. } => {
+                        assert_eq!(form_of(written, iri), Form::PName { prefix_len }, "{what}")
+                    }
+                    UseKind::BlankNode | UseKind::Absolute => {
+                        assert_eq!(form_of(written, iri), Form::Iri, "{what}")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            colons > 400 && compact > 50,
+            "{colons} strings, {compact} compact"
+        );
     }
 
     // LINTS of test/jsonld-fixtures.mjs.
