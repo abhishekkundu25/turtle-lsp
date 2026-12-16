@@ -1,10 +1,10 @@
 //! Completion inside JSON-LD.
 //!
-//! The slot comes from the text before the cursor, read with the parser's
-//! tokens as JSON that may be half typed (an unclosed string ends at its
-//! line, a comment is skipped): a key (in quotes or not), an `@type` value
-//! (or a value of one of its aliases), or nothing. A cursor in a comment has
-//! no slot.
+//! The slot comes from the parser's own reading of the text, which may be
+//! half typed ([`json::path_to`]: an unclosed string ends at its line, a
+//! member starts after a missing comma, a comment is skipped): a key (in
+//! quotes or not), an `@type` value (or a value of one of its aliases), or
+//! nothing. A cursor in a comment or in a `@context` has no slot.
 //! What is offered comes from the active context of the innermost object
 //! around the cursor ([`crate::jsonld::SourceIndex::scope_at`]):
 //!
@@ -31,7 +31,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::features::prefixes::Scope;
 use crate::jsonld::context::{ActiveContext, is_keyword};
 use crate::jsonld::context_edit::{MEMBER, context_edit};
-use crate::jsonld::json::{self, TokenKind};
+use crate::jsonld::json::{self, At};
 use crate::jsonld::source::UseRole;
 use crate::knowledge::Knowledge;
 use crate::syntax::{Iri, PrefixMap, Span};
@@ -62,16 +62,6 @@ const KEYWORDS: &[&str] = &[
 enum Place {
     Key,
     Type,
-}
-
-/// Where the cursor is, from [`scan`].
-struct Cursor {
-    place: Option<Place>,
-    /// The word to replace: inside the quotes, or a bare word.
-    word: (usize, usize),
-    quoted: bool,
-    /// The `{` of each object around the cursor, outermost first.
-    objects: Vec<usize>,
 }
 
 pub(super) fn complete(
@@ -106,11 +96,20 @@ fn complete_cut(
     };
     let is_type =
         |key: &str| key == "@type" || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some("@type");
-    let cur = scan(text, offset, &is_type);
-    let Some(place) = cur.place else {
+    let doc = json::parse_around(text, offset as u32);
+    let path = json::path_to(&doc, text, offset as u32);
+    let Some((place, word, quoted)) = slot(&path, text, offset, &is_type) else {
         return empty;
     };
-    let typed = &text[cur.word.0..offset];
+    // What is typed, as the parser reads it: a string with its escapes decoded.
+    let typed = &text[word.start as usize..offset];
+    let typed = if quoted {
+        json::value(typed)
+    } else {
+        typed.into()
+    };
+    let typed: &str = &typed;
+    let objects: Vec<usize> = path.objects.iter().map(|o| o.open.start as usize).collect();
     let slot = match place {
         Place::Key => Slot::Predicate,
         Place::Type => Slot::Class,
@@ -121,7 +120,7 @@ fn complete_cut(
     let ranked = match place {
         Place::Key => {
             let types = scope
-                .filter(|s| cur.objects.last() == Some(&(s.span.start as usize)))
+                .filter(|s| objects.last() == Some(&(s.span.start as usize)))
                 .map(|s| types_in(a, s.span))
                 .unwrap_or_default();
             (!types.is_empty()).then(|| {
@@ -224,12 +223,11 @@ fn complete_cut(
         k,
         &prefixes,
     );
-    let (start, end) = cur.word;
-    let replace = a.range(enc, Span::new(start as u32, end as u32));
+    let replace = a.range(enc, word);
     let insertion = std::cell::OnceCell::new();
     let mut items = items(cands, replace, &prefixes, "@context", |p, ns| {
         let (at, del, new_text) = insertion
-            .get_or_init(|| context_edit(text, &cur.objects, offset))
+            .get_or_init(|| context_edit(text, &objects, offset))
             .clone();
         let member = format!(
             "{}: {}",
@@ -247,7 +245,7 @@ fn complete_cut(
     // The label is the name; the edit writes it as JSON.
     for item in &mut items {
         if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit {
-            e.new_text = if cur.quoted {
+            e.new_text = if quoted {
                 json::escape(&e.new_text)
             } else {
                 json::quoted(&e.new_text)
@@ -453,216 +451,42 @@ fn written(iri: &str, ctx: &ActiveContext, prefixes: &PrefixMap) -> String {
 
 // ---- the text around the cursor ----
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    Key,
-    Colon,
-    Value,
-}
-
-enum Frame {
-    Object {
-        start: usize,
-        expect: Expect,
-        key: Option<(usize, usize)>,
-        in_context: bool,
-    },
-    Array {
-        key: Option<(usize, usize)>,
-        in_context: bool,
-    },
-}
-
-impl Frame {
-    fn in_context(&self) -> bool {
-        match self {
-            Frame::Object { in_context, .. } | Frame::Array { in_context, .. } => *in_context,
-        }
+/// What belongs at `offset`, whose place in the text is `path`: the slot,
+/// the word to replace (inside the quotes, or a bare word) and whether it is
+/// in quotes. `is_type(key)` tells whether a key's value is an `@type`
+/// value. `None` where nothing is offered: in a `@context`, in a value that
+/// is no type (a bare word is a number or a literal), in a comment, and
+/// between tokens where no key goes.
+fn slot(
+    path: &json::Path,
+    text: &str,
+    offset: usize,
+    is_type: &dyn Fn(&str) -> bool,
+) -> Option<(Place, Span, bool)> {
+    if path.members.iter().any(|m| &*m.key == "@context") {
+        return None;
     }
-}
-
-/// A token that is a bare word, or the start of one. `ex:a` (`ex`, `:`, `a`)
-/// is one word too: a colon belongs to a word when a word that is no JSON
-/// value touches it on the right. Any other colon is the member's separator.
-fn is_bare_token(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Number | TokenKind::Literal | TokenKind::Invalid
-    )
-}
-
-fn is_bare(c: u8) -> bool {
-    !(c.is_ascii_whitespace() || matches!(c, b'"' | b',' | b':' | b'{' | b'}' | b'[' | b']'))
-}
-
-/// Scans the JSON before `offset` (forgiving errors) for what the cursor is
-/// in. `is_type(key)` tells whether a key's value is an `@type` value.
-///
-/// It reads the parser's tokens ([`json::lex`]), so a quote in a comment is
-/// no string here either, each object it reports is a `{` token, and a bare
-/// word is the tokens the parser reads as one.
-fn scan(text: &str, offset: usize, is_type: &dyn Fn(&str) -> bool) -> Cursor {
-    let b = text.as_bytes();
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut in_string: Option<(usize, usize)> = None;
-    // The run of touching bare tokens (`ex`, `:`, `a`) the last token ends.
-    let mut bare: Option<(usize, usize)> = None;
-    // That run with a colon that touches it, until the next token says
-    // whether the colon is part of the word.
-    let mut colon: Option<(usize, usize)> = None;
-    let mut lexemes = json::lex(text);
-    let mut after = None;
-    for l in lexemes.by_ref() {
-        let t = l.token;
-        let (i, t_end) = (t.span.start as usize, t.span.end as usize);
-        if i >= offset {
-            after = Some(l);
-            break;
-        }
-        let with_colon = colon.take().filter(|&(_, e)| e == i);
-        bare = match (t.kind, with_colon) {
-            (TokenKind::Colon, _) => {
-                colon = bare.filter(|&(_, e)| e == i).map(|(s, _)| (s, t_end));
-                None
-            }
-            (TokenKind::Invalid, Some((s, _))) => Some((s, t_end)),
-            (kind, _) => is_bare_token(kind).then_some((i, t_end)),
-        };
-        match t.kind {
-            TokenKind::Comment => {
-                // A line comment, or a block comment left open, takes in the
-                // end of its text too.
-                if offset < t_end || (offset == t_end && !l.closed) {
-                    return Cursor {
-                        place: None,
-                        word: (offset, offset),
-                        quoted: false,
-                        objects: Vec::new(),
-                    };
-                }
-            }
-            TokenKind::String => {
-                // Its closing quote, or (unclosed) the end of its line.
-                let end = if l.closed { t_end - 1 } else { t_end };
-                if offset <= end {
-                    // The cursor is in this string; a bare end runs to the
-                    // end of the word.
-                    let mut e = end;
-                    if !l.closed {
-                        e = offset;
-                        while e < end && (is_bare(b[e]) || b[e] == b':') {
-                            e += 1;
-                        }
-                    }
-                    in_string = Some((i + 1, e));
-                    break;
-                }
-                if let Some(Frame::Object { expect, key, .. }) = stack.last_mut()
-                    && *expect == Expect::Key
-                {
-                    *key = Some((i + 1, end));
-                    *expect = Expect::Colon;
-                }
-            }
-            TokenKind::LBrace => {
-                let in_context = context_child(&stack, text);
-                stack.push(Frame::Object {
-                    start: i,
-                    expect: Expect::Key,
-                    key: None,
-                    in_context,
-                });
-            }
-            TokenKind::LBracket => {
-                let in_context = context_child(&stack, text);
-                let key = match stack.last() {
-                    Some(Frame::Object { key, .. }) => *key,
-                    _ => None,
-                };
-                stack.push(Frame::Array { key, in_context });
-            }
-            TokenKind::RBrace | TokenKind::RBracket => {
-                stack.pop();
-            }
-            TokenKind::Colon => {
-                if let Some(Frame::Object { expect, .. }) = stack.last_mut() {
-                    *expect = Expect::Value;
-                }
-            }
-            TokenKind::Comma => {
-                if let Some(Frame::Object { expect, key, .. }) = stack.last_mut() {
-                    *expect = Expect::Key;
-                    *key = None;
-                }
-            }
-            TokenKind::Number | TokenKind::Literal | TokenKind::Invalid => {}
-        }
-    }
-    let (word, quoted) = match in_string {
-        Some(w) => (w, true),
-        None => {
-            // The bare run at the cursor, and the bare tokens touching it after.
-            let (s, mut e) = bare
-                .filter(|&(_, e)| e >= offset)
-                .unwrap_or((offset, offset));
-            let mut rest = after.into_iter().chain(lexemes).map(|l| l.token);
-            while let Some(mut t) = rest.next().filter(|t| t.span.start as usize == e) {
-                if t.kind == TokenKind::Colon && e > s {
-                    match rest.next() {
-                        Some(n) if n.kind == TokenKind::Invalid && n.span.start == t.span.end => {
-                            t = n
-                        }
-                        _ => break,
-                    }
-                } else if !is_bare_token(t.kind) {
-                    break;
-                }
-                e = t.span.end as usize;
-            }
-            ((s, e), false)
-        }
+    let at = offset as u32;
+    // A string's text: all of it, or (unclosed, when it runs to the end of
+    // its line) to the end of the word at the cursor.
+    let string = |span: Span, inner: Span| {
+        let rest = &text.as_bytes()[offset..inner.end as usize];
+        let ends = |c: &u8| c.is_ascii_whitespace() || br#"",{}[]"#.contains(c);
+        let word = rest.iter().position(ends).unwrap_or(rest.len());
+        let closed = span.end > inner.end;
+        let end = if closed { inner.end } else { at + word as u32 };
+        Span::new(inner.start, end)
     };
-    let key_is_type = |key: &Option<(usize, usize)>| key.is_some_and(|(s, e)| is_type(&text[s..e]));
-    let place = match stack.last() {
-        Some(f) if f.in_context() => None,
-        Some(Frame::Object {
-            expect: Expect::Key,
-            ..
-        }) => Some(Place::Key),
-        Some(Frame::Object {
-            expect: Expect::Value,
-            key,
-            ..
-        }) if key_is_type(key) => Some(Place::Type),
-        Some(Frame::Array { key, .. }) if key_is_type(key) => Some(Place::Type),
-        _ => None,
-    };
-    // A bare word in a value is a number or a literal, not a type.
-    let place = place.filter(|p| quoted || *p == Place::Key);
-    let objects = stack
-        .iter()
-        .filter_map(|f| match f {
-            Frame::Object { start, .. } => Some(*start),
-            Frame::Array { .. } => None,
-        })
-        .collect();
-    Cursor {
-        place,
-        word,
-        quoted,
-        objects,
-    }
-}
-
-/// Whether a container opened now is inside a `@context`: its parent is, or
-/// it is the parent's `@context` value.
-fn context_child(stack: &[Frame], text: &str) -> bool {
-    match stack.last() {
-        None => false,
-        Some(f @ Frame::Array { .. }) => f.in_context(),
-        Some(Frame::Object {
-            in_context, key, ..
-        }) => *in_context || key.is_some_and(|(s, e)| &text[s..e] == "@context"),
+    match path.at {
+        At::Key(None) => Some((Place::Key, Span::new(at, at), false)),
+        At::Key(Some(m)) if m.key_inner.start > m.key_span.start => {
+            Some((Place::Key, string(m.key_span, m.key_inner), true))
+        }
+        At::Key(Some(m)) => Some((Place::Key, json::key_word(m, text), false)),
+        At::Value { member, value, .. } if value.as_str().is_some() && is_type(&member.key) => {
+            Some((Place::Type, string(value.span, value.inner), true))
+        }
+        At::Value { .. } | At::Comment | At::Outside => None,
     }
 }
 
@@ -670,11 +494,26 @@ fn context_child(stack: &[Frame], text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The slot at the `|` of `text`, the word to replace and whether it is
+    /// in quotes; the `{` of each object around it.
+    fn slot_at(text: &str, offset: usize) -> (Option<(Place, Span, bool)>, Vec<usize>) {
+        let doc = json::parse(text);
+        let path = json::path_to(&doc, text, offset as u32);
+        let objects = path.objects.iter().map(|o| o.open.start as usize);
+        let is_type = |k: &str| k == "@type" || k == "type";
+        (slot(&path, text, offset, &is_type), objects.collect())
+    }
+
     fn place(text: &str) -> (Option<Place>, String, bool) {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        let c = scan(&text, offset, &|k| k == "@type" || k == "type");
-        (c.place, text[c.word.0..c.word.1].to_string(), c.quoted)
+        match slot_at(&text, offset).0 {
+            Some((place, word, quoted)) => {
+                let word = &text[word.start as usize..word.end as usize];
+                (Some(place), word.to_string(), quoted)
+            }
+            None => (None, String::new(), false),
+        }
     }
 
     #[test]
@@ -739,8 +578,12 @@ mod tests {
             place(r#"{ "a": 1, /* c */ex|"#),
             (Some(Place::Key), "ex".into(), false)
         );
-        assert_eq!(place(r#"{ "a": 1, ex:na|me }"#).1, "ex:name");
-        assert_eq!(place(r#"{ 'x'ab|"#).1, "ab");
+        assert_eq!(
+            place(r#"{ "a": 1, ex:na|me }"#),
+            (Some(Place::Key), "ex:name".into(), false)
+        );
+        // The value of the key `'x'`, which the parser cannot read.
+        assert_eq!(place(r#"{ 'x'ab|"#).0, None);
         assert_eq!(
             place(r#"{ "a": 1, |/* c */"#),
             (Some(Place::Key), "".into(), false)
@@ -855,6 +698,84 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
+    /// The labels offered at the `|` of `marked`.
+    fn labels_at(marked: &str) -> Vec<String> {
+        items_at(marked).1.into_iter().map(|i| i.label).collect()
+    }
+
+    const FOAF: &str =
+        r#"{ "@context": {"foaf": "http://xmlns.com/foaf/0.1/"}, "@id": "http://example.org/a", "#;
+
+    /// The parser starts a new member at a string that follows a complete
+    /// value: that string is a key, with or without the comma before it.
+    #[test]
+    fn a_key_after_a_member_with_no_comma() {
+        let with = labels_at(&format!("{FOAF}\"foaf:mbox\": \"x\",\n \"foaf:na|\" }}"));
+        assert!(with.contains(&"foaf:name".to_string()), "{with:?}");
+        let without = labels_at(&format!("{FOAF}\"foaf:mbox\": \"x\"\n \"foaf:na|\" }}"));
+        assert_eq!(without, with);
+        // After an `@type` member too: a key, so the same properties (in
+        // the order of that type) and no class.
+        let (_, items) = items_at(&format!(
+            "{FOAF}\"@type\": \"foaf:Person\"\n \"foaf:na|\" }}"
+        ));
+        let mut labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+        labels.sort();
+        let mut sorted = with.clone();
+        sorted.sort();
+        assert_eq!(labels, sorted);
+        assert!(
+            items
+                .iter()
+                .all(|i| i.kind != Some(CompletionItemKind::CLASS)),
+            "{labels:?}"
+        );
+    }
+
+    /// A compact IRI typed as a key without quotes is one word: its items
+    /// are those of the quoted key, and the edit writes the quotes.
+    #[test]
+    fn a_bare_key_is_completed_and_quoted() {
+        let quoted = labels_at(&format!("{FOAF}\"foaf:na|\" }}"));
+        let marked = format!("{FOAF}foaf:na| }}");
+        assert_eq!(labels_at(&marked), quoted);
+        assert_eq!(
+            accept(&marked, "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\" }}")
+        );
+        // In the middle of the word, and before a value.
+        assert_eq!(
+            accept(&format!("{FOAF}foaf:n|a }}"), "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\" }}")
+        );
+        assert_eq!(
+            accept(&format!("{FOAF}foaf:na|: 1 }}"), "foaf:name").unwrap(),
+            format!("{FOAF}\"foaf:name\": 1 }}")
+        );
+    }
+
+    /// A key is matched as the parser reads it, with its escapes decoded:
+    /// a compact IRI, a word under `@vocab`, and the key that makes its
+    /// value a type.
+    #[test]
+    fn a_prefixed_key_a_vocab_key_and_a_type_value_find_their_slot() {
+        let plain = labels_at(&format!("{FOAF}\"foaf:na|\" }}"));
+        assert!(plain.contains(&"foaf:name".to_string()), "{plain:?}");
+        assert_eq!(labels_at(&format!("{FOAF}\"\\u0066oaf:na|\" }}")), plain);
+
+        let vocab = r#"{ "@context": {"@vocab": "http://xmlns.com/foaf/0.1/"}, "#;
+        let plain = labels_at(&format!("{vocab}\"na|\" }}"));
+        assert!(plain.contains(&"name".to_string()), "{plain:?}");
+        assert_eq!(labels_at(&format!("{vocab}\"n\\u0061|\" }}")), plain);
+
+        let plain = labels_at(&format!("{FOAF}\"@type\": \"foaf:P|\" }}"));
+        assert!(plain.contains(&"foaf:Person".to_string()), "{plain:?}");
+        assert_eq!(
+            labels_at(&format!("{FOAF}\"@typ\\u0065\": \"foaf:P|\" }}")),
+            plain
+        );
+    }
+
     /// The chaos input (seed 42207436534, iteration 80675): a `/* */`
     /// comment with quotes in it. Wherever completion offers a term, the
     /// `@context` edit lands between tokens, never inside one.
@@ -863,11 +784,10 @@ mod tests {
         let text = "{/*\n /,/ex:a\", {\"@id\": \"\"}\"ex:b\"]\n  }\n} \"e*/x:p\\u00rop\": {\"\"\n ,   \"@value\"\r: \"value\",\n    \"@type\": [\"ex:a\", \"ex:b\":]\n  }\n}";
         let toks = crate::jsonld::json::tokens(text);
         for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
-            let c = scan(text, offset, &|k| k == "@type");
-            if c.place.is_none() {
+            let (Some(_), objects) = slot_at(text, offset) else {
                 continue;
-            }
-            let (at, _, _) = context_edit(text, &c.objects, offset);
+            };
+            let (at, _, _) = context_edit(text, &objects, offset);
             let cut = toks
                 .iter()
                 .find(|t| (t.span.start as usize) < at && at < t.span.end as usize);
@@ -881,8 +801,7 @@ mod tests {
     fn edit(text: &str) -> String {
         let offset = text.find('|').unwrap();
         let text = text.replace('|', "");
-        let c = scan(&text, offset, &|k| k == "@type");
-        let (at, del, new) = context_edit(&text, &c.objects, offset);
+        let (at, del, new) = context_edit(&text, &slot_at(&text, offset).1, offset);
         let new = new.replace(MEMBER, r#""p": "n""#);
         format!("{}{}{}", &text[..at], new, &text[at + del..])
     }
