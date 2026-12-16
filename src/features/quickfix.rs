@@ -951,6 +951,29 @@ mod tests {
         assert!(left.is_empty(), "{fixed}");
     }
 
+    /// A context that does not propagate still reaches a value object in
+    /// its own object: a prefix missing in the datatype of one goes to that
+    /// context, not into the value object.
+    #[test]
+    fn a_prefix_of_a_value_object_goes_to_the_context_that_reaches_it() {
+        use crate::syntax::Syntax;
+        let jsonld = |text: &str| {
+            let uri = "file:///t/doc.jsonld".to_string();
+            Analysis::with_syntax(uri, text, Arc::default(), true, Syntax::JsonLd)
+        };
+        let context = r#""@context":{"@version":1.1,"@propagate":false}"#;
+        let value = r#""http://example.org/p":{"@value":"1","@type":"xsd:integer"}"#;
+        let a = jsonld(&format!("{{{context},{value}}}"));
+        let fixed = applied(&a, &fixes_of(&a), "Add \"xsd\"");
+        let xsd = r#""xsd": "http://www.w3.org/2001/XMLSchema#""#;
+        assert_eq!(
+            fixed,
+            format!(r#"{{"@context":{{{xsd}, "@version":1.1,"@propagate":false}},{value}}}"#)
+        );
+        let after = jsonld(&fixed);
+        assert!(after.parsed.errors.is_empty(), "{:?}", after.parsed.errors);
+    }
+
     #[test]
     fn a_jsonld_context_member_is_added_from_the_documents_index() {
         use crate::syntax::Syntax;

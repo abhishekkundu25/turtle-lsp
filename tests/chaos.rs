@@ -3062,6 +3062,8 @@ const JSON_HALF_TYPED: &[&str] = &[
     r#"{ "@context": { "name": "urn:name" }, "rdfs:lab": 1 }"#,
     r#"{"@context": {"a": "http://a.example/"}, "@context": {"b": "http://b.example/"}, "@id": "http://example.org/a", "dcterms:tit": 1}"#,
     r#"{"@context":{"@propagate":false,"foaf":"http://example.org/","child":"http://example.org/child"},"child":{"foaf:na":"v"}}"#,
+    r#"{"@context":{"@version":1.1,"@propagate":false},"http://example.org/c":{"foaf:na":"v"}}"#,
+    r#"{"@context":{"\u0040vocab":"http://example.org/"},"child":{"foaf:na":"v"}}"#,
     r#"[{"rdfs:label":"a"},{"rdfs:lab":"b"}]"#,
     "{ \"a\": 1, /* \"na */ \"foaf:na\": 2 // na\n, \"na\": 3 }",
 ];

@@ -1261,6 +1261,46 @@ mod tests {
         );
     }
 
+    /// A context that defines no term has none to ask for: it reaches the
+    /// objects inside its own unless it says `"@propagate": false`. Its
+    /// keywords are no terms, however they are written.
+    #[test]
+    fn a_context_with_no_term_reaches_a_key_unless_it_does_not_propagate() {
+        use crate::features::diagnostics::diagnostics;
+        let accepted = |marked: &str| {
+            let out = accept(marked, "foaf:name").unwrap();
+            let a = Analysis::new("file:///t/doc.jsonld".into(), &out, Arc::default(), true);
+            let k = crate::knowledge::Knowledge::default();
+            let codes: Vec<_> = diagnostics(&a, &k, Encoding::Utf16)
+                .into_iter()
+                .filter_map(|d| d.code)
+                .collect();
+            assert_eq!(codes, [], "{out}");
+            out
+        };
+        let foaf = r#""foaf": "http://xmlns.com/foaf/0.1/""#;
+        // It does not propagate: the child declares the prefix itself.
+        let parent = r#""@context":{"@version":1.1,"@propagate":false}"#;
+        assert_eq!(
+            accepted(&format!(
+                r#"{{{parent},"http://example.org/c":{{"foaf:na|":"v"}}}}"#
+            )),
+            format!(
+                r#"{{{parent},"http://example.org/c":{{"@context": {{ {foaf} }}, "foaf:name":"v"}}}}"#
+            )
+        );
+        // It propagates: it takes the member, with its keyword written
+        // plainly or with an escape.
+        for vocab in ["@vocab", "\\u0040vocab"] {
+            let rest = format!(r#""{vocab}":"http://example.org/"}},"child":{{"foaf:"#);
+            assert_eq!(
+                accepted(&format!(r#"{{"@context":{{{rest}na|":"v"}}}}"#)),
+                format!(r#"{{"@context":{{{foaf}, {rest}name":"v"}}}}"#),
+                "{vocab}"
+            );
+        }
+    }
+
     /// Half-typed text whose tokens read a string as the value of a
     /// `@context` and whose parse reads it as a key (the chaos input of
     /// iteration 17565, seed 1592590369): a prefix would be declared by

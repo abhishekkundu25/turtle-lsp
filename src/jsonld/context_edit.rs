@@ -103,8 +103,8 @@ impl<'t> Tokens<'t> {
     /// whose active context is `at`: a term it defines (in its object, or in
     /// an object of its array) is that term at the place. It is not when the
     /// context does not propagate, or a scoped context resets it on the way.
-    /// A context that defines no term, and any context when `at` is not
-    /// known, is taken to reach the place.
+    /// A context that defines no term is asked whether it propagates; any
+    /// context, when `at` is not known, is taken to reach the place.
     fn reaches(&self, value: usize, at: Option<&ActiveContext>) -> bool {
         // How deep the keys of the context are.
         let (Some(at), keys) = (match self.toks[value].kind {
@@ -120,20 +120,35 @@ impl<'t> Tokens<'t> {
                 TokenKind::LBrace | TokenKind::LBracket => depth += 1,
                 TokenKind::RBrace | TokenKind::RBracket if depth <= 1 => break,
                 TokenKind::RBrace | TokenKind::RBracket => depth -= 1,
-                TokenKind::String if depth == keys && !self.content(i).starts_with('@') => {
+                TokenKind::String if depth == keys => {
+                    // A key as the parser reads it: a keyword is no term.
+                    let name = json::value(self.content(i));
                     let colon = self.toks.get(i + 1).map(|t| t.kind) == Some(TokenKind::Colon);
+                    if name.starts_with('@') || !colon {
+                        continue;
+                    }
                     let key = Some(self.start(i) as u32 + 1);
                     let here =
                         |d: &TermDefinition| d.source.is_none() && d.span.map(|s| s.start) == key;
-                    if colon && at.term(&json::value(self.content(i))).is_some_and(here) {
+                    if at.term(&name).is_some_and(here) {
                         return true;
                     }
-                    terms += usize::from(colon);
+                    terms += 1;
                 }
                 _ => {}
             }
         }
-        terms == 0
+        // No term to ask. A context that says it does not propagate (an
+        // object with `"@propagate": false`; in an array the entry is
+        // checked and does nothing) is in force at the place only where the
+        // place's context still has the one before it: a value object or a
+        // lone `@id` in its own object, not a node object inside.
+        let stops = keys == 1
+            && self.member_value(value, "@propagate").is_some_and(|v| {
+                self.toks[v].kind == TokenKind::Literal
+                    && self.text[self.start(v)..].starts_with("false")
+            });
+        terms == 0 && (!stops || at.previous().is_some())
     }
 
     /// The objects directly in the array at token `open` after its last
