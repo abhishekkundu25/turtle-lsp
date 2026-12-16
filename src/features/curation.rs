@@ -299,23 +299,12 @@ impl<'a> Checks<'a> {
     /// statement about each declared term, in one document only: the first
     /// by URI of the workspace documents that type the term or give it a
     /// super class or property, else of those that describe it. A label or
-    /// definition in any workspace document counts: this document's are
-    /// read from its triples, another's from its label and comment indexes
+    /// definition in any workspace document counts, this one's as
+    /// another's: read from its label and comment indexes
     /// ([`Analysis::label`], [`Analysis::comment_en`]), which look the term
     /// up without a scan and also count `sh:name` and `dcterms:description`.
     fn missing(&mut self, out: &mut Vec<Found>) {
-        let (a, k, v) = (self.a, self.k, vocab());
-        let mut labelled: FxHashSet<Iri> = FxHashSet::default();
-        let mut defined: FxHashSet<Iri> = FxHashSet::default();
-        for t in &a.parsed.triples {
-            if let (Node::Iri(s), Node::Literal { .. }) = (&t.s, &t.o) {
-                if v.labels.contains(&t.p) {
-                    labelled.insert(*s);
-                } else if t.p == v.definition || t.p == v.comment {
-                    defined.insert(*s);
-                }
-            }
-        }
+        let (a, k) = (self.a, self.k);
         let mut seen: FxHashSet<Iri> = FxHashSet::default();
         // The subjects of the statements, then every other term the
         // document defines (an RDF/XML node element inside a property
@@ -349,11 +338,13 @@ impl<'a> Checks<'a> {
                 continue;
             }
             let elsewhere = || descriptions.iter().filter(|d| d.analysis.uri != a.uri);
-            if !labelled.contains(&s) && !elsewhere().any(|d| d.analysis.label(&s).is_some()) {
+            if a.label(&s).is_none() && !elsewhere().any(|d| d.analysis.label(&s).is_some()) {
                 let message = format!("{} has no rdfs:label or skos:prefLabel", self.name(&s));
                 out.push(self.warning(span, MISSING_LABEL, message));
             }
-            if !defined.contains(&s) && !elsewhere().any(|d| d.analysis.comment_en(&s).is_some()) {
+            if a.comment_en(&s).is_none()
+                && !elsewhere().any(|d| d.analysis.comment_en(&s).is_some())
+            {
                 let message = format!("{} has no skos:definition or rdfs:comment", self.name(&s));
                 out.push(self.warning(span, MISSING_DEFINITION, message));
             }
@@ -1558,6 +1549,27 @@ mod tests {
                 "ex:D has no rdfs:label or skos:prefLabel"
             )]
         );
+    }
+
+    /// A1/S8/S8-7: `sh:name` counts as a label, and `dcterms:description`
+    /// as a definition, in the document that declares the term as in
+    /// another one.
+    #[test]
+    fn sh_name_counts_as_a_label_in_the_same_file() {
+        let enable = settings(&[MISSING_LABEL, MISSING_DEFINITION], &[]);
+        let sh = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+        let said = "ex:A sh:name \"A\" ; dcterms:description \"An a.\" .\n";
+        let alone = format!("{sh}ex:A a owl:Class .\n{said}");
+        assert_eq!(
+            reported(&mut workspace(&[("a.ttl", &alone)]), "a.ttl", &enable),
+            vec![]
+        );
+        let files = [
+            ("a.ttl", "ex:A a owl:Class .\n".to_string()),
+            ("b.ttl", format!("{sh}{said}")),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(reported(&mut workspace(&files), "a.ttl", &enable), vec![]);
     }
 
     #[test]

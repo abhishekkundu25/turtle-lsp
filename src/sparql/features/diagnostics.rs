@@ -10,7 +10,7 @@ use crate::features::lint;
 use crate::features::prefixes::Sweep;
 use crate::features::quickfix::{PrefixCandidate, add_prefix_note, prefix_candidates};
 use crate::knowledge::Knowledge;
-use crate::sparql::{Form, Level};
+use crate::sparql::{Form, Level, TermRole};
 use crate::syntax::Span;
 use lsp_types::*;
 use rustc_hash::FxHashMap;
@@ -68,8 +68,13 @@ pub(crate) fn diagnostics(
     }
 
     let refs = &q.doc.structure().refs;
-    let uses = || {
-        refs.iter().filter_map(|r| {
+    // The uses of terms; with `graphs`, the names of graphs and services
+    // too.
+    let uses = |graphs: bool| {
+        let refs = refs
+            .iter()
+            .filter(move |r| graphs || r.role != TermRole::Graph);
+        refs.filter_map(|r| {
             let iri = r.iri.as_deref()?;
             let prefix = match r.form {
                 Form::A => return None,
@@ -88,8 +93,8 @@ pub(crate) fn diagnostics(
     };
     // A query only uses terms: none of its refs describes one.
     let mut own = Vec::new();
-    let warned = own_deprecations(uses(), text, k, &mk, &mut own);
-    vocabulary_terms(uses(), text, k, &warned, &mk, &mut out);
+    let warned = own_deprecations(uses(true), text, k, &mk, &mut own);
+    vocabulary_terms(uses(true), text, k, &warned, &mk, &mut out);
     out.append(&mut own);
 
     if opts.lint_undescribed_terms {
@@ -99,7 +104,8 @@ pub(crate) fn diagnostics(
         let prefixes = &q.doc.structure().prefixes;
         let run = |s: Span| prefixes.partition_point(|p| p.span.end <= s.start);
         let mut sweep = Sweep::query(q);
-        let mut uses = uses().peekable();
+        // A graph name, a SERVICE endpoint or a LOAD source is no term.
+        let mut uses = uses(false).peekable();
         while let Some(at) = uses.peek().map(|u| u.span) {
             let i = run(at);
             let scope = sweep.at(at.start);
@@ -186,6 +192,39 @@ mod tests {
             large <= 2.2 * small + 0.5,
             "1,000 operations {small:.2} ms, 2,000 {large:.2} ms"
         );
+    }
+
+    /// B1/S2/S2b-6: a graph name, a SERVICE endpoint and a LOAD source
+    /// name a graph or a service, not a term: no `undescribed-term` for
+    /// them, in the project's own namespace; a term in a triple pattern
+    /// still gets one.
+    #[test]
+    fn a_graph_name_is_no_undescribed_term() {
+        let v = Analysis::new(
+            "file:///w/vocab.ttl".into(),
+            "@prefix ex: <http://example.org/> .\nex:a ex:a \"x\" .\nex:b ex:a \"x\" .\nex:c ex:a \"x\" .\n",
+            Arc::default(),
+            false,
+        );
+        let mut k = Knowledge::default();
+        k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+        let undescribed = |text: &str| -> Vec<String> {
+            let q = SparqlAnalysis::new("file:///w/q.ru".into(), text, Arc::default());
+            diagnostics(&q, &k, Encoding::Utf8, &Options::default())
+                .into_iter()
+                .filter(|d| d.code == Some(NumberOrString::String("undescribed-term".into())))
+                .map(|d| {
+                    let (s, e) = (d.range.start.character, d.range.end.character);
+                    let line = text.lines().nth(d.range.start.line as usize).unwrap();
+                    line[s as usize..e as usize].to_string()
+                })
+                .collect()
+        };
+        let text = "PREFIX ex: <http://example.org/>\nSELECT * { GRAPH ex:g { ?s ex:q ?o } SERVICE <http://example.org/sparql> { } }\n";
+        assert_eq!(undescribed(text), ["ex:q"]);
+        let text =
+            "PREFIX ex: <http://example.org/>\nLOAD <http://example.org/x> INTO GRAPH ex:g2\n";
+        assert_eq!(undescribed(text), Vec::<String>::new());
     }
 
     #[test]
