@@ -117,20 +117,27 @@ Open choices that are local to this PR:
 
 ## Departures
 
-- **05-C, settled by ticket 04 in real VS Code (1.144 and 1.151, test
-  window).** `B2/T8/b2-T8-8` shows in a window that already has several
-  folders: after `updateWorkspaceFolders` adds a local folder,
-  `ASK { <urn:b> <urn:p> <urn:c> }` stays false on `main`
-  (`test/suite-roots.cjs`). In a window of one folder it does not show:
-  VS Code turns the window into an untitled workspace of both folders, and
-  no folder change reaches the running extension (one extension host, no
-  `onDidChangeWorkspaceFolders`, no further request in two minutes). The
-  fix is the same; the finding is "in a multi-root workspace", and the
-  maintainer may lower it from high. The one-folder case is not kept as a
-  test: it waits until the launch times out.
+- **05-C, tested by ticket 04 in real VS Code (test windows).** In a
+  window that already has several folders, `B2/T8/b2-T8-8` shows: after
+  `updateWorkspaceFolders` adds a local folder,
+  `ASK { <urn:b> <urn:p> <urn:c> }` stays false on `main` (VS Code
+  1.151.0); with the fix it is true (`test/suite-roots.cjs`, 1.144.0 and
+  1.151.0). The fix is the same; the finding is "in a multi-root
+  workspace". In a window of one folder it is **not determined**: in the
+  test window (1.151.0) the extension sees two folders at once, but no
+  `onDidChangeWorkspaceFolders` fires, the extension host does not restart,
+  and the ASK stays false with the fix too (polled for 10 s). VS Code's API
+  documentation says the host restarts when a window turns into a
+  workspace; the test window does not show that. So the listener does not
+  reach this case in the test window; whether it happens in a normal
+  window is open. The one-folder case is not kept as a test.
+- **04:** the `05/04` commit alone fails `editors/vscode/test/manifest.test.mjs`
+  (a source match on the old field name); the next commit fixes it.
 - **04:** a folder change in a window whose server never started (activated
-  by a JSON file, no RDF file) starts none; on `main` a change that turned
-  the server on or off ran Restart, which starts one.
+  by a JSON file, no RDF file) starts none. On `main`, a window of only
+  virtual folders that gained a folder on disk before any start ran
+  Restart, which started the server; now it starts when an RDF document
+  opens. No test covers that case.
 - **07, controls.** With the source changes of one ticket reverted in the
   working tree, `editors/vscode/test/lifecycle-orders.test.mjs` fails: 03
   reverted, the class test and `b2-T8-12`, `b2-T8-13`; 06 reverted, the
