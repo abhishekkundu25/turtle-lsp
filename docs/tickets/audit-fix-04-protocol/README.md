@@ -322,6 +322,15 @@ Open choices that are local to this PR, as the tickets were written:
   for old PRs 10 and 27): it is PR 12's, with the hygiene pass.
 - One `apply_limit_option` helper for the five limits in `src/settings.rs`:
   ticket 04 changes two arms and tests all five; the helper removes little.
+- The test client's capability merge (`test/lsp-client.mjs`) keeps code
+  action literals and nested document symbols unless a caller sets them
+  off explicitly: a caller that leaves an entry out still gets it.
+- In a batch of the VS Code worker, `turtle/web/settingsFile` reaches the
+  engine before an earlier request of the batch is flushed
+  (`editors/vscode/src/web/handler.ts`, `settingsFile` ~:125 and its case
+  ~:196).
+- `placed` in `src/features/skos_structure.rs` and a SKOS scheme whose
+  subject is a blank node (raised in review).
 
 ## Validation (16 December 2026)
 
@@ -340,7 +349,7 @@ machine's load average was 2 to 4.
 | `tests/`: `chaos`, `server_lifecycle`, `diagnostics_agree`, `format`, `refresh_oracle` | 71, 11, 2, 17 and 10 passed; `refresh_oracle` in 11 s |
 | `npm run test:latency` | 13 passed |
 | 30 Node files, one at a time: the 11 the tickets touched (`display`, `knowledge`, `lens`, `lint`, `query-lsp`, `reasoning-hover`, `reasoning`, `settings-file`, `shacl-lint`, `shacl-validate`, `sparql-navigation`), `graph` and `workspace-diagnostics`, and the 17 others that ask for code actions or document symbols | 489 passed |
-| `node web/build.mjs` | Passed: engine 3.7 MB gzipped of 3.9 MB |
+| `node web/build.mjs` | Passed: engine 3.8 MB gzipped of 3.9 MB |
 | `web/test/*.test.mjs`, one file at a time, `editor.test.mjs` in three parts by test name (15, 15 and 14 of its 44 tests) | 23 files, 360 passed |
 | VS Code: `npm run build` and the 11 Node test files | 150 passed |
 | VS Code for the Web (`npm run test:web`, Google Chrome) | 14 of 14 checks passed, Run query among them. VS Code for the Web was copied from another worktree's `.vscode-test/web`, not downloaded |
