@@ -430,14 +430,14 @@
       "editor/title": [
         {
           "command": "turtle.showGraph",
-          "when": "turtle.graphAvailable && (resourceLangId == turtle || resourceLangId == trig || resourceLangId == ntriples || resourceLangId == nquads || resourceLangId == sparql || resourceExtname == .jsonld || resourceExtname == .owl || resourceExtname == .rdf || resourceExtname == .owx)",
+          "when": "turtle.graphAvailable && (resourceLangId == turtle || resourceLangId == trig || resourceLangId == ntriples || resourceLangId == nquads || resourceLangId == sparql || resourceLangId == ofn || resourceExtname == .jsonld || resourceExtname == .owl || resourceExtname == .rdf || resourceExtname == .owx)",
           "group": "navigation"
         }
       ],
       "explorer/context": [
         {
           "command": "turtle.showGraph",
-          "when": "turtle.graphAvailable && (explorerResourceIsFolder || resourceExtname =~ /^\\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|owx)$/)",
+          "when": "turtle.graphAvailable && (explorerResourceIsFolder || resourceExtname =~ /^\\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|ofn|owx)$/)",
           "group": "navigation@90"
         }
       ]
