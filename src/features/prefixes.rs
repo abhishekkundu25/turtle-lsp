@@ -456,9 +456,11 @@ impl Deref for Scope {
 }
 
 impl DerefMut for Scope {
-    /// The prefixes, to change: the names by namespace go.
+    /// The prefixes, to change: the names by namespace go, and the next
+    /// [`Scope::shorten`] is the first again.
     fn deref_mut(&mut self) -> &mut PrefixMap {
         self.2.take();
+        self.3.set(false);
         &mut self.0
     }
 }
@@ -679,6 +681,21 @@ mod tests {
             naming.name("http://www.w3.org/2004/02/skos/core#Concept"),
             "skos:Concept"
         );
+    }
+
+    /// A scope whose prefixes change is asked once again before it makes
+    /// its index: a single `shorten` after each declaration tries the
+    /// prefixes, and the second makes the index.
+    #[test]
+    fn a_changed_scope_asked_once_makes_no_index() {
+        let mut scope = Scope::default();
+        scope.insert("a".into(), "http://e.org/a/".into());
+        assert_eq!(scope.shorten("http://e.org/a/x").as_deref(), Some("a:x"));
+        scope.insert("b".into(), "http://e.org/b/".into());
+        assert_eq!(scope.shorten("http://e.org/b/x").as_deref(), Some("b:x"));
+        assert!(scope.2.get().is_none());
+        assert_eq!(scope.shorten("http://e.org/a/y").as_deref(), Some("a:y"));
+        assert!(scope.2.get().is_some());
     }
 
     #[test]
