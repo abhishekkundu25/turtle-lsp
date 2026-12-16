@@ -114,6 +114,9 @@ struct Parser<'a> {
     prev_bad: bool,
     /// `(` read minus `)` read: where recovery stops.
     parens: u32,
+    /// The `(` missing after the keywords of the item being read: as many
+    /// `)` of its are still to come ([`Parser::recover`]).
+    missing_open: u32,
     nesting: u32,
     doc: Document,
     prefixes: FxHashMap<&'a str, Prefix<'a>>,
@@ -155,6 +158,7 @@ impl<'a> Parser<'a> {
             prev: Span::new(tok.start, tok.start),
             prev_bad: false,
             parens: 0,
+            missing_open: 0,
             nesting: 0,
             doc: Document::default(),
             prefixes,
@@ -268,11 +272,15 @@ impl<'a> Parser<'a> {
                         reported = true;
                         let _ = self.expected::<()>("'Prefix(' or 'Ontology('");
                     }
-                    if self.tok.kind == Kind::Eof || self.at_item() {
-                        // Axioms without an ontology: read for their errors.
+                    if self.tok.kind == Kind::Eof {
                         self.trailing = true;
-                        self.items();
                         break;
+                    }
+                    // An item before the ontology, or without one: read for
+                    // its errors, and the ontology after it is still read.
+                    if let Some(k) = self.keyword().filter(|_| self.at_item()) {
+                        self.item(k);
+                        continue;
                     }
                     self.bump();
                     self.recover(0);
@@ -349,6 +357,10 @@ impl<'a> Parser<'a> {
             // Table 2's names are bound before; a declaration binds them
             // again, as OWL API writes them and as the W3C tests have it.
             Some(before) if !before.declared => {
+                // The names written with it were checked as the other IRI's.
+                if before.iri != value {
+                    self.checked.retain(|w, _| !w.starts_with(written));
+                }
                 self.prefixes.insert(prefix, new);
             }
             Some(before) if before.iri != value => {
@@ -373,18 +385,24 @@ impl<'a> Parser<'a> {
         if opened {
             let mut slots = 2;
             while slots > 0 && token_in(self.tok.kind, Cat::Iri(None)) {
-                let node = self.header_iri();
+                let Some(node) = self.header_iri() else {
+                    break;
+                };
                 if slots == 2 {
-                    self.doc.ontology_iri = node;
+                    self.doc.ontology_iri = Some(node);
                 } else {
-                    self.doc.version_iri = node;
+                    self.doc.version_iri = Some(node);
                 }
                 slots -= 1;
             }
-            // An IRI not finished (`<…` to the line end) in a slot still
-            // open is the header's IRI being typed: the header is broken,
-            // not an anonymous ontology, or one with no version IRI.
-            if slots > 0 && self.tok.kind == Kind::Bad && self.text_of(self.tok).starts_with('<') {
+            // An IRI not finished (`<…` to the line end) or a malformed
+            // prefixed name (`owl:bad.`) in a slot still open is the
+            // header's IRI being typed: the header is broken, not an
+            // anonymous ontology, or one with no version IRI.
+            let t = self.text_of(self.tok);
+            let iri_like =
+                t.starts_with('<') || (t.contains(':') && !t.starts_with(['_', '"', '@']));
+            if slots > 0 && self.tok.kind == Kind::Bad && iri_like {
                 self.doc.header_broken = true;
             }
         }
@@ -408,6 +426,10 @@ impl<'a> Parser<'a> {
         let pushed = self.doc.nodes.len() > i;
         if !whole || !pushed || self.doc.broken.last() == Some(&(i as u32)) {
             self.doc.header_broken = true;
+        }
+        if !pushed {
+            // Reported: not offered to the next slot or to the items.
+            self.bump();
         }
         pushed.then_some(i)
     }
@@ -485,6 +507,7 @@ impl<'a> Parser<'a> {
     /// goes on after it.
     fn item(&mut self, k: Keyword) {
         let level = self.parens;
+        self.missing_open = 0;
         if !self.whole(|p| p.construct(k)) {
             self.recover(level);
         }
@@ -514,26 +537,36 @@ impl<'a> Parser<'a> {
     /// Skip what is left of an item that started at `level` parentheses:
     /// up to the `)` that closes it, the `)` that closes what holds it (not
     /// read), the next axiom keyword followed by `(` (its `)` is missing),
-    /// or the end.
+    /// or the end. A keyword of the item written without its `(` still has
+    /// its `)`, which is the item's too ([`Parser::missing_open`]).
     fn recover(&mut self, level: u32) {
         loop {
             let kind = self.tok.kind;
             match kind {
-                Kind::Eof => return,
-                Kind::RParen if self.parens <= level => return,
+                Kind::Eof => break,
+                Kind::RParen if self.parens <= level && self.missing_open == 0 => break,
+                Kind::RParen if self.parens <= level => {
+                    self.bump();
+                    self.parens = level;
+                    self.missing_open -= 1;
+                    if self.missing_open == 0 {
+                        break;
+                    }
+                }
                 Kind::RParen => {
                     self.bump();
-                    if self.parens == level {
-                        return;
+                    if self.parens == level && self.missing_open == 0 {
+                        break;
                     }
                 }
                 Kind::Keyword if self.at_item() => {
                     self.parens = level;
-                    return;
+                    break;
                 }
                 _ => self.bump(),
             }
         }
+        self.missing_open = 0;
     }
 
     // ---- constructs ----
@@ -592,6 +625,7 @@ impl<'a> Parser<'a> {
 
     fn construct_body(&mut self, k: Keyword) -> R {
         if self.tok.kind != Kind::LParen {
+            self.missing_open += 1;
             return self.expected(&format!("'(' after '{}'", k.as_str()));
         }
         self.bump();

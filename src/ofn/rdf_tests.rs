@@ -788,6 +788,9 @@ fn an_item_with_an_error_gives_nothing() {
         "ex:",
         "<http://example.org/o> ex:",
         "<http://example.org/o> <v>",
+        // A1/A3/A3-9: a malformed prefixed name in a slot of the header.
+        "<http://example.org/o> owl:bad.",
+        "ex:bad.",
         // An IRI not finished: the lexer ends it at the line end.
         "<http://example.org/o\n",
         "<http://example.org/o><http://example.org/v\n",
@@ -799,6 +802,24 @@ fn an_item_with_an_error_gives_nothing() {
         let want = ["Declaration(Class(:A))", "SubClassOf(:A :B)"];
         assert_eq!(mapped(&text), want, "{header}");
     }
+}
+
+/// B1/S5/S5b-1: an axiom before `Ontology(` is an error and gives nothing;
+/// the ontology after it is mapped.
+#[test]
+fn an_axiom_before_the_ontology_does_not_hide_it() {
+    let text = "Prefix(:=<http://example.org/>)\nDeclaration(Class(:Stray))\nOntology(<http://example.org/o>\nDeclaration(Class(:A))\nSubClassOf(:A :B)\n)";
+    let p = parse(text, None);
+    assert_eq!(p.errors.len(), 1);
+    let mapped: Vec<_> = (p.statements.iter()).map(|s| at(text, s.span)).collect();
+    assert_eq!(
+        mapped,
+        [
+            "Ontology(<http://example.org/o>",
+            "Declaration(Class(:A))",
+            "SubClassOf(:A :B)"
+        ]
+    );
 }
 
 /// A `Prefix` declared inside the ontology (an error) binds from there on,
