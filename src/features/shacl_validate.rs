@@ -260,7 +260,9 @@ where
     let cancelled: Cancel = Arc::new(cancelled.clone());
     let cancelled = &cancelled;
     let mut docs: Vec<&(Source, Arc<Analysis>)> = job.docs.iter().collect();
-    docs.sort_by(|a, b| (a.0, &a.1.uri).cmp(&(b.0, &b.1.uri)));
+    // By URI alone: which datasets fit in `max_triples` does not depend on
+    // which documents are open.
+    docs.sort_by(|a, b| a.1.uri.cmp(&b.1.uri));
     let dataset = |d: &&(Source, Arc<Analysis>)| d.0 != Source::External && is_dataset(&d.1);
     let shared = Shared::new(docs.iter().copied().filter(|d| !dataset(d)).collect());
     let mut out = ByUri::default();
@@ -2084,5 +2086,37 @@ mod tests {
         )
         .unwrap();
         assert!(validated_in(&alone, "file:///w/d002.trig"), "{alone:#?}");
+    }
+
+    /// b2-T5-8: at the limit, which datasets fit must not depend on which
+    /// of the files are open in the editor. Two datasets, room for one:
+    /// every mix of open and closed gives the results of all closed.
+    #[test]
+    fn open_and_disk_sources_give_the_same_results_at_the_limit() {
+        let docs = many_datasets(1, 2);
+        let shared: u64 = docs[0].1.parsed.triples.len() as u64;
+        let each: u64 = docs[1].1.parsed.triples.len() as u64;
+        let results = |sources: [Source; 3]| {
+            let docs: Vec<_> = (docs.iter().zip(sources))
+                .map(|((_, a), source)| (source, a.clone()))
+                .collect();
+            let out = run(&job(docs, shared + each), &|| false).unwrap();
+            let mut by_uri: Vec<(String, Vec<String>)> = out
+                .into_iter()
+                .map(|(uri, list)| (uri, list.into_iter().map(|d| d.message).collect()))
+                .collect();
+            by_uri.sort();
+            by_uri
+        };
+        let closed = results([Source::Disk; 3]);
+        assert!(closed.iter().any(|(uri, _)| uri.ends_with("d000.trig")));
+        for mix in 1..8 {
+            let source = |bit: usize| match mix >> bit & 1 {
+                0 => Source::Disk,
+                _ => Source::Open,
+            };
+            let sources = [source(0), source(1), source(2)];
+            assert_eq!(results(sources), closed, "{sources:?}");
+        }
     }
 }

@@ -4,7 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::Effects;
-use super::{Doc, DocKind, Workspace, file_key, uri_to_path};
+use super::{Doc, DocKind, Workspace, canonical, file_key, path_to_uri, uri_to_path};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -14,14 +14,34 @@ use std::sync::{Arc, Mutex};
 
 pub(super) type ContextUses = Mutex<FxHashMap<String, Vec<String>>>;
 
-/// Record the contexts `uri`'s analysis asked for, a `file:` URL as the key
-/// of the file it names ([`file_key`]: the spelling the file's document is
-/// keyed by, without the fragment), so a lookup compares strings. A document that asked for none, where none did, costs nothing.
-fn record_contexts(uses: &mut FxHashMap<String, Vec<String>>, uri: &str, mut asked: Vec<String>) {
+/// The contexts an analysis asked for, as a lookup compares them, which is
+/// as strings: a `file:` URL as the key of the file it names ([`file_key`]:
+/// the spelling the file's document is keyed by, without the fragment), and
+/// as the file the loader reads when that is spelled otherwise ([`read_key`]).
+fn context_keys(mut asked: Vec<String>) -> Vec<String> {
+    let mut read = Vec::new();
+    for u in asked.iter_mut().filter(|u| u.starts_with("file:")) {
+        *u = file_key(u);
+        read.extend(read_key(u));
+    }
+    asked.extend(read);
+    asked
+}
+
+/// The key of the file that the loader reads for the context file `key`,
+/// when it is another spelling: the path with its links resolved, in the
+/// letter case the file system has (`INNER.jsonld` opens `inner.jsonld`
+/// where case is ignored). This asks the file system, so it is for a use
+/// that is recorded and a file that changed, never for a keystroke.
+fn read_key(key: &str) -> Option<String> {
+    let read = path_to_uri(&canonical(&uri_to_path(key)?))?;
+    (read != key).then_some(read)
+}
+
+/// Record the contexts `uri`'s analysis asked for ([`context_keys`]). A
+/// document that asked for none, where none did, costs nothing.
+fn record_contexts(uses: &mut FxHashMap<String, Vec<String>>, uri: &str, asked: Vec<String>) {
     if !asked.is_empty() {
-        for u in asked.iter_mut().filter(|u| u.starts_with("file:")) {
-            *u = file_key(u);
-        }
         uses.insert(uri.to_string(), asked);
     } else if !uses.is_empty() {
         uses.remove(uri);
@@ -64,7 +84,8 @@ impl<'a> DocContexts<'a> {
     /// is JSON-LD (a document whose content turned from JSON-LD to another
     /// syntax uses no context any more).
     pub(super) fn record(self, uses: &ContextUses, uri: &str, syntax: Syntax) {
-        let asked = self.asked(syntax);
+        // Before the lock: the keys ask the file system.
+        let asked = context_keys(self.asked(syntax));
         if let Ok(mut uses) = uses.lock() {
             record_contexts(&mut uses, uri, asked);
         }
@@ -180,7 +201,7 @@ impl Workspace {
             .context_uses
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        record_contexts(uses, uri, asked);
+        record_contexts(uses, uri, context_keys(asked));
     }
 
     /// The documents whose last analysis asked for a context URL `wanted`
@@ -219,7 +240,10 @@ impl Workspace {
             self.context_changes += 1;
         }
         let key = file_key(url);
-        let users = self.context_users(|u| u == key);
+        // A use is recorded under the file the loader reads too. The changed
+        // file's is asked for when the disk changed, not on a keystroke.
+        let read = if disk { read_key(&key) } else { None };
+        let users = self.context_users(|u| u == key || read.as_deref() == Some(u));
         let mut paths = Vec::new();
         for u in &users {
             if let Some(d) = self.open.get_mut(u) {

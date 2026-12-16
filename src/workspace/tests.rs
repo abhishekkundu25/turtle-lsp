@@ -2021,6 +2021,37 @@ fn aliased_spellings_of_a_context_file_reach_its_users() {
     assert!(ws.context_changed(web, true));
 }
 
+/// X-2: on a file system that ignores letter case, `INNER.jsonld` loads the
+/// file `inner.jsonld`. A document that names it so follows the file's
+/// changes, which the watcher reports under the file's own name.
+#[test]
+fn a_context_named_in_another_letter_case_reaches_its_users() {
+    let root = TempDir::new("ctx-case");
+    let ctx = write(&root.0, "inner.jsonld", CTX);
+    if std::fs::read(root.0.join("INNER.jsonld")).is_err() {
+        eprintln!("skipped: this volume tells INNER.jsonld from inner.jsonld");
+        return;
+    }
+    let user = USES_CTX.replace("ctx.jsonld", "INNER.jsonld");
+    let on_disk = write(&root.0, "disk.jsonld", &user);
+    let open = uri(&root.0.join("open.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![on_disk.clone()]);
+    ws.open_doc(open.clone(), user, 1);
+    let triples = |ws: &mut Workspace| {
+        assert_eq!(context_errors(ws, &open), Vec::<String>::new());
+        let indexed = ws.indexed_analysis(&uri(&on_disk)).unwrap().clone();
+        (
+            ws.analysis(&open).unwrap().parsed.triples.len(),
+            indexed.parsed.triples.len(),
+        )
+    };
+    assert_eq!(triples(&mut ws), (1, 1));
+    std::fs::write(&ctx, r#"{"@context": {"name": null}}"#).unwrap();
+    ws.files_changed(&[(ctx.clone(), Change::Changed)]);
+    assert_eq!(triples(&mut ws), (0, 0), "the users read the file again");
+}
+
 /// A context reference with a fragment is its file: the document reads the
 /// open buffer of `ctx.jsonld` and follows its edits.
 #[test]
