@@ -1,6 +1,9 @@
 # Audit fix PR 03: text and workspace
 
-Status: planned. Tickets:
+Status: tickets 01-19 done on `fix/audit-03-text-and-workspace`; the
+departures from this plan, the follow-ups and the checks are in the tickets
+README. Open: the `bench/perf.mjs` run against `main`, which is the
+maintainer's. Tickets:
 [../tickets/audit-fix-03-text-and-workspace/](../tickets/audit-fix-03-text-and-workspace/README.md).
 PR 03 of the 12 audit-fix PRs (issue #228), PR wave B: it is built at the
 same time as PR 04 (`protocol`) and PR 05 (`clients-and-installers`), after
@@ -169,7 +172,7 @@ events, the workspace answers as a fresh one.
 - **Versions.** `change_doc` refuses a change whose version is lower than
   the document's. The workspace counts the changes it accepted since the
   open (`revision`), and the pull result ID uses that count in place of the
-  client's version (open choice 03-A).
+  client's version (choice 03-A, decided as recommended).
 - **Browser.** `offsetOf` in `web/app/text.js` clamps to the end of the
   line's content, as `clamped` in `analysis` does. The embedded host sends
   `positionEncodings: ["utf-16"]`. The Toolbox computes a selection on the
@@ -188,13 +191,16 @@ events, the workspace answers as a fresh one.
   folder. `remove_under_any` also handles the prefix files and the context
   URLs below it through the existing `prefixes_changed` and
   `context_changed`. A batch with a deleted folder retries imports once.
-- **Prefix file state.** `PrefixEntry` holds the saved map (stamp, and
-  whether an event was handled for it) and, while the file is open, the live
-  map. Open documents read live; `prefix_jobs` reads saved. A disk event for
-  an open `prefixes.ttl` updates saved. A document named `prefixes.ttl` that
-  is opened or closed clears the cached directories below it, and the
-  nearest-file search counts open ones. Both map builders parse with the
-  file's URI as base.
+- **Prefix file state.** Open documents read the live map; `prefix_jobs`
+  reads the saved one. A disk event for an open `prefixes.ttl` updates the
+  saved map, and the nearest-file search for an open document counts open
+  ones. Both map builders parse with the file's URI as base. As built (the
+  tickets README, Departures 08): `PrefixEntry` holds the saved map (stamp,
+  and whether an event was handled for it), and `Workspace::live_prefixes`
+  holds, by directory, the live map of an open `prefixes.ttl`; no cache is
+  cleared when one is opened or closed. The plan was that `PrefixEntry`
+  holds both maps, and that opening or closing a `prefixes.ttl` clears the
+  cached directories below it.
 - **The barrier.** `server::index::Index` counts prefix reparses in flight.
   A new `Server::settle_cross_file` waits for that count and calls
   `Workspace::settle_contexts`, which parses again the closed users of open
@@ -221,11 +227,11 @@ events, the workspace answers as a fresh one.
 - **The watcher glob.** `kinds::watched_glob()` replaces the
   `server::WATCHED_FILES` constant and its string-comparison test; rows read
   in any case get a character class per letter.
-- **SPARQL case (open choice 03-B).** Recommended: the three SPARQL rows
-  become `Case::Any`.
-- **Prefix file name (open choice 03-C).** One `is_prefix_name`;
-  recommended: exact on every volume, checked against the directory entry's
-  real name.
+- **SPARQL case (choice 03-B, decided as recommended).** The three SPARQL
+  rows are `Case::Any`.
+- **Prefix file name (choice 03-C, decided as recommended).** One
+  `is_prefix_name`: exact on every volume, checked against the directory
+  entry's real name.
 - **Closed queries.** `Workspace::closed_query(uri)` applies
   `scan_reaches` and reads through the kept SPARQL file list. The close
   handler and the document pull use it; the close handler's own read goes.
@@ -233,7 +239,8 @@ events, the workspace answers as a fresh one.
 - **VS Code.** `ofn` joins both graph menus. For the web: the extension
   walks each JSON-LD text for local `@context` and `@import` references,
   sends those files within the budget, opens them in the server as `jsonld`,
-  and keeps their diagnostics in the worker (open choice 03-D).
+  and keeps their diagnostics in the worker (choice 03-D, decided as
+  recommended).
 - **Neovim.** One Lua table in the plugin feeds the file-type patterns and
   the modeline exemption, in any letter case.
 - **Browser.** One `kindOf(name)` in `web/app/files.js`; `KNOWN`,
@@ -335,7 +342,12 @@ PR drives one of them and asserts what a user or a caller sees.
 
 ## Budgets
 
-Pass or fail, checked in the tickets and again in the close-out.
+Pass or fail, checked in the tickets and again in the close-out. As
+built, the ratio tests of the frame reader (01) and the two edit batches
+(04) allow 2.2 times plus a few milliseconds, as the fixed paths take
+milliseconds and the ratio alone is cache noise (the tickets README,
+Departures). Over all of them stands the maintainer's rule: no
+regression against `main`.
 
 - The gated keystroke rows of `bench/perf.mjs` do not move against the
   PR's base (the bench's own gate), `jsonld-contexts-keystroke` included.
@@ -374,11 +386,11 @@ Of the eight open decisions of ROOT-CAUSE-PLAN.md section 6:
   open copy; that is one more case in each ticket's tests.
 - D2 to D8: none.
 
-Open choices that are local to this PR (new; the maintainer decides them
-with the plan): 03-A (older `didChange` refused; ticket 04), 03-B (SPARQL
-extensions in any case; tickets 12 and 18), 03-C (`prefixes.ttl` exact on
-every volume; ticket 13), 03-D (the extension finds JSON contexts; ticket
-16). Each ticket states the recommendation and what changes otherwise.
+Choices local to this PR, each decided by the maintainer as recommended:
+03-A (older `didChange` refused; ticket 04), 03-B (SPARQL extensions in
+any case; tickets 12 and 18), 03-C (`prefixes.ttl` exact on every volume;
+ticket 13), 03-D (the extension finds JSON contexts; ticket 16). Each
+ticket states what would have changed otherwise.
 
 ## Principles
 

@@ -28,7 +28,7 @@ it.
 **Blocked by:** none in this PR. `audit-fix-01/12-doc-key`
 (`Session::find` and `pull_diagnostics` key documents by
 `workspace::uri::normalize_uri`, which keeps the query and the fragment
-after that ticket; no `DocKey` type lands). **Status:** todo. **Size:** S
+after that ticket; no `DocKey` type lands). **Status:** done. **Size:** S
 to M (about 60 lines; the read in `wsdiag_closed` is deleted).
 
 Files: `src/workspace/sparql_files.rs` (the new method), `src/workspace/disk.rs` (`scan_reaches` ~:84: visibility only), `src/server/workspace_diagnostics.rs` (~:475-505), `src/ide/mod.rs` (~:118-125), `src/server.rs` (`pull_diagnostics` ~:1543: one line), `test/workspace-diagnostics.test.mjs`, `tests/diagnostics_agree.rs`.

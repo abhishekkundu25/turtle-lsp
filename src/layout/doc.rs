@@ -6,14 +6,14 @@
 //! token, or the end of the file. Each comment and token also records whether
 //! a blank line separates it from what comes before. [`Doc::attach`] does
 //! this again as if some tokens were not there, for tokens a formatter leaves
-//! out.
+//! out. A line ends as [`lines`] says, for both languages.
 //!
 //! Generic over [`LayoutToken`], with adapters for the Turtle-family tokens
 //! (`syntax::lexer::Token`) and the SPARQL tokens (`sparql::lexer::Token`).
 
 use crate::sparql::lexer::{self as sparql_lexer, Token as SparqlToken, TokenKind};
-use crate::syntax::Span;
 use crate::syntax::lexer::{Kind, Token as RdfToken};
+use crate::syntax::{Span, lines};
 
 /// The index of a token in [`Doc::toks`].
 pub(crate) type Ix = u32;
@@ -23,11 +23,6 @@ pub(crate) const BIG: usize = 1 << 24;
 
 /// What the token document needs from a token.
 pub(crate) trait LayoutToken: Copy {
-    /// The characters that end a line in the whitespace between two tokens.
-    /// The Turtle-family formatter counts only `\n`, the SPARQL one also a
-    /// lone `\r`.
-    const LINE_BREAKS: &'static [char];
-
     /// The token's byte range in the source.
     fn span(&self) -> Span;
 
@@ -46,8 +41,6 @@ pub(crate) trait LayoutToken: Copy {
 }
 
 impl LayoutToken for RdfToken {
-    const LINE_BREAKS: &'static [char] = &['\n'];
-
     fn span(&self) -> Span {
         Span::new(self.start, self.end)
     }
@@ -61,7 +54,7 @@ impl LayoutToken for RdfToken {
     }
 
     fn width(text: &str) -> usize {
-        if text.contains(Self::LINE_BREAKS) {
+        if lines::has_break(text) {
             BIG
         } else {
             text.chars().count()
@@ -70,8 +63,6 @@ impl LayoutToken for RdfToken {
 }
 
 impl LayoutToken for SparqlToken {
-    const LINE_BREAKS: &'static [char] = &['\n', '\r'];
-
     fn span(&self) -> Span {
         self.span
     }
@@ -91,11 +82,7 @@ impl LayoutToken for SparqlToken {
     }
 
     fn width(text: &str) -> usize {
-        text.split(Self::LINE_BREAKS)
-            .next()
-            .unwrap_or("")
-            .chars()
-            .count()
+        text[..lines::line_end(text, 0)].chars().count()
     }
 }
 
@@ -124,10 +111,10 @@ pub(crate) struct Doc<'a, T> {
     trail_pref: Vec<u32>,
 }
 
-/// Two newlines with only whitespace between them: `gap` is the whitespace
-/// between two tokens.
+/// Two line breaks with only whitespace between them: `gap` is the
+/// whitespace between two tokens.
 fn has_blank(gap: &str) -> bool {
-    gap.split('\n').count() >= 3
+    lines::count(gap) >= 2
 }
 
 impl<'a, T: LayoutToken> Doc<'a, T> {
@@ -201,7 +188,7 @@ impl<'a, T: LayoutToken> Doc<'a, T> {
                 let idx = c as u32;
                 self.comments[c].blank_before = blank;
                 if let Some(last) = last_kept
-                    && !gap.contains(T::LINE_BREAKS)
+                    && !lines::has_break(gap)
                     && self.trail[last].is_none()
                     && lead_from == idx
                 {
@@ -389,17 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_carriage_return_ends_a_line_only_for_sparql() {
-        let src = "<a> <b> <c> .\r# c\r<d> <e> <f> .";
-        let (rdf, sparql) = both(src);
-        assert_eq!(rdf.toks[3].1.as_deref(), Some("# c"));
-        assert!(rdf.toks[4].0.is_empty());
-        assert_eq!(sparql.toks[3].1, None);
-        assert_eq!(sparql.toks[4].0, ["# c"]);
-        // `\r\n` is a line break for both.
-        let (rdf, sparql) = both("<a> <b> <c> .\r\n# c\r\n<d> <e> <f> .");
-        assert_eq!(rdf, sparql);
-        assert_eq!(rdf.toks[4].0, ["# c"]);
+    fn a_line_ends_at_lf_crlf_and_a_lone_cr_for_both_languages() {
+        for end in ["\r", "\r\n", "\n"] {
+            let src = format!("<a> <b> <c> .{end}# c{end}<d> <e> <f> . # t{end}");
+            let (rdf, sparql) = both(&src);
+            assert_eq!(rdf, sparql, "{end:?}");
+            assert_eq!(rdf.toks[3].1, None, "{end:?}");
+            assert_eq!(rdf.toks[4].0, ["# c"], "{end:?}");
+            assert_eq!(rdf.toks[7].1.as_deref(), Some("# t"), "{end:?}");
+        }
     }
 
     #[test]
@@ -481,7 +466,11 @@ mod tests {
             ("\n\n", true),
             ("\n  \n", true),
             ("\r\n\r\n", true),
+            ("\r\r", true),
+            ("\r \n", true),
             ("\n", false),
+            ("\r\n", false),
+            ("\r", false),
             ("", false),
         ] {
             assert_eq!(has_blank(gap), want, "{gap:?}");

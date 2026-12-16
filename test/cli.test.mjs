@@ -95,6 +95,24 @@ test("check: an undeclared prefix suggests its declaration", (t) => {
   assert.match(r.lines[0], /^a\.ttl:1:14: error\[undeclared-prefix\] .*@prefix foaf: <http:\/\/xmlns\.com\/foaf\/0\.1\/>/)
 })
 
+// B1/S9/B1-S9-1: the prefix file is named exactly prefixes.ttl. A volume
+// that ignores letter case (macOS, Windows) opens Prefixes.ttl for that
+// name; it supplies no prefixes there either, as on Linux.
+test("check gives the same result for Prefixes.ttl on every platform", (t) => {
+  const ws = workspace(t, { "Prefixes.ttl": "@prefix ex: <http://example.org/> .\n", "a.ttl": "ex:a ex:p ex:b .\n" })
+  const r = run(ws, ["check", "--no-shacl"])
+  assert.equal(r.code, 1)
+  assert.deepEqual(r.lines, [
+    "Prefixes.ttl:1:1: hint[unused-prefix] Prefix 'ex:' is never used",
+    "a.ttl:1:1: error[undeclared-prefix] Undeclared prefix 'ex:' (add @prefix ex: <http://example.org/>)",
+    "a.ttl:1:6: error[undeclared-prefix] Undeclared prefix 'ex:' (add @prefix ex: <http://example.org/>)",
+    "a.ttl:1:11: error[undeclared-prefix] Undeclared prefix 'ex:' (add @prefix ex: <http://example.org/>)",
+  ])
+  // The control: the exact name supplies them.
+  const exact = workspace(t, { "prefixes.ttl": "@prefix ex: <http://example.org/> .\n", "a.ttl": "ex:a ex:p ex:b .\n" })
+  assert.equal(run(exact, ["check", "--no-shacl"]).out, "")
+})
+
 test("check: a SHACL violation is reported at the triple's line", (t) => {
   const ws = workspace(t, { "prefixes.ttl": PREFIXES, "shapes.ttl": SHAPES, "data/people.ttl": `${CLEAN}\nex:alice a ex:Person .\n` })
   const r = run(ws, ["check"])

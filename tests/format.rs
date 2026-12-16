@@ -178,6 +178,30 @@ fn option_sets() -> Vec<Options> {
     ]
 }
 
+/// The lines of the formatted text `out` that end in a blank outside a
+/// token (a line inside a long string ends as its author wrote it).
+fn lines_ending_in_a_blank(out: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut prev = 0;
+    let ends: Vec<(usize, usize)> = tokenize(out)
+        .iter()
+        .map(|t| (t.start as usize, t.end as usize))
+        .chain([(out.len(), out.len())])
+        .collect();
+    for (start, end) in ends {
+        // In the whitespace before the token, then at a comment's own end.
+        let gap = &out[prev..start];
+        let breaks = gap.match_indices(['\n', '\r']).map(|(i, _)| prev + i);
+        for at in breaks.chain([end]) {
+            if out[..at].ends_with([' ', '\t']) {
+                found.push(out[..at].lines().last().unwrap_or("").to_string());
+            }
+        }
+        prev = end;
+    }
+    found
+}
+
 fn check_file(path: &Path) -> bool {
     let name = path.strip_prefix(fixtures()).unwrap().display().to_string();
     let src = fs::read_to_string(path).unwrap();
@@ -213,6 +237,7 @@ fn check_text(name: &str, src: &str, syntax: Syntax, header: &str) -> bool {
             "{name}: quads differ ({o:?})"
         );
         assert_eq!(comments(src), comments(&out), "{name}: comments differ");
+        assert_eq!(lines_ending_in_a_blank(&out), [""; 0], "{name} ({o:?})");
         if let Ok(before) = &ox_before {
             let after = oxttl(&(header.to_string() + &out), syntax)
                 .unwrap_or_else(|e| panic!("{name}: oxttl rejects the output: {e}\n{out}"));
@@ -303,6 +328,59 @@ fn comments_keep_their_place() {
         fmt(src, &o).unwrap(),
         "# head\n\n# about a\nex:a ex:p ex:o , # first\n        ex:o2 ; # second\n    # own line\n    ex:q 1 . # end\n# tail\n"
     );
+}
+
+/// A lone `\r` ends a line for the formatter as it does for the lexer: a
+/// comment on its own line is not a trailing comment of the statement above.
+#[test]
+fn an_own_line_comment_stays_above_its_statement_in_cr_only_text() {
+    let o = Options::default();
+    for (end, out) in [("\r", "\n"), ("\r\n", "\r\n"), ("\n", "\n")] {
+        let src = format!("<urn:x> <urn:p> 1 .{end}# next{end}<urn:y> <urn:p> 2 . # tail{end}");
+        assert_eq!(
+            fmt(&src, &o).unwrap(),
+            format!("<urn:x> <urn:p> 1 .{out}{out}# next{out}<urn:y> <urn:p> 2 . # tail{out}"),
+            "{end:?}"
+        );
+        // Two line ends with blanks between them are a blank line; one `\r\n` is not.
+        let src =
+            format!("<urn:x> <urn:p> 1 .{end}# a{end} \t{end}# b{end}<urn:y> <urn:p> 2 .{end}");
+        assert_eq!(
+            fmt(&src, &o).unwrap(),
+            format!("<urn:x> <urn:p> 1 .{out}{out}# a{out}{out}# b{out}<urn:y> <urn:p> 2 .{out}"),
+            "{end:?}"
+        );
+    }
+}
+
+/// The printer writes the space after a token before it knows that a comment
+/// line comes next: the line that ends there keeps no blank.
+#[test]
+fn an_own_line_comment_before_a_term_leaves_no_blank_at_the_line_end() {
+    let o = Options::default();
+    let head = "PREFIX ex: <http://e/>\n\n";
+    for (src, want) in [
+        // Between a predicate and its object.
+        (
+            "ex:s ex:p\n# c\nex:o .\n",
+            "ex:s ex:p\n    # c\n    ex:o .\n",
+        ),
+        // Before `~`.
+        (
+            "ex:s ex:p ex:o\n# c\n~ ex:r .\n",
+            "ex:s ex:p ex:o\n    # c\n    ~ ex:r .\n",
+        ),
+        // Inside `<< >>`.
+        (
+            "<< ex:s ex:p\n# c\nex:o >> ex:q 1 .\n",
+            "<< ex:s ex:p\n    # c\n    ex:o >> ex:q 1 .\n",
+        ),
+    ] {
+        let out = fmt(&format!("{head}{src}"), &o).unwrap();
+        let blank: Vec<&str> = out.lines().filter(|l| l.ends_with([' ', '\t'])).collect();
+        assert_eq!(blank, [""; 0], "{out:?}");
+        assert_eq!(out.strip_prefix(head), Some(want), "{src:?}");
+    }
 }
 
 #[test]
@@ -397,6 +475,7 @@ fn wedge_comments(src: &str, syntax: Syntax) {
             }
             assert_eq!(comments(&out), comments(&f));
             assert_eq!(ours(&out, syntax), ours(&f, syntax));
+            assert_eq!(lines_ending_in_a_blank(&f), [""; 0], "{o:?}");
         }
     }
 }

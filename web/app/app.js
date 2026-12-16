@@ -4,7 +4,7 @@
 import { SETS } from "./samples.js"
 import { $, esc } from "./dom.js"
 import { lineStarts, offsetOf, lineAt, applyEdits } from "./text.js"
-import { KNOWN, picked, walkDropped, admit, limitsNote, readUtf8 } from "./files.js"
+import { KNOWN, kindOf, picked, walkDropped, admit, limitsNote, readUtf8 } from "./files.js"
 
 const TOOLS = [
   { id: "format", name: "Format", glyph: "¶", job: "Lays the file out again. The graph (or the query's algebra) is checked to be the same before anything is shown." },
@@ -38,7 +38,7 @@ const S = {
 }
 const fileOf = (name) => S.files.find((f) => f.name === name)
 const resultOf = (name) => S.result?.files.find((f) => f.name === name)
-const isSparql = (name) => resultOf(name)?.kind === "sparql" || /\.(rq|ru|sparql)$/i.test(name)
+const isSparql = (name) => resultOf(name)?.kind === "sparql" || kindOf(name)?.kind === "sparql"
 // Whether the result still describes `name` as it is now.
 const fresh = (name) => S.analysed[name] !== undefined && S.analysed[name] === fileOf(name)?.text
 // Where each line of the file starts, worked out once per text.
@@ -585,9 +585,11 @@ function showLocation(name, range) {
   if (!f) return
   if (S.current !== name) select(name)
   const ed = $("editor")
-  const starts = startsOf(f)
+  // In the textarea's value, where each line ends with one \n: the file's
+  // text may have \r\n.
+  const starts = lineStarts(ed.value)
   ed.focus({ preventScroll: true })
-  ed.setSelectionRange(offsetOf(starts, f.text, range.start), offsetOf(starts, f.text, range.end))
+  ed.setSelectionRange(offsetOf(starts, ed.value, range.start), offsetOf(starts, ed.value, range.end))
   ed.scrollTop = Math.max(0, range.start.line * LINE_H - ed.clientHeight / 3)
   S.currentLine = { name, line: range.start.line }
   renderEditor()

@@ -12,6 +12,26 @@ fn file_uri_name_is_the_decoded_last_segment() {
     assert_eq!(file_uri_name("file:///work/"), None);
 }
 
+#[test]
+fn a_file_uri_is_spelled_as_vs_code_spells_it() {
+    // The expected spellings are vscode-uri's `URI.parse(u).toString()`.
+    for (uri, spelled) in [
+        ("file:///w/a@b.json", "file:///w/a%40b.json"),
+        ("file:///w/a%40b.json", "file:///w/a%40b.json"),
+        ("file:///w/a+b.json", "file:///w/a%2Bb.json"),
+        ("file:///w/a[1].json", "file:///w/a%5B1%5D.json"),
+        ("file:///w/a%5b1%5d.json", "file:///w/a%5B1%5D.json"),
+        ("file:///w/a!b.json", "file:///w/a%21b.json"),
+        ("file:///w/CTX.JSON", "file:///w/CTX.JSON"),
+        ("file:///w/%C3%A9%20x.json", "file:///w/%C3%A9%20x.json"),
+        ("file:///w/a~b-c_d.json", "file:///w/a~b-c_d.json"),
+        ("file:///w/ctx.json#x", "file:///w/ctx.json"),
+        ("https://e.org/a@b", "https://e.org/a@b"),
+    ] {
+        assert_eq!(super::uri::spelled(uri), spelled, "{uri}");
+    }
+}
+
 use super::*;
 use crate::analysis::ParsePath;
 use crate::jsonld::{LoadError, RemoteDocument};
@@ -973,6 +993,58 @@ fn what_changed_before_the_initial_index_landed_is_not_undone_by_it() {
     assert!(ws.touched.is_none());
 }
 
+/// Parse `fx.reparse` and merge it, as the server does off its main loop.
+fn apply_reparse(ws: &mut Workspace, fx: Effects) {
+    let jobs = ws.prefix_jobs(fx.reparse);
+    let parsed = ws.reader().parse(jobs);
+    ws.add_reparsed(parsed);
+}
+
+/// A1/S9/S9-9: the index thread read `a.ttl` with the prefixes.ttl of that
+/// moment; the file changed before the index landed, and the merge says
+/// which files to parse again. A merge with nothing changed names none.
+#[test]
+fn a_prefix_file_changed_before_the_initial_index_lands_reaches_the_files_it_serves() {
+    let root = TempDir::new("pre-merge-prefixes");
+    let roots = vec![root.0.clone()];
+    let pf = write(&root.0, "prefixes.ttl", "@prefix ex: <http://old.org/> .\n");
+    let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+    // A folder with a prefixes.ttl of its own is not served.
+    write(
+        &root.0,
+        "own/prefixes.ttl",
+        "@prefix two: <http://two.org/> .\n",
+    );
+    write(&root.0, "own/b.ttl", "two:s two:p two:o .\n");
+    let read = || {
+        Workspace::new(roots.clone(), PrefixMap::default())
+            .parse_paths(Workspace::scan_roots(&roots))
+    };
+
+    // The control: nothing changed, so nothing is parsed a second time.
+    let mut ws = Workspace::new(roots.clone(), PrefixMap::default());
+    ws.expect_initial_index();
+    assert_eq!(ws.merge_initial_index(read()), knowledge_and_data());
+    assert!(ws.knowledge().is_described("http://old.org/Thing"));
+
+    let mut ws = Workspace::new(roots.clone(), PrefixMap::default());
+    ws.expect_initial_index();
+    let files = read();
+    std::fs::write(&pf, "@prefix ex: <http://new.org/ns#> .\n").unwrap();
+    ws.files_changed(&[(pf, Change::Changed)]);
+    let fx = ws.merge_initial_index(files);
+    assert_eq!(
+        fx,
+        Effects {
+            reparse: vec![a],
+            ..knowledge_and_data()
+        }
+    );
+    apply_reparse(&mut ws, fx);
+    assert!(ws.knowledge().is_described("http://new.org/ns#Thing"));
+    assert!(!ws.knowledge().is_described("http://old.org/Thing"));
+}
+
 #[test]
 fn a_panic_in_analysis_is_that_document_s_error_not_the_end_of_the_server() {
     let quiet = QuietPanics::new();
@@ -1091,7 +1163,7 @@ fn prefixes_are_cached_by_file_and_a_change_reaches_only_the_files_it_serves() {
     // The reparse lands only for files still as they were and with today's prefixes.
     let jobs = ws.prefix_jobs(stale);
     let parsed = ws.reader().parse(jobs);
-    assert_eq!(ws.add_reparsed(parsed), 2);
+    assert_eq!(ws.add_reparsed(parsed), knowledge_and_data());
     assert!(ws.disk[&uri(&files[0])].external.contains_key("three"));
 
     // A prefixes.ttl created later takes over the files below it.
@@ -1111,7 +1183,238 @@ fn prefixes_are_cached_by_file_and_a_change_reaches_only_the_files_it_serves() {
     ws.settings_prefixes
         .insert("later".into(), "http://later.org/".into());
     ws.prefixes_changed(None);
-    assert_eq!(ws.add_reparsed(parsed), 0);
+    assert_eq!(ws.add_reparsed(parsed), Effects::default());
+}
+
+/// B1/S9/B1-S9-6: a checkout writes `a.ttl` and a new prefixes.ttl, and the
+/// data file's event comes first. Its parse reads the new prefixes.ttl
+/// (the folder cache was emptied by an earlier event elsewhere); the event
+/// of the prefixes.ttl must still reach the other files of the folder.
+#[test]
+fn a_prefix_file_event_after_a_lazy_read_still_reaches_the_other_files() {
+    let root = TempDir::new("prefix-order");
+    let data = "ex:a ex:p ex:b .\n";
+    let a = write(&root.0, "data/a.ttl", data);
+    let z = write(&root.0, "data/z.ttl", data);
+    let other = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix o: <http://o.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone(), z.clone(), other.clone()]);
+    std::fs::write(&other, "@prefix o: <http://o.org/2/> .\n").unwrap();
+    ws.files_changed(&[(other, Change::Changed)]);
+
+    std::fs::write(&a, format!("{data}# changed\n")).unwrap();
+    let pf = write(
+        &root.0,
+        "data/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    ws.files_changed(&[(a.clone(), Change::Changed)]);
+    let fx = ws.files_changed(&[(pf.clone(), Change::Created)]);
+    assert_eq!(fx.reparse, std::slice::from_ref(&z));
+    apply_reparse(&mut ws, fx);
+    for f in [&a, &z] {
+        assert_eq!(undeclared(&mut ws, f), 0, "{f:?}");
+    }
+    // The same event again (the echo of a save) changes nothing.
+    assert_eq!(
+        ws.files_changed(&[(pf, Change::Changed)]).reparse,
+        [] as [PathBuf; 0]
+    );
+}
+
+/// B1/S9/B1-S9-1: the prefix file is named exactly `prefixes.ttl`, on every
+/// volume. Where letter case is ignored, `Prefixes.ttl` opens for that name
+/// (it supplied prefixes, and no change to it reached any file); it is no
+/// prefix file there either. The control: the exact name is one.
+#[test]
+fn a_prefix_file_in_another_letter_case_is_treated_the_same_on_every_volume() {
+    let declares = "@prefix ex: <http://example.org/> .\n";
+    let drops = "@prefix other: <http://example.org/> .\n";
+    for (name, before, after) in [("Prefixes.ttl", 3, 3), ("prefixes.ttl", 0, 3)] {
+        let root = TempDir::new("prefix-case");
+        let pf = write(&root.0, name, declares);
+        let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+        if name != PREFIX_FILE {
+            let ignored = root.0.join(PREFIX_FILE).is_file();
+            println!("this volume ignores letter case: {ignored}");
+        }
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}");
+        std::fs::write(&pf, drops).unwrap();
+        let fx = ws.files_changed(&[(pf.clone(), Change::Changed)]);
+        apply_reparse(&mut ws, fx);
+        assert_eq!(undeclared(&mut ws, &a), after, "{name}, changed on disk");
+        // Open, edited and saved: an open document below follows too.
+        ws.open_doc(uri(&a), "ex:a ex:p ex:b .\n".into(), 1);
+        ws.open_doc(uri(&pf), drops.into(), 1);
+        ws.change_doc(&uri(&pf), 2, vec![full(declares)], Encoding::Utf16);
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}, edited");
+        std::fs::write(&pf, declares).unwrap();
+        ws.save_doc(&uri(&pf));
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}, saved");
+    }
+    // A link named prefixes.ttl is one, whatever its target is called.
+    #[cfg(unix)]
+    {
+        let root = TempDir::new("prefix-link");
+        let target = write(&root.0, "shared/Common.ttl", declares);
+        std::os::unix::fs::symlink(&target, root.0.join("prefixes.ttl")).unwrap();
+        let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![a.clone()]);
+        assert_eq!(undeclared(&mut ws, &a), 0);
+    }
+}
+
+/// Found by the replay oracle on Windows: a prefixes.ttl is saved, and
+/// within one tick of the file system's clock it is written again with
+/// other text of the same length (in place, or deleted and made again).
+/// Its modification time and its length are those of the save, and the
+/// event is still a change: what the file says counts, not its stamp.
+#[test]
+fn a_prefix_file_rewritten_within_one_tick_of_the_clock_is_read_again() {
+    let one = "@prefix ex: <http://example.org/one#> .\n";
+    let two = "@prefix ex: <http://example.org/two#> .\n";
+    for deleted_first in [false, true] {
+        let root = TempDir::new("prefix-same-stamp");
+        let pf = write(&root.0, "prefixes.ttl", one);
+        let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        ws.open_doc(uri(&pf), one.into(), 1);
+        ws.change_doc(&uri(&pf), 2, vec![full(two)], Encoding::Utf16);
+        std::fs::write(&pf, two).unwrap();
+        let fx = ws.save_doc(&uri(&pf));
+        apply_reparse(&mut ws, fx);
+        assert!(ws.knowledge().is_described("http://example.org/two#Thing"));
+
+        let saved_at = std::fs::metadata(&pf).unwrap().modified().unwrap();
+        let mut events = vec![(pf.clone(), Change::Changed)];
+        if deleted_first {
+            std::fs::remove_file(&pf).unwrap();
+            events = vec![(pf.clone(), Change::Deleted), (pf.clone(), Change::Created)];
+        }
+        std::fs::write(&pf, one).unwrap();
+        let file = std::fs::File::options().write(true).open(&pf).unwrap();
+        file.set_modified(saved_at).unwrap();
+        drop(file);
+        let fx = ws.files_changed(&events);
+        apply_reparse(&mut ws, fx);
+        assert!(
+            ws.knowledge().is_described("http://example.org/one#Thing"),
+            "deleted first: {deleted_first}"
+        );
+        // The same event again, the file as it is: no change.
+        let echo = ws.files_changed(&[(pf, Change::Changed)]);
+        assert_eq!(echo, Effects::default(), "deleted first: {deleted_first}");
+    }
+}
+
+/// Found by the replay oracle with a clock that does not move: a
+/// prefixes.ttl is deleted and made again as it was (a checkout and back),
+/// and before any event comes a file below it is read, without the
+/// prefixes. The events come late and find the file saying what it said;
+/// they are a change all the same, for what was read meanwhile.
+#[test]
+fn a_prefix_file_deleted_and_made_again_as_it_was_reaches_what_was_read_meanwhile() {
+    let root = TempDir::new("prefix-gone-and-back");
+    let one = "@prefix ex: <http://example.org/one#> .\n";
+    let pf = write(&root.0, "prefixes.ttl", one);
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![pf.clone(), a.clone()]);
+    ws.files_changed(&[(pf.clone(), Change::Changed)]);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+
+    std::fs::remove_file(&pf).unwrap();
+    // An event elsewhere empties the folder cache; then `a.ttl` is read.
+    let other = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix o: <http://o.org/> .\n",
+    );
+    ws.files_changed(&[(other, Change::Created)]);
+    std::fs::write(&a, "ex:a ex:p ex:c .\n").unwrap();
+    ws.files_changed(&[(a.clone(), Change::Changed)]);
+    assert_eq!(undeclared(&mut ws, &a), 3, "read while the file was gone");
+
+    std::fs::write(&pf, one).unwrap();
+    let fx = ws.files_changed(&[(pf.clone(), Change::Deleted), (pf, Change::Created)]);
+    apply_reparse(&mut ws, fx);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+}
+
+/// The name rule holds after the first lookup too. On a volume that
+/// ignores letter case, `prefixes.ttl` still opens the file after it was
+/// renamed to `Prefixes.ttl`, with the stamp it had: the rename is the end
+/// of the prefix file all the same, and a rename back is a new one.
+#[test]
+fn a_prefix_file_renamed_to_another_letter_case_is_gone_and_renamed_back_is_there() {
+    let root = TempDir::new("prefix-case-rename");
+    let exact = write(
+        &root.0,
+        "prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let other = root.0.join("Prefixes.ttl");
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let open = root.0.join("open.ttl");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![exact.clone(), a.clone()]);
+    ws.open_doc(uri(&open), "ex:a ex:p ex:b .\n".into(), 1);
+    assert_eq!(
+        (undeclared(&mut ws, &a), undeclared(&mut ws, &open)),
+        (0, 0)
+    );
+    // An event was handled for the file as it is: its stamp is announced.
+    ws.files_changed(&[(exact.clone(), Change::Changed)]);
+
+    for (round, (from, to, want)) in [(&exact, &other, 3), (&other, &exact, 0)]
+        .into_iter()
+        .cycle()
+        .take(4)
+        .enumerate()
+    {
+        std::fs::rename(from, to).unwrap();
+        let fx = ws.files_changed(&[
+            (from.clone(), Change::Deleted),
+            (to.clone(), Change::Created),
+        ]);
+        apply_reparse(&mut ws, fx);
+        assert_eq!(
+            undeclared(&mut ws, &a),
+            want,
+            "round {round}, the closed file"
+        );
+        assert_eq!(
+            undeclared(&mut ws, &open),
+            want,
+            "round {round}, the open one"
+        );
+    }
+}
+
+/// A link named `Prefixes.ttl` is no prefix file, whatever its target is
+/// called: the directory entry's own name is the one that counts.
+#[cfg(unix)]
+#[test]
+fn a_link_in_another_letter_case_to_a_prefix_file_is_no_prefix_file() {
+    let root = TempDir::new("prefix-case-link");
+    let target = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    std::os::unix::fs::symlink(&target, root.0.join("Prefixes.ttl")).unwrap();
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone()]);
+    assert_eq!(undeclared(&mut ws, &a), 3);
 }
 
 #[cfg(windows)]
@@ -1558,6 +1861,37 @@ fn change_doc_applies_ranged_changes_in_order() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Some clients send the largest column for "the end of the line": the
+/// change is applied there, in both encodings, whatever the line holds.
+#[test]
+fn a_column_of_u32_max_is_the_end_of_its_line() {
+    // (text, line, UTF-16 column, UTF-8 column, text with `X` from there to the line's end)
+    let cases = [
+        (
+            "ex:a ex:p \"\u{e9}\" .\nex:b ex:p 2 .\n",
+            (0, 12, 13),
+            "ex:a ex:p \"\u{e9}X\nex:b ex:p 2 .\n",
+        ),
+        (
+            "# \u{1F600} smile\r\nex:b ex:p 2 .\n",
+            (0, 5, 7),
+            "# \u{1F600} X\r\nex:b ex:p 2 .\n",
+        ),
+        ("ab\rcd\r", (1, 1, 1), "ab\rcX\r"),
+        ("ab\n\u{4e2d}d", (1, 1, 3), "ab\n\u{4e2d}X"),
+    ];
+    for (before, (line, utf16, utf8), after) in cases {
+        for (enc, col) in [(Encoding::Utf16, utf16), (Encoding::Utf8, utf8)] {
+            let mut ws = Workspace::default();
+            let uri = "file:///w/a.ttl";
+            ws.open_doc(uri.into(), before.into(), 1);
+            let to_the_end = ranged((line, col), (line, u32::MAX), "X");
+            ws.change_doc(uri, 2, vec![to_the_end], enc);
+            assert_eq!(ws.text(uri), Some(after), "{enc:?} {before:?}");
+        }
+    }
+}
+
 #[test]
 fn fifty_changes_in_one_notification_are_fifty_notifications_of_one() {
     let start =
@@ -1642,7 +1976,14 @@ fn analyses_after_edits_match_a_fresh_open() {
              ex:a ex:p \"\u{e9}\" .\rex:b ex:q ex:c .\n{long}\nex:d ex:p ex:e .\n"
     );
     let mut ws = Workspace::default();
-    let uri = "file:///w/a.ttl";
+    // Without a drive, Windows makes no path of a `file:` URI, and the
+    // prefix file's folder is found by path.
+    let w = if cfg!(windows) {
+        "file:///C:/w"
+    } else {
+        "file:///w"
+    };
+    let uri = &format!("{w}/a.ttl");
     ws.open_doc(uri.into(), text, 1);
     assert_as_fresh(&mut ws, uri, "open");
     let edited = |ws: &Workspace| matches!(ws.open[uri].analyzed, Analyzed::Edited { .. });
@@ -1696,10 +2037,11 @@ fn analyses_after_edits_match_a_fresh_open() {
     );
     assert!(matches!(ws.open[uri].analyzed, Analyzed::No));
     assert_as_fresh(&mut ws, uri, "full then ranged in one batch");
-    // New prefixes: analyzed again from the same text, then edited.
+    // New prefixes (none the text uses, so a fresh open of the text alone
+    // reads the same): analyzed again from the same text, then edited.
     ws.open_doc(
-        "file:///w/prefixes.ttl".into(),
-        "@prefix ex: <http://e/> .\n".into(),
+        format!("{w}/prefixes.ttl"),
+        "@prefix other: <http://e/> .\n".into(),
         1,
     );
     assert!(matches!(ws.open[uri].analyzed, Analyzed::Outdated(_)));
@@ -1920,6 +2262,7 @@ fn an_edit_to_an_open_prefix_file_reaches_open_documents_now_and_indexed_files_o
     let indexed = |ws: &Workspace| ws.indexed_analysis(&uri(&served[0])).unwrap().clone();
     assert!(indexed(&ws).external.contains_key("one"));
 
+    std::fs::write(&pf, "@prefix uno: <http://uno.org/> .\n").unwrap();
     let mut fx = ws.save_doc(&uri(&pf));
     fx.reparse.sort();
     assert_eq!(
@@ -1929,6 +2272,205 @@ fn an_edit_to_an_open_prefix_file_reaches_open_documents_now_and_indexed_files_o
             ..knowledge_and_data()
         }
     );
+}
+
+/// B1/S9/B1-S9-5: while a prefixes.ttl has unsaved edits, the open documents
+/// read the buffer and every closed file reads the file, also one that is
+/// indexed again meanwhile (it changed on disk, or its tab was closed).
+#[test]
+fn an_indexed_file_parsed_again_reads_the_saved_prefixes_not_the_unsaved_ones() {
+    let root = TempDir::new("fx-unsaved-prefixes");
+    let saved = "@prefix ex: <http://example.org/> .\n";
+    let data = "ex:a ex:p ex:b .\n";
+    let pf = write(&root.0, "prefixes.ttl", saved);
+    let one = write(&root.0, "one.ttl", data);
+    let two = write(&root.0, "two.ttl", data);
+    let three = write(&root.0, "three.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![pf.clone(), one.clone(), two.clone(), three.clone()]);
+    ws.open_doc(uri(&pf), saved.into(), 1);
+    let unsaved = vec![full("@prefix other: <http://example.org/> .\n")];
+    ws.change_doc(&uri(&pf), 2, unsaved, Encoding::Utf16);
+
+    std::fs::write(&two, format!("{data}# touched\n")).unwrap();
+    ws.files_changed(&[(two.clone(), Change::Changed)]);
+    ws.open_doc(uri(&three), data.into(), 1);
+    assert!(
+        ws.analysis(&uri(&three))
+            .unwrap()
+            .external
+            .contains_key("other")
+    );
+    ws.close_doc(&uri(&three));
+    for f in [&one, &two, &three] {
+        let indexed = ws.indexed_analysis(&uri(f)).unwrap();
+        assert!(indexed.external.contains_key("ex"), "{f:?}");
+        assert_eq!(undeclared(&mut ws, f), 0, "{f:?}");
+    }
+    // An open document reads the unsaved prefixes.
+    ws.open_doc(uri(&one), data.into(), 1);
+    assert!(
+        ws.analysis(&uri(&one))
+            .unwrap()
+            .external
+            .contains_key("other")
+    );
+    assert_eq!(undeclared(&mut ws, &one), 3);
+}
+
+/// A1/S9/S9-7: a prefixes.ttl open in a tab changes on disk (a pull). The
+/// closed files follow the file, whether the editor's reload of the buffer
+/// comes before the watcher's event or after it.
+#[test]
+fn an_open_prefix_file_changed_on_disk_reaches_the_closed_files() {
+    let old = "@prefix ex: <http://example.org/old#> .\n";
+    let new = "@prefix ex: <http://example.org/new#> .\n";
+    for reload_first in [true, false] {
+        let root = TempDir::new("fx-open-prefixes-disk");
+        let pf = write(&root.0, "prefixes.ttl", old);
+        let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        ws.open_doc(uri(&pf), old.into(), 1);
+        std::fs::write(&pf, new).unwrap();
+        if reload_first {
+            ws.change_doc(&uri(&pf), 2, vec![full(new)], Encoding::Utf16);
+        }
+        let fx = ws.files_changed(&[(pf.clone(), Change::Changed)]);
+        assert_eq!(
+            fx,
+            Effects {
+                reparse: vec![a],
+                ..knowledge_and_data()
+            },
+            "reload first: {reload_first}"
+        );
+        apply_reparse(&mut ws, fx);
+        if !reload_first {
+            ws.change_doc(&uri(&pf), 2, vec![full(new)], Encoding::Utf16);
+        }
+        assert!(ws.knowledge().is_described("http://example.org/new#Thing"));
+        assert!(!ws.knowledge().is_described("http://example.org/old#Thing"));
+        // The watcher's echo of a save is no second change.
+        ws.save_doc(&uri(&pf));
+        let echo = ws.files_changed(&[(pf, Change::Changed)]);
+        assert_eq!(echo, Effects::default());
+    }
+}
+
+/// The context twin of A1/S9/S9-7: an open context file is reloaded from
+/// the disk (a pull), and the closed documents that use it follow.
+#[test]
+fn an_open_context_file_reloaded_from_disk_reaches_its_closed_users() {
+    let root = TempDir::new("fx-open-context-disk");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    std::fs::write(&ctx, named_in("c2")).unwrap();
+    ws.change_doc(&uri(&ctx), 2, vec![full(&named_in("c2"))], Encoding::Utf16);
+    let fx = ws.files_changed(&[(ctx, Change::Changed)]);
+    assert_eq!(fx, knowledge_and_data());
+    let indexed = ws.indexed_analysis(&uri(&closed)).unwrap();
+    assert_eq!(
+        predicates(&indexed.parsed.triples),
+        ["http://example.org/c2#name"]
+    );
+}
+
+/// A1/A5/A5-6: a new prefixes.ttl that is not saved yet supplies its
+/// prefixes to the open documents below it. The closed files keep what the
+/// disk says: nothing here, and below `sub/` the saved prefixes.ttl above.
+#[test]
+fn a_new_unsaved_prefix_file_supplies_prefixes_to_open_documents() {
+    let root = TempDir::new("fx-new-prefixes");
+    let data = "ex:a ex:p ex:b .\n";
+    let closed = write(&root.0, "closed.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    let a = uri(&root.0.join("a.ttl"));
+    let deep = uri(&root.0.join("sub/deep.ttl"));
+    ws.open_doc(a.clone(), data.into(), 1);
+    ws.open_doc(deep.clone(), data.into(), 1);
+    assert_eq!(undeclared(&mut ws, &root.0.join("a.ttl")), 3);
+
+    let pf = uri(&root.0.join("prefixes.ttl"));
+    let fx = ws.open_doc(
+        pf.clone(),
+        "@prefix ex: <http://example.org/> .\n".into(),
+        1,
+    );
+    assert_eq!(fx, knowledge_and_data());
+    for open in [&a, &deep] {
+        let now = ws.analysis(open).unwrap();
+        assert!(now.external.contains_key("ex"), "{open}");
+        let diagnostics = kept_diagnostics(&mut ws, open);
+        assert_eq!(count(&diagnostics, "undeclared-prefix"), 0, "{open}");
+    }
+    ws.files_changed(&[(closed.clone(), Change::Changed)]);
+    assert!(
+        ws.indexed_analysis(&uri(&closed))
+            .unwrap()
+            .external
+            .is_empty()
+    );
+
+    // A nearer unsaved one wins for the open documents below it only.
+    let nearer = uri(&root.0.join("sub/prefixes.ttl"));
+    ws.open_doc(
+        nearer.clone(),
+        "@prefix sub: <http://sub.org/> .\n".into(),
+        1,
+    );
+    assert!(ws.analysis(&deep).unwrap().external.contains_key("sub"));
+    assert!(ws.analysis(&a).unwrap().external.contains_key("ex"));
+    ws.close_doc(&nearer);
+    assert!(ws.analysis(&deep).unwrap().external.contains_key("ex"));
+
+    // Closed without a save: its prefixes are gone with the buffer.
+    ws.close_doc(&pf);
+    assert_eq!(undeclared(&mut ws, &root.0.join("a.ttl")), 3);
+}
+
+/// An edit of an open prefixes.ttl that leaves its prefixes as they were (a
+/// comment, a blank) outdates no analysis; one that changes a prefix does.
+#[test]
+fn an_edit_of_a_prefix_file_that_changes_no_prefix_analyses_nothing_again() {
+    let root = TempDir::new("fx-prefix-comment");
+    let text = "@prefix ex: <http://example.org/> .\n";
+    let pf = write(&root.0, "prefixes.ttl", text);
+    write(
+        &root.0,
+        "own/prefixes.ttl",
+        "@prefix two: <http://two.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    let below = uri(&root.0.join("deeper/a.ttl"));
+    let query = uri(&root.0.join("q.rq"));
+    let own = uri(&root.0.join("own/b.ttl"));
+    ws.open_doc(below.clone(), "ex:a ex:p ex:b .\n".into(), 1);
+    ws.open_doc(query.clone(), "SELECT * WHERE { ?s ex:p ?o }\n".into(), 1);
+    ws.open_doc(own.clone(), "two:a two:p two:b .\n".into(), 1);
+    let (a, q, b) = (
+        ws.analysis(&below).unwrap(),
+        ws.sparql(&query).unwrap(),
+        ws.analysis(&own).unwrap(),
+    );
+    ws.open_doc(uri(&pf), text.into(), 1);
+    assert!(Arc::ptr_eq(&a, &ws.analysis(&below).unwrap()), "opened");
+    let comment = vec![full(&format!("{text}# a comment\n"))];
+    ws.change_doc(&uri(&pf), 2, comment, Encoding::Utf16);
+    assert!(Arc::ptr_eq(&a, &ws.analysis(&below).unwrap()), "a comment");
+    assert!(Arc::ptr_eq(&q, &ws.sparql(&query).unwrap()), "a comment");
+    let renamed = vec![full("@prefix ex: <http://example.org/2/> .\n")];
+    ws.change_doc(&uri(&pf), 3, renamed, Encoding::Utf16);
+    let now = ws.analysis(&below).unwrap();
+    assert!(!Arc::ptr_eq(&a, &now));
+    assert_eq!(now.external["ex"], "http://example.org/2/");
+    assert!(!Arc::ptr_eq(&q, &ws.sparql(&query).unwrap()));
+    // A folder with a prefixes.ttl of its own reads that one, as before.
+    assert!(Arc::ptr_eq(&b, &ws.analysis(&own).unwrap()));
 }
 
 #[test]
@@ -1958,6 +2500,104 @@ fn closing_a_context_file_with_unsaved_edits_reaches_its_users() {
     assert_eq!(ws.close_doc(&uri(&ctx)), knowledge_and_data());
     assert_eq!(triples(&mut ws), 1);
     assert!(!Arc::ptr_eq(&before, &indexed(&ws)));
+}
+
+/// A1/S9/S9-6: the context file of a deleted folder goes with it. The
+/// documents that use it, open and closed, say that the context is gone.
+#[test]
+fn a_deleted_folder_takes_its_context_file_along() {
+    let root = TempDir::new("fx-folder-context");
+    write(&root.0, "ctx/ctx.jsonld", CTX);
+    let uses = USES_CTX.replace("ctx.jsonld", "ctx/ctx.jsonld");
+    let closed = write(&root.0, "b.jsonld", &uses);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    let user = uri(&root.0.join("data.jsonld"));
+    ws.open_doc(user.clone(), uses, 1);
+    assert_eq!(context_errors(&mut ws, &user), Vec::<String>::new());
+
+    std::fs::remove_dir_all(root.0.join("ctx")).unwrap();
+    let before = INDEX_PASSES.with(|c| c.get());
+    let fx = ws.files_changed(&[(root.0.join("ctx"), Change::Deleted)]);
+    assert_eq!(
+        fx,
+        Effects {
+            on_disk: vec![root.0.join("ctx")],
+            ..knowledge_and_data()
+        }
+    );
+    assert_eq!(INDEX_PASSES.with(|c| c.get()) - before, 1);
+    assert_eq!(context_errors(&mut ws, &user).len(), 1);
+    assert_eq!(context_errors(&mut ws, &uri(&closed)).len(), 1);
+}
+
+/// B2/T1/b2-T1-12: an unsaved edit of an open context file analyzes its
+/// open users again and parses no closed file; the closed users are parsed
+/// with the buffer's text when a request that reads them asks, once.
+#[test]
+fn an_edit_to_an_open_context_parses_no_closed_file_until_asked() {
+    let root = TempDir::new("fx-context-settle");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    let passes = || INDEX_PASSES.with(|c| c.get());
+    let before = passes();
+    let unsaved = vec![full(&named_in("c2"))];
+    ws.change_doc(&uri(&ctx), 2, unsaved, Encoding::Utf16);
+    assert_eq!(passes(), before, "an edit parsed a closed file");
+    let indexed =
+        |ws: &Workspace| predicates(&ws.indexed_analysis(&uri(&closed)).unwrap().parsed.triples);
+    assert_eq!(indexed(&ws), ["http://example.org/c#name"]);
+
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(passes(), before + 1);
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+    assert_eq!(passes(), before + 1, "a second call parsed again");
+
+    // No document uses a context: an edit looks for none.
+    ws.close_doc(&uri(&ctx));
+    std::fs::write(&closed, r#"{"@id": "http://example.org/d"}"#).unwrap();
+    ws.files_changed(&[(closed, Change::Changed)]);
+    let before = passes();
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+    assert_eq!(passes(), before);
+}
+
+/// Found by the replay oracle: a closed user parsed where no open document
+/// is seen (the index thread, a reparse) read the context file, not the
+/// open buffer. It follows the buffer when a request reads it.
+#[test]
+fn a_user_parsed_off_the_main_loop_follows_the_open_context_when_asked() {
+    let root = TempDir::new("fx-context-off-loop");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.expect_initial_index();
+    let mut index = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    index.use_shared_contexts(ws.shared_contexts());
+    let files = index.parse_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    // Opened with unsaved text before the index lands.
+    ws.open_doc(uri(&ctx), named_in("c2"), 1);
+    let fx = ws.merge_initial_index(files);
+    apply_reparse(&mut ws, fx);
+    let indexed =
+        |ws: &Workspace| predicates(&ws.indexed_analysis(&uri(&closed)).unwrap().parsed.triples);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+
+    // A reparse reads the files too.
+    let jobs = ws.prefix_jobs(vec![closed.clone()]);
+    let parsed = ws.reader().parse(jobs);
+    ws.add_reparsed(parsed);
+    assert_eq!(indexed(&ws), ["http://example.org/c#name"]);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
 }
 
 /// JSON-LD documents that name one context file under different spellings
@@ -2227,6 +2867,104 @@ fn a_deleted_folder_forgets_the_files_below_it() {
     );
 }
 
+/// B2/T6/b2-T6-12: a deleted path is a folder whatever its name says. One
+/// `Deleted` event for a folder named as a file of a watched kind removes
+/// the files indexed below it. A deleted file that was indexed is a file:
+/// nothing is parsed for it.
+#[test]
+fn a_deleted_folder_named_like_a_file_forgets_the_files_below_it() {
+    for name in ["vocab.json", "data.ttl", "q.rq"] {
+        let root = TempDir::new("fx-folder-as-file");
+        let below = write(&root.0, &format!("{name}/a.ttl"), TTL);
+        let kept = write(&root.0, "kept.ttl", TTL);
+        let plain = write(&root.0, "plain.ttl", TTL);
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![below.clone(), kept.clone(), plain.clone()]);
+        let gone = root.0.join(name);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let fx = ws.files_changed(&[(gone.clone(), Change::Deleted)]);
+        assert_eq!(
+            fx,
+            Effects {
+                on_disk: vec![gone],
+                closed_files: name == "q.rq",
+                ..knowledge_and_data()
+            },
+            "{name}"
+        );
+        assert!(!ws.is_indexed(&uri(&below)), "{name}");
+        assert!(ws.knowledge().get(&uri(&below)).is_none(), "{name}");
+        assert!(ws.is_indexed(&uri(&kept)), "{name}");
+
+        std::fs::remove_file(&plain).unwrap();
+        let before = INDEX_PASSES.with(|c| c.get());
+        ws.files_changed(&[(plain.clone(), Change::Deleted)]);
+        assert_eq!(INDEX_PASSES.with(|c| c.get()), before);
+        assert!(!ws.is_indexed(&uri(&plain)) && ws.is_indexed(&uri(&kept)));
+    }
+}
+
+/// A1/S9/S9-5: the prefixes.ttl of a deleted folder goes with it. A file
+/// made later in a folder of that name does not get its prefixes, and an
+/// open document below it is analyzed again without them.
+#[test]
+fn a_deleted_folder_takes_its_prefix_file_along() {
+    let root = TempDir::new("fx-folder-prefixes");
+    let data = "ex:a ex:p ex:b .\n";
+    write(
+        &root.0,
+        "sub/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let a = write(&root.0, "sub/a.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    assert_eq!(undeclared(&mut ws, &a), 0);
+    let unsaved = root.0.join("sub/unsaved.ttl");
+    ws.open_doc(uri(&unsaved), data.into(), 1);
+    assert_eq!(undeclared(&mut ws, &unsaved), 0);
+
+    std::fs::remove_dir_all(root.0.join("sub")).unwrap();
+    let fx = ws.files_changed(&[(root.0.join("sub"), Change::Deleted)]);
+    assert!(fx.knowledge && fx.data, "{fx:?}");
+    assert_eq!(undeclared(&mut ws, &unsaved), 3);
+    write(&root.0, "sub/a.ttl", data);
+    ws.files_changed(&[(a.clone(), Change::Created)]);
+    assert_eq!(undeclared(&mut ws, &a), 3);
+}
+
+/// A deleted folder takes the answers cached for its directories along,
+/// whatever was read of its prefixes.ttl. Here the file was open, so the
+/// open documents read its buffer and its saved state was never read; the
+/// folder is made again without it, and a file in it reads the
+/// prefixes.ttl above, not the one that is gone.
+#[test]
+fn a_deleted_folder_forgets_which_prefix_file_served_it() {
+    let root = TempDir::new("fx-folder-prefix-cache");
+    let data = "ex:a ex:p ex:b .\n";
+    write(
+        &root.0,
+        "prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let own = write(
+        &root.0,
+        "sub/prefixes.ttl",
+        "@prefix other: <http://o.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.open_doc(uri(&own), "@prefix other: <http://o.org/> .\n".into(), 1);
+    let unsaved = root.0.join("sub/unsaved.ttl");
+    ws.open_doc(uri(&unsaved), data.into(), 1);
+    assert_eq!(undeclared(&mut ws, &unsaved), 3);
+
+    std::fs::remove_dir_all(root.0.join("sub")).unwrap();
+    ws.files_changed(&[(root.0.join("sub"), Change::Deleted)]);
+    let a = write(&root.0, "sub/a.ttl", data);
+    ws.files_changed(&[(a.clone(), Change::Created)]);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+}
+
 /// One watcher batch that deletes a folder and then creates a file in it
 /// (as `git checkout` can) keeps the new file indexed.
 #[test]
@@ -2348,6 +3086,12 @@ fn fresh_diagnostics(ws: &Workspace, uri: &str) -> Vec<Diagnostic> {
     )
 }
 
+/// How many undeclared prefixes the diagnostics of the document at `path`
+/// (open, or indexed) report.
+fn undeclared(ws: &mut Workspace, path: &Path) -> usize {
+    count(&kept_diagnostics(ws, &uri(path)), "undeclared-prefix")
+}
+
 fn count(ds: &[Diagnostic], code: &str) -> usize {
     let code = Some(lsp_types::NumberOrString::String(code.into()));
     ds.iter().filter(|d| d.code == code).count()
@@ -2402,6 +3146,78 @@ fn an_edit_in_one_statement_checks_only_its_window_again() {
     assert_eq!(ws.open[uri].kept.checked.statements, 2);
     assert_eq!(got, fresh_diagnostics(&ws, uri));
     assert_eq!(count(&got, "invalid-literal"), 40);
+}
+
+/// B2/T5/b2-T5-9: `knowledge` reads the set of the open documents whose
+/// analysis is out of date, whatever made it so: an edit, an edit of the
+/// prefixes.ttl, a change of a context, a new context loader. Each time it
+/// analyzes those documents and no other, once, and every document then
+/// gives the diagnostics a fresh workspace gives.
+#[test]
+fn knowledge_analyses_each_stale_open_document_once_whatever_outdated_it() {
+    // Without a drive, Windows makes no path of a `file:` URI.
+    let w = if cfg!(windows) {
+        "file:///C:/w"
+    } else {
+        "file:///w"
+    };
+    let at = |name: &str| format!("{w}/{name}");
+    let (a, nt, pf) = (at("a.ttl"), at("b.nt"), at("prefixes.ttl"));
+    let (ctx, user, own) = (at("ctx.jsonld"), at("d.jsonld"), at("e.jsonld"));
+    let mut ws = Workspace::default();
+    ws.set_check_incremental(true);
+    ws.open_doc(pf.clone(), "@prefix ex: <http://e.org/> .\n".into(), 1);
+    ws.open_doc(a.clone(), "ex:a ex:p ex:b .\n".into(), 1);
+    let triple = "<http://e.org/s> <http://e.org/p> <http://e.org/o> .\n";
+    ws.open_doc(nt.clone(), triple.into(), 1);
+    ws.open_doc(ctx.clone(), named_in("c"), 1);
+    ws.open_doc(user.clone(), using("ctx.jsonld"), 1);
+    ws.open_doc(own.clone(), named_in("own"), 1);
+    let all = [&a, &nt, &pf, &ctx, &user, &own];
+    // The documents `knowledge` analyzed, and every document as fresh.
+    let analysed = |ws: &mut Workspace, step: &str| -> Vec<String> {
+        ws.knowledge();
+        let mut uris: Vec<String> = ws.take_parse_log().into_iter().map(|r| r.uri).collect();
+        uris.sort();
+        for uri in all {
+            let got = kept_diagnostics(ws, uri);
+            assert_eq!(got, fresh_diagnostics(ws, uri), "{step}: {uri}");
+        }
+        assert!(ws.take_parse_log().is_empty(), "{step}: analyzed twice");
+        uris
+    };
+    let sorted = |uris: &[&String]| {
+        let mut uris: Vec<String> = uris.iter().map(|u| u.to_string()).collect();
+        uris.sort();
+        uris
+    };
+    assert_eq!(analysed(&mut ws, "opened"), sorted(&all));
+    assert_eq!(analysed(&mut ws, "nothing"), [] as [String; 0]);
+
+    let edit = vec![full("ex:a ex:p ex:c .\n")];
+    ws.change_doc(&a, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "an edit"), sorted(&[&a]));
+
+    let edit = vec![full("@prefix other: <http://e.org/> .\n")];
+    ws.change_doc(&pf, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "a prefix edit"), sorted(&[&a, &pf]));
+    assert_eq!(
+        count(&kept_diagnostics(&mut ws, &a), "undeclared-prefix"),
+        3
+    );
+
+    let edit = vec![full(&named_in("c2"))];
+    ws.change_doc(&ctx, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "a context"), sorted(&[&ctx, &user]));
+
+    ws.set_context_loader(fetching(false).0);
+    assert_eq!(analysed(&mut ws, "a loader"), sorted(&[&ctx, &user, &own]));
+
+    // A closed document is no longer looked at.
+    ws.change_doc(&a, 3, vec![full("ex:a ex:p ex:d .\n")], Encoding::Utf16);
+    ws.close_doc(&a);
+    ws.knowledge();
+    assert!(ws.take_parse_log().is_empty());
 }
 
 #[test]
@@ -2719,6 +3535,91 @@ fn timing_typing_in_the_middle_of_a_big_file_is_spliced() {
     assert!(first.as_millis() < 200, "{msg}");
 }
 
+/// How long one `didChange` with `changes` takes on `text`, the best of
+/// five, and the text it leaves.
+#[cfg(not(debug_assertions))]
+fn batch_time(
+    text: &str,
+    changes: &[TextDocumentContentChangeEvent],
+) -> (std::time::Duration, String) {
+    let uri = "file:///w/a.ttl";
+    let run = || {
+        let mut ws = Workspace::default();
+        ws.open_doc(uri.into(), text.into(), 1);
+        let changes = changes.to_vec();
+        let t = std::time::Instant::now();
+        ws.change_doc(uri, 2, changes, Encoding::Utf16);
+        (t.elapsed(), ws.text(uri).unwrap().to_string())
+    };
+    (0..5).map(|_| run()).min().unwrap()
+}
+
+/// Whether twice the input took about twice the time: at most 2.2 times,
+/// and `slack_ms` more, because the larger text leaves a processor cache the
+/// smaller one fits in. A batch that takes quadratic time is hundreds of
+/// milliseconds over.
+#[cfg(not(debug_assertions))]
+fn about_twice(small: std::time::Duration, large: std::time::Duration, slack_ms: f64) -> bool {
+    large.as_secs_f64() * 1e3 <= 2.2 * small.as_secs_f64() * 1e3 + slack_ms
+}
+
+/// A Replace All on one long line (a minified file) sends one change per
+/// match, from the end of the line (Monaco) or from its start. Each change
+/// is found from the one before it, not from the start of the line: twice
+/// the matches on twice the line take about twice the time, not four times.
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_a_batch_of_edits_on_one_long_line_is_linear_in_utf16() {
+    // `# é`, then `n` words of eight bytes: the first letter of each becomes `b`.
+    let line = |n: usize, word: &str| format!("# \u{e9}{}\n", word.repeat(n));
+    let change = |k: usize| {
+        let col = 3 + 8 * k as u32 + 1;
+        ranged((0, col), (0, col + 1), "b")
+    };
+    for from_the_end in [true, false] {
+        let time = |n: usize| {
+            let mut changes: Vec<_> = (0..n).map(change).collect();
+            if from_the_end {
+                changes.reverse();
+            }
+            let (took, text) = batch_time(&line(n, " aaaaaaa"), &changes);
+            assert!(
+                text == line(n, " baaaaaa"),
+                "{n} from_the_end={from_the_end}"
+            );
+            took
+        };
+        let (small, large) = (time(8_000), time(16_000));
+        assert!(
+            about_twice(small, large, 1.0),
+            "from_the_end={from_the_end}: 8,000 edits {small:?}, 16,000 edits {large:?}"
+        );
+    }
+}
+
+/// A Replace All of a text by one of the same length moves no line: twice
+/// the edits over twice the lines take about twice the time.
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_equal_length_edits_do_not_move_the_later_lines() {
+    // One edit every 32 lines: `ex:s` becomes `ex:t`.
+    let time = |edits: usize| {
+        let text = "ex:s ex:p ex:o .\n".repeat(32 * edits);
+        let changes: Vec<_> = (0..edits as u32)
+            .map(|k| ranged((32 * k, 3), (32 * k, 4), "t"))
+            .collect();
+        let (took, after) = batch_time(&text, &changes);
+        assert_eq!(after.matches("ex:t").count(), edits);
+        assert_eq!(after.len(), text.len());
+        took
+    };
+    let (small, large) = (time(10_000), time(20_000));
+    assert!(
+        about_twice(small, large, 5.0),
+        "10,000 edits over 320,000 lines {small:?}, 20,000 over 640,000 {large:?}"
+    );
+}
+
 /// Typing in a label in the middle of PATO (20 MB of RDF/XML, from
 /// `test/corpus`), one character at a time, as the server does on each
 /// keystroke: the analysis in full (RDF/XML is not spliced) with the
@@ -2889,7 +3790,7 @@ fn a_rejected_prefix_reparse_does_not_hide_an_open_document_from_its_context() {
     ws.open_doc(d.clone(), open.clone(), 1);
     ws.analysis(&d);
     let parsed = ws.reader().parse(jobs);
-    assert_eq!(ws.add_reparsed(parsed), 0);
+    assert_eq!(ws.add_reparsed(parsed), Effects::default());
     std::fs::write(&b, named_in("b2")).unwrap();
     ws.files_changed(&[(b, Change::Changed)]);
 
@@ -2920,6 +3821,33 @@ fn a_file_rewritten_during_the_initial_index_follows_its_new_context() {
     ws.merge_initial_index(files);
     std::fs::write(&c, named_in("c2")).unwrap();
     ws.files_changed(&[(c, Change::Changed)]);
+
+    let mut fresh = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    fresh.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    let want = triples_of(&mut fresh, &d);
+    assert_eq!(predicates(&want), ["http://example.org/c2#name"]);
+    assert_eq!(triples_of(&mut ws, &d), want);
+}
+
+/// B1/S9/B1-S9-7: the initial index reads closed D with context C as it
+/// was; C changes on disk before the index lands, when no record names D
+/// as its user yet. The merge lists D to parse again.
+#[test]
+fn a_context_changed_during_the_initial_index_reaches_its_closed_users() {
+    let root = TempDir::new("c1-index-context");
+    let c = write(&root.0, "c.jsonld", &named_in("c"));
+    let path = write(&root.0, "d.jsonld", &using("c.jsonld"));
+    let d = uri(&path);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.expect_initial_index();
+    let mut index = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    index.use_shared_contexts(ws.shared_contexts());
+    let files = index.parse_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));
+    std::fs::write(&c, named_in("c2")).unwrap();
+    ws.files_changed(&[(c, Change::Changed)]);
+    let fx = ws.merge_initial_index(files);
+    assert_eq!(fx.reparse, [path]);
+    apply_reparse(&mut ws, fx);
 
     let mut fresh = Workspace::new(vec![root.0.clone()], PrefixMap::default());
     fresh.index_paths(Workspace::scan_roots(std::slice::from_ref(&root.0)));

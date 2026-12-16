@@ -157,3 +157,358 @@ fn an_owl_file_has_the_diagnostics_check_reports_whatever_its_content() {
         }
     }
 }
+
+// ---- closed files: one answer, whoever asks ----
+
+use lsp_server::{Request, RequestId, Response};
+use std::collections::HashMap;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// The stdio server as an editor starts it (the workspace-diagnostics pass
+/// needs its threads), over the folder `root`, with `diagnostics.workspace`
+/// on and a cache of its own. Stopped when dropped.
+struct Editor {
+    child: Child,
+    stdin: ChildStdin,
+    messages: Receiver<Message>,
+    next_id: i32,
+    /// Every `publishDiagnostics` so far, by file ([`below_folder`]), in
+    /// order.
+    published: HashMap<String, Vec<Publication>>,
+}
+
+/// One `publishDiagnostics`: its version, and its diagnostics as lines to
+/// compare.
+type Publication = (Option<i64>, Vec<String>);
+
+const SEVERITIES: [&str; 5] = ["", "error", "warning", "info", "hint"];
+
+/// The binary under test; `TURTLE_LSP_BIN` names another one, as it does for
+/// the Node tests.
+fn binary() -> PathBuf {
+    std::env::var_os("TURTLE_LSP_BIN").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_turtle-lsp")),
+        PathBuf::from,
+    )
+}
+
+/// Diagnostics as the server sends them (0-based positions; the texts here
+/// are ASCII), as lines to compare.
+fn lines_of_server(diagnostics: &Value) -> Vec<String> {
+    let mut lines: Vec<String> = diagnostics
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let at = |end: &str, part: &str| d["range"][end][part].as_u64().unwrap() + 1;
+            format!(
+                "{}:{}-{}:{} {}[{}] {}",
+                at("start", "line"),
+                at("start", "character"),
+                at("end", "line"),
+                at("end", "character"),
+                SEVERITIES[d["severity"].as_u64().unwrap() as usize],
+                d["code"].as_str().unwrap_or_default(),
+                d["message"].as_str().unwrap()
+            )
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+impl Editor {
+    fn start(root: &Path) -> Editor {
+        let mut child = Command::new(binary())
+            .current_dir(root)
+            .env("TURTLE_LSP_CACHE_DIR", root.join(".cache"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, messages) = channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(m)) = Message::read(&mut stdout) {
+                if tx.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut editor = Editor {
+            child,
+            stdin,
+            messages,
+            next_id: 0,
+            published: HashMap::new(),
+        };
+        editor.ask(
+            "initialize",
+            json!({
+                "processId": null,
+                "capabilities": {},
+                "workspaceFolders": [{"uri": uri_of(root), "name": "w"}],
+                "initializationOptions": {"diagnostics": {"workspace": true}},
+            }),
+        );
+        editor.notify("initialized", json!({}));
+        editor
+    }
+
+    fn send(&mut self, message: Message) {
+        message.write(&mut self.stdin).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(Message::Notification(Notification::new(
+            method.into(),
+            params,
+        )));
+    }
+
+    /// Take what the server sent, for at most `wait`, until `done` says so.
+    /// False when the time ran out.
+    fn pump(&mut self, wait: Duration, mut done: impl FnMut(&Editor, &Message) -> bool) -> bool {
+        let end = Instant::now() + wait;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let Ok(message) = self.messages.recv_timeout(left) else {
+                return false;
+            };
+            match &message {
+                Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                    let uri = below_folder(n.params["uri"].as_str().unwrap()).to_string();
+                    let lines = lines_of_server(&n.params["diagnostics"]);
+                    let version = n.params["version"].as_i64();
+                    self.published
+                        .entry(uri)
+                        .or_default()
+                        .push((version, lines));
+                }
+                Message::Request(r) => {
+                    let answer = Response::new_ok(r.id.clone(), Value::Null);
+                    self.send(Message::Response(answer));
+                }
+                _ => {}
+            }
+            if done(self, &message) {
+                return true;
+            }
+        }
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Message::Request(Request::new(
+            id.clone(),
+            method.into(),
+            params,
+        )));
+        let mut answer = None;
+        let answered = self.pump(Duration::from_secs(30), |_, m| match m {
+            Message::Response(r) if r.id == id => {
+                answer = Some(r.response_result.clone().unwrap());
+                true
+            }
+            _ => false,
+        });
+        assert!(answered, "no answer to {method}");
+        answer.unwrap()
+    }
+
+    /// The publications for `uri` so far.
+    fn publications(&self, uri: &str) -> &[Publication] {
+        let file = below_folder(uri);
+        self.published.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    /// Wait until a publication for `uri` after its first `seen` ones is one
+    /// that `wanted` accepts; its lines.
+    fn published_after(
+        &mut self,
+        uri: &str,
+        seen: usize,
+        wanted: impl Fn(Option<i64>) -> bool,
+    ) -> Vec<String> {
+        let found = |e: &Editor| {
+            let new = e.publications(uri).iter().skip(seen);
+            new.rev().find(|(v, _)| wanted(*v)).map(|(_, d)| d.clone())
+        };
+        if found(self).is_none() {
+            self.pump(Duration::from_secs(20), |e, _| found(e).is_some());
+        }
+        found(self).unwrap_or_else(|| panic!("nothing published for {uri}"))
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.next_id += 1;
+        let shutdown = Request::new(self.next_id.into(), "shutdown".into(), Value::Null);
+        let _ = Message::Request(shutdown).write(&mut self.stdin);
+        let _ = Message::Notification(Notification::new("exit".into(), Value::Null))
+            .write(&mut self.stdin);
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The name of the folder of [`closed_files_agree`], up to the process id.
+const FOLDER: &str = "turtle-lsp-closed-agree-";
+
+/// What names a file of that folder in `uri`, however the URI spells what
+/// is above the folder (the server and this test may write a Windows drive
+/// differently): the path from the folder's name on.
+fn below_folder(uri: &str) -> &str {
+    uri.rsplit_once(FOLDER).map_or(uri, |(_, below)| below)
+}
+
+/// The `file:` URI of `path`, as the other integration tests make it: on
+/// Windows with the drive (also from the `\\?\C:\` form that
+/// `canonicalize` gives), and percent-encoded everywhere.
+fn uri_of(path: &Path) -> String {
+    url::Url::from_file_path(path).unwrap().to_string()
+}
+
+/// What `turtle-lsp check --format json` reports in `root`: lines by the
+/// file's path below the root.
+fn checked(root: &Path) -> HashMap<String, Vec<String>> {
+    let out = Command::new(binary())
+        .args(["check", "--format", "json"])
+        .current_dir(root)
+        .env("TURTLE_LSP_CACHE_DIR", root.join(".cache"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let files = report["files"].as_array().unwrap().iter();
+    files
+        .map(|f| {
+            let mut lines: Vec<String> = f["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| {
+                    let at = |end: &str, part: &str| d["range"][end][part].as_u64().unwrap();
+                    format!(
+                        "{}:{}-{}:{} {}[{}] {}",
+                        at("start", "line"),
+                        at("start", "column"),
+                        at("end", "line"),
+                        at("end", "column"),
+                        d["severity"].as_str().unwrap(),
+                        d["code"].as_str().unwrap_or_default(),
+                        d["message"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            lines.sort();
+            (f["path"].as_str().unwrap().to_string(), lines)
+        })
+        .collect()
+}
+
+/// The class of B2/T5/b2-T5-4 and B2/T6/b2-T6-13: a closed file has one
+/// list of diagnostics, whoever asks. For an RDF file and a query, each in
+/// the scan, in a skipped folder and behind a link: `check`, the
+/// workspace-diagnostics pass, the push when its document closes and a
+/// document pull give the same list, and none where the scan does not go.
+#[test]
+fn closed_files_agree() {
+    let rdf = "<http://x/a> foaf:name \"A\" .\n";
+    let query = "SELECT ?x WHERE { ?a bad:foo ?b }\n";
+    let root = std::env::temp_dir().join(format!("{FOLDER}{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let outside = root.with_extension("outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    /// Removes the folders when the test ends, also when it fails.
+    struct Folders([PathBuf; 2]);
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            for folder in &self.0 {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
+    }
+    let _folders = Folders([root.clone(), outside.clone()]);
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    // (name below the root, text, language id, whether the scan shows it)
+    // Unix adds the linked files below.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut files = vec![
+        ("data/in.ttl", rdf, "turtle", true),
+        ("queries/in.rq", query, "sparql", true),
+        ("node_modules/skipped.ttl", rdf, "turtle", false),
+        ("node_modules/skipped.rq", query, "sparql", false),
+    ];
+    for (name, text, ..) in &files {
+        write(root.join(name), text);
+    }
+    #[cfg(unix)]
+    for (name, text, id) in [
+        ("linked.ttl", rdf, "turtle"),
+        ("linked.rq", query, "sparql"),
+    ] {
+        let target = write(outside.join(name), text);
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+        files.push((name, text, id, false));
+    }
+
+    let cli = checked(&root);
+    let mut editor = Editor::start(&root);
+    // The pass: every file it shows is published; the others never are.
+    let shown: Vec<&str> = files.iter().filter(|f| f.3).map(|f| f.0).collect();
+    for name in &shown {
+        editor.published_after(&uri_of(&root.join(name)), 0, |_| true);
+    }
+    editor.pump(Duration::from_millis(500), |_, _| false);
+    for (name, text, language_id, in_scan) in files {
+        let uri = uri_of(&root.join(name));
+        let none = Vec::new();
+        let check = cli.get(name).unwrap_or(&none);
+        assert_eq!(!check.is_empty(), in_scan, "check, {name}: {check:?}");
+        let pass = editor.publications(&uri).last().map_or(&none, |(_, d)| d);
+        assert_eq!(pass, check, "the pass, {name}");
+        let pull = |editor: &mut Editor| {
+            let report = editor.ask(
+                "textDocument/diagnostic",
+                json!({"textDocument": {"uri": uri}}),
+            );
+            lines_of_server(&report["items"])
+        };
+        assert_eq!(&pull(&mut editor), check, "a pull, {name}");
+        // Open and closed again: the push on close.
+        let seen = editor.publications(&uri).len();
+        editor.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": language_id, "version": 1, "text": text}}),
+        );
+        let open = editor.published_after(&uri, seen, |v| v == Some(1));
+        assert!(!open.is_empty(), "the open document, {name}");
+        let seen = editor.publications(&uri).len();
+        editor.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        let closed = editor.published_after(&uri, seen, |v| v.is_none());
+        assert_eq!(&closed, check, "the push on close, {name}");
+        assert_eq!(&pull(&mut editor), check, "a pull after the close, {name}");
+    }
+}

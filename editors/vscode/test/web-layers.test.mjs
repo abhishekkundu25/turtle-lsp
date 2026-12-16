@@ -3,6 +3,7 @@
 // disk and the editor's documents, the editor's text winning.
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
 import { Layers } from "../src/web/layers.ts"
 
 const A = "vscode-test-web://mount/a.ttl"
@@ -25,6 +26,19 @@ test("an .owl or .rdf file read from disk is opened with no language, so the ser
   for (const uri of ["vscode-test-web://mount/onto.owl", "vscode-test-web://mount/data.rdf"]) {
     assert.deepEqual(l.diskChanged(uri, xml), [opened(uri, 1, xml)])
   }
+})
+
+test("a context file (a .json name, in any case) is opened as JSON-LD", () => {
+  const l = new Layers()
+  const ctx = "vscode-test-web://mount/ctx.json"
+  const text = '{ "@context": { "label": "urn:p" } }'
+  assert.deepEqual(l.diskChanged(ctx, text), [opened(ctx, 1, text, "jsonld")])
+  assert.deepEqual(l.replay(), [opened(ctx, 2, text, "jsonld")])
+  const upper = "vscode-test-web://mount/CTX.JSON"
+  assert.deepEqual(l.diskChanged(upper, text), [opened(upper, 1, text, "jsonld")])
+  // Any other file read from disk still goes by its name.
+  const doc = "vscode-test-web://mount/a.jsonld"
+  assert.deepEqual(l.diskChanged(doc, text), [opened(doc, 1, text)])
 })
 
 test("a document only the editor has is opened with its language", () => {
@@ -175,4 +189,68 @@ test("an edit computed for an older text, or for a file that changed or went sin
   l.didClose(A)
   assert.deepEqual(l.forClient(edit(A, 3)), edit(A, null))
   assert.throws(() => l.forClient(edit(A, 4)), stale)
+})
+
+// With the real engine (web/app/engine.wasm, `node web/build.mjs`), through
+// the worker's handler: what the client is told about a context file.
+const WASM = new URL("../../../web/app/engine.wasm", import.meta.url)
+const engineSkip = fs.existsSync(WASM) ? false : `${WASM.pathname} is missing: build it with \`node web/build.mjs\``
+
+test("a context file's diagnostics stay in the worker, and the document that names it has its terms", { skip: engineSkip }, async () => {
+  const { createEngine } = await import("../../../web/app/engine.js")
+  const { createHandler } = await import("../src/web/handler.ts")
+  const posted = []
+  const handler = createHandler(await createEngine(fs.readFileSync(WASM)), (m) => posted.push(m))
+  const root = "vscode-test-web://mount"
+  const send = (m) => handler.receive({ jsonrpc: "2.0", ...m })
+  send({ id: 1, method: "initialize", params: { processId: null, rootUri: root, workspaceFolders: [{ uri: root, name: "mount" }], capabilities: {} } })
+  // The context has a term of its own that no context defines: a warning the server publishes for it.
+  const changed = [
+    { uri: `${root}/a.jsonld`, text: '{ "@context": "ctx.json", "@id": "urn:a", "label": "A" }' },
+    { uri: `${root}/ctx.json`, text: '{ "@context": { "label": "urn:p" }, "@id": "urn:c", "nope": 1 }' },
+  ]
+  send({ method: "turtle/web/files", params: { workspaceFolders: [root], changed, deleted: [] } })
+  await handler.idle()
+  const published = posted.filter((m) => m.method === "textDocument/publishDiagnostics").map((m) => m.params)
+  const codes = (uri) => published.filter((p) => p.uri === uri).at(-1)?.diagnostics.map((d) => d.code)
+  assert.deepEqual(codes(`${root}/a.jsonld`), [])
+  assert.equal(codes(`${root}/ctx.json`), undefined, JSON.stringify(published))
+})
+
+test("a context whose name VS Code escapes, or in upper case, is the one the document names, and its change reaches the document", { skip: engineSkip }, async () => {
+  const { createEngine } = await import("../../../web/app/engine.js")
+  const { createHandler } = await import("../src/web/handler.ts")
+  const posted = []
+  const handler = createHandler(await createEngine(fs.readFileSync(WASM)), (m) => posted.push(m))
+  const root = "vscode-test-web://mount"
+  const send = (m) => handler.receive({ jsonrpc: "2.0", ...m })
+  send({ id: 1, method: "initialize", params: { processId: null, rootUri: root, workspaceFolders: [{ uri: root, name: "mount" }], capabilities: {} } })
+  // The names as the document writes them, and the URIs VS Code sends the files under.
+  const names = [
+    ["a@b.json", "a%40b.json"],
+    ["a+b.json", "a%2Bb.json"],
+    ["a[1].json", "a%5B1%5D.json"],
+    ["a!b.json", "a%21b.json"],
+    ["CTX.JSON", "CTX.JSON"],
+  ]
+  const doc = {
+    "@context": names.map(([name]) => name),
+    "@id": "urn:a",
+    ...Object.fromEntries(names.map((_, i) => [`t${i}`, "x"])),
+  }
+  const context = (i, term = `t${i}`) => ({ uri: `${root}/${names[i][1]}`, text: JSON.stringify({ "@context": { [term]: `urn:t${i}` } }) })
+  const changed = [{ uri: `${root}/a.jsonld`, text: JSON.stringify(doc) }, ...names.map((_, i) => context(i))]
+  send({ method: "turtle/web/files", params: { workspaceFolders: [root], changed, deleted: [] } })
+  await handler.idle()
+  const diagnostics = () => posted.filter((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === `${root}/a.jsonld`).at(-1)?.params.diagnostics ?? []
+  assert.deepEqual(diagnostics().map((d) => d.message), [])
+  // Each context changes: the document reads the new one.
+  for (const i of names.keys()) {
+    send({ method: "turtle/web/files", params: { changed: [context(i, "other")], deleted: [] } })
+    await handler.idle()
+    assert.ok(diagnostics().some((d) => d.code === "jsonld-undefined-term" && d.message.includes(`'t${i}'`)), `${names[i][0]}: ${JSON.stringify(diagnostics())}`)
+    send({ method: "turtle/web/files", params: { changed: [context(i)], deleted: [] } })
+    await handler.idle()
+    assert.deepEqual(diagnostics().map((d) => d.message), [], names[i][0])
+  }
 })

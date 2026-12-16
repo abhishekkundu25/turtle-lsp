@@ -155,10 +155,16 @@ pub(crate) fn folding_ranges(q: &SparqlAnalysis) -> Vec<FoldingRange> {
         push(start, end, None);
     }
 
-    // Runs of consecutive comment lines.
+    // Runs of consecutive comment lines; a comment after code is not one.
     let mut run: Option<(u32, u32)> = None;
-    for c in toks.iter().filter(|t| t.kind == TokenKind::Comment) {
+    for (i, c) in toks.iter().enumerate() {
+        if c.kind != TokenKind::Comment {
+            continue;
+        }
         let l = line(c.span.start);
+        if i > 0 && line(toks[i - 1].span.end) == l {
+            continue;
+        }
         run = match run {
             Some((s, last)) if l == last + 1 => Some((s, l)),
             Some((s, last)) => {
@@ -224,6 +230,30 @@ mod tests {
                 "LOAD <http://x/> INTO GRAPH <http://g/> []"
             ]
         );
+    }
+
+    /// A comment after code on its line is no comment line: two of them on
+    /// two lines in a row make no fold that would hide the second line.
+    #[test]
+    fn trailing_comments_on_two_lines_do_not_fold() {
+        let comment_folds = |text: &str| -> Vec<(u32, u32)> {
+            let folds = folding_ranges(&parse(text)).into_iter();
+            let comments = folds.filter(|f| f.kind == Some(FoldingRangeKind::Comment));
+            comments.map(|f| (f.start_line, f.end_line)).collect()
+        };
+        let trailing =
+            "SELECT * WHERE {\n  ?s ?p ?o .   # first\n  ?s ?q ?z .   # second\n  ?a ?b ?c\n}\n";
+        assert_eq!(comment_folds(trailing), []);
+        // Own-line comments still fold, also below a trailing one and indented.
+        let own = "SELECT * WHERE { # why\n  # a\n\t# b\n  ?s ?p ?o . # tail\n  # c\n  # d\n}\n";
+        assert_eq!(comment_folds(own), [(1, 2), (4, 5)]);
+        for end in ["\r", "\r\n"] {
+            assert_eq!(
+                comment_folds(&own.replace('\n', end)),
+                [(1, 2), (4, 5)],
+                "{end:?}"
+            );
+        }
     }
 
     #[test]

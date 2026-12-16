@@ -15,7 +15,7 @@ import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { startServer, uriOf, positionOf, tempDir } from "./lsp-client.mjs"
+import { startServer, uriOf, positionOf, tempDir, globMatcher } from "./lsp-client.mjs"
 import { applyEdits } from "./jsonld-fixtures.mjs"
 
 const ONTO = `<?xml version="1.0"?>
@@ -110,7 +110,7 @@ describe("a client that opts in and registers features dynamically", () => {
     // The watchers have a request of their own, and watch .owl and .rdf files.
     const watch = registrations.find((r) => r.method === "workspace/didChangeWatchedFiles")
     const glob = watch.registerOptions.watchers[0].globPattern
-    for (const ext of ["owl", "rdf"]) assert.ok(glob.includes(`*.${ext}`), glob)
+    for (const ext of ["owl", "rdf"]) assert.ok(globMatcher(glob)(`a/x.${ext}`), glob)
     const features = registrations.filter((r) => r.method !== "workspace/didChangeWatchedFiles")
     assert.deepEqual(features.map((r) => r.method).sort(), [...FEATURES, "textDocument/completion"].sort())
     for (const r of features) {

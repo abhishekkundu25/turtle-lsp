@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { esc } from "../app/dom.js"
 import { lineStarts, offsetOf, positionAt, lineAt, applyEdits, replaceSpans, work } from "../app/text.js"
 import { dirOf, nameOf, join, under, uriOf, ROOT } from "../app/paths.js"
-import { KNOWN, LIMITS, admit, refreshed, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
+import { FILE_KINDS, KNOWN, kindOf, LIMITS, admit, refreshed, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
 import { languageOf, READ_ONLY, COMPLETED } from "../app/editor-lsp.js"
 import { createWorkspaceStore } from "../app/workspace-store.js"
 import { resolveIn, listen } from "./static-server.mjs"
@@ -56,7 +56,12 @@ test("text helpers: a line ends at \\n, \\r\\n or a lone \\r, as the engine coun
   assert.deepEqual(starts, [0, 2, 5, 7, 8, 10])
   assert.deepEqual([0, 1, 2, 3, 4, 5].map((l) => lineAt(text, starts, l)), ["a", "b", "c", "", "d", ""])
   assert.equal(offsetOf(starts, text, { line: 1, character: 1 }), 3)
-  for (let o = 0; o <= text.length; o++) assert.equal(offsetOf(starts, text, positionAt(starts, o)), o)
+  // Each offset is its position's offset; between a \r and its \n it is the end of the line's content.
+  for (let o = 0; o <= text.length; o++) assert.equal(offsetOf(starts, text, positionAt(starts, o)), o === 4 ? 3 : o)
+  // A column past the end of its line is the end of the line's content, a line past the last the end of the text.
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((line) => offsetOf(starts, text, { line, character: 4294967295 })), [1, 3, 6, 7, 9, 10, 10])
+  // A column inside a surrogate pair is the pair's start.
+  assert.deepEqual([0, 1, 2, 3, 4].map((character) => offsetOf([0], "a😀b", { line: 0, character })), [0, 1, 1, 3, 4])
   // A quick fix on the line after a lone CR replaces that line's text, not the end of the file.
   const fix = { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, newText: "B" }
   assert.equal(applyEdits("ex:a\rb .\r", [fix]), "ex:a\rB .\r")
@@ -186,9 +191,34 @@ test("one set of limits: admit leaves out unknown extensions, big files and what
 test("the toolbox's file picker accepts exactly the extensions a folder contributes", () => {
   const html = fs.readFileSync(path.join(app, "toolbox.html"), "utf8")
   const accept = html.match(/id="picker"[^>]*accept="([^"]*)"/)[1].split(",")
-  const listed = KNOWN.source.match(/\(([^)]*)\)/)[1].split("|").map((e) => `.${e}`)
-  assert.deepEqual(accept, listed)
+  const listed = FILE_KINDS.filter((row) => KNOWN.test(`x.${row.pattern}`)).map((row) => `.${row.pattern}`)
+  assert.deepEqual(accept.toSorted(), listed.toSorted())
   assert.ok(accept.includes(".owl") && accept.includes(".rdf") && accept.includes(".ofn") && accept.includes(".owx"), accept.join(","))
+})
+
+test("the browser's file kinds are the table's", () => {
+  const rows = JSON.parse(read("..", "data", "file-kinds.json"))
+  assert.deepEqual(FILE_KINDS, rows)
+  // What a folder contributes: what the server reads as RDF, an ontology or a query.
+  const served = (row) => row.kind.startsWith("rdf/") || row.kind === "ontology" || row.kind === "sparql"
+  const mixed = (s) => s[0].toUpperCase() + s.slice(1).toLowerCase()
+  for (const row of rows) {
+    for (const spell of [(s) => s.toLowerCase(), (s) => s.toUpperCase(), mixed]) {
+      const pattern = spell(row.pattern)
+      const name = row.match === "name" ? `dir/${pattern}` : `dir/File.${pattern}`
+      // A row is read in any letter case, or as it is written.
+      const read = row.case === "any" || pattern === row.pattern
+      assert.equal(kindOf(name)?.kind, read ? row.kind : undefined, name)
+      // Monaco's JSON is the Editor's language for JSON-LD; a name of no kind opens as Turtle.
+      const language = row.languageId === "jsonld" ? "json" : row.languageId
+      assert.equal(languageOf(name), read ? language : "turtle", name)
+      assert.equal(KNOWN.test(name), read && served(row), name)
+    }
+  }
+  for (const name of ["notes.md", "data.xml", "onto.omn", "ttl", "a.ttl.bak", "dir.rq/Makefile"]) {
+    assert.equal(kindOf(name), undefined, name)
+    assert.ok(!KNOWN.test(name), name)
+  }
 })
 
 test("the RDF Editor opens .owl, .rdf and .owx files as Monaco's XML and .ofn files as OWL Functional syntax, which the server's providers that read serve", () => {

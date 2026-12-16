@@ -18,6 +18,8 @@ pub(crate) struct Doc {
     pub(crate) version: i32,
     /// Which open of the workspace this is ([`Workspace::opened`](super::Workspace::opened)).
     pub(super) opened: u64,
+    /// The changes taken since that open ([`Workspace::revision`](super::Workspace::revision)).
+    pub(super) revision: u32,
     pub(crate) kind: DocKind,
     /// Where `kind` comes from.
     pub(super) from: KindFrom,
@@ -121,18 +123,29 @@ impl Analyzed {
         }
     }
 
-    /// The line starts of the document's text, when this keeps them.
-    pub(super) fn starts(&self) -> Option<&LineStarts> {
+    /// The line starts of `text`, the document's text, to convert the
+    /// positions of a change with: those this keeps, or `scratch`, filled
+    /// from the last analysis or from the text.
+    pub(super) fn starts<'a>(
+        &'a mut self,
+        text: &str,
+        scratch: &'a mut Option<LineStarts>,
+    ) -> &'a mut LineStarts {
         match self {
-            Analyzed::Current(a) | Analyzed::Outdated(a) => Some(a.lines.starts()),
-            Analyzed::Edited { starts, .. } => Some(starts),
-            Analyzed::No | Analyzed::Failed(_) => None,
+            Analyzed::Edited { starts, .. } => starts,
+            Analyzed::Current(a) | Analyzed::Outdated(a) => {
+                scratch.get_or_insert_with(|| a.lines.starts().clone())
+            }
+            Analyzed::No | Analyzed::Failed(_) => {
+                scratch.get_or_insert_with(|| LineStarts::new(text))
+            }
         }
     }
 
     /// The bytes `range` of the document's text were replaced by `new`,
     /// leaving `text`. `scratch` holds the line starts when this keeps none
-    /// ([`Analyzed::starts`]) and is moved instead.
+    /// ([`Analyzed::starts`]): they follow the edit, and what the next
+    /// analysis builds on keeps them from then on.
     pub(super) fn replaced(
         &mut self,
         text: &str,
@@ -142,7 +155,9 @@ impl Analyzed {
     ) {
         *self = match std::mem::replace(self, Analyzed::No) {
             Analyzed::Current(last) | Analyzed::Outdated(last) => {
-                let mut starts = last.lines.starts().clone();
+                let mut starts = scratch
+                    .take()
+                    .unwrap_or_else(|| last.lines.starts().clone());
                 starts.replace(text, range.clone(), new);
                 let edit = Edit::new(range, new.len());
                 Analyzed::Edited { last, edit, starts }

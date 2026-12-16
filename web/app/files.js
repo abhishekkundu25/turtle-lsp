@@ -3,8 +3,54 @@
 // `{ file, path }` entries (`path`: below the chosen folder, "/"-separated),
 // under one set of limits so no folder can stall a tab.
 
-/** The files a folder contributes, by extension; anything else is skipped. */
-export const KNOWN = /\.(ttl|turtle|trig|nt|nq|rq|sparql|ru|jsonld|owl|rdf|ofn|owx)$/i
+/**
+ * The server's table of file kinds (`ROWS` in src/workspace/kinds.rs), row
+ * for row as data/file-kinds.json has it for the clients; a test holds the
+ * two equal. A row is an extension or a whole file name, read in any letter
+ * case or as written, with the language id a client sends for it.
+ */
+export const FILE_KINDS = [
+  { pattern: "ttl", match: "extension", kind: "rdf/turtle", case: "any", languageId: "turtle" },
+  { pattern: "turtle", match: "extension", kind: "rdf/turtle", case: "any", languageId: "turtle" },
+  { pattern: "trig", match: "extension", kind: "rdf/trig", case: "any", languageId: "trig" },
+  { pattern: "nt", match: "extension", kind: "rdf/ntriples", case: "any", languageId: "ntriples" },
+  { pattern: "nq", match: "extension", kind: "rdf/nquads", case: "any", languageId: "nquads" },
+  { pattern: "jsonld", match: "extension", kind: "rdf/jsonld", case: "any", languageId: "jsonld" },
+  { pattern: "json", match: "extension", kind: "json", case: "any", languageId: "json" },
+  { pattern: "rdf", match: "extension", kind: "ontology", case: "any", languageId: "xml" },
+  { pattern: "owl", match: "extension", kind: "ontology", case: "any", languageId: "xml" },
+  { pattern: "ofn", match: "extension", kind: "rdf/ofn", case: "any", languageId: "ofn" },
+  { pattern: "owx", match: "extension", kind: "rdf/owx", case: "any", languageId: "xml" },
+  { pattern: "rq", match: "extension", kind: "sparql", case: "any", languageId: "sparql" },
+  { pattern: "sparql", match: "extension", kind: "sparql", case: "any", languageId: "sparql" },
+  { pattern: "ru", match: "extension", kind: "sparql", case: "any", languageId: "sparql" },
+  { pattern: "catalog-v001.xml", match: "name", kind: "catalog", case: "exact", languageId: "xml" },
+]
+
+/**
+ * What kind of file a name or a path is: its row of `FILE_KINDS` (the first
+ * that matches, as the server reads it), or undefined. Both pages ask here.
+ */
+export function kindOf(path) {
+  const name = path.split(/[\\/]/).pop()
+  const dot = name.lastIndexOf(".")
+  return FILE_KINDS.find((row) => {
+    const seen = row.match === "name" ? name : dot < 0 ? null : name.slice(dot + 1)
+    return seen !== null && (row.case === "any" ? seen.toLowerCase() : seen) === row.pattern
+  })
+}
+
+/**
+ * The files a folder contributes: what the server reads as RDF, as an
+ * ontology or as a query. Anything else is skipped: a context (.json) and a
+ * catalog come only when picked by name.
+ */
+export const KNOWN = {
+  test(name) {
+    const kind = kindOf(name)?.kind
+    return kind !== undefined && kind !== "json" && kind !== "catalog"
+  },
+}
 
 export const LIMITS = {
   files: 1000, // files taken in one import

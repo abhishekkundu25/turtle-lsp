@@ -7,7 +7,7 @@
 
 use crate::rdf::dataset::node_term;
 use crate::syntax::strings::turtle_lang;
-use crate::syntax::{Iri, Node, Parsed, SyntaxError};
+use crate::syntax::{Iri, Node, Parsed, SyntaxError, lines};
 use oxilangtag::LanguageTag;
 use std::borrow::Cow;
 
@@ -122,29 +122,17 @@ fn is_iri(i: Iri) -> bool {
 /// Where and why an RDF/XML, Functional or OWL/XML text has an error: "line L, column C: why", at
 /// the end of the error's span.
 pub(super) fn stopped_at(text: &str, e: &SyntaxError) -> String {
-    let (line, column) = line_column(text.as_bytes(), u64::from(e.span.end));
+    let (line, column) = line_column(text, u64::from(e.span.end));
     format!("line {line}, column {column}: {}", e.message())
 }
 
 /// The line and column (both from 1; the column in characters) of byte
 /// `offset` of `text`.
-fn line_column(text: &[u8], offset: u64) -> (usize, usize) {
-    let end = usize::try_from(offset)
-        .unwrap_or(usize::MAX)
-        .min(text.len());
-    let before = &text[..end];
-    let line_start = before
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(0, |i| i + 1);
-    let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
-    // Skip UTF-8 continuation bytes.
-    let column = before[line_start..]
-        .iter()
-        .filter(|&&b| b & 0xC0 != 0x80)
-        .count()
-        + 1;
-    (line, column)
+fn line_column(text: &str, offset: u64) -> (usize, usize) {
+    let end = usize::try_from(offset).unwrap_or(usize::MAX);
+    let end = text.floor_char_boundary(end.min(text.len()));
+    let line = &text[lines::line_start(text, end)..end];
+    (lines::count(&text[..end]) + 1, line.chars().count() + 1)
 }
 
 #[cfg(test)]
@@ -218,8 +206,10 @@ mod tests {
             "line 4, column 52: rdf:about and rdf:nodeID cannot be on one node element"
         );
         // Columns count characters, not bytes.
-        assert_eq!(line_column("a\né😀x".as_bytes(), 8), (2, 3));
-        assert_eq!(line_column(b"ab", 99), (1, 3));
+        assert_eq!(line_column("a\né😀x", 8), (2, 3));
+        assert_eq!(line_column("ab", 99), (1, 3));
+        // A line ends at `\r\n` and at a lone `\r` too.
+        assert_eq!(line_column("a\r\nb\rcd", 6), (3, 2));
         // An error before any triple is a failure, with its place.
         let e = rdf_xml_to_ntriples(b"<rdf:RDF", "http://example.org/").unwrap_err();
         assert!(e.starts_with("line 1, column "), "{e}");

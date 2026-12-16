@@ -334,32 +334,70 @@ function frame(message) {
   return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
 }
 
-function framer(stray, rawResponses) {
-  let buf = Buffer.alloc(0)
+export function framer(stray, rawResponses) {
+  // The chunks not yet given out, their length, and where the frame they
+  // start has its body and its end, once its header is read. The chunks are
+  // joined for a header and once per whole frame, not with every chunk: a
+  // large response is read in time linear in its size.
+  let chunks = []
+  let have = 0
+  let [bodyAt, total] = [0, 0]
   return new Transform({
     transform(chunk, _enc, done) {
-      buf = Buffer.concat([buf, chunk])
-      for (;;) {
-        const h = buf.indexOf("Content-Length:")
-        if (h < 0) break
-        if (h > 0) {
-          stray.push(buf.subarray(0, h).toString())
-          buf = buf.subarray(h)
+      chunks.push(chunk)
+      have += chunk.length
+      for (let header = true; header && have >= total; ) {
+        let buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, have)
+        if (total === 0) {
+          const h = buf.indexOf("Content-Length:")
+          if (h > 0) {
+            stray.push(buf.subarray(0, h).toString())
+            buf = buf.subarray(h)
+          }
+          const end = h < 0 ? -1 : buf.indexOf("\r\n\r\n")
+          header = end >= 0
+          if (header) {
+            bodyAt = end + 4
+            total = bodyAt + Number(/Content-Length:\s*(\d+)/.exec(buf.subarray(0, end).toString())[1])
+          }
+        } else {
+          const body = buf.subarray(bodyAt, total).toString()
+          if (body.includes('"id":"raw-')) {
+            const msg = JSON.parse(body)
+            if (typeof msg.id === "string" && msg.method === undefined) rawResponses.set(msg.id, msg)
+          }
+          this.push(buf.subarray(0, total))
+          buf = buf.subarray(total)
+          total = 0
         }
-        const end = buf.indexOf("\r\n\r\n")
-        if (end < 0) break
-        const len = Number(/Content-Length:\s*(\d+)/.exec(buf.subarray(0, end).toString())[1])
-        const total = end + 4 + len
-        if (buf.length < total) break
-        const body = buf.subarray(end + 4, total).toString()
-        if (body.includes('"id":"raw-')) {
-          const msg = JSON.parse(body)
-          if (typeof msg.id === "string" && msg.method === undefined) rawResponses.set(msg.id, msg)
-        }
-        this.push(buf.subarray(0, total))
-        buf = buf.subarray(total)
+        chunks = [buf]
+        have = buf.length
       }
       done()
     },
   })
+}
+
+// A matcher for the LSP glob grammar a watcher uses: `**/`, `*`, `?`, `{a,b}`
+// and `[...]`, matched against a whole relative path.
+export function globMatcher(glob) {
+  let re = ""
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]
+    if (glob.startsWith("**/", i)) {
+      re += "(?:.*/)?"
+      i += 2
+    } else if (c === "*") re += "[^/]*"
+    else if (c === "?") re += "[^/]"
+    else if (c === "{") re += "(?:"
+    else if (c === "}") re += ")"
+    else if (c === ",") re += "|"
+    else if (c === "[") {
+      const end = glob.indexOf("]", i)
+      re += glob.slice(i, end + 1)
+      i = end
+    } else re += c.replace(/[.+^$()|\\]/g, "\\$&")
+  }
+  const compiled = new RegExp(`^${re}$`)
+  return (p) => compiled.test(p)
 }

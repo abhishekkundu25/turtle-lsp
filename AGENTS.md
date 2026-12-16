@@ -15,10 +15,17 @@ them; each file's `//!` doc says what it owns.
   document, triple terms, printer) is in `src/layout/`; each formatter's
   walk of its syntax stays in `features::format` or `sparql::format`.
 - File extensions and file names: the one table in
-  `src/workspace/kinds.rs`. The watcher glob `server::WATCHED_FILES` and
-  `Syntax::from_extension` must match it; tests check both.
+  `src/workspace/kinds.rs`. The watcher glob (`kinds::watched_glob()`) is
+  built from it, and `Syntax::from_extension` must match it (a test checks
+  it). `data/file-kinds.json` is the same table for the clients (VS Code,
+  JetBrains, Neovim, the browser): a test in `kinds.rs` holds it equal to
+  the Rust table, and a test in each client holds that client's lists to
+  it. A new row goes in both, then in each client.
+- Where a line ends (`\n`, `\r\n` or a lone `\r`): `syntax::lines`. A
+  reader of line breaks asks it, never `\n` alone.
 - A workspace change: the `Workspace` method returns `Effects`, and
-  `Server::apply` acts on them.
+  `Server::apply` acts on them. A request that reads other files calls
+  `Server::settle_cross_file` first.
 - Server state: the groups in `src/server/{client,progress,shacl,reasoning,hovers,refresh,layers,index}.rs`;
   what goes out on stdio, written as JSON text, in `src/server/wire.rs`.
   How jobs run (`Spawn::Thread`, `Spawn::Inline`): `src/worker.rs`, which
@@ -94,6 +101,8 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
   iteration over its budget (`CHAOS_ITERATION_BUDGET_MS` overrides it) and
   saves the input under `target/tmp`. Fix what the chaos tests find, with a
   unit test on the reduced input; never `#[ignore]` a test or exempt a check.
+  The workspace replay oracle (`src/workspace/replay_tests.rs`) prints
+  `REPLAY_SEED`, `REPLAY_ITERS` and `REPLAY_ONLY=<iteration>` the same way.
 
 - Leave `TMPDIR` at its default, outside the repository. The tests make
   their workspaces in the system temp folder and run `check --fix` there

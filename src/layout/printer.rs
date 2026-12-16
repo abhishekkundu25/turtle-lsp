@@ -72,6 +72,9 @@ pub(crate) struct Printer<'a, T> {
     level: usize,
     line_start: usize,
     has_content: bool,
+    /// Where the last token or comment written ends: what follows it on its
+    /// line is blanks.
+    written: usize,
     /// The trailing comment to write at the end of the current line.
     pending: Option<u32>,
     /// A trailing comment waits: the next space becomes a line break.
@@ -104,6 +107,7 @@ impl<'a, T: LayoutToken> Printer<'a, T> {
             level: 0,
             line_start: 0,
             has_content: false,
+            written: 0,
             pending: None,
             must_break: false,
             skip_lead: None,
@@ -134,6 +138,7 @@ impl<'a, T: LayoutToken> Printer<'a, T> {
             None => self.col += s.chars().count(),
         }
         self.has_content = true;
+        self.written = self.out.len();
     }
 
     fn indent(&mut self, level: usize) {
@@ -153,10 +158,13 @@ impl<'a, T: LayoutToken> Printer<'a, T> {
         }
     }
 
-    /// Ends the current line (unless it is still empty) and indents the next.
+    /// Ends the current line (unless it is still empty) and indents the
+    /// next. A space written for a token that then went to the next line is
+    /// taken back: no line ends in a blank.
     pub(crate) fn line(&mut self, level: usize) {
         self.flush();
         if self.has_content {
+            self.out.truncate(self.written);
             self.out.push_str(self.nl);
         } else {
             self.out.truncate(self.line_start);

@@ -26,7 +26,7 @@ line-count code of `src/syntax/names.rs` (~:328-342), `line_start` and
   of a quick fix (`src/features/quickfix.rs` ~:206-207) and the error line of
   a fetched N-Triples import (`src/imports/ntriples.rs` ~:138-140).
 
-**Blocked by:** none. **Status:** todo. **Size:** M (the module is about 60
+**Blocked by:** none. **Status:** done. **Size:** M (the module is about 60
 lines, mostly moved; each call site changes 1 to 5 lines).
 
 Files: `src/syntax/lines.rs` (new), `src/syntax/mod.rs` (one `mod` line), `src/syntax/parser.rs` (~:565-568), `src/syntax/sniff.rs` (~:207-215), `src/syntax/names.rs` (~:328-342), `src/query/mod.rs` (~:472-481), `src/analysis.rs` (`starts_line` ~:782 deleted, one `use` line; no other line), `src/features/refactor.rs` (~:617-624), `src/features/quickfix.rs` (~:206-207), `src/imports/ntriples.rs` (~:138-140), `src/syntax/parser/tests.rs`, `src/query/tests.rs`, `tests/line_ends.rs` (new).

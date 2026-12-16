@@ -40,7 +40,7 @@ symbols, formatting, diagnostics) do not call it and do not wait.
 `Effects`); `audit-fix-01/12-doc-key` (the keys of `self.open` are made by
 `workspace::uri::normalize_uri`, which keeps the query and the fragment
 after that ticket; a context file's key is made by
-`workspace::uri::file_key`; no `DocKey` type lands). **Status:** todo. **Size:** M (about 100 lines).
+`workspace::uri::file_key`; no `DocKey` type lands). **Status:** done. **Size:** M (about 100 lines).
 
 Files: `src/server/index.rs`, `src/server.rs` (`reindex_in_background` ~:1215-1240, the new `settle_cross_file` beside `ensure_indexed` ~:1451-1458, one call in each cross-file arm of `request` ~:1640-1880), `src/workspace/contexts.rs` (~:217-235 and the new method), `src/workspace.rs` (one field), `src/server/tests.rs`, `src/workspace/tests.rs`, `test/prefix-rename.test.mjs`, `test/jsonld.test.mjs`.
 

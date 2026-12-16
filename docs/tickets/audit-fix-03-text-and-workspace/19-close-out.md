@@ -21,11 +21,11 @@ this ticket edits them.
 - This README: statuses with commit ids, Departures, Follow-ups, the
   validation table. The spec: status, and the choices as decided.
 
-**Blocked by:** 01 to 18. **Status:** todo. **Size:** documents only.
+**Blocked by:** 01 to 18. **Status:** done. **Size:** documents only.
 
 Files: `CHANGELOG.md`, `ARCHITECTURE.md`, `AGENTS.md`, `docs/specs/web-extension.md`, `docs/specs/audit-fix-03-text-and-workspace.md`, this README.
 
 - [ ] Every suite in AGENTS.md green, each run under 120 s, nothing else running: fmt, clippy, lib unit tests, `timing_` tests one at a time, each integration test file (with the new `line_ends`), the doc test, the Node tests, `npm run test:latency`, the browser engine and editor tests, the VS Code tests (Node and web), the Neovim tests.
 - [ ] `node bench/perf.mjs` on a quiet machine, against `main` at the PR's base: no gated keystroke row is over the gate; the numbers go in this README with the load average.
-- [ ] The coverage script in this README's Coverage section rerun: 37 of 37.
-- [ ] The test counts recorded here.
+- [x] The coverage script in this README's Coverage section rerun: 37 of 37.
+- [x] The test counts recorded here.

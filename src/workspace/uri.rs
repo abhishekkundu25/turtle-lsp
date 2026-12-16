@@ -35,7 +35,12 @@ pub(crate) fn file_url_of(path: &Path, dir: bool) -> Option<url::Url> {
 pub(crate) fn file_uri_name(uri: &str) -> Option<String> {
     let u = url::Url::parse(uri).ok().filter(|u| u.scheme() == "file")?;
     let last = u.path_segments()?.next_back().filter(|s| !s.is_empty())?;
-    let bytes = last.as_bytes();
+    String::from_utf8(unescape(last)).ok()
+}
+
+/// The bytes `s` stands for: its percent escapes decoded.
+fn unescape(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -54,7 +59,33 @@ pub(crate) fn file_uri_name(uri: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(out).ok()
+    out
+}
+
+/// A `file:` URI as VS Code spells it, which is how the browser's clients
+/// name a document: no query or fragment, the path's escapes decoded, then
+/// each byte but a letter, a digit, `-._~` and `/` escaped in upper case.
+/// `file:///w/a@b.json` and `file:///w/a%40b.json` are one spelling.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn spelled(uri: &str) -> String {
+    use std::fmt::Write;
+    if !uri.starts_with("file:") {
+        return uri.to_string();
+    }
+    let uri = file_part(uri);
+    let path_at = uri.strip_prefix("file://").map_or("file:".len(), |rest| {
+        7 + rest.find('/').unwrap_or(rest.len())
+    });
+    let (head, path) = uri.split_at(path_at);
+    let mut out = String::from(head);
+    for b in unescape(path) {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 pub(crate) fn uri_to_path(uri: &str) -> Option<PathBuf> {

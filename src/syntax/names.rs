@@ -2,7 +2,7 @@
 //! local-name rules, the declarable namespace, IRI shortening, token edits
 //! and where a prefix declaration goes.
 
-use super::{PrefixMap, Span};
+use super::{PrefixMap, Span, lines};
 
 // ---- PN_CHARS tables (Turtle and SPARQL share them) ----
 
@@ -324,25 +324,16 @@ fn trimmed(old: &str, span: Span, new: String) -> (Span, String) {
 
 // ---- line endings and prefix declarations ----
 
-/// The line ending the text uses: that of its first line break (`\n`,
-/// `\r\n` or a bare `\r`; `\n` for a text without one).
-pub(crate) fn newline(text: &str) -> &'static str {
-    match text.find(['\n', '\r']).map(|i| &text[i..]) {
-        Some(rest) if rest.starts_with("\r\n") => "\r\n",
-        Some(rest) if rest.starts_with('\r') => "\r",
-        _ => "\n",
-    }
-}
+/// The line ending the text uses ([`lines::eol`]).
+pub(crate) use super::lines::eol as newline;
 
 /// The end of the header: the run of `comments` (the file's leading comment
 /// tokens) up to the first gap that holds a blank line; 0 with none.
 pub(crate) fn header_end(text: &str, comments: impl Iterator<Item = Span>) -> usize {
-    let breaks =
-        |s: &str| s.matches('\n').count() + s.matches('\r').count() - s.matches("\r\n").count();
     let mut end = 0;
     for c in comments {
         // The top of the file counts as a line break: a blank first line ends the header.
-        if breaks(&text[end..c.start as usize]) + usize::from(end == 0) > 1 {
+        if lines::count(&text[end..c.start as usize]) + usize::from(end == 0) > 1 {
             break;
         }
         end = c.end as usize;

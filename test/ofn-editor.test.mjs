@@ -16,7 +16,7 @@ import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { startServer, uriOf, positionOf, tempDir } from "./lsp-client.mjs"
+import { startServer, uriOf, positionOf, tempDir, globMatcher } from "./lsp-client.mjs"
 import { applyEdits } from "./jsonld-fixtures.mjs"
 
 // Two errors: a prefix not declared (line 3), a class expression missing
@@ -166,7 +166,7 @@ describe("an open OWL Functional document", () => {
       else assert.doesNotMatch(selector, /owl|xml/, r.id)
     }
     const watch = registrations.find((r) => r.method === "workspace/didChangeWatchedFiles")
-    assert.ok(watch.registerOptions.watchers[0].globPattern.includes("*.ofn"), JSON.stringify(watch))
+    assert.ok(globMatcher(watch.registerOptions.watchers[0].globPattern)("a/x.ofn"), JSON.stringify(watch))
     const at = { textDocument: { uri: w.ofn }, position: positionOf(ONTO, "Class(:A", 7) }
     const formatted = await attempt(s, "textDocument/formatting", { textDocument: { uri: w.ofn }, options: { tabSize: 2, insertSpaces: true } })
     assert.deepEqual(formatted.result ?? [], [], JSON.stringify(formatted))

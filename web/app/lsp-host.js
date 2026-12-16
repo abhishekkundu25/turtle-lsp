@@ -56,10 +56,11 @@ function change(doc, changes) {
       doc.text = replaceSpans(text, starts, run.reverse())
       continue
     }
-    // A range that ends before it starts: its text goes between them, as it
-    // always went.
+    // A range that ends before it starts is the range between the two, as
+    // the engine takes it.
     const { range, text: insert } = changes[i++]
-    doc.text = text.slice(0, offsetOf(starts, text, range.start)) + insert + text.slice(offsetOf(starts, text, range.end))
+    const [a, b] = [offsetOf(starts, text, range.start), offsetOf(starts, text, range.end)]
+    doc.text = text.slice(0, Math.min(a, b)) + insert + text.slice(Math.max(a, b))
     linesOf.delete(doc)
   }
 }
@@ -68,6 +69,9 @@ function change(doc, changes) {
 function mergeChanges(a, b) {
   if (a.method !== "textDocument/didChange" || b.method !== "textDocument/didChange") return null
   if (a.params.textDocument.uri !== b.params.textDocument.uri) return null
+  // The second is for a lower version: the engine refuses it. Merged, the
+  // pair would have that version, and the first would be refused with it.
+  if (b.params.textDocument.version < a.params.textDocument.version) return null
   const changes = [...a.params.contentChanges, ...b.params.contentChanges]
   // A change with no range is the whole text: what came before it is gone.
   let from = 0
@@ -174,7 +178,9 @@ export function track(state, method, params) {
     state.open.set(d.uri, { languageId: d.languageId, version: d.version, text: d.text })
   } else if (method === "textDocument/didChange") {
     const doc = state.open.get(uri)
-    if (doc) {
+    // A change for a lower version than the document's is a late message:
+    // the engine refuses it, and so does the copy.
+    if (doc && !(params.textDocument.version < doc.version)) {
       change(doc, params.contentChanges)
       doc.version = params.textDocument.version
     }
@@ -207,6 +213,10 @@ export class EmbeddedServer {
   }
 
   async initialize(params) {
+    // The host's copy of a document counts columns as JavaScript strings
+    // do: the engine is asked for UTF-16, whatever the client offers.
+    const general = { ...params.capabilities?.general, positionEncodings: ["utf-16"] }
+    params = { ...params, capabilities: { ...params.capabilities, general } }
     this.initParams = params
     const { messages } = this.engine.call("lsp_start", { params })
     const init = messages.find((m) => m.id === 0 && "result" in m)
@@ -224,6 +234,12 @@ export class EmbeddedServer {
   }
 
   notify(method, params) {
+    // A didChange for a lower version than the document's is a late message:
+    // the engine refuses it, so it is not sent, nor merged into a newer one.
+    if (method === "textDocument/didChange") {
+      const doc = this.open.get(params.textDocument.uri)
+      if (doc && params.textDocument.version < doc.version) return
+    }
     this.track(method, params)
     this.send({ jsonrpc: "2.0", method, params })
   }

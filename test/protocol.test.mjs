@@ -3,7 +3,7 @@
 import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import path from "node:path"
-import { startServer, uriOf, fixtures } from "./lsp-client.mjs"
+import { startServer, uriOf, fixtures, globMatcher } from "./lsp-client.mjs"
 
 const ws = path.join(fixtures, "workspace")
 const scratch = (name) => uriOf(path.join(ws, `__protocol-${name}.ttl`))
@@ -58,6 +58,28 @@ describe("pull diagnostics", () => {
     s.close(uri)
     await s.request("textDocument/documentHighlight", { textDocument: { uri }, position: { line: 0, character: 0 } })
     assert.deepEqual(s.published, [], "a pull client must not get publishDiagnostics")
+  })
+
+  test("an older didChange does not replace newer text, and a repeated version is not reported unchanged", async () => {
+    const uri = scratch("versions")
+    const doc = (name) => `<http://example.org/${name}> <http://example.org/p> 1 .\n`
+    const change = (version, text) =>
+      s.notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] })
+    const names = async () =>
+      (await s.request("textDocument/documentSymbol", { textDocument: { uri } })).map((x) => x.name)
+    s.open(uri, doc("first"))
+    change(3, doc("latest"))
+    change(2, doc("stale"))
+    assert.deepEqual(await names(), ["<http://example.org/latest>"])
+
+    // Another text under the same version is still a change.
+    const before = await pull(uri)
+    assert.deepEqual(before.items.filter((d) => d.severity === 1), [])
+    change(3, doc("latest") + '"unterminated')
+    const after = await pull(uri, before.resultId)
+    assert.equal(after.kind, "full")
+    assert.ok(after.items.some((d) => d.severity === 1), JSON.stringify(after.items))
+    s.close(uri)
   })
 
   test("a settings change invalidates reports and asks the client to refresh", async () => {
@@ -183,6 +205,7 @@ describe("cancellation", () => {
 })
 
 describe("file watchers", () => {
+
   test("the client is asked for RDF files, queries, JSON contexts and every deletion (folders)", async () => {
     const s = await startServer({
       capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
@@ -196,14 +219,37 @@ describe("file watchers", () => {
       const { registrations } = reg.params
       assert.deepEqual(registrations.map((r) => r.method), ["workspace/didChangeWatchedFiles"])
       const watchers = registrations[0].registerOptions.watchers
-      const files = watchers.find((w) => w.kind === undefined).globPattern
+      const files = globMatcher(watchers.find((w) => w.kind === undefined).globPattern)
       for (const ext of ["ttl", "turtle", "trig", "nt", "nq", "jsonld", "json", "rdf", "owl", "rq", "sparql", "ru"]) {
-        assert.ok(files.includes(`*.${ext}`), `${ext} is not watched: ${files}`)
+        assert.ok(files(`w/a.${ext}`), `${ext} is not watched`)
       }
-      assert.ok(files.includes("catalog-v001.xml"), files)
+      assert.ok(files("w/catalog-v001.xml"))
       // A deleted or renamed folder takes its files with it, and a file glob
       // does not report that: deletions of anything are asked for (kind 4).
       assert.ok(watchers.some((w) => w.globPattern === "**/*" && w.kind === 4), JSON.stringify(watchers))
+    } finally {
+      await s.stop()
+    }
+  })
+
+  test("the watcher the server registers matches every file kind in any letter case the table reads", async () => {
+    const s = await startServer({
+      capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+    })
+    try {
+      let reg
+      for (let i = 0; i < 80 && !reg; i++) {
+        reg = s.serverRequests.find((r) => r.method === "client/registerCapability")
+        if (!reg) await sleep(25)
+      }
+      const watchers = reg.params.registrations[0].registerOptions.watchers
+      const files = globMatcher(watchers.find((w) => w.kind === undefined).globPattern)
+      for (const name of ["Data.TTL", "Onto.OWL", "ctx.JSON", "a.ttl", "catalog-v001.xml", "q.RQ", "u.Ru", "o.Ofn"]) {
+        assert.ok(files(`w/sub/${name}`), `${name} is not watched`)
+      }
+      for (const name of ["notes.txt", "Catalog-v001.xml", "a.ttl.bak", "x.xml"]) {
+        assert.equal(files(`w/${name}`), false, `${name} is watched`)
+      }
     } finally {
       await s.stop()
     }

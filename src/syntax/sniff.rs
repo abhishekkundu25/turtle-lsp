@@ -206,10 +206,7 @@ fn xml_name(s: &str) -> &str {
 /// `s` past `#` comment lines and the whitespace around them.
 fn without_comments(mut s: &str) -> &str {
     while let Some(comment) = s.strip_prefix('#') {
-        s = comment
-            .split_once('\n')
-            .map_or("", |(_, rest)| rest)
-            .trim_start();
+        s = comment[super::lines::line_end(comment, 0)..].trim_start();
     }
     s
 }
@@ -442,6 +439,16 @@ mod tests {
     use super::*;
 
     const PROTEGE_HEAD: &str = "\u{feff}<?xml version=\"1.0\"?>\n<!-- written by hand -->\n<!DOCTYPE Ontology [\n    <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#\" >\n    <!ENTITY rdf 'http://www.w3.org/1999/02/22-rdf-syntax-ns#' >\n]>\n\n";
+
+    #[test]
+    fn a_comment_that_ends_at_a_lone_cr_is_skipped() {
+        let ontology = "Ontology(Declaration(Class(<urn:C>)))";
+        for end in ["\r", "\r\n", "\n"] {
+            let text = format!("# c{end}# d{end}{end}{ontology}");
+            let syntax = crate::syntax::Syntax::of(Some("xml"), "a.owl", &text);
+            assert_eq!(syntax, crate::syntax::Syntax::OwlFunctional, "{end:?}");
+        }
+    }
 
     #[test]
     fn each_format_is_told_apart_past_a_bom_comments_and_a_doctype() {

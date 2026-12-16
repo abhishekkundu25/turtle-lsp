@@ -133,7 +133,13 @@ Packaging and docs
   URIs), which the worker handles itself and never passes to the server.
   A file system watcher keeps them current. At most 2,000 files and 50 MB
   of text are read; past either, the extension says how many it read and
-  which setting-free limit stopped it.
+  which setting-free limit stopped it. The local JSON-LD contexts that the
+  sent documents name (`"@context": "ctx.json"`, `@import`) are read and
+  sent with them, within the same limits (`src/web/contexts.ts`): a `.json`
+  file is read only as such a context, opened in the worker as JSON-LD,
+  and its diagnostics stay in the worker. Added by audit-fix PR 03
+  (ticket 16, choice 03-D); before it, a document that named a `.json`
+  context reported `jsonld-context` in the browser only.
 - **Settings.** The browser entry reads `turtle-lsp.json` at the first
   workspace root (if any) and sends it under the user's settings, as the
   native server layers them; a file that does not parse is reported once
@@ -287,6 +293,6 @@ What the implementation did differently from the plan above.
 - Files read from disk open with languageId `""`, so a language mode chosen later in the editor does not reach the server.
 - `Embedded` could take `turtle-lsp.json` as `Layer::File`; then `settingsFile` in `src/client.ts` goes.
 - The files of a deleted workspace folder stay on the server until a restart. The restart's scan sends them as deleted (audit-fix PR 05); without a restart nothing rescans, because the browser entry does not listen for folder changes.
-- The file system watcher is not tested in the browser: the test-web mount reports no changes.
+- The file system watcher is tested in the browser only for a context file that the suite rewrites through `vscode.workspace.fs` (audit-fix PR 03, ticket 16); a change of an RDF file is not.
 - The wasm build warns about thread-only code of `turtle/query` (#74).
 - `tests/w3c_sparql.rs` `iri_name_and_less_than_boundaries_agree_with_spargebra` prints "skipped" without `test/corpus` and then fails; without the corpus it should skip unless `CI=true`.
