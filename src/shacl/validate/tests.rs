@@ -2134,7 +2134,7 @@ fn an_exhausted_root_stops_only_itself() {
 }
 
 /// Shape checks grow with the focus nodes, not faster: 45 property shapes
-/// on N = 16,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise
+/// on N = 64,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise
 /// (base: linear too, but cut at 40 million checks for the whole
 /// validation, about 870,000 instances).
 #[test]
@@ -2150,7 +2150,7 @@ fn timing_shape_checks_over_many_focus_nodes_are_linear() {
             })
             .fold(f64::MAX, f64::min)
     };
-    let (n, two_n) = (time(16_000), time(32_000));
+    let (n, two_n) = (time(64_000), time(128_000));
     assert!(n >= 0.02, "{n}");
     assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
 }
