@@ -314,6 +314,10 @@ Each has a recommendation the ticket is written for.
   `xsd:decimal` (`query::render` wrote it bare, completion quoted it).
   The one writer follows the Turtle grammar (`DECIMAL ::= [+-]? [0-9]* '.'
   [0-9]+`) and writes it bare.
+- Ticket 20: the scaling test measures the fastest of 300 single warm
+  calls per size (1,000 and 2,000 queries, alternated) with no slack: a
+  call takes well under 20 ms, and a 20 ms sample of many calls was
+  preempted more often for the larger size on a loaded machine.
 
 ## Follow-ups
 

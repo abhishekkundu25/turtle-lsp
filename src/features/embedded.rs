@@ -725,8 +725,10 @@ mod tests {
     /// (the base took 3.9 times, 0.4 s for one call at 2,000). Also with the
     /// declarations in another document. N is 1,000, the audit's: from
     /// about 4,000 queries on, building the by-subject index alone grows
-    /// faster than the triples on a loaded machine. A sample is 50 warm
-    /// calls, at least 20 ms; best of five, the two sizes alternated.
+    /// faster than the triples on a loaded machine. A call takes well under
+    /// 20 ms, so the bound is on the fastest of 300 warm calls of each size,
+    /// alternated: a longer sample is preempted more often on a loaded
+    /// machine, which favours the smaller size.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_semantic_tokens_of_queries_with_their_own_prefix_nodes_scale_linearly() {
@@ -759,26 +761,23 @@ mod tests {
             semantic_tokens(&a, &k, 0, u32::MAX, &mut out);
             (a, k)
         };
-        // 50 warm calls.
+        // One warm call.
         let sample = |(a, k): &(Arc<Analysis>, Knowledge)| {
             let mut out = Vec::new();
             let t = std::time::Instant::now();
-            for _ in 0..50 {
-                out.clear();
-                semantic_tokens(a, k, 0, u32::MAX, &mut out);
-            }
+            semantic_tokens(a, k, 0, u32::MAX, &mut out);
             t.elapsed().as_secs_f64()
         };
         for elsewhere in [false, true] {
             let (one, two) = (fixture(1_000, elsewhere), fixture(2_000, elsewhere));
             // Alternated, so that a change of load hits both sizes.
             let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
-            for _ in 0..5 {
+            for _ in 0..300 {
                 small = small.min(sample(&one));
                 big = big.min(sample(&two));
             }
             assert!(
-                big <= 2.2 * small + 0.005,
+                big <= 2.2 * small,
                 "elsewhere {elsewhere}: 1,000 queries {small:.4}s, 2,000 {big:.4}s, ratio {:.2}",
                 big / small
             );
