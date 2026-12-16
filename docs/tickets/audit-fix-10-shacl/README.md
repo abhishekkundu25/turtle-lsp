@@ -402,8 +402,14 @@ Each has a recommendation the ticket is written for.
   `timing_shape_checks_over_many_focus_nodes_are_linear` (ticket 06) and
   `features::shacl_validate::tests::timing_a_run_grows_with_the_documents_and_datasets`
   (ticket 23). They time the median of alternating rounds and failed some
-  runs at load 40 to 50. In the close-out run below each passed, alone,
-  at load 11 to 22.
+  runs at load 40 to 50. In the close-out each passed alone at load 11 to
+  22. Run again at load 3.5 to 5, the tests of 06 and 23 passed 3 runs of
+  3, and the test of 04 failed 2 runs of 19 (once 0.0794 s against
+  0.0330 s, 2.4 times; it allows 2.2 times plus 5 ms). The test is new in
+  this PR, so `main` has no result to compare; on `main` the compile is
+  cubic. The instructions of the SHACL part grow linearly (Departures,
+  04), so this is the test's margin, not the code: a decision for the
+  maintainer.
 
 ## Validation (17 December 2026)
 
@@ -411,14 +417,14 @@ The checks ran on `7aa0b165` (the last code commit, with `origin/main`
 7d408706 merged in; the close-out changes documents only), each test run
 under `timeout 120`, one file at a time. Native test builds were release
 builds without LTO, as in CI's test jobs. Other worktrees built at the
-same time: the load average was 15 to 75 during the test runs and 4 to 22
-during the `timing_` tests.
+same time: the load average was 15 to 75 during the test runs and 10 to
+22 during the `timing_` tests.
 
 | Check | Result |
 |---|---|
 | `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
 | Library unit tests (`--skip timing_`) | 1,851 passed |
-| `timing_` tests, each alone | 77 passed (load 4 to 22) |
+| `timing_` tests, each alone | 77 passed (load 10 to 22) |
 | Public interface (`--doc`) | 1 passed |
 | `tests/`, 24 files one at a time | 162 of 163 passed: `chaos` 71, `corpus_edits` 4, `diagnostics_agree` 6, `format` 19, `memory_growth` 1, `refresh_oracle` 10, `server_lifecycle` 11, `w3c_shacl` 3 (Core 98/98, Core with declared components 98/98, SPARQL 23/23), and the others. `vocabulary::three_corpus_files_get_only_the_listed_unknown_terms` fails, on `main` too: the local `test/corpus` (a link to the maintainer's download) has `brick.ttl` terms the list does not hold. No file of this PR is involved |
 | Node tests, 69 files one at a time (all but `latency`) | 1,021 of 1,025 passed, 0 failed; 3 skipped (`test/fixtures/real` absent, a Windows-only test, the release tag test without `RELEASE_TAG`), 1 `todo` still pending (`invalid-literal:xml-literal`) |
@@ -430,7 +436,7 @@ during the `timing_` tests.
 | `python3 -I docs/audits/2026-12-15/coverage.py` | Passed: every open bug is in exactly one ticket of one PR |
 | `python3 -I SP/waveD/coverage.py <tree> 10` | 43 bugs, 0C/1H/28M/14L; every check passes but the planning one that each ticket file still says `todo` (11 ticket files say `done`) |
 | `CHANGELOG.md` | Each of the 43 IDs and the 2 duplicates is under Unreleased once |
-| `#[ignore]` and exempted checks | None added. The three tests that ticket 05 rewrote are named in Departures (05) |
+| `#[ignore]` and exempted checks | None added. Departures (05) names the two tests that ticket 05 rewrote and the one it added in their place |
 | Processes and temporary files after the runs | No `turtle-lsp` or browser process of these runs left |
 
 ### Source lines per ticket
@@ -471,7 +477,7 @@ binaries print the same problems on each input.
 
 | Input | `main` | Branch | Control | Verdict |
 |---|---|---|---|---|
-| `lin64k`: 64,000 instances, 45 property shapes (regenerated with `audit3/repro/b1-S7/budget/gen.py 64000 45`) | 2.540e9 | 2.510e9 | 2.537e9 | 1.2% fewer |
+| `lin64k`: 64,000 instances, 45 property shapes (regenerated with `audit3/repro/b1-S7/budget/gen.py 64000 45`; not the lane's input of the same name, which is gone, so these figures do not compare with the 4.07e9 of the lane notes) | 2.540e9 | 2.510e9 | 2.537e9 | 1.2% fewer |
 | `dense`: 20,000 nodes, 300 property shapes with `sh:node` (`ab10a/dense`) | 6.454e9 | 6.270e9 | 6.453e9 | 2.8% fewer |
 | `qual3k`: 3,000 qualified children of one parent, disjoint | 15.339e9 | 0.435e9 | 15.339e9 | 35 times fewer (ticket 04) |
 | `trigmany`: 400 TriG datasets over 300 shared shapes | 2.696e9 | 0.934e9 | 2.695e9 | 2.9 times fewer (ticket 07) |
@@ -485,31 +491,41 @@ binaries rotated each round), 15 rounds at load 16 to 26 (the instruction counts
 | didSave -> SHACL diagnostics (~180k triples, 1 shape) | 17.1 | 16.7 | 18.5 | Within the A/A spread |
 | keystroke -> diagnostics while validating (~180k triples, 1 shape) | 9.0 | 9.6 | 8.3 | Within the A/A spread |
 | typed completion: initial index of 40000 described subjects | 25.5 | 30.1 | 29.9 | Within the A/A spread |
-| typed completion: object of ex:partOf (range ex:Widget) | 1.2 | 1.5 | 1.1 | Equal in the rerun (0.6, 0.7, 0.7) |
+| typed completion: object of ex:partOf (range ex:Widget) | 1.2 | 1.5 | 1.1 | Slower at load 34, equal in the three solo runs at load 22, 3 and 4 (table below) |
 | typed completion: predicate of an ex:Widget | 0.5 | 0.6 | 0.2 | Within the A/A spread |
-| typed completion: a word as object of ex:partOf, 40 more prefixes | 6.6 | 8.1 | 6.6 | Equal in the rerun (5.4, 5.6, 5.5) |
+| typed completion: a word as object of ex:partOf, 40 more prefixes | 6.6 | 8.1 | 6.6 | Slower at load 34, equal in the three solo runs at load 22, 3 and 4 (table below) |
 | typed completion: JSON-LD key ex: over the ex: namespace | 12.4 | 9.3 | 7.1 | Within the A/A spread |
-| typed completion: JSON-LD key word w under @vocab | 17.3 | 18.6 | 13.1 | Equal in the rerun (10.8, 10.6, 10.4) |
-| typed completion: SPARQL word as object of ex:partOf | 3.6 | 4.0 | 3.8 | Equal in the rerun (3.0, 3.1, 3.1) |
+| typed completion: JSON-LD key word w under @vocab | 17.3 | 18.6 | 13.1 | Slower at load 34, equal in the three solo runs at load 22, 3 and 4 (table below) |
+| typed completion: SPARQL word as object of ex:partOf | 3.6 | 4.0 | 3.8 | Slower at load 34, equal in the three solo runs at load 22, 3 and 4 (table below) |
 | TriG: initial index of 200 datasets | 14.7 | 12.3 | 12.4 | Within the A/A spread |
 | didSave -> SHACL diagnostics (200 TriG datasets, 30000 triples, 1 shape) | 7.3 | 6.1 | 7.0 | Faster |
 | keystroke -> diagnostics while validating (200 TriG datasets, 30000 triples, 1 shape) | 0.4 | 0.4 | 0.3 | Within the A/A spread |
 | didSave -> SHACL diagnostics (50 TriG datasets over 30000 shared triples, 2 that widen) | 7.1 | 8.3 | 8.0 | Within the A/A spread |
 | keystroke -> diagnostics while validating (50 TriG datasets over 30000 shared triples, 2 that widen) | 0.2 | 0.3 | 0.3 | Within the A/A spread |
-| check: 202 files, 180000 triples, 1 shape | 74.6 | 84.2 | 71.2 | Equal in the rerun (80.9, 75.8, 77.3) |
+| check: 202 files, 180000 triples, 1 shape | 74.6 | 84.2 | 71.2 | Equal in the reruns (load 34: 80.9, 75.8, 77.3; load 5: 52.4, 53.0, 52.8) |
 
 `typed-completion` and `check-cli` looked slower in the first run, so
 they ran again alone. `check-cli` (20 rounds, load 34): `main` 80.9,
-branch 75.8, control 77.3. `typed-completion` (20 rounds, load 34) was
-slower again on its p50s (for example the word with 40 prefixes: 7.0,
-11.8, 6.4) with the same minimums. At 24 rounds and load 22 every row was
-equal: index 21.6, 21.5, 20.8; the word with 40 prefixes 5.4, 5.6, 5.5;
-the JSON-LD word under `@vocab` 10.8, 10.6, 10.4; the SPARQL word 3.0,
-3.1, 3.1. The whole server's instructions over the scenario (6 runs each)
+branch 75.8, control 77.3. `typed-completion` ran alone four times:
+
+| Run | Load | Index | Word, 40 prefixes | JSON-LD word under `@vocab` | SPARQL word |
+|---|---|---|---|---|---|
+| 20 rounds | 34 | 26.4, 37.9, 28.1 | 7.0, 11.8, 6.4 | 13.2, 21.8, 14.5 | 3.4, 5.6, 3.5 |
+| 24 rounds | 22 | 21.6, 21.5, 20.8 | 5.4, 5.6, 5.5 | 10.8, 10.6, 10.4 | 3.0, 3.1, 3.1 |
+| 20 rounds | 3 | 19.2, 19.7, 19.2 | 4.2, 4.2, 4.2 | 6.6, 6.7, 6.6 | 2.2, 2.2, 2.2 |
+| 20 rounds | 4 | 20.3, 20.6, 20.2 | 4.4, 4.5, 4.6 | 7.0, 7.1, 7.1 | 2.6, 2.4, 2.4 |
+
+(`main`, branch, control.) The branch was slower only in the run at load
+34, with the same minimums; at load 22 and below every row is equal. The whole server's instructions over the scenario (6 runs each)
 differ by less than their spread (`main` 10.41e9 to 10.74e9, branch
 10.44e9 to 10.80e9, control 10.37e9 to 10.78e9). The completion code
 this PR changed is the shape facts (ticket 09), read only for shapes,
 which the scenario has none of, and the literal writer (ticket 15).
+
+The SHACL and `check-cli` rows again alone, 10 rounds at load 5: SHACL
+didSave 11.5, 11.4, 11.7; its keystroke 5.7, 5.5, 5.5; 200 TriG datasets
+didSave 4.9, 4.8, 4.9; the widening datasets 6.2, 5.9, 6.2; `check`
+52.4, 53.0, 52.8.
 
 `--only big-file-peak`: `format --check` 54.4 bytes committed per input
 byte on both, `check --no-shacl` 41.7 on both (budget 64).

@@ -194,7 +194,7 @@
   the shape's message; it gave the constraint's.
   <!-- B1/S7/B1-S7-6, A1/S7/S7-5 -->
 - **The SHACL step budget no longer stops a large valid workspace.** Since
-  0.22.0 each shape check counted as one step of the 40 million that one
+  0.8.0 each shape check counted as one step of the 40 million that one
   validation has. A million valid nodes with 45 property shapes used them
   up: validation stopped with a `shacl-failure`, and the shapes after it
   were not validated. Shape checks now count per focus node of a shape
@@ -244,12 +244,9 @@
   triple. On 400 TriG datasets over 300 shared shapes, `check` retires
   2.9 times fewer instructions (0.93e9, not 2.70e9).
   <!-- A1/S7/S7-11, A1/S7/S7-12 -->
-- **SHACL validation with no recursive shape does less work.** A check
-  reads one stop flag in place of three, and the order check of
-  recursive shapes runs only while a check rests on a recursive
-  reference. On 20,000 nodes against 300 property shapes, `check`
-  retires 2.8% fewer instructions; on 64,000 nodes against 45 property
-  shapes, 1.2% fewer.
+- **SHACL validation of large inputs does a little less work.** On 20,000
+  nodes against 300 property shapes, `check` retires 2.8% fewer
+  instructions; on 64,000 nodes against 45 property shapes, 1.2% fewer.
 
 ### Fixed
 
@@ -765,10 +762,9 @@
 - **OWL Functional documents (`.ofn`) have the graph entries** in the
   editor title and the Explorer of VS Code.
   <!-- B2/T8/b2-T8-18 -->
-- **A shape typed with a subclass of `sh:NodeShape` or `sh:PropertyShape`
-  is a shape.** Shape typing read only the two classes themselves, so
-  such a shape was not validated, and a class typed so got no implicit
-  class target.
+- **A class typed with a subclass of `sh:NodeShape` or `sh:PropertyShape`
+  gets its implicit class target.** Shape typing read only the two
+  classes themselves, so such a class validated none of its instances.
   <!-- A1/A4/A4-02 -->
 - **A Core component that `shacl.ttl` or DASH declares with a SPARQL
   validator reports each violation once.** The validator ran beside the
