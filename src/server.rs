@@ -53,7 +53,8 @@ use crate::features::{diagnostics, navigation, shacl_validate};
 use crate::ide;
 use crate::settings::{SETTINGS_FILE, Settings};
 use crate::workspace::{
-    Change, Dirty, DocKind, Effects, Workspace, is_import_source, normalize_uri, uri_to_path,
+    Change, Dirty, DocKind, Effects, Workspace, is_import_source, is_sparql_path, normalize_uri,
+    uri_to_path,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::unbounded;
@@ -1069,6 +1070,7 @@ impl Server {
                     );
                     self.wsdiag_opened(&uri);
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let data = self.opened_or_closed(&mut fx, rdf);
                     self.after_edit(fx);
                     if !data {
@@ -1080,6 +1082,7 @@ impl Server {
                 if let Some(p) = parse::<DidChangeTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let fx = self.ws.change_doc(
                         &uri,
                         p.text_document.version,
@@ -1108,6 +1111,7 @@ impl Server {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let mut fx = self.ws.close_doc(&uri);
                     let data = self.opened_or_closed(&mut fx, rdf);
                     self.dirty.remove(&uri);
@@ -1199,6 +1203,15 @@ impl Server {
         }
     }
 
+    /// A query (`sparql`) was opened, edited or closed, or changed on disk:
+    /// the reference lenses of the other documents count its uses, and no
+    /// index says so ([`Refresh::query_changed`]).
+    fn query_changed(&mut self, sparql: bool) {
+        if sparql {
+            self.refresh.query_changed();
+        }
+    }
+
     /// Reason again once typing pauses, with reasoning on. The run going on
     /// reads the text before the change: its outcome is dropped.
     fn reason_after_typing(&mut self) {
@@ -1232,6 +1245,7 @@ impl Server {
                 // below).
                 self.imports.retry();
             }
+            self.query_changed(is_sparql_path(&path));
             let change = match ch.typ {
                 FileChangeType::CREATED => Change::Created,
                 FileChangeType::DELETED => Change::Deleted,
