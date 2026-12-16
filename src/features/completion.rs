@@ -811,7 +811,7 @@ pub(crate) fn typed_term(a: &Analysis, k: &Knowledge, offset: u32) -> Option<Iri
         .is_some_and(|(v, l)| v.term(l).is_some())
         || a.refs_of(&r.iri)
             .any(|o| o.span != r.span && !a.is_end_tag(o))
-        || k.docs_referencing(&r.iri).any(|(_, _, d)| d.uri != a.uri);
+        || k.referenced_outside(&r.iri, &a.uri);
     (!elsewhere).then_some(r.iri)
 }
 
@@ -1950,6 +1950,41 @@ pub(crate) mod tests {
             true,
         );
         assert!(!a.parsed.errors.is_empty());
+    }
+
+    /// Neon review: whether another file uses the term being typed is one
+    /// look, not a sorted list of every file that does. Five thousand
+    /// files that use it cost what ten do.
+    #[test]
+    fn timing_the_typed_term_costs_no_more_with_more_files_using_it() {
+        let text = "@prefix ex: <http://example.org/> .\nex:a ex:b ex:Used";
+        let a = Analysis::new("file:///w/doc.ttl".into(), text, Arc::default(), true);
+        let cost = |n: usize| {
+            let mut k = Knowledge::default();
+            for i in 0..n {
+                let uri = format!("file:///w/u{i}.ttl");
+                let t = "@prefix ex: <http://example.org/> .\nex:s ex:p ex:Used .\n";
+                k.set(
+                    &uri,
+                    Source::Disk,
+                    Arc::new(Analysis::new(uri.clone(), t, Arc::default(), true)),
+                );
+            }
+            let at = text.len() as u32;
+            assert_eq!(typed_term(&a, &k, at), None);
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    for _ in 0..200 {
+                        std::hint::black_box(typed_term(&a, &k, at));
+                    }
+                    t.elapsed()
+                })
+                .min()
+                .expect("five rounds")
+        };
+        let (few, many) = (cost(10), cost(5000));
+        assert!(many < few * 5, "10 files {few:?}, 5000 files {many:?}");
     }
 
     /// The slot is read from the statement that holds the cursor: twice
