@@ -343,6 +343,7 @@ pub(crate) fn load_lenient(
         });
     let mut reported: BTreeSet<PathBuf> = BTreeSet::new();
     let mut named: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut incomplete = false;
     for t in &targets {
         if t.is_dir() {
             match &root_files {
@@ -353,6 +354,7 @@ pub(crate) fn load_lenient(
             reported.insert(t.clone());
             named.insert(t.clone());
         } else {
+            incomplete = true;
             eprintln!(
                 "turtle-lsp: warning: {}: not an RDF or SPARQL file, skipped",
                 shown(t, &cwd)
@@ -375,7 +377,6 @@ pub(crate) fn load_lenient(
         _ => Vec::new(),
     };
     context_paths.sort();
-    let mut incomplete = false;
     for dir in &truncated {
         incomplete = true;
         eprintln!(

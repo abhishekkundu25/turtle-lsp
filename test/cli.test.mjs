@@ -682,6 +682,19 @@ test("check: a scan that stops at its cap says so and exits 2; what it checks is
   assert.match(f.err, /more than 1 RDF and SPARQL files/)
 })
 
+test("check: a named file that is not RDF or SPARQL is skipped with a warning (exit 2)", (t) => {
+  const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": CLEAN, "data.txt": "notes\n" })
+  for (const args of [["check", "data.txt"], ["check", "--format", "json", "data.txt"], ["format", "data.txt"]]) {
+    const r = run(ws, args)
+    assert.equal(r.code, 2, `${args.join(" ")}: ${r.err}`)
+    assert.match(r.err, /^turtle-lsp: warning: data\.txt: not an RDF or SPARQL file, skipped$/m, args.join(" "))
+  }
+  // Found by a folder scan, it is no file of the run.
+  const r = run(ws, ["check", "."])
+  assert.equal(r.code, 0, r.err)
+  assert.equal(r.err, "")
+})
+
 test("check: a file over 50 MB is skipped with a warning naming it (exit 2)", (t) => {
   const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": BROKEN })
   const big = path.join(ws, "sub", "big.ttl")
