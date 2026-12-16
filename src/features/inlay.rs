@@ -24,24 +24,34 @@ pub fn inlay_hints(
     let from = a.offset(enc, range.start).unwrap_or(0);
     let to = a.offset(enc, range.end).unwrap_or(u32::MAX).max(from);
     let refs = &a.parsed.refs;
-    let first = refs.partition_point(|r| r.span.end < from);
+    let mut first = refs.partition_point(|r| r.span.end < from);
+    // A hint may sit past its term (a closing quote, an end tag), before
+    // the next term: those of the terms just before `from` may be in range.
+    while first > 0
+        && placed(a.parsed.syntax, &a.text, &refs[first - 1]).is_some_and(|(at, _)| at >= from)
+    {
+        first -= 1;
+    }
     let mut out = Vec::new();
     for r in refs[first..].iter().take_while(|r| r.span.start <= to) {
         let Some((at, local)) = placed(a.parsed.syntax, &a.text, r) else {
             continue;
         };
-        out.extend(label_hint(k, &r.iri, local, mode, || a.position(enc, at)));
+        if (from..=to).contains(&at) {
+            out.extend(label_hint(k, &r.iri, local, mode, || a.position(enc, at)));
+        }
     }
     out
 }
 
 /// Where the label hint of `r` goes in `text`, a document of `syntax`, and
 /// the local name written there; `None` where no name is written for the
-/// label to stand beside. In Turtle, JSON-LD and OWL Functional syntax the
-/// hint follows the term. In XML it follows the markup that closes the
-/// term: an attribute value's closing quote, or the end tag of an
-/// element's text (`</IRI>`); none follows a qualified name, an element's
-/// or an attribute's, where it would part the name from what comes next.
+/// label to stand beside. In Turtle and OWL Functional syntax the hint
+/// follows the term, in JSON-LD the string's closing quote. In XML it
+/// follows the markup that closes the term: an attribute value's closing
+/// quote, or the end tag of an element's text (`</IRI>`); none follows a
+/// qualified name, an element's or an attribute's, where it would part the
+/// name from what comes next.
 fn placed<'a>(syntax: Syntax, text: &'a str, r: &'a Ref) -> Option<(u32, &'a str)> {
     let local = match r.form {
         // No name is written at an anchor for the label to stand beside.
@@ -56,8 +66,10 @@ fn placed<'a>(syntax: Syntax, text: &'a str, r: &'a Ref) -> Option<(u32, &'a str
         | Syntax::TriG
         | Syntax::NTriples
         | Syntax::NQuads
-        | Syntax::JsonLd
         | Syntax::OwlFunctional => r.span.end,
+        Syntax::JsonLd => {
+            r.span.end + u32::from(text.as_bytes().get(r.span.end as usize) == Some(&b'"'))
+        }
         Syntax::RdfXml | Syntax::OwlXml => {
             let rest = &text[r.span.end as usize..];
             let next = rest.trim_start_matches([' ', '\t', '\n', '\r']);
@@ -495,12 +507,92 @@ mod tests {
         let want = hints_after(
             text,
             &[
-                ("\"ex:p", "pump"),
-                ("\\u0041€€:p", "pump"),
-                ("1, \"ex:p", "pump"),
+                ("\"ex:p\"", "pump"),
+                ("\\u0041€€:p\"", "pump"),
+                ("1, \"ex:p\"", "pump"),
             ],
         );
         assert_eq!(got, want);
+    }
+
+    /// S8-9: a JSON-LD hint follows the string's closing quote, not the
+    /// name inside it.
+    #[test]
+    fn a_jsonld_hint_follows_the_closing_quote() {
+        let text = r#"{"@context": {"ex": "http://example.org/", "rdfs": "http://www.w3.org/2000/01/rdf-schema#"},
+"@graph": [{"@id": "ex:Person", "rdfs:label": "A person"},
+{"@id": "ex:a", "@type": "ex:Person"}]}"#;
+        let got = shown(text, Syntax::JsonLd, InlayLabels::All, 0, 99);
+        let want = hints_after(
+            text,
+            &[
+                ("\"@id\": \"ex:Person\"", "A person"),
+                ("\"rdfs:label\"", "label"),
+                ("\"@type\": \"ex:Person\"", "A person"),
+            ],
+        );
+        assert_eq!(got, want);
+    }
+
+    /// A hint past its term's end (after a JSON-LD closing quote, after an
+    /// OWL/XML end tag on the next line) is shown when the range starts at
+    /// the hint, with the term before the range.
+    #[test]
+    fn a_hint_past_its_term_is_in_a_range_that_starts_at_it() {
+        let text = r#"{"@context": {"ex": "http://example.org/", "rdfs": "http://www.w3.org/2000/01/rdf-schema#"},
+"@graph": [{"@id": "ex:Person", "rdfs:label": "A person"},
+{"@id": "ex:a", "@type": "ex:Person"}]}"#;
+        let uri = "file:///w/onto";
+        let a = Arc::new(Analysis::with_syntax(
+            uri.into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        ));
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a.clone());
+        let (line, character) = after(text, "\"@type\": \"ex:Person\"");
+        let range = Range::new(Position::new(line, character), Position::new(9, 0));
+        let got: Vec<Position> = inlay_hints(&a, &k, Encoding::Utf16, range, InlayLabels::All)
+            .into_iter()
+            .map(|h| h.position)
+            .collect();
+        assert_eq!(got, [Position::new(line, character)]);
+        let text = "<?xml version=\"1.0\"?>\n\
+            <Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n\
+            <Prefix name=\"ex\" IRI=\"http://example.org/\"/>\n\
+            <Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n\
+            <AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><AbbreviatedIRI>\n  ex:P0043\n\n</AbbreviatedIRI><Literal>flow rate</Literal></AnnotationAssertion>\n\
+            </Ontology>\n";
+        assert_eq!(
+            shown(text, Syntax::OwlXml, InlayLabels::All, 7, 8),
+            hints_after(text, &[("ex:P0043\n\n</AbbreviatedIRI>", "flow rate")])
+        );
+    }
+
+    /// A4-14: a reference that overlaps the range asked for gets no hint
+    /// when the hint would sit outside it.
+    #[test]
+    fn no_hint_is_placed_outside_the_range() {
+        let text = "@prefix ex: <http://example.org/> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    ex:P0042 rdfs:label \"pump pressure\" .\n\
+                    ex:x ex:p ex:P0042 .\n";
+        let uri = "file:///t.ttl";
+        let a = Arc::new(Analysis::new(uri.into(), text, Arc::default(), true));
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a.clone());
+        let hints = |end: Position| {
+            let range = Range::new(Position::new(3, 0), end);
+            inlay_hints(&a, &k, Encoding::Utf16, range, InlayLabels::Opaque)
+                .into_iter()
+                .map(|h| h.position)
+                .collect::<Vec<_>>()
+        };
+        // The range ends inside `ex:P0042` of line 3: its hint, after it, is out.
+        assert_eq!(hints(Position::new(3, 13)), []);
+        assert_eq!(hints(Position::new(3, 18)), [Position::new(3, 18)]);
     }
 
     #[test]

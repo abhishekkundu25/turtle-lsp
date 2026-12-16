@@ -70,6 +70,33 @@ describe("turtle/query", () => {
     assert.equal(typeof r.elapsedMs, "number")
   })
 
+  // A1/A1/A1-07: the IRIs of a result are named with the query's
+  // prefixes, else with a well-known vocabulary's prefix only where the
+  // query does not bind that name to another namespace. The JSON answer
+  // holds full IRIs; the names show in the hover of the same query.
+  test("a result shows two IRIs under a shadowed prefix apart", async () => {
+    const query = "PREFIX foaf: <urn:mine:>\nSELECT ?p WHERE { VALUES ?p { foaf:name <http://xmlns.com/foaf/0.1/name> } }\n"
+    const r = await s.request("turtle/query", { query })
+    assert.deepEqual(
+      r.results.bindings.map((b) => b.p.value),
+      ["urn:mine:name", "http://xmlns.com/foaf/0.1/name"],
+    )
+    const u = uriOf(path.join(dir, "names.rq"))
+    s.open(u, query, "sparql")
+    await s.diagnosticsFor(u)
+    // The heading of the hover at the last character of `needle`.
+    const heading = async (needle) => {
+      const at = query.indexOf(needle) + needle.length - 1
+      const line = query.slice(0, at).split("\n").length - 1
+      const character = at - (query.lastIndexOf("\n", at - 1) + 1)
+      const h = await s.request("textDocument/hover", { textDocument: { uri: u }, position: { line, character } })
+      return h.contents.value.split("\n")[0]
+    }
+    assert.match(await heading("{ foaf:name"), /^\*\*foaf:name\*\*/)
+    assert.match(await heading("<http://xmlns.com/foaf/0.1/name"), /^\*\*<http:\/\/xmlns\.com\/foaf\/0\.1\/name>\*\*/)
+    s.close(u)
+  })
+
   test("the default graph is the union of every file; there are no named graphs", async () => {
     assert.equal(await count(s, { query: COUNT }), 6)
     assert.equal(await count(s, { query: "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }" }), 0)

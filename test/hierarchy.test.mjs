@@ -128,3 +128,25 @@ test("a literal or a plain instance has no type hierarchy", async () => {
     assert.equal(r, null, needle)
   }
 })
+
+test("an instance whose type is named like a class or a property is neither", async () => {
+  const uri = file("data/__names.ttl")
+  const text = [
+    "@prefix ex: <http://example.org/names/> .",
+    "ex:a a ex:BusinessClass .",
+    "ex:b a ex:RentalProperty .",
+    "",
+  ].join("\n")
+  s.open(uri, text)
+  for (const needle of ["ex:a a", "ex:b a"]) {
+    const r = await s.request("textDocument/prepareTypeHierarchy", {
+      textDocument: { uri },
+      position: positionOf(text, needle, 1),
+    })
+    assert.equal(r, null, needle)
+  }
+  // The type itself has an instance: a class.
+  const item = await prepare(uri, text, "ex:BusinessClass", 4)
+  assert.equal(item.kind, 5)
+  s.close(uri)
+})

@@ -11,7 +11,7 @@ then tests every workspace document with `w.contains(&a.uri)`; it keeps
 the set beside the ordered list (the order still decides the prefix choice
 and the error messages).
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: `src/query/render.rs` (~:425-450 and tests), `src/extensions/query.rs` (~:196-225 and tests), `test/query-request.test.mjs` (run only; ticket 05 edits it).
 

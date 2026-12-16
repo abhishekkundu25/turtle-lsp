@@ -20,7 +20,7 @@
   warning names a blank node readably.
 
 **Blocked by:** 02 (same function in `sparql/features/diagnostics.rs`).
-**Status:** todo. **Size:** S.
+**Status:** done. **Size:** S.
 
 Files: **`src/sparql/features/diagnostics.rs`** (~:72-90, after 02), `src/features/curation.rs` (~:300-359 and tests), `src/features/skos_structure.rs` (~:149-169 and tests), `test/label-lints.test.mjs` is NOT edited (PR 08 owns it): protocol cases go in `test/lint.test.mjs`.
 

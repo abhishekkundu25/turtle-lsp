@@ -772,6 +772,23 @@ mod tests {
         );
     }
 
+    /// A3-4, as `ofn` tests it: a functional data property is no object
+    /// property.
+    #[test]
+    fn a_functional_data_property_is_no_object_property() {
+        let functional = "<FunctionalDataProperty><DataProperty abbreviatedIRI=\":power\"/></FunctionalDataProperty>\n";
+        let power = "http://example.org/o#power";
+        let object = format!("{functional}<ObjectPropertyDomain><ObjectProperty IRI=\"|\"/>");
+        has(
+            &at_doc(&onto(&object)).labels(),
+            &["http://example.org/o#feeds"],
+            &[power],
+            &object,
+        );
+        let data = format!("{functional}<DataPropertyDomain><DataProperty IRI=\"|\"/>");
+        has(&at_doc(&onto(&data)).labels(), &[power], &[], &data);
+    }
+
     /// Story 8 in a document with no `<Prefix>`, the class described only
     /// in another file of the workspace; story 10.
     #[test]
