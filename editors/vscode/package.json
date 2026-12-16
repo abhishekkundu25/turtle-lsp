@@ -235,26 +235,26 @@
           ],
           "default": "opaque",
           "markdownDescription": "Which terms get their `rdfs:label` (or `skos:prefLabel`) shown as an inlay hint.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.shacl.enabled": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Validate data against the SHACL shapes in the workspace.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.shacl.maxTriples": {
           "type": "integer",
           "default": 2000000,
           "minimum": 0,
           "markdownDescription": "The most triples one SHACL run validates: the shared Turtle triples plus every dataset (TriG, N-Triples, N-Quads, JSON-LD with named graphs) checked against them. A dataset that would pass the limit is skipped, with a note. `0` for no limit.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.shacl.onType": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Also validate about a second after you stop typing, on the unsaved text. When off, validation runs on save only.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.reasoning.rules": {
           "type": "string",
@@ -270,26 +270,26 @@
           ],
           "default": "default",
           "markdownDescription": "Reason over the workspace's triples, imports included, with TurbOWL, an OWL 2 RL reasoner, in the background. Hover shows a resource's inferred types with their proofs. Its findings become diagnostics with `turtle.reasoning.diagnostics`. A run stops after 10 s, and hover keeps the last result. In an untrusted workspace only your user setting counts, not the workspace's settings or `turtle-lsp.json`.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.reasoning.maxTriples": {
           "type": "integer",
           "default": 2000000,
           "minimum": 0,
           "markdownDescription": "The most triples reasoning reads: the workspace's and its loaded imports'. Past it, reasoning is skipped, with a note. `0` for no limit.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.reasoning.diagnostics": {
           "type": "boolean",
           "default": false,
           "markdownDescription": "Show TurbOWL's findings (contradictions, ill-typed literals) as diagnostics, each with its proof. Off by default: a project's SHACL shapes often check the same rules, and hover shows the inferred types either way.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.lint.undescribedTerms": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Warn about terms in your own namespaces that are used but described nowhere in the workspace.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.lint.ignore": {
           "type": "array",
@@ -298,7 +298,7 @@
           },
           "default": [],
           "markdownDescription": "Diagnostic codes never to report, such as `unused-prefix` or `duplicate-label`. Adds to `lint.ignore` in `turtle-lsp.json`, and wins over `#turtle.lint.enable#`.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.lint.enable": {
           "type": "array",
@@ -307,7 +307,7 @@
           },
           "default": [],
           "markdownDescription": "Off-by-default checks to switch on: `missing-label`, `missing-definition`, `multiple-definitions`, `duplicate-definition`, `lowercase-definition`, `missing-ontology-title`, `missing-ontology-description`, `missing-ontology-license`, `skos-broader-cycle` and `skos-orphan-concept`. Adds to `lint.enable` in `turtle-lsp.json`. A code in `#turtle.lint.ignore#` stays off.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.imports.network": {
           "type": "boolean",
@@ -327,20 +327,20 @@
           ],
           "default": "soften",
           "markdownDescription": "How SHACL validation treats `owl:imports` that are not loaded. Either way, each unresolved import keeps its information diagnostic.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.format.lineWidth": {
           "type": "integer",
           "default": 100,
           "minimum": 20,
           "markdownDescription": "Line width the formatter aims for.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.codeLens.references": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show the number of references above each subject a file describes. Click it to list the references.",
-          "scope": "resource"
+          "scope": "window"
         },
         "turtle.diagnostics.workspace": {
           "type": "boolean",
