@@ -11,12 +11,17 @@ use crate::syntax::names::shorten;
 use crate::syntax::{GraphName, Iri, IriMap, Span, Statement, Syntax, lines};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 
-/// The kind `a` gives `iri`: from its types, and from its
-/// `rdfs:subClassOf` and `rdfs:subPropertyOf` statements.
-fn kind_for(a: &Analysis, iri: &Iri) -> SymbolKind {
+/// The most types an outline detail names; it counts the others (decision
+/// D7(d)).
+const DETAIL_TYPES: usize = 3;
+
+/// The kind `a` gives `iri`, typed `types` there: from its types, and from
+/// its `rdfs:subClassOf` and `rdfs:subPropertyOf` statements.
+fn kind_for(a: &Analysis, iri: &Iri, types: &[Iri]) -> SymbolKind {
     let len = |m: &IriMap<Vec<Iri>>| m.get(iri).map_or(0, Vec::len);
-    let mut bits = types_kind(a.types.get(iri).map_or(&[], Vec::as_slice));
+    let mut bits = types_kind(types);
     let properties = len(&a.super_properties);
     if properties > 0 {
         bits |= TERM_PROPERTY;
@@ -105,15 +110,30 @@ pub fn document_symbols(a: &Analysis, enc: Encoding) -> Vec<DocumentSymbol> {
             shorten(iri, &prefixes).unwrap_or_else(|| iri.to_string())
         }
     };
-    let detail = |iri: &Iri| {
-        a.label(iri).map(str::to_string).or_else(|| {
-            a.types.get(iri).map(|ts| {
-                ts.iter()
-                    .map(|t| shorten(t, &prefixes).unwrap_or_else(|| t.to_string()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-        })
+    // A subject's kind and detail: its label, else its first types and the
+    // number of the others. Kept for a subject with more types than that,
+    // whose statements would each read them all.
+    let many: RefCell<IriMap<(SymbolKind, Option<String>)>> = RefCell::default();
+    let about = |iri: &Iri| {
+        let types = a.types.get(iri).map_or(&[][..], Vec::as_slice);
+        let shown = || {
+            let detail = a.label(iri).map(str::to_string).or_else(|| {
+                let short = |t: &Iri| shorten(t, &prefixes).unwrap_or_else(|| t.to_string());
+                let first: Vec<String> = types.iter().take(DETAIL_TYPES).map(short).collect();
+                let more = types.len().saturating_sub(DETAIL_TYPES);
+                let count = if more > 0 {
+                    format!(", … (+{more})")
+                } else {
+                    String::new()
+                };
+                (!types.is_empty()).then(|| first.join(", ") + &count)
+            });
+            (kind_for(a, iri, types), detail)
+        };
+        if types.len() <= DETAIL_TYPES {
+            return shown();
+        }
+        many.borrow_mut().entry(*iri).or_insert_with(shown).clone()
     };
     let subject = |st: &Statement| {
         // A JSON-LD graph node is shown as its graph, not also as a subject.
@@ -121,10 +141,11 @@ pub fn document_symbols(a: &Analysis, enc: Encoding) -> Vec<DocumentSymbol> {
             return None;
         }
         let (iri, span) = st.subject.as_ref()?;
+        let (kind, detail) = about(iri);
         Some(DocumentSymbol {
             name: name(iri, *span),
-            detail: detail(iri),
-            kind: kind_for(a, iri),
+            detail,
+            kind,
             tags: None,
             deprecated: None,
             range: a.range(enc, Span::new(st.span.start, st.span.end.max(span.end))),
@@ -134,7 +155,7 @@ pub fn document_symbols(a: &Analysis, enc: Encoding) -> Vec<DocumentSymbol> {
     };
     let statements = &a.parsed.statements;
     if statements.iter().any(|st| st.graph.is_some()) {
-        out.extend(quad_symbols(a, text, enc, &subject, &detail));
+        out.extend(quad_symbols(a, text, enc, &subject, &about));
         return out;
     }
     // TriG graph blocks are containers for the subjects inside them.
@@ -185,12 +206,18 @@ fn quad_symbols(
     text: &str,
     enc: Encoding,
     subject: &dyn Fn(&Statement) -> Option<DocumentSymbol>,
-    detail: &dyn Fn(&Iri) -> Option<String>,
+    about: &dyn Fn(&Iri) -> (SymbolKind, Option<String>),
 ) -> Vec<DocumentSymbol> {
     struct Entry<'s> {
         st: &'s Statement,
         name: Span,
         range: Span,
+    }
+    /// A subject's identity: its IRI, or its blank node label.
+    #[derive(PartialEq, Eq, Hash)]
+    enum Subject<'s> {
+        Iri(Iri),
+        Blank(&'s str),
     }
     enum Top<'s> {
         Statement(&'s Statement),
@@ -198,8 +225,8 @@ fn quad_symbols(
             label: Span,
             range: Span,
             subjects: Vec<Entry<'s>>,
-            /// Subject as written -> index in `subjects`.
-            index: FxHashMap<&'s str, usize>,
+            /// Subject -> index in `subjects`.
+            index: FxHashMap<Subject<'s>, usize>,
         },
     }
     let union = |x: Span, y: Span| Span::new(x.start.min(y.start), x.end.max(y.end));
@@ -211,8 +238,8 @@ fn quad_symbols(
             continue;
         };
         // The subject as written: an IRI, or a blank node label.
-        let name = match st.subject {
-            Some((_, span)) => span,
+        let (key, name) = match st.subject {
+            Some((iri, span)) => (Subject::Iri(iri), span),
             None => {
                 let first = tokenize(written(text, st.span))
                     .into_iter()
@@ -220,7 +247,8 @@ fn quad_symbols(
                 let Some(t) = first.filter(|t| t.kind == Kind::BNode) else {
                     continue;
                 };
-                Span::new(st.span.start + t.start, st.span.start + t.end)
+                let span = Span::new(st.span.start + t.start, st.span.start + t.end);
+                (Subject::Blank(written(text, span)), span)
             }
         };
         let i = *graphs.entry(g).or_insert_with(|| {
@@ -242,10 +270,10 @@ fn quad_symbols(
             unreachable!()
         };
         *range = union(*range, st.span);
-        match index.get(written(text, name)) {
+        match index.get(&key) {
             Some(&k) => subjects[k].range = union(subjects[k].range, st.span),
             None => {
-                index.insert(written(text, name), subjects.len());
+                index.insert(key, subjects.len());
                 subjects.push(Entry {
                     st,
                     name,
@@ -274,11 +302,14 @@ fn quad_symbols(
                     subjects
                         .into_iter()
                         .map(|e| {
-                            let iri = e.st.subject.as_ref().map(|(iri, _)| iri);
+                            let (kind, detail) = match &e.st.subject {
+                                Some((iri, _)) => about(iri),
+                                None => (SymbolKind::OBJECT, None),
+                            };
                             DocumentSymbol {
                                 name: written(text, e.name).to_string(),
-                                detail: iri.and_then(detail),
-                                kind: iri.map_or(SymbolKind::OBJECT, |i| kind_for(a, i)),
+                                detail,
+                                kind,
                                 tags: None,
                                 deprecated: None,
                                 range: a.range(enc, e.range),
@@ -604,6 +635,107 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(took.as_millis() < 60, "took {took:?}");
         }
+    }
+
+    /// A4-20, the audit's input: one subject with N types, one per
+    /// statement. Each symbol's detail is bounded, so the answer grows with
+    /// the text: 11 MB for the 24 KB of N = 1,000 before, about 250 bytes a
+    /// symbol (its name, detail and two ranges) now.
+    #[test]
+    fn the_outline_of_a_subject_with_many_types_stays_small() {
+        let size = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| format!("<urn:s> a <urn:C{i:04}> .\n"))
+                .collect();
+            let a = analysis("file:///t/doc.ttl", &text);
+            let symbols = document_symbols(&a, Encoding::Utf16);
+            assert_eq!(symbols.len(), n);
+            assert_eq!(
+                symbols[0].detail.as_deref(),
+                Some(&*format!("urn:C0000, urn:C0001, urn:C0002, … (+{})", n - 3))
+            );
+            (text.len(), serde_json::to_string(&symbols).unwrap().len())
+        };
+        let (text, json) = size(1000);
+        assert!(json < 300 * 1000, "{text} bytes of text, {json} of JSON");
+        assert!(size(500).1 * 21 / 10 >= json);
+    }
+
+    /// Decision D7(d): the label, else the first three types and the number
+    /// of the others.
+    #[test]
+    fn the_detail_is_the_label_else_three_types_and_a_count() {
+        let detail = |types: usize, label: &str| {
+            let list: Vec<String> = (1..=types).map(|i| format!("a:T{i}")).collect();
+            let text = format!(
+                "@prefix a: <http://example.org/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 a:s a {} {label}.\n",
+                list.join(", ")
+            );
+            let a = analysis("file:///t/doc.ttl", &text);
+            let symbols = document_symbols(&a, Encoding::Utf16);
+            symbols
+                .into_iter()
+                .find(|s| s.name == "a:s")
+                .unwrap()
+                .detail
+        };
+        assert_eq!(detail(1, "").as_deref(), Some("a:T1"));
+        assert_eq!(detail(3, "").as_deref(), Some("a:T1, a:T2, a:T3"));
+        assert_eq!(detail(5, "").as_deref(), Some("a:T1, a:T2, a:T3, … (+2)"));
+        assert_eq!(detail(5, "; rdfs:label \"S\" ").as_deref(), Some("S"));
+    }
+
+    /// A4-16: an N-Quads subject is one entry of its graph however it is
+    /// spelt, named as first written.
+    #[test]
+    fn an_nquads_subject_is_listed_once_whatever_its_spelling() {
+        let text = "<urn:a> <urn:p> \"1\" <urn:g> .\n\
+                    <urn:\\u0061> <urn:q> \"2\" <urn:g> .\n\
+                    _:b <urn:p> \"3\" <urn:g> .\n\
+                    _:b <urn:q> \"4\" <urn:g> .\n";
+        let a = analysis("file:///t/doc.nq", text);
+        let symbols = document_symbols(&a, Encoding::Utf16);
+        assert_eq!(symbols.len(), 1);
+        let children: Vec<(String, u32)> = symbols[0]
+            .children
+            .iter()
+            .flatten()
+            .map(|c| (c.name.clone(), c.range.end.line))
+            .collect();
+        assert_eq!(
+            children,
+            [("<urn:a>".to_string(), 1), ("_:b".to_string(), 3)]
+        );
+    }
+
+    /// S3-02: a JSON-LD node after `@graph` in the text stays outside the
+    /// graph in the outline; the graph holds its own nodes.
+    #[test]
+    fn a_property_after_graph_stays_outside_the_graph_in_the_outline() {
+        let text = r#"{"@context": {"ex": "http://example.org/"}, "@id": "ex:g", "@graph": [{"@id": "ex:a", "ex:p": 1}], "ex:creator": {"@id": "ex:n", "ex:name": "N"}}"#;
+        let a = Analysis::with_syntax(
+            "file:///t/doc.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let outline: Vec<(String, Vec<String>)> = document_symbols(&a, Encoding::Utf16)
+            .into_iter()
+            .map(|s| {
+                let children = s.children.iter().flatten().map(|c| c.name.clone());
+                (s.name, children.collect())
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            [
+                ("ex:g".to_string(), vec!["ex:a".to_string()]),
+                ("ex:n".to_string(), vec![])
+            ]
+        );
     }
 
     /// An RDF/XML document's outline names each subject by its IRI, not by

@@ -274,6 +274,36 @@ describe("display follows an edit of another file", () => {
   })
 })
 
+test("the outline of a subject with many types stays small, and a JSON-LD graph holds its own nodes", async () => {
+  const cwd = tempDir("turtle-display-outline-")
+  const s = await startServer({ cwd })
+  try {
+    const ttl = uriOf(path.join(cwd, "many.ttl"))
+    const text = Array.from({ length: 1000 }, (_, i) => `<urn:s> a <urn:C${String(i).padStart(4, "0")}> .\n`).join("")
+    s.open(ttl, text)
+    await s.diagnosticsFor(ttl)
+    const syms = await s.request("textDocument/documentSymbol", { textDocument: { uri: ttl } })
+    assert.equal(syms.length, 1000)
+    assert.equal(syms[0].detail, "urn:C0000, urn:C0001, urn:C0002, … (+997)")
+    assert.ok(JSON.stringify(syms).length < 300_000, `${JSON.stringify(syms).length} bytes`)
+    const jsonld = uriOf(path.join(cwd, "graph.jsonld"))
+    s.open(
+      jsonld,
+      '{"@context": {"ex": "http://example.org/"}, "@id": "ex:g", "@graph": [{"@id": "ex:a", "ex:p": 1}], "ex:creator": {"@id": "ex:n", "ex:name": "N"}}\n',
+      "jsonld",
+    )
+    await s.diagnosticsFor(jsonld)
+    const outline = (await s.request("textDocument/documentSymbol", { textDocument: { uri: jsonld } })).map((x) => [
+      x.name,
+      (x.children ?? []).map((c) => c.name),
+    ])
+    assert.deepEqual(outline, [["ex:g", ["ex:a"]], ["ex:n", []]])
+  } finally {
+    await s.stop()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 test("hover on an IRI shows no label taken from an undeclared name", async () => {
   const cwd = tempDir("turtle-display-unresolved-")
   const u = uriOf(path.join(cwd, "a.ttl"))
