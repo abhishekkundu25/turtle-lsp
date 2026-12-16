@@ -190,7 +190,6 @@ pub(crate) struct Server {
     /// under the client's spelling.
     spelling: FxHashMap<String, String>,
     index: Index,
-    watch_dynamic: bool,
     /// The features registered dynamically, for the documents the server
     /// writes: none unless the client opted in (`registrations`).
     dynamic: registrations::Dynamic,
@@ -263,13 +262,6 @@ impl Server {
             Encoding::Utf16
         };
         let dynamic = registrations::Dynamic::of(&raw);
-        let watch_dynamic = params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.did_change_watched_files.as_ref())
-            .and_then(|d| d.dynamic_registration)
-            .unwrap_or(false);
         // The spec names this `workspace.diagnostics`; lsp-types reads `diagnostic`.
         let refresh_support = ["diagnostics", "diagnostic"].iter().any(|k| {
             raw.pointer(&format!("/capabilities/workspace/{k}/refreshSupport"))
@@ -371,8 +363,9 @@ impl Server {
             settings.diagnostics_workspace && spawn == Spawn::Thread,
         );
         let mut ws = Workspace::new(roots.clone(), settings.prefixes.clone());
-        // Without watchers (see `register_watchers`), nothing reports new files.
-        ws.set_rescan_sparql(!watch_dynamic);
+        // Until the client confirms its watchers (see `register_watchers`),
+        // nothing reports new files.
+        ws.set_rescan_sparql(true);
         ws.set_incremental(incremental(settings, spawn));
         ws.set_check_incremental(std::env::var(CHECK_INCREMENTAL).is_ok_and(|v| v == "1"));
         let contexts = use_network(&mut ws, settings.imports_network, spawn);
@@ -389,7 +382,6 @@ impl Server {
             dirty: FxHashSet::default(),
             spelling: FxHashMap::default(),
             index: Index::new(),
-            watch_dynamic,
             dynamic,
             caps,
             // Before `layers` moves: `settings` borrows it.
@@ -1007,8 +999,12 @@ impl Server {
                 let _ = guard(&method, || self.notification(n));
             }
             Message::Response(r) => {
-                self.progress
-                    .accepted(&self.client, &r.id, r.response_result.is_ok());
+                let ok = r.response_result.is_ok();
+                self.progress.accepted(&self.client, &r.id, ok);
+                if self.caps.watchers_confirmed(&r.id, ok) {
+                    // The client reports file changes now.
+                    self.ws.set_rescan_sparql(false);
+                }
                 // One item per requested section: [turtle].
                 let item = (r.response_result.ok()).and_then(|mut v| v.get_mut(0).map(Value::take));
                 if self.layers.answered(&r.id, item) {
@@ -1614,7 +1610,7 @@ impl Server {
     }
 
     fn register_watchers(&mut self) {
-        if !self.watch_dynamic {
+        if !self.caps.watch_dynamic {
             return;
         }
         let opts = DidChangeWatchedFilesRegistrationOptions {
@@ -1638,8 +1634,10 @@ impl Server {
                 register_options: serde_json::to_value(opts).ok(),
             }],
         };
-        self.client
+        let id = self
+            .client
             .request(lsp_types::request::RegisterCapability::METHOD, params);
+        self.caps.watchers_asked(id);
     }
 
     /// Register the features registered dynamically (`registrations`; none

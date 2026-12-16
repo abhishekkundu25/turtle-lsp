@@ -1,11 +1,12 @@
 //! What the client declared it accepts, read once from its `initialize`
 //! params: each answer asks this value, not the params.
 
+use lsp_server::RequestId;
 use lsp_types::{InitializeParams, MarkupKind};
 use serde_json::Value;
 
 /// The client's capabilities that shape the server's answers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ClientCaps {
     /// The client resolves a code action's edit lazily (`codeAction/resolve`):
     /// it names `edit` in `resolveSupport` and sends the action's `data`
@@ -23,6 +24,10 @@ pub(super) struct ClientCaps {
     /// The same for completion documentation
     /// (`completionItem.documentationFormat`).
     pub(super) plain_documentation: bool,
+    /// The client can register file watchers dynamically.
+    pub(super) watch_dynamic: bool,
+    /// The registration of the file watchers, asked and not yet answered.
+    watchers: Option<RequestId>,
 }
 
 impl ClientCaps {
@@ -63,12 +68,32 @@ impl ClientCaps {
                 .and_then(|c| c.completion_item.as_ref())
                 .and_then(|i| i.documentation_format.as_ref()),
         );
+        let watch_dynamic = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.did_change_watched_files.as_ref())
+            .and_then(|d| d.dynamic_registration)
+            == Some(true);
         ClientCaps {
+            watch_dynamic,
+            watchers: None,
             resolve_edits,
             snippets,
             change_annotations,
             plain_hover,
             plain_documentation,
         }
+    }
+
+    /// The file watchers' registration was asked as request `id`.
+    pub(super) fn watchers_asked(&mut self, id: RequestId) {
+        self.watchers = Some(id);
+    }
+
+    /// The client answered request `id`, `ok` or with an error: whether that
+    /// confirms the file watchers' registration.
+    pub(super) fn watchers_confirmed(&mut self, id: &RequestId, ok: bool) -> bool {
+        self.watchers.take_if(|w| w == id).is_some() && ok
     }
 }

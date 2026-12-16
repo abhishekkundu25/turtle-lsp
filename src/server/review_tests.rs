@@ -441,3 +441,68 @@ fn import_sources_and_context_files_in_skipped_folders_are_acted_on() {
         );
     }
 }
+
+/// Until the client confirms the file watchers' registration, the folders
+/// are listed again for a query file made since the start; after its `Ok`,
+/// the watcher reports changes, and a file made with no event is not found
+/// (as for any watching client). An error leaves the rescans on.
+#[test]
+fn queries_are_rescanned_until_the_client_confirms_its_watchers() {
+    for confirmed in [true, false] {
+        let dir = Dir::new(&format!("watchers-{confirmed}"));
+        let ttl = "@prefix ex: <http://example.org/> .\nex:Thing a ex:Kind .\n";
+        let data = dir.0.join("data.ttl");
+        std::fs::write(&data, ttl).unwrap();
+        let (here, host) = wire::memory();
+        let root = path_to_uri(&dir.0).unwrap();
+        let caps = json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}});
+        let (mut s, _, _) = Server::configure(
+            here,
+            json!({"capabilities": caps, "workspaceFolders": [{"uri": root, "name": "w"}]}),
+            Spawn::Thread,
+        )
+        .unwrap();
+        s.merge_index(Ok(Vec::new()));
+        s.start();
+        let asked = host
+            .try_iter()
+            .find_map(|m| match m {
+                Message::Request(r) if r.method == "client/registerCapability" => Some(r.id),
+                _ => None,
+            })
+            .expect("the watchers' registration");
+        let uri = path_to_uri(&data).unwrap();
+        s.handle(Message::Notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": ttl}}),
+        )))
+        .unwrap();
+        let query = "PREFIX ex: <http://example.org/>\nASK { ex:Thing ?p ?o }\n";
+        let users = |s: &mut Server| {
+            let params = json!({"textDocument": {"uri": uri}, "position": {"line": 1, "character": 4}, "context": {"includeDeclaration": false}});
+            let req = Request::new(9.into(), "textDocument/references".into(), params);
+            let refs: Value = serde_json::from_str(&s.request(req).unwrap().unwrap()).unwrap();
+            refs.as_array().map_or(0, |r| {
+                r.iter()
+                    .filter(|l| l["uri"].as_str().unwrap().ends_with(".rq"))
+                    .count()
+            })
+        };
+        // Made before the answer: found.
+        std::fs::write(dir.0.join("q1.rq"), query).unwrap();
+        assert_eq!(users(&mut s), 1);
+        let answer = if confirmed {
+            Response::new_ok(asked, Value::Null)
+        } else {
+            Response::new_err(asked, ErrorCode::InternalError as i32, "no".into())
+        };
+        s.handle(Message::Response(answer)).unwrap();
+        // Made after it, with no event: found only while rescanning.
+        std::fs::write(dir.0.join("q2.rq"), query).unwrap();
+        assert_eq!(
+            users(&mut s),
+            if confirmed { 1 } else { 2 },
+            "confirmed: {confirmed}"
+        );
+    }
+}

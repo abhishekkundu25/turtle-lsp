@@ -229,6 +229,41 @@ test("label inlay hints show on opaque IRIs in a query", async () => {
 
 // --- the SPARQL files of the workspace are found once and kept current --------------------
 
+test("a client that rejects the watcher registration still gets references into a query made later", async () => {
+  const dir = tempDir("turtle-sparql-rejected-")
+  const TTL = "@prefix ex: <http://example.org/> .\nex:Thing a ex:Kind .\n"
+  fs.writeFileSync(path.join(dir, "data.ttl"), TTL)
+  const s = await startServer({
+    cwd: dir,
+    capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+    onRequest: (method) => {
+      if (method === "client/registerCapability") throw new Error("no watchers here")
+      return null
+    },
+  })
+  try {
+    const uri = uriOf(path.join(dir, "data.ttl"))
+    s.open(uri, TTL)
+    await s.diagnosticsFor(uri)
+    const users = async () => {
+      const refs = await s.request("textDocument/references", {
+        textDocument: { uri },
+        position: positionOf(TTL, "ex:Thing a", 4),
+        context: { includeDeclaration: false },
+      })
+      return where(refs).filter((w) => w.includes(".rq:")).length
+    }
+    const before = await users()
+    // Made after the start; no watcher reports it.
+    fs.writeFileSync(path.join(dir, "new.rq"), "PREFIX ex: <http://example.org/>\nASK { ex:Thing ?p ?o }\n")
+    const after = await users()
+    assert.deepEqual([before, after], [0, 1], `refs ${before} -> ${after}`)
+  } finally {
+    await s.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("references see a query file created, rewritten, deleted or removed with its folder", async () => {
   const dir = tempDir("turtle-sparql-index-")
   const TTL = "@prefix ex: <http://example.org/> .\nex:Thing a ex:Kind .\nex:other ex:rel ex:Thing .\n"
