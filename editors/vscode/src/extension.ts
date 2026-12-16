@@ -55,6 +55,9 @@ async function showVirtualNotice(notice: VirtualNotice): Promise<void> {
 const currentFolders = (): FolderUri[] =>
   (vscode.workspace.workspaceFolders ?? []).map((f) => ({ scheme: f.uri.scheme, authority: f.uri.authority, path: f.uri.path, name: f.name }))
 
+/** The documents the desktop server handles: on disk and untitled, whatever the folders. */
+const SELECTOR = documentSelector(["file", "untitled"])
+
 export function activate(context: vscode.ExtensionContext): Promise<TurtleApi> {
   // A virtual workspace (GitHub Repositories) has no files on disk for the
   // binary: say so when an RDF document there is open, or opens. The plan
@@ -87,7 +90,7 @@ export function activate(context: vscode.ExtensionContext): Promise<TurtleApi> {
     }),
   )
   return shared.activate(context, {
-    documentSelector: () => documentSelector(["file", "untitled"]),
+    documentSelector: () => SELECTOR,
     createClient: (options) => {
       served = currentFolders()
       plan = planWorkspace(served)
