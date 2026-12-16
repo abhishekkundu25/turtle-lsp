@@ -205,6 +205,26 @@ describe("completion in an RDF/XML document", () => {
     assert.ok(labels(spaced.res).includes("rdf:type"), labels(spaced.res).join(", "))
   })
 
+  // Audit A1/A2/A2-07: a property element holds one object.
+  test("a property element with text or a child node is offered no second object", async () => {
+    const desc = (l) => `  <rdf:Description rdf:about="http://example.org/Hose">\n    ${l}\n  </rdf:Description>`
+    const errors = async (text) => {
+      s.change(uri, text)
+      return (await s.diagnosticsFor(uri, 10000)).filter((d) => d.severity === 1).map((d) => `${d.code}: ${d.message}`)
+    }
+    const child = await complete(desc('<ex:feeds |><owl:Class rdf:about="http://example.org/Valve"/></ex:feeds>'))
+    assert.deepEqual(labels(child.res), ["rdf:parseType", "rdf:ID", "xml:lang"])
+    const { res, text } = await complete(desc("<ex:feeds |>Alice</ex:feeds>"))
+    assert.deepEqual(labels(res), ["rdf:datatype", "rdf:parseType", "rdf:ID", "xml:lang"])
+    assert.deepEqual(await errors(text), [])
+    const values = { "rdf:datatype": "http://www.w3.org/2001/XMLSchema#string", "rdf:parseType": "Literal", "rdf:ID": "i1", "xml:lang": "en" }
+    for (const item of res.items) {
+      const edit = { ...item.textEdit, newText: item.textEdit.newText.replace('""', `"${values[item.label]}"`) }
+      const accepted = applyEdits(text, [edit, ...(item.additionalTextEdits ?? [])])
+      assert.deepEqual(await errors(accepted), [], accepted.split("\n").find((l) => l.includes("Alice")))
+    }
+  })
+
   test("closing tag, attribute names, rdf:parseType and rdf:type values", async () => {
     const end = await complete('  <owl:Class rdf:about="http://example.org/Hose">\n    </|')
     assert.deepEqual(labels(end.res), ["owl:Class"])

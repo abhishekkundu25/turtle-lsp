@@ -23,7 +23,7 @@ class test the ticket or the oracle ticket names.
 | 01 | [One start-tag scan for the XML cursor](01-xml-tag-scan.md) | `A1/S6/S6-1`, `A1/A2/A2-08` | done | — | **`src/rdfxml/xml.rs`** (one new function), **`src/rdfxml/xml/cursor.rs`** (~:263-300, ~:455-503), **`src/rdfxml/expected.rs`** (~:574-700), **`src/owx/expected.rs`** (~:718-812), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs` |
 | 02 | [XML IRI values are matched as the reader reads them](02-xml-typed-value.md) | `A1/S4/S4-6`, `B1/S6/S6-K1`, `A1/S6/S6-2`, `B1/S4/S4b-3` | todo | 01, 06 | **`src/features/completion/rdfxml.rs`** (~:461-692), **`src/features/completion/owx.rs`** (~:265-380), **`src/rdfxml/expected.rs`** (~:40-62, value arm of `at`), **`src/owx/expected.rs`** (~:61-88, value arms of `at`), the two Node files |
 | 03 | [OWL/XML offers what the reader accepts](03-owx-offers.md) | `A1/A3/A3-1`, `A1/S6/S6-3`, `B1/S6/S6-K2`, `B2/T2/T2-05`, `B2/T2/T2-16`, `A1/A3/A3-11`, `B1/S6/S6-N4` | done | 01 | **`src/owx/expected.rs`** (~:212-234, ~:290-295, ~:670-706), `src/features/completion/owx.rs` (tests), `test/owx-completion.test.mjs` |
-| 04 | [RDF/XML offers only what the grammar accepts](04-rdfxml-offers.md) | `A1/A2/A2-07`, `A1/A2/A2-09`, `B2/T2/T2-04`, `B1/S4/S4b-5` | todo | 01 | **`src/rdfxml/expected.rs`** (~:233-243, ~:313-318, ~:442-545), **`src/features/completion/rdfxml.rs`** (~:314-455, ~:796-818), `src/rdfxml/grammar.rs` (one visibility), `test/rdfxml-completion.test.mjs` |
+| 04 | [RDF/XML offers only what the grammar accepts](04-rdfxml-offers.md) | `A1/A2/A2-07`, `A1/A2/A2-09`, `B2/T2/T2-04`, `B1/S4/S4b-5` | done | 01 | **`src/rdfxml/expected.rs`** (~:233-243, ~:313-318, ~:442-545), **`src/features/completion/rdfxml.rs`** (~:314-455, ~:796-818), `src/rdfxml/grammar.rs` (one visibility), `test/rdfxml-completion.test.mjs` |
 | 05 | [OWL Functional completion follows the ontology's phases](05-ofn-phases.md) | `A1/A3/A3-3`, `A1/S5/S5-2`, `B1/S5/S5b-2`, `A1/A3/A3-12`, `A1/S5/S5-4`, `B2/T2/T2-17` | todo | — | **`src/ofn/expected.rs`** (~:240-470), **`src/features/completion/ofn.rs`** (~:97-102, ~:222-232), `src/ofn/grammar.rs` (one visibility), `test/ofn-completion.test.mjs` |
 | 06 | [The reference being typed is not a candidate](06-self-use.md) | `A1/S6/S6-4`, `B1/S4/S4b-4`, `A1/S4/S4-7` | todo | — | **`src/features/completion.rs`** (`finish` ~:642-682), **`src/features/completion/rdfxml.rs`** (two call sites), **`src/features/completion/owx.rs`** (one call site), `test/rdfxml-completion.test.mjs` |
 | 07 | [Turtle offers nothing in a comment, an open string or a directive's name](07-turtle-gate.md) | `A1/A4/A4-08`, `A1/S8/S8-4`, `B2/T2/T2-02`, `B1/S8/B4`, `B2/T2/T2-12` | todo | — | **`src/features/completion.rs`** (~:150-205, ~:829-841), `test/prefix-import.test.mjs` |
@@ -172,3 +172,26 @@ gives no item. The ticket's words, "unless the run ends at the element's
 end tag", would also have ended completion in `<AbbreviatedIRI>|` at the
 end of the text, which `a_value_takes_the_iris_of_its_element_s_kind`
 pins.
+
+Ticket 04. The grammar had no function for the element-name test: it was
+written at two places of `grammar.rs` and a third time in
+`expected::makes_a_triple`. It is now `grammar::names_element`
+(`pub(crate)`, named by completion through `rdfxml::expected`), and
+`RESERVED_ELEMENTS` is private again. What the attribute offers do where
+the ticket leaves room:
+
+- Beside text, `rdf:datatype` is still offered (a typed literal is one
+  object); beside a child node it is not. `rdf:resource` and `rdf:nodeID`
+  are offered only on an empty body.
+- `rdf:parseType` is offered as before, whatever the body: it does not fix
+  the object, and its values have their own rule (`parse_type_offer`).
+- The body is read only for a complete start tag. In a tag that a `<` or
+  the end of the text cuts, what follows is not its content yet (a new
+  property element typed above the others), and every attribute is offered
+  as before. The same holds for the triple rule, as in the element branch.
+- In a triple term, a complete tag is not offered `rdf:type` (a node
+  element) or `rdf:ID` (a property element, which reifies): each makes a
+  triple of its own.
+- `every_item_at_every_offset_adds_no_error` now accepts attribute names
+  with a value written in them; its exemption is left only for a tag still
+  being typed.

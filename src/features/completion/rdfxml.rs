@@ -340,6 +340,21 @@ fn elements(
     let mut cands = Vec::new();
     let mut extras = Vec::new();
     let mut incomplete = false;
+    // The name RDF/XML itself gives the slot, which no vocabulary describes.
+    let (own, own_kind, own_detail) = match node {
+        None => (
+            "Description",
+            CompletionItemKind::CLASS,
+            "a node, typed by its rdf:type properties",
+        ),
+        Some(_) => (
+            "li",
+            CompletionItemKind::PROPERTY,
+            "a member of a container, numbered in order",
+        ),
+    };
+    let own_iri = format!("{RDF}{own}");
+    let offers_own = node.is_some() || e.allow_description;
     if let Some((pfx, local)) = typed.split_once(':') {
         let (ns, import) = match prefixes.get(pfx) {
             Some(ns) => (ns.clone(), None),
@@ -353,35 +368,24 @@ fn elements(
         };
         let label = |l: &str| format!("{pfx}:{l}");
         let fits = |iri: &str, vocab: Option<TermKind>| in_ns(&ns, iri, vocab);
-        if node.is_none() && e.allow_description && ns == RDF && fuzzy(local, "Description") {
+        if offers_own && ns == RDF && fuzzy(local, own) {
             extras.push(Candidate {
-                iri: Some(format!("{RDF}Description")),
+                iri: Some(own_iri.clone()),
                 import: import.clone(),
-                ..Candidate::plain(
-                    label("Description"),
-                    CompletionItemKind::CLASS,
-                    "a node, typed by its rdf:type properties".into(),
-                    0,
-                )
+                ..Candidate::plain(label(own), own_kind, own_detail.into(), 0)
             });
         }
         cands = namespace_terms(k, &ns, local, slot, &label, import, Some(best), &fits);
     } else {
         incomplete = true;
-        if node.is_none()
-            && e.allow_description
-            && fuzzy(typed, "Description")
-            && let Some((label, import)) = qname(&format!("{RDF}Description"), prefixes, default)
+        if offers_own
+            && fuzzy(typed, own)
+            && let Some((label, import)) = qname(&own_iri, prefixes, default)
         {
             extras.push(Candidate {
-                iri: Some(format!("{RDF}Description")),
+                iri: Some(own_iri.clone()),
                 import,
-                ..Candidate::plain(
-                    label,
-                    CompletionItemKind::CLASS,
-                    "a node, typed by its rdf:type properties".into(),
-                    0,
-                )
+                ..Candidate::plain(label, own_kind, own_detail.into(), 0)
             });
         }
         let mut seen = FxHashSet::default();
@@ -429,16 +433,20 @@ fn elements(
     let write = |iri: &str| qname(iri, prefixes, default);
     incomplete |= apply_ranking(&mut cands, ranked, kind, k, &wanted, &write);
     // One item per IRI, the first way found to write it; only valid absolute
-    // IRIs (skipping prefixes bound to a malformed namespace URI), only the
-    // declarations the root can take, and no name an end tag that follows
-    // would take.
+    // IRIs (skipping prefixes bound to a malformed namespace URI), no name
+    // the grammar keeps for its syntax, ranked or not, only the declarations
+    // the root can take, and no name an end tag that follows would take.
     let rdf_description = format!("{RDF}Description");
+    let named = |iri: &str| {
+        iri.strip_prefix(RDF)
+            .is_none_or(|local| expected::names_element(local, node.is_none()))
+    };
     for list in [&mut cands, &mut extras] {
         list.retain(|c| {
             (e.allow_description || c.iri.as_deref() != Some(rdf_description.as_str()))
                 && c.iri
                     .as_deref()
-                    .is_none_or(|i| oxiri::Iri::parse(i).is_ok())
+                    .is_none_or(|i| named(i) && oxiri::Iri::parse(i).is_ok())
                 && c.import.as_ref().is_none_or(|(p, _)| e.may_declare(p))
                 && !e.taken.contains(&c.label.as_str())
         });
@@ -1404,14 +1412,159 @@ mod tests {
             assert!(labels.contains(&want), "{want} not in {labels:?}");
         }
     }
+    /// Audit B2/T2/T2-04 and B1/S4/S4b-5: the names RDF/XML keeps for its
+    /// syntax name no element, also when the workspace describes them as
+    /// properties or classes; `rdf:li` names a property element, and
+    /// `rdf:Description` a node element. The names are those of RDF 1.1 XML
+    /// Syntax, 7.2.2 to 7.2.5: `coreSyntaxTerms`, `oldTerms`, and
+    /// `rdf:Description` (no property element) or `rdf:li` (no node element).
+    #[test]
+    fn reserved_names_are_no_property_elements_and_rdf_li_is_one() {
+        const CORE: [&str; 7] = [
+            "RDF",
+            "ID",
+            "about",
+            "parseType",
+            "resource",
+            "nodeID",
+            "datatype",
+        ];
+        const OLD: [&str; 3] = ["aboutEach", "aboutEachPrefix", "bagID"];
+        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        // A workspace file that describes each reserved name, and `also`.
+        let described = |kind: &str, also: &str| {
+            let mut ttl = format!("@prefix rdf: <{rdf}> .\n@prefix rdfs: <{RDFS}> .\n");
+            for name in CORE.iter().chain(&OLD).chain(&[also]) {
+                ttl.push_str(&format!("rdf:{name} a {kind} ; rdfs:label \"{name}\" .\n"));
+            }
+            ttl
+        };
+        let adds_no_error = |at: &At| {
+            let before = at.a.parsed.errors.len();
+            for item in at.items() {
+                let after = at.accepted(&item);
+                let a = Analysis::new(URI.into(), &after, Arc::default(), true);
+                assert!(
+                    a.parsed.errors.len() <= before,
+                    "{}: {:?}\n{after}",
+                    item.label,
+                    a.parsed.errors
+                );
+            }
+        };
+        // `rdf:li` is offered though nothing describes it.
+        let properties = described("rdf:Property", "Description");
+        let subject = "  <rdf:Description rdf:about=\"http://example.org/s\">\n    ";
+        for typed in [
+            "<rdf:|".to_string(),
+            "<|".to_string(),
+            // The audit's trigger: the name of a complete element.
+            "<rdf:|type rdf:resource=\"http://example.org/C\"/>".to_string(),
+        ] {
+            let at = at_with(
+                &onto(&format!("{subject}{typed}\n  </rdf:Description>\n")),
+                &[("file:///w/rdf.ttl", &properties)],
+            );
+            let labels = at.labels();
+            for name in CORE.iter().chain(&OLD).chain(&["Description"]) {
+                assert!(!has(&labels, &format!("rdf:{name}")), "{typed}: {labels:?}");
+            }
+            assert!(has(&labels, "rdf:li"), "{typed}: {labels:?}");
+            assert!(has(&labels, "rdf:type"), "{typed}: {labels:?}");
+            adds_no_error(&at);
+        }
+        // A node element: `rdf:Description`, and none of the others.
+        let classes = described("rdfs:Class", "li");
+        for typed in [
+            "<rdf:|",
+            "<|",
+            "<rdf:|Description rdf:about=\"http://example.org/s\"/>",
+        ] {
+            let at = at_with(
+                &onto(&format!("  {typed}\n")),
+                &[("file:///w/rdf.ttl", &classes)],
+            );
+            let labels = at.labels();
+            for name in CORE.iter().chain(&OLD).chain(&["li"]) {
+                assert!(!has(&labels, &format!("rdf:{name}")), "{typed}: {labels:?}");
+            }
+            assert!(has(&labels, "rdf:Description"), "{typed}: {labels:?}");
+            adds_no_error(&at);
+        }
+    }
+
+    /// Audit A1/A2/A2-07 and A1/A2/A2-09: every attribute offered on a
+    /// property element that has its object, and in a triple term, written
+    /// with a value, gives a document with no new error.
+    #[test]
+    fn an_accepted_attribute_keeps_the_one_object_and_the_one_triple() {
+        let subject = "  <rdf:Description rdf:about=\"http://example.org/s\">\n    ";
+        let end = "\n  </rdf:Description>\n";
+        let mut accepted = 0;
+        for body in [
+            "<ex:feeds |>Alice</ex:feeds>".to_string(),
+            "<ex:feeds |><ex:Valve rdf:about=\"http://example.org/v2\"/></ex:feeds>".to_string(),
+            "<ex:feeds |></ex:feeds>".to_string(),
+            "<ex:says rdf:parseType=\"Triple\"><rdf:Description ex:q=\"A\" |/></ex:says>".to_string(),
+            "<ex:says rdf:parseType=\"Triple\"><rdf:Description rdf:about=\"http://example.org/a\"><ex:feeds |>b</ex:feeds></rdf:Description></ex:says>".to_string(),
+            "<ex:says rdf:parseType=\"Triple\"><rdf:Description rdf:about=\"http://example.org/a\"><ex:feeds |/></rdf:Description></ex:says>".to_string(),
+        ] {
+            let at = at(&onto(&format!("{subject}{body}{end}")));
+            assert!(at.a.parsed.errors.is_empty(), "{body}: {:?}", at.a.parsed.errors);
+            for item in at.items() {
+                let after = with_value(&at.accepted(&item), &item.label);
+                let a = Analysis::new(URI.into(), &after, Arc::default(), true);
+                assert!(
+                    a.parsed.errors.is_empty(),
+                    "{} in {body}: {:?}\n{after}",
+                    item.label,
+                    a.parsed.errors
+                );
+                accepted += 1;
+            }
+        }
+        assert!(accepted > 12, "{accepted}");
+    }
+
+    /// Whether the start tag that holds `offset` ends in `>`, as the
+    /// scanner reads it.
+    fn in_a_complete_tag(text: &str, offset: usize) -> bool {
+        use crate::rdfxml::xml::{TagEnd, ends_name, raw_attrs};
+        let name = text[..offset].rfind('<').map_or(0, |lt| lt + 1);
+        let name_end = text[name..]
+            .bytes()
+            .position(ends_name)
+            .map_or(text.len(), |n| name + n);
+        raw_attrs(text, name_end, |_| {}).how != TagEnd::Cut
+    }
+
+    /// `text`, where the attribute item `label` was accepted with a snippet
+    /// (`label="$0"`), with a value the attribute takes written in it.
+    fn with_value(text: &str, label: &str) -> String {
+        let value = match label {
+            "rdf:ID" => "i9",
+            "rdf:nodeID" => "b9",
+            "rdf:parseType" => "Literal",
+            "xml:lang" => "en",
+            _ => "http://example.org/x9",
+        };
+        text.replacen(
+            &format!("{label}=\"$0\""),
+            &format!("{label}=\"{value}\""),
+            1,
+        )
+    }
+
     /// Story 36, at every offset of four texts (one with an entity and CRLF
     /// line ends, one broken, one with names and values being typed): every
     /// item accepted gives a document whose parse has no more errors than
-    /// before.
+    /// before. The texts have room for an attribute in a node element, in a
+    /// property element with text, with a child node and with none, and in
+    /// a triple term.
     #[test]
     fn every_item_at_every_offset_adds_no_error() {
         let base = onto(
-            "  <owl:Class rdf:about=\"http://example.org/A\">\n    <rdfs:subClassOf rdf:resource=\"http://example.org/Pump\"/>\n    <ex:feeds rdf:resource=\"http://example.org/v1\"/>\n    <rdfs:label xml:lang=\"en\">A</rdfs:label>\n    <rdfs:comment rdf:parseType=\"Literal\"><b>x</b></rdfs:comment>\n  </owl:Class>\n  <ex:Pump rdf:about=\"http://example.org/p9\"><ex:power rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">1</ex:power></ex:Pump>\n",
+            "  <owl:Class rdf:about=\"http://example.org/A\" >\n    <rdfs:subClassOf rdf:resource=\"http://example.org/Pump\"/>\n    <ex:feeds rdf:resource=\"http://example.org/v1\" />\n    <rdfs:label xml:lang=\"en\" >A</rdfs:label>\n    <rdfs:comment rdf:parseType=\"Literal\"><b>x</b></rdfs:comment>\n    <rdfs:seeAlso ><owl:Thing /></rdfs:seeAlso>\n    <ex:says rdf:parseType=\"Triple\"><rdf:Description rdf:about=\"http://example.org/a\" ><ex:feeds />  </rdf:Description></ex:says>\n  </owl:Class>\n  <ex:Pump rdf:about=\"http://example.org/p9\"><ex:power rdf:datatype=\"http://www.w3.org/2001/XMLSchema#int\">1</ex:power></ex:Pump>\n",
         );
         let entity = base
             .replace(
@@ -1433,17 +1586,23 @@ mod tests {
             .replace("rdf:datatype=\"", "rdf:datatype=\" xml:lang=\"en\" x=\"")
             .replace("</rdf:RDF>\n", "  <owl:Cl");
         let mut accepted = 0;
+        let mut attributes = 0;
         for text in [base, entity, broken, typing] {
             for offset in (0..=text.len()).filter(|&o| text.is_char_boundary(o)) {
                 let at = at(&format!("{}|{}", &text[..offset], &text[offset..]));
                 let before = at.a.parsed.errors.len();
                 for item in at.items() {
-                    let after = at.accepted(&item);
-                    // Attribute-name snippets leave an unfilled value (`$0`).
-                    if item.kind == Some(CompletionItemKind::FIELD) {
+                    // An attribute name is accepted with a value written
+                    // in it. In a tag still being typed, which a `<` or the
+                    // end of the text cuts, what follows is read as its
+                    // content and is not yet: any attribute is offered.
+                    if item.kind == Some(CompletionItemKind::FIELD)
+                        && !in_a_complete_tag(&text, offset)
+                    {
                         accepted += 1;
                         continue;
                     }
+                    let after = with_value(&at.accepted(&item), &item.label);
                     let a = Analysis::new(URI.into(), &after, Arc::default(), true);
                     assert!(
                         a.parsed.errors.len() <= before,
@@ -1452,10 +1611,12 @@ mod tests {
                         a.parsed.errors
                     );
                     accepted += 1;
+                    attributes += usize::from(item.kind == Some(CompletionItemKind::FIELD));
                 }
             }
         }
         assert!(accepted > 10_000, "{accepted}");
+        assert!(attributes > 60, "{attributes}");
     }
 
     /// A value the scanner ends at a `<` or at the end of the text, with no
