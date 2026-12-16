@@ -38,7 +38,7 @@ use crate::syntax::{Iri, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::*;
 use rustc_hash::FxHashSet;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Keywords offered in a key.
 const KEYWORDS: &[&str] = &[
@@ -106,12 +106,14 @@ fn complete_cut(
     let is = |key: &str, keyword: &str| {
         key == keyword || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(keyword)
     };
-    let doc = json::parse_around(text, offset as u32);
-    let path = json::path_to(&doc, text, offset as u32);
+    let (doc, from) = parse_at(a, offset);
+    let path = json::path_to(&doc, &text[from..], (offset - from) as u32);
     let is_type = |key: &str| is(key, "@type");
-    let Some((place, word, quoted)) = slot(&path, text, offset, &is_type) else {
+    let found = slot(&path, &text[from..], offset - from, &is_type);
+    let Some((place, word, quoted)) = found else {
         return empty;
     };
+    let word = Span::new(word.start + from as u32, word.end + from as u32);
     // The keys the object has beside the one being typed. None of them is
     // offered: a second member of a name would hide the first. With `@value`
     // among them the object is a value object, which takes four keywords.
@@ -146,7 +148,9 @@ fn complete_cut(
     let ranked = match place {
         Place::Key => {
             let types = scope
-                .filter(|s| path.objects.last().map(|o| o.open.start) == Some(s.span.start))
+                .filter(|s| {
+                    path.objects.last().map(|o| o.open.start + from as u32) == Some(s.span.start)
+                })
                 .map(|s| types_in(a, s.span))
                 .unwrap_or_default();
             (!types.is_empty()).then(|| {
@@ -494,6 +498,50 @@ fn written(iri: &str, ctx: &ActiveContext, prefixes: &PrefixMap) -> String {
 
 // ---- the text around the cursor ----
 
+/// The parse that [`json::path_to`] reads for `offset`, and where its text
+/// starts in the document's. It costs what the cursor's own object costs,
+/// not the document: the index of `a` knows the objects of the document's
+/// parse.
+///
+/// - The text is the innermost closed object around the cursor that
+///   expansion read ([`crate::jsonld::SourceIndex::scope_at`]): its parse
+///   alone is its part of the document's parse, since nothing before a
+///   closed object changes how its text is read. With no such object, the
+///   whole text.
+/// - A closed object inside it that the cursor is not in is not read
+///   ([`json::parse_skipping`]).
+fn parse_at(a: &Analysis, offset: usize) -> (json::JsonDoc, usize) {
+    let (index, at) = (&a.source_index, offset as u32);
+    let mut around = index.scope_at(at);
+    while let Some(s) = around.filter(|s| !s.closed) {
+        around = index.parent(s);
+    }
+    let whole = Span::new(0, a.text.len() as u32);
+    let read = around.map_or(whole, |s| s.span);
+    let scopes = index.scopes();
+    // The scope to look at first: the one after the object skipped last and
+    // the objects in it (the next item of an array of objects).
+    let next = Cell::new(0);
+    let ends = |open: u32| {
+        let open = open + read.start;
+        let mut i = next.get();
+        if scopes.get(i).is_none_or(|s| s.span.start != open) {
+            i = scopes.partition_point(|s| s.span.start < open);
+        }
+        let s = scopes.get(i).filter(|s| s.closed && s.span.start == open)?;
+        if open < at && at < s.span.end {
+            return None;
+        }
+        let inside = scopes[i + 1..]
+            .iter()
+            .take_while(|x| x.span.start < s.span.end);
+        next.set(i + 1 + inside.count());
+        Some(s.span.end - read.start)
+    };
+    let text = &a.text[read.start as usize..read.end as usize];
+    (json::parse_skipping(text, &ends), read.start as usize)
+}
+
 /// What belongs at `offset`, whose place in the text is `path`: the slot,
 /// the word to replace (inside the quotes, or a bare word) and whether it is
 /// in quotes. `is_type(key)` tells whether a key's value is an `@type`
@@ -592,6 +640,61 @@ mod tests {
         assert_eq!(
             place(r#"{ "a": "x\"y", "@type": "fo:B|"#),
             (Some(Place::Type), "fo:B".into(), true)
+        );
+    }
+
+    /// At every offset of a document, whole, half typed and with a bracket
+    /// of the wrong kind, the parse of the cursor's object alone gives what
+    /// the parse of the document gives: the slot, the word, and the object
+    /// around the cursor with its keys.
+    #[test]
+    fn the_parse_of_the_cursors_object_reads_what_the_whole_parse_reads() {
+        let read = |doc: &json::JsonDoc, text: &str, from: usize, offset: usize| {
+            let path = json::path_to(doc, &text[from..], (offset - from) as u32);
+            let slot = slot(&path, &text[from..], offset - from, &|k| k == "@type");
+            let slot = slot.map(|(p, w, q)| (p, w.start as usize + from, w.end as usize + from, q));
+            let keys = |o: &&json::Object| o.members.iter().map(|m| m.key.to_string()).collect();
+            let object = path.objects.last();
+            let object = object.map(|o| (o.open.start as usize + from, keys(o)));
+            let object: Option<(usize, Vec<String>)> = object;
+            (slot, object, path.at == At::Comment)
+        };
+        let whole = r#"{ "@context": { "ex": "http://example.org/", "n": { "@id": "ex:n" }, "j": { "@id": "ex:j", "@type": "@json" } },
+  "@graph": [ { "@id": "ex:a", "@type": ["ex:T", "ex:U"], "n": [ 1, { "@value": "x", "@language": "en" }, [ true ] ] },
+    { "@id": "ex:b", ex:n: null /* c */, "ex:m": { "ex:o": "v", "ex:q": { "@id": "ex:r" } } // d
+    , "j": { "k": { "l": 1 } }, "undefined": { "ex:o": { "ex:p": 1 } } } ], "ex:last": { "ex:k": [] } }"#;
+        let wrong = r#"{ "@context": { "ex": "http://example.org/" }, "ex:a": [ { "ex:b": 1, "ex:c": { "ex:d": 2 } ], "ex:e": { "ex:f": 3 }, "ex:g": { "ex:h": [ 4 } }"#;
+        let cuts = [
+            whole.len(),
+            whole.find("ex:q").unwrap(),
+            whole.find("ex:U").unwrap(),
+        ];
+        let texts = cuts.iter().map(|&cut| &whole[..cut]).chain([wrong]);
+        let mut scoped = 0;
+        for text in texts {
+            let a = Analysis::new("file:///t/doc.jsonld".into(), text, Arc::default(), true);
+            let all = json::parse(text);
+            for offset in 0..=text.len() {
+                let (doc, from) = parse_at(&a, offset);
+                scoped += usize::from(from > 0);
+                assert_eq!(
+                    read(&doc, text, from, offset),
+                    read(&all, text, 0, offset),
+                    "at {offset} of {text}"
+                );
+            }
+        }
+        // Many offsets were read in an object of their own, and at a key of
+        // the top object the objects of the graph were not read.
+        assert!(scoped > 300, "{scoped}");
+        let a = Analysis::new("file:///t/doc.jsonld".into(), whole, Arc::default(), true);
+        let (doc, from) = parse_at(&a, whole.find("ex:last").unwrap());
+        let top = doc.root.as_ref().and_then(|r| r.as_object()).unwrap();
+        let graph = top.get("@graph").unwrap().value.as_array().unwrap();
+        let members = |j: &json::Json| j.as_object().unwrap().members.len();
+        assert_eq!(
+            (from, members(&graph.items[0]), members(&graph.items[1])),
+            (0, 0, 0)
         );
     }
 

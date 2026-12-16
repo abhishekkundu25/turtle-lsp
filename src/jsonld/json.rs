@@ -289,17 +289,23 @@ pub(crate) fn lex(text: &str) -> impl Iterator<Item = Lexeme> + '_ {
 /// Parse JSON text (RFC 8259) into a tree of spans, with `json-syntax`
 /// errors for whatever is not JSON. A leading byte order mark is skipped.
 pub fn parse(text: &str) -> JsonDoc {
-    parse_around(text, u32::MAX)
+    parse_with(text, None)
 }
 
-/// [`parse`], which stops reading where the innermost object or array around
-/// `offset` closes: all that [`path_to`] reads, at the cost of the text
-/// before it. The text after it is not in the tree, and has no errors.
-pub(crate) fn parse_around(text: &str, offset: u32) -> JsonDoc {
+/// [`parse`] without the inside of the objects `skip` knows: for the offset
+/// of a `{`, it gives where that object ends (after its `}`) when its
+/// members need not be read. Such an object is in the tree with no member.
+/// For a reader of one place of a large text ([`path_to`]) that knows where
+/// the objects of an earlier parse of the same text end.
+pub(crate) fn parse_skipping(text: &str, skip: &dyn Fn(u32) -> Option<u32>) -> JsonDoc {
+    parse_with(text, Some(skip))
+}
+
+fn parse_with(text: &str, skip: Option<&dyn Fn(u32) -> Option<u32>>) -> JsonDoc {
     #[cfg(test)]
     parses::COUNT.with(|c| c.set(c.get() + 1));
     let mut p = Parser::new(text, false);
-    p.around = offset;
+    p.skip = skip;
     let t = p.peek();
     let root = match t.kind {
         K::Eof => None,
@@ -916,11 +922,11 @@ struct Parser<'a> {
     warnings: Vec<SyntaxError>,
     /// Lexing for [`tokens`]: no errors.
     quiet: bool,
-    /// [`MAX_ERRORS`] reached, or the object or array around [`Self::around`]
-    /// read: the lexer reports the end of the text.
+    /// [`MAX_ERRORS`] reached: the lexer reports the end of the text.
     stopped: bool,
-    /// Where [`parse_around`] reads to; `u32::MAX` for the whole text.
-    around: u32,
+    /// [`parse_skipping`]: where the object at an offset ends, when it is
+    /// not read.
+    skip: Option<&'a dyn Fn(u32) -> Option<u32>>,
     depth: u32,
     /// Enclosing arrays and objects, so a closing bracket of the wrong kind
     /// can close the inner container when an outer one matches it.
@@ -939,7 +945,7 @@ impl<'a> Parser<'a> {
             warnings: Vec::new(),
             quiet,
             stopped: false,
-            around: u32::MAX,
+            skip: None,
             depth: 0,
             open_arrays: 0,
             open_objects: 0,
@@ -1344,6 +1350,21 @@ impl<'a> Parser<'a> {
         if self.depth >= MAX_DEPTH {
             return self.too_deep(open);
         }
+        if let Some(end) = self.skip.and_then(|ends| ends(open.start)) {
+            (self.pos, self.peeked) = (end as usize, None);
+            let span = Span::new(open.start, end);
+            let object = Object {
+                members: Vec::new(),
+                duplicates: false,
+                open: open.span(),
+                close: Some(Span::new(end - 1, end)),
+            };
+            return Json {
+                value: Value::Object(object),
+                span,
+                inner: span,
+            };
+        }
         self.bump();
         self.depth += 1;
         self.open_objects += 1;
@@ -1362,7 +1383,6 @@ impl<'a> Parser<'a> {
                     self.bump();
                     close = Some(t.span());
                     end = t.end;
-                    self.stopped |= open.start < self.around && self.around <= t.start;
                     break;
                 }
                 K::Eof => {
@@ -1528,7 +1548,6 @@ impl<'a> Parser<'a> {
                     self.bump();
                     close = Some(t.span());
                     end = t.end;
-                    self.stopped |= open.start < self.around && self.around <= t.start;
                     break;
                 }
                 K::Eof => {

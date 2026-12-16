@@ -908,12 +908,7 @@ fn escape_and_quoted_write_what_the_parser_reads_back() {
 fn path(marked: &str) -> String {
     let offset = marked.find('|').unwrap();
     let text = marked.replacen('|', "", 1);
-    let whole = described(&text, &parse(&text), offset);
-    // Reading only to the end of the object or array around the offset
-    // gives the same answer.
-    let around = parse_around(&text, offset as u32);
-    assert_eq!(described(&text, &around, offset), whole, "{marked}");
-    whole
+    described(&text, &parse(&text), offset)
 }
 
 fn described(text: &str, doc: &JsonDoc, offset: usize) -> String {
@@ -1036,35 +1031,39 @@ fn path_to_reads_the_member_the_parser_reads() {
     }
 }
 
-/// At every offset of a document (whole, and cut where it is half typed),
-/// the parse that stops after the object or array around the offset gives
-/// the path of the whole parse, and reads no more than that.
+/// An object that `skip` knows is in the tree with its span and no member,
+/// and the text after it is read as after the object.
 #[test]
-fn parse_around_gives_the_path_of_the_whole_parse() {
-    let text = r#"{ "@context": { "ex": "http://example.org/", "n": { "@id": "ex:n" } },
-  "@graph": [ { "@id": "ex:a", "@type": ["ex:T", "ex:U"], "n": [ 1, { "@value": "x" }, [ true ] ] },
-    { "@id": "ex:b", ex:n: null /* c */, "ex:m": { "ex:o": "v" } // d
-    } ], "last": { "k": [] } }"#;
-    for cut in [
-        text.len(),
-        text.find("ex:m").unwrap(),
-        text.find("ex:U").unwrap(),
-    ] {
-        let text = &text[..cut];
-        for offset in 0..=text.len() {
-            let around = parse_around(text, offset as u32);
-            assert_eq!(
-                described(text, &around, offset),
-                described(text, &parse(text), offset),
-                "at {offset} of {text}"
-            );
-        }
-    }
-    // In the first object of the graph, the second is not read.
-    let inner = parse_around(text, text.find("ex:T").unwrap() as u32);
-    let root = inner.root.unwrap();
-    let graph = &root.as_object().unwrap().members[1].value;
-    assert_eq!(graph.as_array().unwrap().items.len(), 1);
+fn parse_skipping_leaves_out_the_inside_of_known_objects() {
+    let text =
+        r#"{ "a": { "b": [1, { "c": 2 }], "d": "}" }, "e": [ { "f": 1 }, { "g": 2 } ], "h": 3 }"#;
+    let whole = parse(text);
+    let ends = |open: u32| match open {
+        7 => Some(41),
+        50 => Some(60),
+        _ => None,
+    };
+    let doc = parse_skipping(text, &ends);
+    assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+    let (whole, root) = (whole.root.unwrap(), doc.root.unwrap());
+    assert_eq!(root.span, whole.span);
+    let members = |j: &Json| j.as_object().unwrap().members.clone();
+    let (all, read) = (members(&whole), members(&root));
+    let keys: Vec<&str> = read.iter().map(|m| &*m.key).collect();
+    assert_eq!(keys, ["a", "e", "h"]);
+    // The skipped object: its span, its braces, no member.
+    let a = read[0].value.as_object().unwrap();
+    assert_eq!(read[0].value.span, all[0].value.span);
+    assert_eq!(
+        (a.open, a.close),
+        (Span::new(7, 8), Some(Span::new(40, 41)))
+    );
+    assert!(a.members.is_empty());
+    // In the array, the first object is skipped and the second is read.
+    let items = &read[1].value.as_array().unwrap().items;
+    assert!(members(&items[0]).is_empty());
+    assert_eq!(items[1], all[1].value.as_array().unwrap().items[1]);
+    assert_eq!(read[2], all[2]);
 }
 
 /// Past the place where the parser stopped reading, no slot is found.
