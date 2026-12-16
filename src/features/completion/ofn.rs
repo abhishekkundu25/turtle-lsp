@@ -276,7 +276,9 @@ pub(super) fn fits(k: &Knowledge, iris: &Iris, iri: &str, vocab: Option<TermKind
     }
 }
 
-/// The kinds of entity `iri` may name: see the module doc. A type that
+/// The kinds of entity `iri` may name: see the module doc; a term with no
+/// type is a class or a property by its super-class or super-property
+/// statements, as [`Knowledge::term_kind`] says. A type that
 /// gives several kinds (`owl:FunctionalProperty`: an object or a data
 /// property) adds them only when no type that gives one kind names one of
 /// them (`owl:DatatypeProperty`).
@@ -310,6 +312,13 @@ fn kinds(k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> Vec<Entity> {
         Entity::DataProperty,
         Entity::AnnotationProperty,
     ];
+    // The subject of `rdfs:subClassOf` or `rdfs:subPropertyOf`, untyped.
+    use crate::knowledge::{TERM_CLASS, TERM_PROPERTY};
+    match k.term_kind(iri) & (TERM_CLASS | TERM_PROPERTY) {
+        TERM_CLASS => return vec![Entity::Class],
+        TERM_PROPERTY => return properties,
+        _ => {}
+    }
     match vocab {
         Some(TermKind::Class) => vec![Entity::Class],
         Some(TermKind::Property) => properties,
@@ -527,6 +536,23 @@ mod tests {
         assert!(labels.iter().any(|l| l == "xsd:integer"), "{labels:?}");
         let labels = at(&onto("SubClassOf(:Pump :|)"), &[]).labels();
         assert_eq!(labels, [":Pump"]);
+    }
+
+    /// A term with no type that a `SubClassOf` axiom names as the sub
+    /// class is a class, as the other features say (`Knowledge::term_kind`).
+    #[test]
+    fn a_sub_class_with_no_type_is_a_class() {
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    SubClassOf(:Puppy :Dog)\n\
+                    Declaration(ObjectProperty(:feeds))\n\
+                    ObjectPropertyAssertion(|\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":feeds"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == ":Puppy"), "{labels:?}");
+        let text = text.replace("ObjectPropertyAssertion(|", "SubClassOf(:Dog |");
+        let labels = at(&text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":Puppy"), "{labels:?}");
     }
 
     /// A3-4: `owl:FunctionalProperty` types data and object properties
