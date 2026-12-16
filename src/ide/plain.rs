@@ -14,8 +14,9 @@ pub(super) fn plain(content: &mut MarkupContent) {
 }
 
 /// `md` without the marks the builders write: `**` (strong), `~~`
-/// (deprecated), backticks (IRIs and code), `_` around the rest of a line
-/// from a word's start (notes, origins, rules), `[text](url)` (a place, as
+/// (deprecated), backticks (IRIs and code), `_` from a word's start around
+/// the rest of a line (notes, origins, rules) or a label that ends in `:`
+/// (the types of the built-in vocabulary), `[text](url)` (a place, as
 /// its text and its URL), and two spaces before a line break. The builders
 /// write no other mark, so `_` and `*` inside a name stay as they are.
 pub(super) fn plain_text(md: &str) -> String {
@@ -24,8 +25,16 @@ pub(super) fn plain_text(md: &str) -> String {
         s = s.replace("**", "").replace("~~", "");
         let b = s.as_bytes();
         let open = (0..b.len()).find(|&p| b[p] == b'_' && (p == 0 || b[p - 1] == b' '));
-        if let Some(p) = open.filter(|&p| s.len() > p + 1 && s.ends_with('_')) {
-            s = format!("{}{}", &s[..p], &s[p + 1..s.len() - 1]);
+        // At the end of the line, or after a label (`_From ...:_ names`).
+        let close = if s.ends_with('_') {
+            Some(s.len() - 1)
+        } else {
+            s.find(":_ ").map(|q| q + 1)
+        };
+        if let (Some(p), Some(q)) = (open, close)
+            && q > p + 1
+        {
+            s = format!("{}{}{}", &s[..p], &s[p + 1..q], &s[q + 1..]);
         }
         while let Some((open, mid, close)) = s
             .find("](")
@@ -73,6 +82,10 @@ mod tests {
                 "rdf:_3 and SELECT * WHERE a_b_c",
             ),
             ("[not a link] and _", "[not a link] and _"),
+            (
+                "- _From the built-in vocabulary:_ rdf:_3, ex:a_b",
+                "- From the built-in vocabulary: rdf:_3, ex:a_b",
+            ),
         ] {
             assert_eq!(plain_text(md), plain, "{md}");
         }

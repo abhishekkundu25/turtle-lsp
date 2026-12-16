@@ -295,9 +295,7 @@ fn no_plaintext_answer_holds_markdown() {
         }
     }
     files.sort();
-    // The marks the builders write (a vocabulary's own text may hold others).
-    let marks = ["**", "`", "](", "~~", "_\n"];
-    let (mut syntaxes, mut answers) = (std::collections::BTreeSet::new(), 0);
+    let mut opened = Vec::new();
     for path in &files {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
@@ -307,6 +305,19 @@ fn no_plaintext_answer_holds_markdown() {
             "textDocument/didOpen",
             json!({"textDocument": {"uri": uri, "languageId": "", "version": 1, "text": text}}),
         )]);
+        opened.push((path, uri, text));
+    }
+    // Reason over them all, so the answers hold what reasoning adds too.
+    e.handle(vec![notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"reasoning": {"rules": "complete"}}}}),
+    )]);
+    // The marks the builders write (a vocabulary's own text may hold others),
+    // and the `_` of their emphasis: at a line's start, after a list's `- `
+    // or a `· `, and after a label's `:`.
+    let marks = ["**", "`", "](", "~~", "_\n", "\n_", "- _", "· _", ":_ "];
+    let (mut syntaxes, mut answers, mut inferred) = (std::collections::BTreeSet::new(), 0, 0);
+    for (path, uri, text) in &opened {
         for (line, l) in text.lines().enumerate() {
             // Each word, and each quoted value (XML attributes).
             let starts = l.char_indices().filter(|&(i, c)| {
@@ -327,17 +338,22 @@ fn no_plaintext_answer_holds_markdown() {
                 assert_eq!(kind, "plaintext", "{uri}:{line}:{character}: {hover}");
                 for mark in marks {
                     assert!(
-                        !format!("{value}\n").contains(mark),
+                        !format!("\n{value}\n").contains(mark),
                         "{mark:?} at {uri}:{line}:{character}: {value}"
                     );
                 }
                 syntaxes.insert(path.extension().unwrap().to_owned());
                 answers += 1;
+                inferred += usize::from(value.contains("From the built-in vocabulary"));
             }
         }
     }
     assert_eq!(syntaxes.len(), 10, "{syntaxes:?}");
     assert!(answers > 500, "{answers} answers");
+    assert!(
+        inferred > 0,
+        "no answer names a type of the built-in vocabulary"
+    );
 }
 
 /// A client without code-action literal support runs commands only: it is
