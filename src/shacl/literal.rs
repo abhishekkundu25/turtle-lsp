@@ -186,7 +186,7 @@ fn days_in_month(month: u32, leap: bool) -> u32 {
 }
 
 /// `[-]YYYY-MM-DD` as (days since 1970-01-01, rest of the string).
-fn date_part(s: &str) -> Option<(i64, &str)> {
+fn date_part(s: &str) -> Option<(i128, &str)> {
     let (year, rest) = year(s)?;
     if rest.len() < 6 || rest.as_bytes()[0] != b'-' || rest.as_bytes()[3] != b'-' {
         return None;
@@ -197,23 +197,25 @@ fn date_part(s: &str) -> Option<(i64, &str)> {
         return None;
     }
     // Days from civil (Howard Hinnant's algorithm).
-    let y = if month <= 2 { year - 1 } else { year };
+    // In i128: a year past 2.5e16 has more days than i64 holds.
+    let y = i128::from(year) - i128::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
-    let m = month as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
+    let m = i128::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i128::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some((era * 146_097 + doe - 719_468, &rest[6..]))
 }
 
-/// `hh:mm:ss[.fff]` as (nanoseconds since midnight, rest of the string).
-fn time_part(s: &str) -> Option<(i128, &str)> {
+/// `hh:mm:ss[.fff]` as (nanoseconds since midnight, the fraction's digits
+/// past the ninth without trailing zeros, rest of the string).
+fn time_part(s: &str) -> Option<(i128, &str, &str)> {
     if s.len() < 8 || s.as_bytes()[2] != b':' || s.as_bytes()[5] != b':' {
         return None;
     }
     let (h, m, sec) = (two(s, 0)?, two(s, 3)?, two(s, 6)?);
     let mut rest = &s[8..];
-    let mut nanos: i128 = 0;
+    let (mut nanos, mut tail, mut zero) = (0, "", true);
     if let Some(f) = rest.strip_prefix('.') {
         let n = f.bytes().take_while(u8::is_ascii_digit).count();
         if n == 0 {
@@ -222,38 +224,42 @@ fn time_part(s: &str) -> Option<(i128, &str)> {
         let frac = &f[..n];
         let padded: String = frac.chars().chain(std::iter::repeat('0')).take(9).collect();
         nanos = padded.parse().ok()?;
+        tail = frac.get(9..).unwrap_or("").trim_end_matches('0');
+        zero = frac.bytes().all(|b| b == b'0');
         rest = &f[n..];
     }
-    let end_of_day = h == 24 && m == 0 && sec == 0 && nanos == 0;
+    let end_of_day = h == 24 && m == 0 && sec == 0 && zero;
     if !(h < 24 && m < 60 && sec < 60 || end_of_day) {
         return None;
     }
     let secs = (h as i128 * 60 + m as i128) * 60 + sec as i128;
-    Some((secs * 1_000_000_000 + nanos, rest))
+    Some((secs * 1_000_000_000 + nanos, tail, rest))
 }
 
-/// A point in time: nanoseconds, and whether a timezone was given (the
-/// value is then UTC).
-fn instant(k: Kind, s: &str) -> Option<(i128, bool)> {
+/// A point in time: nanoseconds, the digits past the nanoseconds (see
+/// [`time_part`]), and whether a timezone was given (the value is then
+/// UTC).
+fn instant(k: Kind, s: &str) -> Option<(i128, &str, bool)> {
     const DAY: i128 = 86_400 * 1_000_000_000;
-    let (nanos, rest) = match k {
+    let (nanos, tail, rest) = match k {
         Kind::DateTime => {
             let (days, rest) = date_part(s)?;
-            let (t, rest) = time_part(rest.strip_prefix('T')?)?;
-            (days as i128 * DAY + t, rest)
+            let (t, tail, rest) = time_part(rest.strip_prefix('T')?)?;
+            (days * DAY + t, tail, rest)
         }
         Kind::Date => {
             let (days, rest) = date_part(s)?;
-            (days as i128 * DAY, rest)
+            (days * DAY, "", rest)
         }
-        Kind::Time => time_part(s)?,
+        // `24:00:00` is the midnight that starts the day.
+        Kind::Time => time_part(s).map(|(t, tail, rest)| (t % DAY, tail, rest))?,
         _ => return None,
     };
     if rest.is_empty() {
-        return Some((nanos, false));
+        return Some((nanos, tail, false));
     }
     let tz = timezone(rest)?;
-    Some((nanos - tz as i128 * 60 * 1_000_000_000, true))
+    Some((nanos - tz as i128 * 60 * 1_000_000_000, tail, true))
 }
 
 /// Whether `lexical` is in the lexical space of `datatype` (`json` decides
@@ -278,7 +284,7 @@ pub(crate) fn well_formed(datatype: &str, lexical: &str, json: fn(&str) -> bool)
         Kind::Boolean => matches!(lexical, "true" | "false" | "1" | "0"),
         // dateTimeStamp is a dateTime with a required timezone.
         k @ (Kind::DateTime | Kind::Date | Kind::Time) => {
-            instant(k, lexical).is_some_and(|(_, tz)| tz || !datatype.ends_with("#dateTimeStamp"))
+            instant(k, lexical).is_some_and(|(.., tz)| tz || !datatype.ends_with("#dateTimeStamp"))
         }
         Kind::GYear => year(lexical).is_some_and(|(_, tz)| zone(tz)),
         Kind::GYearMonth => year(lexical)
@@ -360,12 +366,14 @@ fn components(mut s: &str, designators: &[u8]) -> Option<usize> {
     let mut next = 0;
     let mut n = 0;
     while !s.is_empty() {
-        let mut len = s.bytes().take_while(u8::is_ascii_digit).count();
-        let fraction = s[len..].starts_with('.');
+        let whole = s.bytes().take_while(u8::is_ascii_digit).count();
+        let fraction = s[whole..].starts_with('.');
+        let mut len = whole;
         if fraction {
             len += 1 + s[len + 1..].bytes().take_while(u8::is_ascii_digit).count();
         }
-        if len == usize::from(fraction) {
+        // Digits on both sides of a point.
+        if whole == 0 || fraction && len == whole + 1 {
             return None;
         }
         let d = *s.as_bytes().get(len)?;
@@ -418,7 +426,8 @@ enum Value<'a> {
     Int(i128),
     Num(f64),
     Bool(bool),
-    Time(Kind, i128, bool),
+    /// The nanoseconds, the digits past them, and whether in UTC.
+    Time(Kind, i128, &'a str, bool),
     Str(&'a str),
 }
 
@@ -437,8 +446,8 @@ fn value<'a>(datatype: &str, lexical: &'a str) -> Option<Value<'a>> {
         Kind::Float => Value::Num(float(lexical)?),
         Kind::Boolean => Value::Bool(matches!(lexical, "true" | "1")),
         Kind::DateTime | Kind::Date | Kind::Time => {
-            let (n, tz) = instant(k, lexical)?;
-            Value::Time(k, n, tz)
+            let (n, tail, tz) = instant(k, lexical)?;
+            Value::Time(k, n, tail, tz)
         }
         Kind::String => Value::Str(lexical),
         _ => return None,
@@ -455,7 +464,11 @@ pub(crate) fn compare(a: (&str, &str), b: (&str, &str)) -> Option<Ordering> {
         (Num(x), Num(y)) => x.partial_cmp(&y),
         (Bool(x), Bool(y)) => Some(x.cmp(&y)),
         (Str(x), Str(y)) => Some(x.cmp(y)),
-        (Time(k1, x, tz1), Time(k2, y, tz2)) if k1 == k2 && tz1 == tz2 => Some(x.cmp(&y)),
+        // The tails have the same place values and no trailing zeros, so
+        // their text order is their order.
+        (Time(k1, x, t1, tz1), Time(k2, y, t2, tz2)) if k1 == k2 && tz1 == tz2 => {
+            Some((x, t1).cmp(&(y, t2)))
+        }
         _ => None,
     }
 }
@@ -525,5 +538,167 @@ mod tests {
             None
         );
         assert_eq!(compare((&x("byte"), "300"), (&i, "1")), None);
+    }
+
+    /// A1/S7/S7-16: a day count past `i64` does not wrap.
+    #[test]
+    fn dates_far_in_the_future_keep_their_order() {
+        let d = x("date");
+        assert_eq!(
+            compare((&d, "2020-01-01"), (&d, "30000000000000000-01-01")),
+            Some(Ordering::Less)
+        );
+    }
+
+    /// A1/A4/A4-18: the digits past the ninth of a fraction count.
+    #[test]
+    fn fractions_past_nanoseconds_count() {
+        assert!(!well_formed(&x("time"), "24:00:00.0000000001", |_| true));
+        assert!(well_formed(&x("time"), "24:00:00.0000000000", |_| true));
+        let dt = x("dateTime");
+        assert_eq!(
+            compare(
+                (&dt, "2020-01-01T00:00:00.0000000001Z"),
+                (&dt, "2020-01-01T00:00:00Z")
+            ),
+            Some(Ordering::Greater)
+        );
+    }
+
+    /// A1/A4/A4-19: `24:00:00` as an `xsd:time` is the midnight that
+    /// starts the day.
+    #[test]
+    fn midnight_written_as_24_is_midnight() {
+        let t = x("time");
+        assert_eq!(
+            compare((&t, "24:00:00"), (&t, "00:00:00")),
+            Some(Ordering::Equal)
+        );
+        let dt = x("dateTime");
+        assert_eq!(
+            compare((&dt, "2020-01-01T24:00:00Z"), (&dt, "2020-01-02T00:00:00Z")),
+            Some(Ordering::Equal)
+        );
+    }
+
+    /// B1/S7/B1-S7-9: a duration's seconds have digits on both sides of
+    /// the point.
+    #[test]
+    fn a_duration_fraction_has_digits_on_both_sides() {
+        let d = x("duration");
+        assert!(!well_formed(&d, "PT1.S", |_| true));
+        assert!(!well_formed(&d, "PT.5S", |_| true));
+        assert!(well_formed(&d, "PT1.5S", |_| true));
+    }
+
+    /// The class of A1/S7/S7-16, A1/A4/A4-18, A1/A4/A4-19 and
+    /// B1/S7/B1-S7-9: on boundary forms (far years, `24:00:00`, fractions
+    /// of 9, 10 and 30 digits, time zones) `compare` is the order the
+    /// table writes, antisymmetric; and a duration is well formed exactly
+    /// when the XSD pattern takes it.
+    #[test]
+    fn compare_is_an_order_on_the_boundary_forms() {
+        // Each table in ascending order; the forms of one row are equal.
+        let date_times: &[&[&str]] = &[
+            &["-9000000000000000000-01-01T00:00:00Z"],
+            &["-25000000000000000-01-01T00:00:00Z"],
+            &["-10000-01-01T00:00:00Z"],
+            &[
+                "2020-01-01T00:00:00Z",
+                "2020-01-01T00:00:00.000000000000000000000000000000Z",
+                "2020-01-01T01:00:00+01:00",
+            ],
+            &["2020-01-01T00:00:00.000000001Z"],
+            &["2020-01-01T00:00:00.0000000011Z"],
+            &["2020-01-01T00:00:00.000000001100000000000000000001Z"],
+            &["2020-01-01T23:59:59.999999999999999999999999999999Z"],
+            &[
+                "2020-01-01T24:00:00Z",
+                "2020-01-02T00:00:00Z",
+                "2020-01-01T23:00:00-01:00",
+            ],
+            &["10000-01-01T00:00:00Z"],
+            &["25000000000000000-01-01T00:00:00Z"],
+            &["9000000000000000000-01-01T00:00:00Z"],
+        ];
+        let times: &[&[&str]] = &[
+            &["00:00:00", "24:00:00", "24:00:00.000"],
+            &["00:00:00.000000001"],
+            &["00:00:00.0000000011"],
+            &["00:00:00.000000001100000000000000000001"],
+            &["12:00:00"],
+            &["23:59:59.999999999999999999999999999999"],
+        ];
+        let zoned_times: &[&[&str]] = &[
+            &["10:00:00Z", "11:00:00+01:00"],
+            &["10:00:00.0000000001Z", "09:00:00.0000000001-01:00"],
+            &["12:00:00Z"],
+        ];
+        let dates: &[&[&str]] = &[
+            &["-9000000000000000000-01-01"],
+            &["-25000000000000000-12-31"],
+            &["-0001-12-31"],
+            &["0000-01-01"],
+            &["2020-02-29"],
+            &["25000000000000000-01-01"],
+            &["9000000000000000000-12-31"],
+        ];
+        for (dt, table) in [
+            ("dateTime", date_times),
+            ("time", times),
+            ("time", zoned_times),
+            ("date", dates),
+        ] {
+            let dt = x(dt);
+            let forms: Vec<(usize, &str)> = table
+                .iter()
+                .enumerate()
+                .flat_map(|(rank, row)| row.iter().map(move |f| (rank, *f)))
+                .collect();
+            for &(r1, a) in &forms {
+                for &(r2, b) in &forms {
+                    let got = compare((&dt, a), (&dt, b));
+                    assert_eq!(got, Some(r1.cmp(&r2)), "{a} {b}");
+                    assert_eq!(got.map(Ordering::reverse), compare((&dt, b), (&dt, a)));
+                }
+            }
+        }
+        let pattern = regex::Regex::new(
+            r"^-?P([0-9]+Y)?([0-9]+M)?([0-9]+D)?(T([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]+)?S)?)?$",
+        )
+        .unwrap();
+        let xsd = |f: &str| {
+            pattern.is_match(f) && f.contains(['Y', 'M', 'D', 'H', 'S']) && !f.ends_with('T')
+        };
+        for f in [
+            "P1Y",
+            "P1Y2M3DT4H5M6.7S",
+            "PT1.S",
+            "PT.5S",
+            "PT1.5S",
+            "P",
+            "PT",
+            "P1YT",
+            "-P1D",
+            "P1.5Y",
+            "PT1H1.5S",
+            "P1M1Y",
+            "PT0.0S",
+            "P-1D",
+            "PT5S6M",
+            "P1DT",
+            "PT1S1S",
+            "P0D",
+            "P01D",
+            "PT1.5H",
+            "-PT.S",
+            "PT1..5S",
+            "P1D2D",
+            "1D",
+            "PT1M",
+            "P1M",
+        ] {
+            assert_eq!(well_formed(&x("duration"), f, |_| true), xsd(f), "{f}");
+        }
     }
 }
