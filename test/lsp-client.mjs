@@ -377,3 +377,27 @@ export function framer(stray, rawResponses) {
     },
   })
 }
+
+// A matcher for the LSP glob grammar a watcher uses: `**/`, `*`, `?`, `{a,b}`
+// and `[...]`, matched against a whole relative path.
+export function globMatcher(glob) {
+  let re = ""
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]
+    if (glob.startsWith("**/", i)) {
+      re += "(?:.*/)?"
+      i += 2
+    } else if (c === "*") re += "[^/]*"
+    else if (c === "?") re += "[^/]"
+    else if (c === "{") re += "(?:"
+    else if (c === "}") re += ")"
+    else if (c === ",") re += "|"
+    else if (c === "[") {
+      const end = glob.indexOf("]", i)
+      re += glob.slice(i, end + 1)
+      i = end
+    } else re += c.replace(/[.+^$()|\\]/g, "\\$&")
+  }
+  const compiled = new RegExp(`^${re}$`)
+  return (p) => compiled.test(p)
+}

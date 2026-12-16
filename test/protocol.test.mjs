@@ -3,7 +3,7 @@
 import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import path from "node:path"
-import { startServer, uriOf, fixtures } from "./lsp-client.mjs"
+import { startServer, uriOf, fixtures, globMatcher } from "./lsp-client.mjs"
 
 const ws = path.join(fixtures, "workspace")
 const scratch = (name) => uriOf(path.join(ws, `__protocol-${name}.ttl`))
@@ -205,29 +205,6 @@ describe("cancellation", () => {
 })
 
 describe("file watchers", () => {
-  // A matcher for the LSP glob grammar a watcher uses: `**/`, `*`, `?`, `{a,b}`
-  // and `[...]`, matched against a whole relative path.
-  function globMatcher(glob) {
-    let re = ""
-    for (let i = 0; i < glob.length; i++) {
-      const c = glob[i]
-      if (glob.startsWith("**/", i)) {
-        re += "(?:.*/)?"
-        i += 2
-      } else if (c === "*") re += "[^/]*"
-      else if (c === "?") re += "[^/]"
-      else if (c === "{") re += "(?:"
-      else if (c === "}") re += ")"
-      else if (c === ",") re += "|"
-      else if (c === "[") {
-        const end = glob.indexOf("]", i)
-        re += glob.slice(i, end + 1)
-        i = end
-      } else re += c.replace(/[.+^$()|\\]/g, "\\$&")
-    }
-    const compiled = new RegExp(`^${re}$`)
-    return (p) => compiled.test(p)
-  }
 
   test("the client is asked for RDF files, queries, JSON contexts and every deletion (folders)", async () => {
     const s = await startServer({
