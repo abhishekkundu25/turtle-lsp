@@ -478,6 +478,43 @@ mod tests {
         assert!(!uris(&terms).contains(&c.as_str()), "{terms:?}");
     }
 
+    /// A view of a query file (a revision in a diff) is no document of the
+    /// workspace: a term's references, its reference lens and its rename
+    /// read the file, and not the view beside it. A request that starts in
+    /// the view still reads the view.
+    #[test]
+    fn a_view_of_a_query_file_is_no_document_of_the_workspace() {
+        let dir = Dir::new("sparql-view");
+        let ttl = dir.write("data.ttl", TTL);
+        let rq = dir.write("q.rq", QUERY);
+        let view = format!("{rq}?rev=1");
+        let mut ws = workspace(&dir);
+        ws.open_doc(ttl.clone(), TTL.into(), 1);
+        let old = QUERY.replace("?o", "?old");
+        ws.open_doc(view.clone(), old.clone(), 1);
+        assert!(ws.is_sparql(&view));
+        let settings = Settings::default();
+        let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+        let on_p = at(TTL, "ex:p", 3, false);
+        let locs = s.references(&ttl, on_p, true).unwrap();
+        assert_eq!(uris(&locs), [ttl.as_str(), rq.as_str()], "{locs:?}");
+        let lens = s.term_references("http://example.org/p", true, SparqlFreshness::Disk);
+        assert_eq!(uris(&lens), [ttl.as_str(), rq.as_str()], "{lens:?}");
+        let edit = s.rename(&ttl, on_p, "ex:q").unwrap().unwrap();
+        assert_eq!(changed(&edit), [ttl.as_str(), rq.as_str()]);
+        // From the view: the view, and the workspace.
+        let from_view = s
+            .references(&view, at(&old, "ex:p", 3, false), true)
+            .unwrap();
+        let mut found = uris(&from_view);
+        found.sort();
+        assert_eq!(
+            found,
+            [ttl.as_str(), rq.as_str(), view.as_str()],
+            "{from_view:?}"
+        );
+    }
+
     #[test]
     fn renaming_an_rdf_term_rewrites_its_uses_in_a_query_file() {
         let dir = Dir::new("rename-rdf");
