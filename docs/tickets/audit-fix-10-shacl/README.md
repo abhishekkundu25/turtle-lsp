@@ -386,6 +386,15 @@ Each has a recommendation the ticket is written for.
   SPARQL constraint or component) makes each dataset validate all its
   focus nodes again: N focus nodes and N datasets cost N x N (ticket 23
   measured it; the same on the base).
+- From the Neon re-check of the review fixes (not regressions, left for
+  later): an answer kept unknown while a check below a `conforms` call
+  (`asked > 0`) rested on an assumption is not asked again in the same
+  pass; a literal `sh:qualifiedValueShape` on a sibling property shape is
+  read as a sibling with no failure of its own; with
+  `sh:qualifiedValueShapesDisjoint "true"` the failure is reported but the
+  qualified constraint is still checked, without the siblings; the key of
+  a computed `?value` that is a triple term; and the settings oracle does
+  not compare a context file's skipped-run notes with the editor.
 
 ## Open points for the maintainer
 
