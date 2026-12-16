@@ -214,7 +214,17 @@ and the files shared between PRs are in [the map](../audit-fix/README.md).
   Reverts tried: 01 (property 1 fails on `k.jsonld`, the `@vocab` key
   capture), 06 (property 3 fails on the relative individual), 08 (property
   5 fails on the shared prefix). The 05 revert for property 4 was not
-  tried.
+  tried; the stricter property 4 of the review fixes (the prepared name
+  sent back must change no file) was red on 8 cases before its fix.
 - **Files outside the lane list:** `tests/chaos.rs` (07: the oracle reads
   a SHACL query literal as SPARQL tokens), `src/features/embedded.rs` (07),
-  `src/syntax/parser.rs` and `mod.rs` (07, `token_iri`).
+  `src/syntax/parser.rs` and `mod.rs` (07, `token_iri`), `src/ide/mod.rs`
+  (`Session::find_key`, review fixes).
+- **Shared with PR 07:** the review fixes rewrite `sparql_term_edits`
+  (`src/sparql/features/rename.rs`), the hunk PR 07 edits: the two PRs
+  merge in sequence.
+- **Behaviour beyond the findings:** references with declarations list
+  the term definitions JSON-LD documents write; the no-text rule is for
+  RDF's and XSD's IRIs only, so it refuses a rename of `xsd:integer` in a
+  workspace whose queries hold a number (`LIMIT 10` too) and of
+  `rdf:first` in one whose queries hold a parenthesis.
