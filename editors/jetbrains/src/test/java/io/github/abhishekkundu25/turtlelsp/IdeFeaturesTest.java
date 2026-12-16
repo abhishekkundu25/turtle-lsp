@@ -88,6 +88,12 @@ public class IdeFeaturesTest extends UsefulTestCase {
         fixture = IdeaTestFixtureFactory.getFixtureFactory()
                 .createCodeInsightFixture(builder.getFixture(), new TempDirTestFixtureImpl());
         fixture.setUp();
+        // LSP4IJ refreshes its inlay hints when the server's answers arrive,
+        // and that refresh restarts the daemon. When the refresh lands while
+        // the test highlights, the platform throws "changes are not allowed
+        // during highlighting". The restart is LSP4IJ's, and the platform's
+        // own switch for it is this one.
+        fixture.canChangeDocumentDuringHighlighting(true);
         String server = System.getProperty("turtle.lsp.test.server");
         assertTrue("build the server first (cargo build --release): " + server, Files.isRegularFile(Path.of(server)));
         TurtleLspSettings.getInstance().getState().serverPath = server;
