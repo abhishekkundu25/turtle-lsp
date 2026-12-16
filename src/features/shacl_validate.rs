@@ -857,6 +857,7 @@ impl Placer<'_, '_, '_> {
 
     /// The first place a document `docs` accepts describes `node`.
     fn described(&self, node: Id, docs: &dyn Fn(u32) -> bool) -> Option<(u32, Span)> {
+        let ws = |t: &(u32, &crate::rdf::graph::GTriple)| docs(self.g.origin(t.0).0);
         match self.g.term(node) {
             Term::Iri(i) => self
                 .order()
@@ -871,7 +872,6 @@ impl Placer<'_, '_, '_> {
                     })
                 }),
             Term::Blank(b) => {
-                let ws = |t: &(u32, &crate::rdf::graph::GTriple)| docs(self.g.origin(t.0).0);
                 // A JSON-LD node object without an `@id`: its opening brace,
                 // that of its own object even when it is nested. List nodes
                 // have none (their triples are the enclosing object's).
@@ -896,7 +896,15 @@ impl Placer<'_, '_, '_> {
                 let (d, tr) = self.origin(t);
                 Some((d, tr.p_span))
             }
-            Term::Value(_) => None,
+            // A literal has no description: the first data triple that
+            // states it. A SHACL parameter with the same value
+            // (`sh:hasValue "x"`) is not its place.
+            Term::Value(_) => {
+                let data = |t: &(u32, &crate::rdf::graph::GTriple)| !t.1.p.starts_with(SH);
+                let (t, _) = self.g.incoming(node).filter(ws).find(data)?;
+                let (d, tr) = self.origin(t);
+                Some((d, tr.o_span))
+            }
         }
     }
 
@@ -1425,6 +1433,125 @@ mod tests {
         // On the focus node's description.
         assert_eq!(name.range.start.line, 2);
         assert!(!out.contains_key("file:///w/shapes.ttl"));
+    }
+
+    /// S7-13: a literal focus node has no description, so its result went
+    /// to the constraint in the shapes file, where `check data.ttl` does
+    /// not show it. It goes on the literal, in the document that states it.
+    #[test]
+    fn a_literal_focus_node_is_placed_on_its_data_triple() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:CodeShape a sh:NodeShape ; sh:targetObjectsOf ex:code ; sh:pattern \"^[a-z]+$\" ; sh:hasValue \"BAD1\" .\n"
+            ),
+        );
+        let data = format!("{HEAD}ex:a ex:code \"ok\" , \"BAD1\" .\n");
+        let dataset = "<http://example.com/b> <http://example.com/code> \"BAD2\" .\n";
+        let out = run(
+            &job(
+                vec![
+                    shapes,
+                    analysis("file:///w/data.ttl", &data),
+                    analysis("file:///w/d.nt", dataset),
+                ],
+                1000,
+            ),
+            &|| false,
+        )
+        .unwrap();
+        // "ok" and "BAD2" are not the value sh:hasValue asks for; "BAD1" and
+        // "BAD2" do not match the pattern.
+        assert_eq!(
+            covered(&out, "file:///w/data.ttl", &data),
+            ["\"BAD1\"", "\"ok\""]
+        );
+        assert_eq!(
+            covered(&out, "file:///w/d.nt", dataset),
+            ["\"BAD2\"", "\"BAD2\""]
+        );
+        assert!(!out.contains_key("file:///w/shapes.ttl"), "{out:#?}");
+    }
+
+    /// The class of S7-13, over the fixture workspaces: with a shape that
+    /// targets the objects of every predicate that has a literal object,
+    /// each result is on a triple that states the literal, in a data
+    /// document, never on the shape. The literals `1` and `true` are
+    /// parameter values of the fixture shapes too.
+    #[test]
+    fn literal_focus_nodes_of_the_fixtures_are_placed_in_data_documents() {
+        use crate::syntax::Node;
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut paths: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            paths.sort();
+            for p in paths {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|e| e == "ttl") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/fixtures");
+        let mut files = Vec::new();
+        walk(&root.join("project"), &mut files);
+        walk(&root.join("workspace"), &mut files);
+        let mut prefixes = PrefixMap::default();
+        let project = std::fs::read_to_string(root.join("project/prefixes.ttl")).unwrap();
+        for p in crate::syntax::parse(&project, &PrefixMap::default(), Syntax::Turtle).prefixes {
+            prefixes.insert(p.name, p.iri.to_string());
+        }
+        let prefixes = Arc::new(prefixes);
+        let mut docs: Vec<(Source, Arc<Analysis>)> = files
+            .iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(f).unwrap();
+                let uri = format!("file://{}", f.display());
+                (
+                    Source::Disk,
+                    Arc::new(Analysis::new(uri, &text, prefixes.clone(), true)),
+                )
+            })
+            .collect();
+        let mut predicates: Vec<Iri> = docs
+            .iter()
+            .flat_map(|d| d.1.parsed.triples.iter())
+            .filter(|t| matches!(t.o, Node::Literal { .. }) && !t.p.starts_with(SH))
+            .map(|t| t.p)
+            .collect();
+        predicates.sort_unstable();
+        predicates.dedup();
+        assert!(predicates.len() >= 5, "{predicates:?}");
+        let targets: Vec<String> = predicates.iter().map(|p| format!("<{p}>")).collect();
+        const SHAPE: &str = "file:///w/literal-shape.ttl";
+        docs.push(analysis(
+            SHAPE,
+            &format!(
+                "{HEAD}ex:Literals sh:targetObjectsOf {} ; sh:nodeKind sh:IRI ; sh:message \"a literal\" .\n",
+                targets.join(" , ")
+            ),
+        ));
+        let out = run(&job(docs.clone(), u64::MAX), &|| false).unwrap();
+        assert!(!out.contains_key(SHAPE), "{:#?}", out[SHAPE]);
+        let mut placed = 0;
+        for (uri, list) in &out {
+            let a = &docs.iter().find(|d| d.1.uri == *uri).unwrap().1;
+            for d in list.iter().filter(|d| d.message == "a literal") {
+                // On the object of a data triple with a literal.
+                let on_literal = a.parsed.triples.iter().any(|t| {
+                    matches!(t.o, Node::Literal { .. })
+                        && !t.p.starts_with(SH)
+                        && a.range(Encoding::Utf16, t.o_span) == d.range
+                });
+                assert!(on_literal, "{uri}: {:?}", d.range);
+                placed += 1;
+            }
+        }
+        assert!(placed >= 20, "{placed}");
     }
 
     /// A shape triple two files have, or a dataset repeats, is one

@@ -126,6 +126,22 @@ test("check: a SHACL violation is reported at the triple's line", (t) => {
   assert.match(w.lines[0], /^data\/people\.ttl:4:1: warning\[shacl-violation\]/)
 })
 
+test("check: a violation on a literal focus node fails the data file", (t) => {
+  // A literal has no description, so its result went to the constraint in
+  // the shapes file: `check` of the data files showed nothing and passed.
+  const ws = workspace(t, {
+    "prefixes.ttl": PREFIXES,
+    "shapes.ttl": 'ex:CodeShape a sh:NodeShape ;\n    sh:targetObjectsOf ex:code ;\n    sh:pattern "^[a-z]+$" .\n',
+    "data.ttl": 'ex:a ex:code "ok" , "BAD1" .\n',
+    "d.nt": '<http://example.org/b> <http://example.org/code> "BAD2" .\n',
+  })
+  const r = run(ws, ["check", "--select", "shacl-violation", "data.ttl", "d.nt"])
+  assert.equal(r.code, 1, r.out)
+  assert.equal(r.lines.length, 2, r.out)
+  assert.match(r.lines.find((l) => l.startsWith("data.ttl")), /^data\.ttl:1:21: error\[shacl-violation\] .*BAD1/)
+  assert.match(r.lines.find((l) => l.startsWith("d.nt")), /^d\.nt:1:50: error\[shacl-violation\] .*BAD2/)
+})
+
 test("check: a TriG dataset that mentions a violating node does not repeat its violations", (t) => {
   const ex = "@prefix ex: <http://example.org/> .\n"
   const sparql = `ex:PersonShape sh:sparql [ sh:message "no ex:bad" ; sh:select "SELECT $this ?value WHERE { $this <http://example.org/bad> ?value }" ] .\n`
