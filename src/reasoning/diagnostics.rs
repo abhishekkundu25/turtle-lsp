@@ -70,10 +70,23 @@ pub(super) fn of(
     // finding whose proof takes too long keeps its message without it.
     let budget = super::Budget::new(limit);
     let mut naming: FxHashMap<String, Naming> = FxHashMap::default();
+    // TurbOWL reports a symmetric rule once per order of its terms and the
+    // equality rules once per replacement: one finding per code and set of
+    // terms, and none that a term is the same as itself but different.
+    let mut once = FxHashSet::default();
+    let distinct = |d: &&turbowl::Diagnostic| {
+        let mut terms: Vec<String> = d.terms.iter().map(Term::to_string).collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let mut fault = at_fault(d);
+        let one = d.code.starts_with("eq-diff") && fault.next() == fault.next();
+        !one && once.insert((d.code, terms))
+    };
     // Only the findings shown in the workspace's documents are explained,
     // so only they share the limit.
     let placed: Vec<_> = found
         .iter()
+        .filter(distinct)
         .map(|d| (d, mentions.places(base, d)))
         .filter(|(_, places)| !places.is_empty())
         .collect();
@@ -215,8 +228,24 @@ impl Mentions {
             if !statements.insert((place.0, t.statement)) {
                 continue;
             }
-            let range = match a.parsed.statements[t.statement as usize].subject {
-                Some((iri, span)) if t.s == crate::syntax::Node::Iri(iri) => a.range(enc, span),
+            let statement = &a.parsed.statements[t.statement as usize];
+            let named = match t.s {
+                crate::syntax::Node::Iri(iri) => Some(iri),
+                _ => None,
+            };
+            let range = match (statement.subject, named) {
+                (Some((iri, span)), Some(s)) if s == iri => a.range(enc, span),
+                // Not the statement's subject (an axiom of OWL Functional or
+                // OWL/XML): its reference inside the statement.
+                (_, Some(s)) => {
+                    let refs = &a.parsed.refs;
+                    let from = refs.partition_point(|r| r.span.start < statement.span.start);
+                    refs[from..]
+                        .iter()
+                        .take_while(|r| r.span.start < statement.span.end)
+                        .find(|r| r.iri == s)
+                        .map_or_else(|| base.place(*place).range, |r| a.range(enc, r.span))
+                }
                 // A blank node: the `[ … ]` it is written as inside the
                 // statement, else the triple.
                 _ => self

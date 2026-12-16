@@ -40,6 +40,20 @@ async function session(files, opts = {}) {
   }
 }
 
+// The text under `range` (LSP positions, UTF-16) in `text`.
+function textAt(text, range) {
+  const lines = text.split("\n")
+  const at = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character
+  return text.slice(at(range.start), at(range.end))
+}
+
+// The text under each finding, sorted; no two findings share code and range.
+function termsUnder(text, found) {
+  const keys = found.map((d) => `${d.code} ${JSON.stringify(d.range)}`)
+  assert.equal(new Set(keys).size, keys.length, `two findings at one place: ${JSON.stringify(found)}`)
+  return found.map((d) => textAt(text, d.range)).sort()
+}
+
 // Wait until the published diagnostics of `uri` satisfy `ok`.
 async function until(s, uri, ok, ms = 10000) {
   const end = Date.now() + ms
@@ -72,6 +86,7 @@ test("a disjointness contradiction is a diagnostic with its proof, on the member
     assert.deepEqual(found.map((d) => d.code), ["turbowl/cax-dw"], JSON.stringify(found))
     // On the member, not on the class axiom (line 3): that is in the proof.
     assert.deepEqual(found.map((d) => d.range.start.line), [3])
+    assert.deepEqual(termsUnder(CLASH, found), ["ex:tom"])
     for (const d of found) {
       assert.equal(d.severity, 1)
       // The client shows no related information: the proof's triples are
@@ -107,6 +122,7 @@ test("with related information, each triple of the proof is a location; a list i
     const found = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
     const d = found.find((d) => d.range.start.line === 4)
     assert.ok(d, JSON.stringify(found))
+    assert.equal(textAt(text, d.range), "ex:tom")
     assert.equal(d.code, "turbowl/cax-adc")
     assert.equal(d.message, "ex:tom is both a ex:Cat and a ex:Dog, which are disjoint.")
     assert.deepEqual(
@@ -152,6 +168,7 @@ test("after an edit above it, a finding is published on its own line, and none p
     w.s.open(a, CLASH)
     const [first] = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
     assert.equal(first.range.start.line, 3)
+    assert.equal(textAt(CLASH, first.range), "ex:tom")
     // The first publication after each edit, before the next run: a line
     // above moves the finding down with its statement.
     w.s.edit(a, { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, "# one more line\n")
@@ -178,6 +195,7 @@ test("findings in a file that is not open show in workspace diagnostics", async 
     const found = turbowl(await until(w.s, b, (d) => turbowl(d).length > 0))
     assert.ok(found.every((d) => d.code === "turbowl/cax-dw"), JSON.stringify(found))
     assert.deepEqual(found.map((d) => d.range.start.line), [2])
+    assert.deepEqual(termsUnder(`${HEAD}ex:rex a ex:Cat , ex:Dog .\n`, found), ["ex:rex"])
   } finally {
     await w.end()
   }
@@ -276,9 +294,11 @@ test("reasoning reads the unsaved text of an imported workspace file", async () 
       await sleep(50)
     }
     // Unsaved: x is a B now, and y is the one contradiction.
-    w.s.change(b, "<urn:x> a <urn:B> .\n<urn:y> a <urn:A> , <urn:B> .\n")
+    const changed = "<urn:x> a <urn:B> .\n<urn:y> a <urn:A> , <urn:B> .\n"
+    w.s.change(b, changed)
     const found = turbowl(await until(w.s, b, (d) => turbowl(d).some((f) => f.message.includes("urn:y"))))
     assert.deepEqual(found.map((d) => [d.code, d.range.start.line]), [["turbowl/cax-dw", 1]], JSON.stringify(found))
+    assert.deepEqual(termsUnder(changed, found), ["<urn:y>"])
     assert.deepEqual(turbowl(await w.s.diagnosticsFor(app)), [])
   } finally {
     await w.end()
@@ -407,6 +427,7 @@ ClassAssertion(ex:Dog ex:rex)
     w.s.open(a, `${HEAD}ex:tom a ex:Cat , ex:Dog .\n`)
     const found = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
     assert.deepEqual(found.map((d) => [d.code, d.range.start.line]), [["turbowl/cax-dw", 2]])
+    assert.deepEqual(termsUnder(`${HEAD}ex:tom a ex:Cat , ex:Dog .\n`, found), ["ex:tom"])
     // The axiom is cited at its line in the .ofn file.
     assert.match(found[0].message, /^onto\.ofn:4 {2}ex:Cat owl:disjointWith ex:Dog$/m)
     // The member described in the .ofn file: its finding is the file's own,
@@ -414,6 +435,7 @@ ClassAssertion(ex:Dog ex:rex)
     const inOfn = turbowl(await until(w.s, w.uri("onto.ofn"), (d) => turbowl(d).length > 0))
     assert.ok(inOfn.every((d) => d.code === "turbowl/cax-dw"), JSON.stringify(inOfn))
     assert.ok(inOfn.every((d) => d.range.start.line >= 4 && d.range.start.line <= 5), JSON.stringify(inOfn))
+    assert.ok(termsUnder(ofn, inOfn).every((t) => t === "ex:rex"), JSON.stringify(inOfn))
   } finally {
     await w.end()
   }
@@ -439,6 +461,7 @@ test("an .owx file's axioms and members are reasoned over; a finding in it shows
     w.s.open(a, `${HEAD}ex:tom a ex:Cat , ex:Dog .\n`)
     const found = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
     assert.deepEqual(found.map((d) => [d.code, d.range.start.line]), [["turbowl/cax-dw", 2]])
+    assert.deepEqual(termsUnder(`${HEAD}ex:tom a ex:Cat , ex:Dog .\n`, found), ["ex:tom"])
     // The axiom is cited at its line in the .owx file.
     assert.match(found[0].message, /^onto\.owx:5 {2}ex:Cat owl:disjointWith ex:Dog$/m)
     // The member described in the .owx file: its finding is the file's own,
@@ -446,6 +469,8 @@ test("an .owx file's axioms and members are reasoned over; a finding in it shows
     const inOwx = turbowl(await until(w.s, w.uri("onto.owx"), (d) => turbowl(d).length > 0))
     assert.ok(inOwx.every((d) => d.code === "turbowl/cax-dw"), JSON.stringify(inOwx))
     assert.ok(inOwx.every((d) => d.range.start.line >= 5 && d.range.start.line <= 6), JSON.stringify(inOwx))
+    // The value of the individual's IRI attribute.
+    assert.ok(termsUnder(owx, inOwx).every((t) => t === "ex:rex"), JSON.stringify(inOwx))
   } finally {
     await w.end()
   }
@@ -473,13 +498,57 @@ test("an .owl file's axioms and members are reasoned over; a finding in it shows
     w.s.open(a, `${HEAD}ex:tom a ex:Cat , ex:Dog .\n`)
     const found = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
     assert.deepEqual(found.map((d) => [d.code, d.range.start.line]), [["turbowl/cax-dw", 2]])
+    assert.deepEqual(termsUnder(`${HEAD}ex:tom a ex:Cat , ex:Dog .\n`, found), ["ex:tom"])
     // The axiom is cited at the line of its element in the .owl file.
     assert.match(found[0].message, /^onto\.owl:5 {2}ex:Cat owl:disjointWith ex:Dog$/m)
     // The member described in the .owl file: its finding is the file's own.
     const inOwl = turbowl(await until(w.s, w.uri("onto.owl"), (d) => turbowl(d).length > 0))
     assert.ok(inOwl.every((d) => d.code === "turbowl/cax-dw"), JSON.stringify(inOwl))
     assert.ok(inOwl.every((d) => d.range.start.line >= 6 && d.range.start.line <= 8), JSON.stringify(inOwl))
+    assert.deepEqual(termsUnder(owl, inOwl), ["http://example.org/rex"])
   } finally {
     await w.end()
   }
 })
+
+test("one contradiction is one finding per term", async () => {
+  const files = {
+    "asym.ttl": `${HEAD}ex:q a owl:AsymmetricProperty .\nex:m ex:q ex:n .\nex:n ex:q ex:m .\n`,
+    "same.ttl": `${HEAD}ex:s1 owl:sameAs ex:s2 ; owl:differentFrom ex:s2 .\nex:s2 a owl:Thing .\n`,
+    "pets.ttl": `${HEAD}ex:Cat owl:disjointWith ex:Dog .\nex:Cat owl:disjointWith ex:Bird .\nex:x a ex:Cat , ex:Dog , ex:Bird .\n`,
+  }
+  const w = await session(files, { initializationOptions: ON })
+  try {
+    for (const f of Object.keys(files)) w.s.open(w.uri(f), files[f])
+    const asym = turbowl(await until(w.s, w.uri("asym.ttl"), (d) => turbowl(d).length > 0))
+    assert.deepEqual(termsUnder(files["asym.ttl"], asym), ["ex:m", "ex:n"], JSON.stringify(asym))
+    const same = turbowl(await until(w.s, w.uri("same.ttl"), (d) => turbowl(d).length > 0))
+    assert.deepEqual(termsUnder(files["same.ttl"], same), ["ex:s1", "ex:s2"], JSON.stringify(same))
+    for (const d of same) assert.doesNotMatch(d.message, /(\S+) and \1 /, d.message)
+    const pets = turbowl(await until(w.s, w.uri("pets.ttl"), (d) => turbowl(d).length > 0))
+    assert.deepEqual(pets.map((d) => d.code), ["turbowl/cax-dw", "turbowl/cax-dw"], JSON.stringify(pets))
+  } finally {
+    await w.end()
+  }
+})
+
+for (const [ext, text] of [
+  ["ofn", "Prefix(ex:=<http://example.org/>)\nOntology(<http://example.org/onto>\nDisjointClasses(ex:Cat ex:Dog)\nClassAssertion(ex:Cat ex:tom)\nClassAssertion(ex:Dog ex:tom)\n)\n"],
+  [
+    "owx",
+    '<?xml version="1.0"?>\n<Ontology xmlns="http://www.w3.org/2002/07/owl#" ontologyIRI="http://example.org/onto">\n<Prefix name="ex" IRI="http://example.org/"/>\n<DisjointClasses><Class abbreviatedIRI="ex:Cat"/><Class abbreviatedIRI="ex:Dog"/></DisjointClasses>\n<ClassAssertion><Class abbreviatedIRI="ex:Cat"/><NamedIndividual abbreviatedIRI="ex:tom"/></ClassAssertion>\n<ClassAssertion><Class abbreviatedIRI="ex:Dog"/><NamedIndividual abbreviatedIRI="ex:tom"/></ClassAssertion>\n</Ontology>\n',
+  ],
+]) {
+  test(`an .${ext} file's finding is drawn on the individual in every axiom about it`, async () => {
+    const w = await session({ [`onto.${ext}`]: text }, { initializationOptions: ON })
+    const uri = w.uri(`onto.${ext}`)
+    try {
+      w.s.open(uri, text)
+      const found = turbowl(await until(w.s, uri, (d) => turbowl(d).length > 0))
+      assert.ok(found.length > 0 && found.every((d) => d.code === "turbowl/cax-dw"), JSON.stringify(found))
+      assert.ok(termsUnder(text, found).every((t) => t === "ex:tom"), JSON.stringify(termsUnder(text, found)))
+    } finally {
+      await w.end()
+    }
+  })
+}
