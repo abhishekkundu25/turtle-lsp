@@ -683,7 +683,7 @@ mod tests {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
-        let stems = [
+        let mut stems = [
             "http://e.org/",
             "http://e.org/a/",
             "http://e.org/a#",
@@ -696,20 +696,30 @@ mod tests {
             "http://purl.obolibrary.org/obo/GO_0",
             "http://e.org/é/",
             "",
-        ];
-        let names = ["a", "b", "ab", "zz", "", "x.y", "1x", "a.", "é"];
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // More namespaces and names than [`FEW`], so that both indexes run.
+        stems.extend((0..12).map(|i| format!("http://e.org/a/{i}/")));
+        stems.extend((0..4).map(|i| format!("http://purl.obolibrary.org/obo/P{i}_")));
+        let mut names = ["a", "b", "ab", "zz", "", "x.y", "1x", "a.", "é"]
+            .map(str::to_owned)
+            .to_vec();
+        names.extend((0..16).map(|i| format!("n{i}")));
         let locals = [
             "", "x", "x:y", "a.b", "a.", "%20", "%2", "0001", "-x", "b", "b:c/d", "é", "_x", "a#b",
             ":",
         ];
+        let mut runs = [0; 2];
         for _ in 0..2_000 {
-            let scope: PrefixMap = (0..next(20))
+            let scope: PrefixMap = (0..next(30))
                 .map(|_| {
-                    let name = names[next(names.len())].to_owned();
-                    (name, stems[next(stems.len())].to_owned())
+                    let name = names[next(names.len())].clone();
+                    (name, stems[next(stems.len())].clone())
                 })
                 .collect();
             let shortener = Shortener::new(&scope);
+            runs[usize::from(matches!(shortener.index, Index::Many { .. }))] += 1;
             for _ in 0..20 {
                 let iri = format!(
                     "{}{}{}",
@@ -721,6 +731,8 @@ mod tests {
                 assert_eq!(split, shorten(&iri, &scope), "{iri} in {scope:?}");
             }
         }
+        // Both ways of finding a namespace are tried, many times.
+        assert!(runs.iter().all(|&n| n > 200), "few, many: {runs:?}");
     }
 
     /// B2/T2/T2-14: the shortener finds an IRI's prefix by lookup, so twice
