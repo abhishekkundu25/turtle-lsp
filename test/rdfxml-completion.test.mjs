@@ -184,6 +184,27 @@ describe("completion in an RDF/XML document", () => {
     }
   })
 
+  // Audit A1/S6/S6-1 and A1/A2/A2-08: with white space after the cursor and
+  // none before it, the item was written against the closing quote.
+  test("an attribute accepted right after a closing quote keeps the tag well formed", async () => {
+    const errors = async (text) => {
+      s.change(uri, text)
+      return (await s.diagnosticsFor(uri, 10000)).filter((d) => d.severity === 1).map((d) => `${d.code}: ${d.message}`)
+    }
+    const about = '  <rdf:Description rdf:about="http://example.org/a"'
+    for (const typed of [`${about}| />`, `${about}|\n      rdfs:label="x"/>`, `${about}|/>`, '  <ex:C rdf:about="x"|></ex:C>']) {
+      const { res, text } = await complete(typed)
+      const before = await errors(text)
+      for (const item of res?.items ?? []) {
+        const accepted = applyEdits(text, [item.textEdit, ...(item.additionalTextEdits ?? [])])
+        assert.deepEqual(await errors(accepted), before, `${item.label} at ${typed}: ${accepted.split("\n").find((l) => l.includes(about.trim()))}`)
+      }
+    }
+    // With a space before the cursor the attributes are offered.
+    const spaced = await complete(`${about} |/>`)
+    assert.ok(labels(spaced.res).includes("rdf:type"), labels(spaced.res).join(", "))
+  })
+
   test("closing tag, attribute names, rdf:parseType and rdf:type values", async () => {
     const end = await complete('  <owl:Class rdf:about="http://example.org/Hose">\n    </|')
     assert.deepEqual(labels(end.res), ["owl:Class"])
