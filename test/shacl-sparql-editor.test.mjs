@@ -103,3 +103,29 @@ test("outside the query completion stays Turtle", async () => {
   assert.ok(!l.includes("OPTIONAL"), l.slice(0, 20).join(", "))
   assert.ok(l.includes("sh:"), l.slice(0, 20).join(", "))
 })
+
+// A1/A1/A1-08: an embedded query's prefixes are those its sh:prefixes
+// declare, over the Turtle prefixes in scope at the query; a @prefix
+// written after the query does not count.
+test("hover in an embedded query uses the declared prefix", async () => {
+  const head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
+  const cases = [
+    [
+      `${head}@prefix e: <urn:file:> .\n<urn:P> sh:declare [ sh:prefix "e" ; sh:namespace "urn:declared:" ] .\n<urn:S> sh:prefixes <urn:P>, <urn:missing> ; sh:select "SELECT ?s WHERE { ?s e:p ?o }" .\n`,
+      ["urn:declared:", "urn:file:"],
+    ],
+    [
+      `${head}@prefix e: <urn:first:> .\n<urn:S> sh:prefixes <urn:missing> ; sh:select "SELECT ?s WHERE { ?s e:p ?o }" .\n@prefix e: <urn:last:> .\n`,
+      ["urn:first:", "urn:last:"],
+    ],
+  ]
+  for (const [i, [text, [expected, not]]] of cases.entries()) {
+    const doc = uriOf(path.join(dir, `declared-${i}.ttl`))
+    s.open(doc, text)
+    await s.diagnosticsFor(doc)
+    const res = await s.request("textDocument/hover", { textDocument: { uri: doc }, position: positionOf(text, "e:p", 1) })
+    s.close(doc)
+    const shown = JSON.stringify(res?.contents ?? null)
+    assert.ok(shown.includes(`<${expected}>`) && !shown.includes(not), `${expected} in ${shown}`)
+  }
+})

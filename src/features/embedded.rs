@@ -9,6 +9,7 @@
 //! mapped back: semantic tokens, completion and hover inside the literal.
 
 use crate::analysis::{Analysis, EmbeddedQuery, Encoding, SparqlAnalysis};
+use crate::features::prefixes::Scope;
 use crate::features::semantic::Raw;
 use crate::knowledge::Knowledge;
 use crate::sparql::features as sparql;
@@ -120,47 +121,38 @@ fn literal(n: &Node) -> Option<&str> {
     }
 }
 
-/// `sh:declare` entries of `node` in `triples`, and the nodes it
-/// `owl:imports`.
+/// `sh:declare` entries of `node` in the document `ix` indexes, and the
+/// nodes it `owl:imports`.
 fn declarations_in(
-    triples: &[Triple],
+    ix: &Index,
     node: &Node,
     out: &mut Vec<(String, String)>,
     imports: &mut Vec<Node>,
 ) {
     let v = v();
-    let mut decls: FxHashSet<&Node> = FxHashSet::default();
-    for t in triples.iter().filter(|t| t.s == *node) {
-        if t.p == v.declare {
-            decls.insert(&t.o);
-        } else if t.p == v.imports {
-            imports.push(t.o.clone());
+    imports.extend(ix.objects(node, v.imports).cloned());
+    for d in ix.objects(node, v.declare) {
+        let part = |p: Iri| ix.objects(d, p).find_map(literal);
+        if let (Some(prefix), Some(ns)) = (part(v.prefix), part(v.namespace)) {
+            out.push((prefix.to_owned(), ns.to_owned()));
         }
     }
-    if decls.is_empty() {
-        return;
-    }
-    let mut parts: FxHashMap<&Node, (Option<&str>, Option<&str>)> = FxHashMap::default();
-    for t in triples {
-        if decls.contains(&t.s) {
-            if t.p == v.prefix {
-                parts.entry(&t.s).or_default().0 = literal(&t.o);
-            } else if t.p == v.namespace {
-                parts.entry(&t.s).or_default().1 = literal(&t.o);
-            }
-        }
-    }
-    out.extend(
-        parts
-            .into_values()
-            .filter_map(|(p, n)| Some((p?.to_owned(), n?.to_owned()))),
-    );
 }
 
+/// The by-subject indexes of other documents, by analysis, each built when
+/// a query first asks for it.
+type Others<'a> = FxHashMap<*const Analysis, Index<'a>>;
+
 /// The prefixes a `sh:prefixes` value declares: its own `sh:declare`
-/// entries and those of the ontologies it imports, from this document and
-/// wherever the workspace describes them.
-fn declarations(a: &Analysis, k: &Knowledge, node: &Node) -> Vec<(String, String)> {
+/// entries and those of the ontologies it imports, from this document
+/// (`ix`) and wherever the workspace describes them.
+fn declarations<'a>(
+    a: &'a Analysis,
+    k: &'a Knowledge,
+    ix: &Index<'a>,
+    others: &mut Others<'a>,
+    node: &Node,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut seen: FxHashSet<Node> = FxHashSet::default();
     let mut todo = vec![node.clone()];
@@ -169,11 +161,15 @@ fn declarations(a: &Analysis, k: &Knowledge, node: &Node) -> Vec<(String, String
             continue;
         }
         let mut imports = Vec::new();
-        declarations_in(&a.parsed.triples, &n, &mut out, &mut imports);
+        declarations_in(ix, &n, &mut out, &mut imports);
         if let Node::Iri(iri) = &n {
             for desc in k.descriptions(iri) {
-                if !std::ptr::eq(desc.analysis, a) {
-                    declarations_in(&desc.analysis.parsed.triples, &n, &mut out, &mut imports);
+                let other = desc.analysis;
+                if !std::ptr::eq(other, a) {
+                    let oix = others
+                        .entry(std::ptr::from_ref(other))
+                        .or_insert_with(|| Index::new(&other.parsed.triples));
+                    declarations_in(oix, &n, &mut out, &mut imports);
                 }
             }
         }
@@ -191,6 +187,8 @@ pub(crate) struct Queries<'a> {
     pub(crate) triples: &'a [u32],
     /// Built when prefixes are asked for.
     ix: std::cell::OnceCell<Index<'a>>,
+    /// The other documents' indexes, built when a declaration is there.
+    others: Others<'a>,
     declared: FxHashMap<&'a Node, Vec<(String, String)>>,
 }
 
@@ -207,6 +205,7 @@ impl<'a> Queries<'a> {
             k,
             triples,
             ix: std::cell::OnceCell::new(),
+            others: FxHashMap::default(),
             declared: FxHashMap::default(),
         })
     }
@@ -221,31 +220,39 @@ impl<'a> Queries<'a> {
         lit_of(self.a, i)
     }
 
-    /// The prefixes the queries of `s` are parsed with, in order (a later
-    /// one wins): what its `sh:prefixes` values declare. When one of them is
-    /// declared nowhere (projects that keep the declarations outside their
-    /// Turtle files), the prefixes in scope in the document follow, so that
-    /// prefixed names are not all undeclared.
-    pub(crate) fn prefixes(&mut self, s: &Node) -> Vec<(String, String)> {
+    /// The prefixes the queries of `s`, at offset `at`, are parsed with, in
+    /// order (a later one wins): what its `sh:prefixes` values declare. When
+    /// one of them is declared nowhere (projects that keep the declarations
+    /// outside their Turtle files), the prefixes in scope at `at` come
+    /// first, so that prefixed names are not all undeclared and a declared
+    /// prefix still wins.
+    pub(crate) fn prefixes(&mut self, s: &Node, at: u32) -> Vec<(String, String)> {
         let Queries {
-            a, k, ix, declared, ..
+            a,
+            k,
+            ix,
+            others,
+            declared,
+            ..
         } = self;
         let ix = ix.get_or_init(|| Index::new(&a.parsed.triples));
         let mut out = Vec::new();
         let mut unresolved = false;
         for p in ix.objects(s, v().prefixes) {
-            let decls = declared.entry(p).or_insert_with(|| declarations(a, k, p));
+            let decls = declared
+                .entry(p)
+                .or_insert_with(|| declarations(a, k, ix, others, p));
             unresolved |= decls.is_empty();
             out.extend(decls.iter().cloned());
         }
         if unresolved {
-            out.extend(a.external.iter().map(|(n, ns)| (n.clone(), ns.clone())));
-            out.extend(
-                a.parsed
-                    .prefixes
-                    .iter()
-                    .map(|d| (d.name.to_string(), d.iri.to_string())),
-            );
+            let mut scope: Vec<(String, String)> = Scope::at(a, at)
+                .iter()
+                .map(|(n, ns)| (n.clone(), ns.clone()))
+                .collect();
+            scope.sort();
+            scope.append(&mut out);
+            out = scope;
         }
         out
     }
@@ -254,8 +261,8 @@ impl<'a> Queries<'a> {
     /// its node.
     fn embed(&mut self, i: usize) -> Option<Embedded<'a>> {
         let lit = self.lit(i)?;
-        let s = &self.a.parsed.triples[i].s;
-        let prefixes = self.prefixes(s);
+        let t = &self.a.parsed.triples[i];
+        let prefixes = self.prefixes(&t.s, t.o_span.start);
         let key = i as u32;
         let cached = self.a.embedded_queries.lock().ok().and_then(|m| {
             m.get(&key)
@@ -712,6 +719,72 @@ mod tests {
         }
     }
 
+    /// B2/T4/b2-T4-6: the declarations of N queries, each with a
+    /// `sh:prefixes` node of its own, are read through the index, not by a
+    /// scan of every triple per node: double N, at most 2.2 times the time
+    /// (the base took 3.9 times, 0.4 s for one call at 2,000). Also with the
+    /// declarations in another document. N is 1,000, the audit's: from
+    /// about 4,000 queries on, building the by-subject index alone grows
+    /// faster than the triples on a loaded machine. A sample is 50 warm
+    /// calls, at least 20 ms; best of five, the two sizes alternated.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_semantic_tokens_of_queries_with_their_own_prefix_nodes_scale_linearly() {
+        let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+        // The queries' document and the workspace for `n` queries.
+        let fixture = |n: usize, elsewhere: bool| {
+            let (mut queries, mut decls) = (head.to_string(), head.to_string());
+            for i in 0..n {
+                queries.push_str(&format!(
+                    "<urn:s{i}> sh:prefixes <urn:p{i}> ; sh:ask \"ASK {{}}\" .\n"
+                ));
+                let d = format!(
+                    "<urn:p{i}> sh:declare [ sh:prefix \"x\" ; sh:namespace \"http://example.org/\" ] .\n"
+                );
+                if elsewhere { &mut decls } else { &mut queries }.push_str(&d);
+            }
+            let a = analysis(&queries);
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            if elsewhere {
+                let d = Arc::new(Analysis::new(
+                    "file:///w/decls.ttl".into(),
+                    &decls,
+                    Arc::new(PrefixMap::default()),
+                    true,
+                ));
+                k.set("file:///w/decls.ttl", Source::Disk, d);
+            }
+            let mut out = Vec::new();
+            semantic_tokens(&a, &k, 0, u32::MAX, &mut out);
+            (a, k)
+        };
+        // 50 warm calls.
+        let sample = |(a, k): &(Arc<Analysis>, Knowledge)| {
+            let mut out = Vec::new();
+            let t = std::time::Instant::now();
+            for _ in 0..50 {
+                out.clear();
+                semantic_tokens(a, k, 0, u32::MAX, &mut out);
+            }
+            t.elapsed().as_secs_f64()
+        };
+        for elsewhere in [false, true] {
+            let (one, two) = (fixture(1_000, elsewhere), fixture(2_000, elsewhere));
+            // Alternated, so that a change of load hits both sizes.
+            let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
+            for _ in 0..5 {
+                small = small.min(sample(&one));
+                big = big.min(sample(&two));
+            }
+            assert!(
+                big <= 2.2 * small + 0.005,
+                "elsewhere {elsewhere}: 1,000 queries {small:.4}s, 2,000 {big:.4}s, ratio {:.2}",
+                big / small
+            );
+        }
+    }
+
     /// A completion or hover in Turtle looked for a query literal in every
     /// triple first, two passes per request, and a query hit built a subject
     /// index of the whole document (A2-12). Now the token at the cursor says
@@ -787,6 +860,45 @@ mod tests {
 
     /// What the workspace declares for a query's `sh:prefixes` node can change
     /// without the document changing; then the query is parsed again.
+    /// The class of A1/A1/A1-08: the namespace `e:` has in a query, for
+    /// each set of `sh:prefixes` sources: declared ones win; with one
+    /// declared nowhere, the prefixes in scope at the query come first; a
+    /// `@prefix` after the query does not count.
+    #[test]
+    fn query_prefixes_follow_the_declarations_then_the_scope_at_the_query() {
+        let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix e: <urn:file:> .\n\
+                    <urn:P> sh:declare [ sh:prefix \"e\" ; sh:namespace \"urn:declared:\" ] .\n";
+        let after = "@prefix e: <urn:last:> .\n";
+        // (sh:prefixes sources, what follows the query, the namespace)
+        let cases = [
+            ("<urn:P>", "", Some("urn:declared:")),
+            ("<urn:P>, <urn:missing>", "", Some("urn:declared:")),
+            ("<urn:P>, <urn:missing>", after, Some("urn:declared:")),
+            ("<urn:missing>", "", Some("urn:file:")),
+            ("<urn:missing>", after, Some("urn:file:")),
+        ];
+        for (sources, tail, expected) in cases {
+            let text = format!(
+                "{head}<urn:S> sh:prefixes {sources} ; sh:select \"SELECT ?s WHERE {{ ?s e:p ?o }}\" .\n{tail}"
+            );
+            let a = analysis(&text);
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            let at = text.find("e:p").unwrap() as u32 + 1;
+            let shown = hover(&a, &k, Encoding::Utf16, at)
+                .flatten()
+                .map(|h| format!("{:?}", h.contents))
+                .unwrap_or_default();
+            for ns in ["urn:declared:", "urn:file:", "urn:last:"] {
+                assert_eq!(
+                    shown.contains(&format!("<{ns}>")),
+                    expected == Some(ns),
+                    "{sources} {tail:?}: {shown}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_query_is_parsed_again_when_its_prefixes_change() {
         let shape = |ns: &str| {

@@ -69,7 +69,7 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
         };
         let value = lit.value;
         let mut parser = SparqlParser::new();
-        for (name, ns) in qs.prefixes(&t.s) {
+        for (name, ns) in qs.prefixes(&t.s, t.o_span.start) {
             if let Ok(next) = parser.clone().with_prefix(&name, &ns) {
                 parser = next;
             }
