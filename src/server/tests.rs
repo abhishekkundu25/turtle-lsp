@@ -1453,6 +1453,195 @@ fn shutdown_waits_for_exit_and_says_how_it_ended() {
     }
 }
 
+/// The responses in `sent`, by request id, in order: `Ok` or the error code.
+fn responses(sent: &[Message]) -> Vec<(RequestId, Result<(), i32>)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            Message::Response(r) => Some((
+                r.id.clone(),
+                r.response_result.as_ref().map(|_| ()).map_err(|e| e.code),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn request(id: i32, method: &str, params: Value) -> Message {
+    Message::Request(Request::new(id.into(), method.into(), params))
+}
+
+fn cancel(id: i32) -> Message {
+    notify("$/cancelRequest", json!({ "id": id }))
+}
+
+/// A cancel for a request already answered does not cancel a later request
+/// that takes the same id: a cancel reaches only the requests before it.
+#[test]
+fn a_cancel_does_not_reach_a_later_request_with_the_same_id() {
+    let (mut server, host) = threaded();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/a.ttl";
+    server
+        .handle(notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": TTL}}),
+        ))
+        .unwrap();
+    let _ = host.try_iter().count();
+    let (tx, rx) = unbounded();
+    server.inbox = rx;
+    // Answered in one batch; its cancel comes in the next, before the id is
+    // used again.
+    tx.send(request(7, "workspace/symbol", json!({"query": ""})))
+        .unwrap();
+    server.step(None).unwrap();
+    for m in [
+        cancel(7),
+        request(
+            7,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+    ] {
+        tx.send(m).unwrap();
+    }
+    server.step(None).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert_eq!(
+        responses(&sent),
+        [(7.into(), Ok(())), (7.into(), Ok(()))],
+        "{sent:?}"
+    );
+}
+
+/// Each request of a batch gets exactly one response, cancelled only where
+/// a cancel for its id follows it; a shutdown answers the running query and
+/// the held hover before itself.
+#[test]
+fn every_request_in_a_batch_gets_exactly_one_response() {
+    const CANCELLED: i32 = ErrorCode::RequestCanceled as i32;
+    const INTERNAL: i32 = ErrorCode::InternalError as i32;
+    let q = "file:///w/q.rq";
+    let symbols = |id: i32| request(id, "workspace/symbol", json!({"query": ""}));
+    let command = |id: i32, command: &str| {
+        request(
+            id,
+            "workspace/executeCommand",
+            json!({"command": command, "arguments": [q]}),
+        )
+    };
+    let shutdown = |id: i32| request(id, "shutdown", Value::Null);
+    let exit = || notify("exit", Value::Null);
+    // (what, the batch, a hover held before it, thread starts fail, the
+    // responses in order)
+    #[allow(clippy::type_complexity)]
+    let table: Vec<(
+        &str,
+        Vec<Message>,
+        Option<i32>,
+        bool,
+        Vec<(i32, Result<(), i32>)>,
+    )> = vec![
+        (
+            "a cancel after",
+            vec![symbols(1), cancel(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED))],
+        ),
+        (
+            "a cancel before",
+            vec![cancel(1), symbols(1)],
+            None,
+            false,
+            vec![(1, Ok(()))],
+        ),
+        (
+            "a cancel between two uses of an id",
+            vec![symbols(1), cancel(1), symbols(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED)), (1, Ok(()))],
+        ),
+        (
+            "a cancel after two uses of an id",
+            vec![symbols(1), symbols(1), cancel(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED)), (1, Err(CANCELLED))],
+        ),
+        (
+            "a cancel for an unknown id",
+            vec![cancel(9), symbols(1)],
+            None,
+            false,
+            vec![(1, Ok(()))],
+        ),
+        (
+            "a running query, then shutdown",
+            vec![command(1, run_query::RUN_QUERY), shutdown(2), exit()],
+            None,
+            false,
+            vec![(1, Ok(())), (2, Ok(()))],
+        ),
+        (
+            "a held hover, then shutdown",
+            vec![shutdown(2), exit()],
+            Some(3),
+            false,
+            vec![(3, Err(CANCELLED)), (2, Ok(()))],
+        ),
+        (
+            "a query whose thread cannot start, then its cancel",
+            vec![
+                command(1, run_query::RUN_QUERY),
+                command(2, run_query::CANCEL_QUERY),
+            ],
+            None,
+            true,
+            vec![(1, Err(INTERNAL)), (2, Ok(()))],
+        ),
+    ];
+    for (what, batch, held, failing, expected) in table {
+        let (here, host) = wire::memory();
+        // Results as an object: no results document is written.
+        let caps = json!({"capabilities": {"experimental": {"turtle/queryResults": true}}});
+        let (mut server, _, _) = Server::configure(here, caps, Spawn::Thread).unwrap();
+        server.merge_index(Ok(Vec::new()));
+        server
+            .handle(notify(
+                "textDocument/didOpen",
+                json!({"textDocument": {"uri": q, "languageId": "sparql", "version": 1, "text": "ASK {}"}}),
+            ))
+            .unwrap();
+        // A hover held until its search ends, which it does not here.
+        let (searching, ended) = crossbeam_channel::bounded::<()>(0);
+        if let Some(id) = held {
+            let held = hovers::Held {
+                uri: q.into(),
+                pos: Position::default(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            };
+            assert!(server.hovers.hold(id.into(), held, ended));
+        }
+        let _ = host.try_iter().count();
+        let (tx, rx) = unbounded();
+        server.inbox = rx;
+        for m in batch {
+            tx.send(m).unwrap();
+        }
+        if failing {
+            worker::failing_starts(|| server.step(None)).unwrap();
+        } else {
+            server.step(None).unwrap();
+        }
+        drop(searching);
+        let expected: Vec<_> = expected.into_iter().map(|(id, r)| (id.into(), r)).collect();
+        let sent: Vec<Message> = host.try_iter().collect();
+        assert_eq!(responses(&sent), expected, "{what}: {sent:?}");
+    }
+}
+
 #[test]
 fn after_a_shutdown_timeout_the_reader_is_not_joined() {
     // The reader of a client that sent `shutdown` and went quiet blocks

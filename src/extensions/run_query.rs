@@ -277,17 +277,20 @@ impl State {
         s
     }
 
-    /// Stop every run (the server is going away).
-    pub(crate) fn cancel_all(&self) {
-        for r in self.running.values() {
-            r.cancel.store(true, Ordering::Relaxed);
+    /// Stop every run and answer it "cancelled" (the server is going away).
+    pub(crate) fn cancel_all(&mut self, c: &mut Client, p: &mut Progress) {
+        let uris: Vec<String> = self.running.keys().cloned().collect();
+        for uri in uris {
+            self.cancel(&uri, c, p);
         }
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.cancel_all();
+        for r in self.running.values() {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -556,12 +559,7 @@ impl State {
             return;
         };
         if let Some(run) = self.stop(&uri, "Cancelled", c, p) {
-            let resp = Response::new_err(
-                run.request,
-                ErrorCode::RequestCanceled as i32,
-                "request cancelled".into(),
-            );
-            let _ = c.send(resp);
+            let _ = c.send(crate::server::cancelled(run.request));
         }
     }
 

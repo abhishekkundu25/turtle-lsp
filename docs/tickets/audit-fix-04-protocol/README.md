@@ -9,7 +9,7 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [A query run publishes its file only when the server accepts it](01-run-query-publish.md) | `A1/A1/A1-14`, `A1/A1/A1-17` | done | — | **`src/extensions/run_query.rs`**, **`src/server/tests.rs`** |
-| 02 | [A cancel stops the request before it, and shutdown answers every run](02-cancel-order-and-shutdown.md) | `B2/T6/b2-T6-9`, `B2/T6/b2-T6-10` | todo | 01 (lock) | **`src/server.rs`** (`cancelled`, `step`, `shutdown`), **`src/extensions/run_query.rs`**, **`src/server/tests.rs`**, **`test/query-lsp.test.mjs`** |
+| 02 | [A cancel stops the request before it, and shutdown answers every run](02-cancel-order-and-shutdown.md) | `B2/T6/b2-T6-9`, `B2/T6/b2-T6-10` | done | 01 (lock) | **`src/server.rs`** (`cancelled`, `step`, `shutdown`), **`src/extensions/run_query.rs`**, **`src/server/tests.rs`**, **`test/query-lsp.test.mjs`** |
 | 03 | [The newest thing the client said about its settings wins](03-config-answers.md) | `A1/S10/S10-3` (+dup `A1/A5/A5-3`), `B1/S10/S10b-7` | done | — | **`src/server/layers.rs`**, **`src/server.rs`** (the `Response` arm), **`tests/server_lifecycle.rs`** |
 | 04 | [`maxTriples: 0` means no limit](04-zero-is-no-limit.md) | `B1/S9/B1-S9-2` | done | — (decision D4) | `src/settings.rs`, **`editors/vscode/package.json`** (~:279), `test/settings-file.test.mjs`, **`test/shacl-validate.test.mjs`** |
 | 05 | [The manifest offers a setting only where the server reads it](05-settings-scope-window.md) | `B2/T8/b2-T8-9` | todo | 04 (lock); decision D5 | **`editors/vscode/package.json`** (13 `scope` lines), **`editors/vscode/test/manifest.test.mjs`** |

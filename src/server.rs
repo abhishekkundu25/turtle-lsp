@@ -597,9 +597,8 @@ fn internal_error_diagnostic(msg: &str) -> Diagnostic {
     }
 }
 
-/// `result` as JSON text, for the answer to a request.
 /// The answer to a request the client cancelled.
-fn cancelled(id: RequestId) -> Response {
+pub(crate) fn cancelled(id: RequestId) -> Response {
     Response::new_err(
         id,
         ErrorCode::RequestCanceled as i32,
@@ -839,18 +838,13 @@ impl Server {
     ) -> Result<Option<Ended>, Box<dyn std::error::Error + Send + Sync>> {
         // Take everything queued, so cancellations are known before any
         // answer is computed and a burst of edits costs one analysis.
-        let mut batch: Vec<Message> = first.into_iter().collect();
-        batch.extend(self.inbox.try_iter());
-        let mut cancelled: FxHashSet<RequestId> = batch.iter().filter_map(cancel_id).collect();
-        let mut rest: std::collections::VecDeque<Message> = batch.into();
+        let mut rest: std::collections::VecDeque<Message> = first.into_iter().collect();
+        rest.extend(self.inbox.try_iter());
         while let Some(msg) = rest.pop_front() {
             // A cancel can arrive while earlier messages of the batch are
             // handled: look again just before computing an answer.
             if matches!(msg, Message::Request(_)) {
-                for m in self.inbox.try_iter() {
-                    cancelled.extend(cancel_id(&m));
-                    rest.push_back(m);
-                }
+                rest.extend(self.inbox.try_iter());
             }
             match msg {
                 Message::Request(req) if req.method == lsp_types::request::Shutdown::METHOD => {
@@ -864,13 +858,12 @@ impl Server {
                 Message::Notification(n) if n.method == lsp_types::notification::Exit::METHOD => {
                     return Ok(Some(Ended::ExitWithoutShutdown));
                 }
-                Message::Request(req) if cancelled.contains(&req.id) => {
-                    let resp = Response::new_err(
-                        req.id,
-                        ErrorCode::RequestCanceled as i32,
-                        "request cancelled".into(),
-                    );
-                    self.client.send(resp)?;
+                // Only a cancel after it, in the order the client sent them:
+                // one before it was for an earlier use of the id.
+                Message::Request(req)
+                    if rest.iter().any(|m| cancel_id(m).as_ref() == Some(&req.id)) =>
+                {
+                    self.client.send(cancelled(req.id))?;
                 }
                 msg => self.handle(msg)?,
             }
@@ -945,12 +938,13 @@ impl Server {
     /// Answer `shutdown`, then wait up to `exit_wait` for `exit`; other
     /// requests are refused.
     fn shutdown(
-        &self,
+        &mut self,
         req: Request,
         rest: impl Iterator<Item = Message>,
         exit_wait: Duration,
     ) -> Result<Ended, Box<dyn std::error::Error + Send + Sync>> {
-        self.queries.cancel_all();
+        self.queries
+            .cancel_all(&mut self.client, &mut self.progress);
         self.extension_runs.cancel_all();
         if let Some(id) = self.hovers.held_id() {
             self.client.send(cancelled(id.clone()))?;
