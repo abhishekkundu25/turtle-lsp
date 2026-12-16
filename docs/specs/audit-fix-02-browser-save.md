@@ -112,8 +112,9 @@ four ways.
   linked already. A conflict needs no new dialog: the buffer and `f.disk`
   stay, so the disk writer of audit-essentials asks on Save.
 - **`atRisk` on the workspace store**, beside `unsaved`: the one answer to
-  "would text be lost if the page went now". Save All and `beforeunload`
-  read it. A write that only waits for its timer is not at risk.
+  "would text be lost if the page went now". `beforeunload` reads it, and
+  Save All flushes and then reports what is not kept. A write that waits
+  for its timer or is under way is at risk (story 7).
 - **`rootOf` takes the longest matching root** (decision D6b).
 
 ### Part 2: actions (F4a; tickets 04-06)

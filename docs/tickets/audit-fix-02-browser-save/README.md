@@ -18,7 +18,7 @@ what holds them. Sizes are changed source lines without tests: S under about 100
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [Opening the same folder again keeps unsaved edits](01-reopen-folder.md) | B2/T10/b2-T10-7 | done (168f02ac) | — | **`web/app/editor.js`** (`addFile` ~:142-148, `importEntries` ~:646-675, `openInPlace` ~:683-705), `web/app/files.js` (`refreshed`, new), `web/test/editor.test.mjs`, `web/test/app-modules.test.mjs` |
-| 02 | [A browser save that failed is said, and leaving asks](02-failed-browser-save.md) | B2/T10/b2-T10-8 | done (fc455485, 7ba00587) | 01 | **`web/app/editor.js`** (`saveAll` ~:792-798, `beforeunload` ~:1707-1709), `web/app/workspace-store.js` (`atRisk`, new getter ~:266), `web/test/editor-workspace.test.mjs` |
+| 02 | [A browser save that failed is said, and leaving asks](02-failed-browser-save.md) | B2/T10/b2-T10-8 | done (fc455485, 7ba00587, bc53c69a) | 01 | **`web/app/editor.js`** (`saveAll` ~:792-798, `beforeunload` ~:1707-1709), `web/app/workspace-store.js` (`atRisk`, new getter ~:266), `web/test/editor-workspace.test.mjs` |
 | 03 | [A linked folder moved into another keeps its disk folder](03-linked-roots.md) | B2/T10/b2-T10-11 (decision D6b) | done (fb638bf1) | 02 | **`web/app/editor.js`** (`rootOf` ~:113-116), `web/test/editor.test.mjs` |
 | 04 | [Replace All replaces every match](04-replace-all.md) | B2/T10/b2-T10-4 | done (879b56ca) | — | `web/app/search.js` (~:9-10, ~:86-123, ~:186-198, ~:238), `web/test/editor-search.test.mjs` |
 | 05 | [A fetched import is valid in its syntax and keeps its base](05-fetch-import.md) | B2/T10/b2-T10-9, B2/T10/b2-T10-10 | done (1617dd72) | 03 | **`web/app/editor.js`** (`fetchImport` ~:849-889), `web/test/editor.test.mjs` |
@@ -127,6 +127,8 @@ changes only ticket 03.
   (`editors/vscode/src/graph.ts`, `graph-webview.js`), which loads the
   modules of ticket 11 and reads the ids of ticket 12.
 
+- Review note (not fixed, low): on a first visit with no stored workspace, the sample files are written after the 300 ms pause, so leaving in that pause asks once.
+
 ## Validation (16 December 2026)
 
 The checks ran on `157dd820`, one at a time, with `timeout 120` on each
@@ -138,7 +140,7 @@ test run. Native builds used release mode without LTO, as in CI.
 | Rust library and public interface | 1,666 ordinary tests, 65 timing tests run serially and 1 doctest passed |
 | `test/graph.test.mjs` | 11 passed |
 | `node web/build.mjs` | Passed with four unused-code warnings. Engine gzip 3,817,378 bytes of 3,900,000 |
-| All 23 `web/test/*.test.mjs` files, including Chrome and the CSP checks | 356 passed, no skips |
+| All 23 `web/test/*.test.mjs` files, including Chrome and the CSP checks | 356 passed, no skips (on `157dd820`; the review fix `7ba00587` adds 3 tests to `editor-workspace.test.mjs`: 20 of 20 pass there, and `editor-persistence` 38 of 38, `app-modules` 37 of 37 and the reload and save tests of `editor.test.mjs` pass on `bc53c69a`) |
 | VS Code build and type check | Passed |
 | VS Code Node tests in 11 files | 156 passed, no skips |
 | VS Code for the Web in Chrome | 13 checks passed |

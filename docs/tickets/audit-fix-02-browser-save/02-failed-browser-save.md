@@ -43,7 +43,7 @@ Files: **`web/app/editor.js`** (the two hunks above), `web/app/workspace-store.j
   are not kept. Reload: a `beforeunload` dialog is raised (counted with
   the page's `dialog` event). Fails on `main` (`Save All: No unsaved
   changes`, `prompts: 0`).
-- [x] In the same file: with storage working, typing and then leaving
+- [ ] In the same file: with storage working, typing and then leaving
   inside the debounce either keeps the text or asks first.
 - [ ] Store test beside `the workspace store: the files of a write under
   way are listed as not kept until it settles…` (~:636): `atRisk` is true
