@@ -58,7 +58,8 @@ import org.jetbrains.annotations.Nullable;
  * only the latest one's answer is shown. The page asks for reruns (with the
  * chosen reasoning) and hands over the text to copy or export.
  *
- * <p>Everything here runs on the EDT, but the request to the server.
+ * <p>Everything here runs on the EDT, but the request to the server, the
+ * reading of its answer and the writing of an export.
  */
 @Service(Service.Level.PROJECT)
 public final class QueryResults implements Disposable {
@@ -137,6 +138,8 @@ public final class QueryResults implements Disposable {
             panel.pending = request;
             // Read and written as text once, off the EDT: a result can be large.
             request.thenApplyAsync(Answer::read, AppExecutorUtil.getAppExecutorService()).whenComplete((answer, failure) -> later(() -> {
+                // The raw answer is not kept once read.
+                if (panel.pending == request) panel.pending = null;
                 if (panel.disposed) return;
                 if (failure != null) panel.fail(run, failure);
                 else panel.finish(run, answer);
