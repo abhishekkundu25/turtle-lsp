@@ -357,16 +357,20 @@ of `check` is a follow-up, not part of A2-14.
   spargebra's (`select-variable-reuse`, also allowed in the syntax suite).
   One is `query::run`'s: `GRAPH ?g` over the named graphs of a TriG data
   file matches nothing (`eval-triple-terms` `expr-1`).
-- `A1/S2/S2-9` (ticket 10, step 2) stays open: the keyword-start spike
-  (`keyword_text` as a lookahead, `/ expected!(literal)`) changed 39,676 of
-  the 82,165 syntax messages over every known query cut after each token,
-  nearly all for the worse: the keywords join every expected list, so it
-  is too vague to show, and 37,262 messages lost their list ("expected a
-  variable, a literal, an IRI, … or '}'" became "unexpected '.'", 5,662
-  times); 2,330 errors moved, most onto a `CONCAT` or `COALESCE` call with
-  a list of character classes. Step 1
-  alone closes S2-3. A keyword-aware `locate` that drops keywords from the
-  list is the next thing to try.
+- `A1/S2/S2-9` (ticket 10, step 2) stays open; step 1 alone closes S2-3.
+  Measured over every known query cut after each token (81,729 messages),
+  against step 1. The keyword-start patch alone (`keyword_text` as a
+  lookahead, `/ expected!(literal)`) with `locate` unchanged changed
+  39,676 messages, nearly all for the worse: the old subtraction moves the
+  error left, and the keywords make every list too vague to show. With
+  `locate` made to match (no subtraction; keywords left out of a list that
+  has other items) it changed 2,451: the grammar's own messages now show
+  (about 130: "BIND is overriding an existing variable", "Already used
+  blank node id", "IRI parsing failed"), but about 2,150 cuts inside a
+  `CONCAT(` or `COALESCE(` call move from "unexpected 'CONCAT'" to the `(`
+  with a list of name characters (`['-' | '0' ..= '9' | …] or ['_']`).
+  Not landed, as some messages get worse. Next: leave the name characters
+  out of `describe`, and find why the call's `(` is the furthest failure.
 
 ## Coverage
 
