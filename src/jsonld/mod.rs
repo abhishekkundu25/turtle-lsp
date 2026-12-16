@@ -746,6 +746,110 @@ mod tests {
         assert_eq!(got, ["t", "b", "u"]);
     }
 
+    /// A document of `ids` node references, each a compact IRI of its own
+    /// under one namespace of 8 KiB that no other test names (`tag`), and
+    /// the IRI of each.
+    fn long_namespace(ids: usize, tag: &str) -> (String, Vec<String>) {
+        let unique = format!(
+            "{tag}{:x}{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let ns = format!("http://example.org/{unique}/{}/", "n".repeat(8 * 1024));
+        let refs: Vec<String> = (0..ids)
+            .map(|i| format!(r#"{{"@id":"ex:{i:05}"}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"@context":{{"ex":"{ns}"}},"@id":"urn:s","urn:p":[{}]}}"#,
+            refs.join(",")
+        );
+        (text, (0..ids).map(|i| format!("{ns}{i:05}")).collect())
+    }
+
+    /// The IRIs one parse makes are bounded by its text, as in RDF/XML and
+    /// OWL: a long namespace with many short compact IRIs does not make
+    /// the parse (or the interner, for good) keep a copy of the namespace
+    /// per IRI past [`crate::syntax::IRI_BYTES_PER_BYTE`]. The audit's
+    /// document, larger: 20,000 ids under 8 KiB.
+    #[test]
+    fn expanded_iris_a_parse_makes_are_bounded() {
+        use crate::syntax::{IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES};
+        let (text, iris) = long_namespace(20_000, "bounded");
+        let d = parse_document(&text, None, &NoNetwork::default());
+        let kept: Vec<&String> = iris.iter().filter(|i| Iri::get(i).is_some()).collect();
+        let kept_bytes: usize = kept.iter().map(|i| i.len()).sum();
+        let unbounded: usize = iris.iter().map(String::len).sum();
+        let budget = text.len() * IRI_BYTES_PER_BYTE + MIN_IRI_BYTES;
+        eprintln!(
+            "text {} bytes; {} of {} IRIs kept, {kept_bytes} bytes (budget {budget}, unbounded {unbounded})",
+            text.len(),
+            kept.len(),
+            iris.len()
+        );
+        assert!(kept_bytes <= budget, "{kept_bytes} > {budget}");
+        assert!(!kept.is_empty() && kept.len() < iris.len());
+        // One error, at the first IRI that is refused; what is refused
+        // gives no triple and is no "term mapped to null".
+        let p = &d.parsed;
+        assert_eq!(p.triples.len(), kept.len());
+        assert_eq!(
+            p.errors.len(),
+            1,
+            "{:?}",
+            &p.errors[..p.errors.len().min(3)]
+        );
+        assert_eq!(p.errors[0].code, "jsonld-context");
+        assert!(p.errors[0].message().contains("bytes per byte of text"));
+        assert_eq!(at(&text, p.errors[0].span), format!("ex:{:05}", kept.len()));
+        let findings = lint::dropped(&text, &d.dropped, &d.index);
+        assert_eq!(findings, []);
+        // A second parse makes no more.
+        let again = parse(&text, None, &NoNetwork::default());
+        assert_eq!(&again, p);
+
+        // The same under a long base: each relative `@id` resolved against
+        // it is a string of the base's length.
+        let (text, iris) = long_namespace(20_000, "base");
+        let text = text
+            .replacen(r#"{"ex":""#, r#"{"@base":""#, 1)
+            .replace(r#""@id":"ex:"#, r#""@id":""#);
+        let p = parse(&text, None, &NoNetwork::default());
+        let kept = iris.iter().filter(|i| Iri::get(i).is_some()).count();
+        assert!(kept > 0 && kept * iris[0].len() <= budget, "{kept}");
+        assert_eq!((p.triples.len(), p.errors.len()), (kept, 1));
+        // One relative IRI used 20,000 times is resolved once: it is one
+        // IRI, far under the budget, however long the base.
+        let base = format!("http://example.org/{}/", "b".repeat(300));
+        let text = format!(
+            r#"{{"@context":{{"@base":"{base}"}},"@id":"s","urn:p":[{}]}}"#,
+            vec![r#"{"@id":"o"}"#; 20_000].join(",")
+        );
+        let p = parse(&text, None, &NoNetwork::default());
+        assert_eq!((p.triples.len(), p.errors.len()), (20_000, 0));
+    }
+
+    /// What such a parse allocates is in proportion to its text: twice the
+    /// ids, at most 2.2 times the bytes. And a document with short
+    /// namespaces (the bench's people) is far under the budget: no error,
+    /// every triple.
+    #[test]
+    fn the_iris_of_a_parse_are_made_in_proportion_to_its_text() {
+        use crate::owx::timing::work::{counted, doubles};
+        doubles("ids under a long namespace", 10_000, |n| {
+            let (text, _) = long_namespace(n, &format!("linear{n}"));
+            let (p, work) = counted(|| parse(&text, None, &NoNetwork::default()));
+            assert_eq!(p.errors.len(), 1);
+            work
+        });
+        let people = people_jsonld(30_000, "");
+        let p = parse(&people, Some(BASE), &NoNetwork::default());
+        assert!(p.errors.is_empty(), "{:?}", &p.errors[..1]);
+        assert_eq!(p.triples.len(), 23_984);
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{

@@ -776,6 +776,11 @@ impl ActiveContext {
         self.base.as_deref()
     }
 
+    /// [`Self::base`], as the context shares it.
+    pub(crate) fn shared_base(&self) -> Option<&Arc<str>> {
+        self.base.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn original_base(&self) -> Option<&str> {
         self.original_base.as_deref()

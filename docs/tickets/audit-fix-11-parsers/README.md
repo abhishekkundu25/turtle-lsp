@@ -16,7 +16,7 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 03 | [One bad term definition does not undo the context; a bad default language is reported](03-context-fault-isolation.md) | `A1/S3/S3-11` (+dup `B1/S3/S3-K2`), `A1/A2/A2-16` | done | 02 (lock) | **`src/jsonld/context.rs`** (~:1238, ~:1786-1834, ~:1946-1953, ~:2248-2262, ~:2315-2323), **`src/jsonld/mod.rs`**, `src/jsonld/context/tests.rs`, `test/jsonld.test.mjs` |
 | 04 | [Many terms with scoped contexts are processed in linear time](04-scoped-context-freeze.md) | `A1/S3/S3-07` | done | 03 (lock), 01 | **`src/jsonld/context.rs`** (`Terms` ~:623-673, step 21 ~:2215-2246), `src/jsonld/context/tests.rs` |
 | 05 | [A dropped JSON-LD value says the right reason, about the right IRI](05-drop-reasons.md) | `A1/S3/S3-12`, `A1/S3/S3-13` | done | 02 (lock) | **`src/jsonld/expand.rs`** (~:716-725, ~:849, ~:1345-1360), **`src/jsonld/lint.rs`** (`dropped` ~:61-109), `src/features/diagnostics.rs` (~:709), `tests/jsonld_lints.rs` |
-| 06 | [The IRIs a JSON-LD parse makes are charged to a budget](06-expanded-iri-budget.md) | `A1/A2/A2-14` | todo | 01, 05 | **`src/jsonld/expand.rs`** (`Expander` ~:305-323, `expand_kind` ~:396-429), **`src/jsonld/mod.rs`** (tests) |
+| 06 | [The IRIs a JSON-LD parse makes are charged to a budget](06-expanded-iri-budget.md) | `A1/A2/A2-14` | done | 01, 05 | **`src/jsonld/expand.rs`** (`Expander` ~:305-323, `expand_kind` ~:396-429), **`src/jsonld/mod.rs`** (tests) |
 | 07 | [Two different `@index` values for one node are an error](07-conflicting-indexes.md) | `A1/A2/A2-17` | done | 05 (lock) | **`src/jsonld/expand.rs`** (~:110-127, ~:289-303, ~:919-928, ~:1183), `src/jsonld/to_rdf.rs` (~:143-155, ~:251-352), **`src/jsonld/mod.rs`** (tests), `tests/w3c_jsonld.rs` |
 | 08 | [One set-up of the SPARQL parser; a bad prefix setting is one readable error](08-sparql-parser-setup.md) | `A1/S2/S2-8`, `A1/S2/S2-6` | todo | — | `src/sparql/spargebra_input.rs`, **`src/sparql/diagnostics.rs`** (~:56-79, ~:204-227), `src/sparql/format.rs` (~:157-172), `src/query/mod.rs` (~:429-470), **`src/query/tests.rs`**, **`src/sparql/tests.rs`**, `test/query-cli.test.mjs` |
 | 09 | [Vendored spargebra: blank node labels per pattern, and `GROUP BY (?v AS ?alias)`](09-spargebra-labels-and-alias.md) | `A1/S2/S2-5`, `B1/S2/S2b-1`, `B1/S2/S2b-2` | todo | — | **`vendor/spargebra/src/parser.rs`** (~:1100, ~:1255-1267, ~:2383-2385), `vendor/spargebra/blank-node-scopes.patch` (new), `vendor/spargebra/group-alias.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/validate.rs`** (~:162-166), **`src/sparql/tests.rs`**, **`src/query/tests.rs`**, `tests/w3c_sparql.rs` |
@@ -181,6 +181,29 @@ At most 8 slices at a time.
 
 (Ticket 18 fills this in: runner, run count, median, min-max; the
 per-stage allocation counts and x86 times; the gate result.)
+
+## A2-14: the memory of the audit's input (ticket 06)
+
+Measured by hand with `/usr/bin/time -l turtle-lsp check --no-shacl --root . data.jsonld`,
+one file in its folder, arm64 macOS, the no-LTO test profile, three runs each
+(they agree within 0.3 MB). The input is the audit's `iri.py` at N = 8,000:
+8,000 ids `ex:NNNNN` under a namespace of 8,000 bytes, 160,053 bytes of text.
+
+| Document | Before ticket 06 | After |
+|---|---|---|
+| the audit's input | 158.2 MB | 29.9 MB |
+| the same 8,000 ids under a namespace of 20 bytes (152,054 bytes) | 27.6 MB | 28.0 MB |
+| `{"@id":"urn:s","urn:p":1}` | 11.4 MB | 11.4 MB |
+
+The ticket's line is 64 bytes per input byte plus 16 MiB, 27.0 MB for this
+input. The measured 29.9 MB is over it by 2.9 MB, and so is the document
+that has no long IRI at all (28.0 MB against 26.5 MB): `check` takes about
+2 KB of resident memory per node reference, whatever its IRI, and that
+cost was not counted when the line was set. What the budget of this
+ticket bounds is the difference between the two rows, 1.9 MB (the IRIs
+kept are 3.6 MB, `text * 16 + 1 MiB`, once in the expansion cache and once
+in the interner while the parse runs). The per-reference cost of `check`
+is a follow-up, not part of A2-14.
 
 ## Departures
 
