@@ -2,8 +2,8 @@
 //! from the watcher's events, and the open SPARQL documents beside them.
 
 use super::{
-    DocKind, MAX_FILE_BYTES, MAX_FILES, Stamp, Workspace, is_sparql_path, path_to_uri, read_text,
-    scan_roots_matching, stamp_of,
+    DocKind, MAX_FILE_BYTES, MAX_FILES, Stamp, Workspace, is_sparql_name, is_sparql_path, is_view,
+    path_to_uri, read_text, scan_roots_matching, stamp_of, uri_to_path,
 };
 use crate::analysis::SparqlAnalysis;
 use crate::clock::Instant;
@@ -72,6 +72,29 @@ impl Workspace {
         let q = Arc::new(SparqlAnalysis::new(uri.to_string(), &doc.text, external));
         doc.query = Some(q.clone());
         Some(q)
+    }
+
+    /// The parse of the closed SPARQL file `uri`, as the scan shows it:
+    /// `None` unless the scan of the roots reaches the file
+    /// ([`Workspace::scan_reaches`]: below a root, in no skipped folder,
+    /// behind no link, within the size limit), and for an open document or
+    /// a view of the file. The kept parse when it is current, else the file
+    /// is read, and only that file. The workspace-diagnostics pass, the
+    /// close of the document and a document pull all show this one.
+    pub(crate) fn closed_query(&mut self, uri: &str) -> Option<Arc<SparqlAnalysis>> {
+        if self.open.contains_key(uri) || !is_sparql_name(uri) || is_view(uri) {
+            return None;
+        }
+        let path = uri_to_path(uri).filter(|p| self.scan_reaches(p))?;
+        let kept = self
+            .sparql_files
+            .as_ref()
+            .and_then(|files| files.get(&path));
+        if let Some(f) = kept.filter(|f| f.stamp == stamp_of(&path)) {
+            return Some(f.analysis.clone());
+        }
+        let (_, file) = self.read_sparql_files(vec![path]).pop()?;
+        Some(file.analysis)
     }
 
     /// Every SPARQL document of the workspace, read on demand (never at

@@ -13,7 +13,7 @@ nothing stale is O(1). `fixes` returns at once for an empty diagnostic list.
 
 **Blocked by:** 04, 08, 09 (lock only: the helper replaces lines inside
 the hunks those tickets edit in `src/workspace.rs`,
-`src/workspace/prefixes.rs` and `src/workspace/contexts.rs`). **Status:** todo. **Size:** S to M (about 60 lines; the helper
+`src/workspace/prefixes.rs` and `src/workspace/contexts.rs`). **Status:** done. **Size:** S to M (about 60 lines; the helper
 replaces the direct `analyzed.outdate()` and `Analyzed::No` writes in
 `src/workspace.rs`, `src/workspace/prefixes.rs` ~:171-183 and
 `src/workspace/contexts.rs`).

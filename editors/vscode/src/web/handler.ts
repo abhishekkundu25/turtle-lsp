@@ -29,6 +29,7 @@
 
 import { uriMap, type UriMap } from "./uris.ts"
 import { ContentModified, Layers, StaleEdit, type ContentChange } from "./layers.ts"
+import { isContextFile } from "./contexts.ts"
 import { EmbeddedServer, WorkerHost } from "../../../../web/app/lsp-host.js"
 
 type Json = Record<string, unknown>
@@ -130,7 +131,10 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
   const notifyClient = (method: string, params: unknown) => post({ jsonrpc: "2.0", method, params: uris.toClient(params) })
 
   const events: HostEvents = {
-    diagnostics: (uri, diagnostics) => notifyClient("textDocument/publishDiagnostics", { uri, diagnostics }),
+    // A context file is no document of the workspace's: its diagnostics stay here.
+    diagnostics(uri, diagnostics) {
+      if (!isContextFile(uri)) notifyClient("textDocument/publishDiagnostics", { uri, diagnostics })
+    },
     notification: notifyClient,
     request(method, params) {
       let registrations: { ids: string[]; into: Set<string> } | undefined

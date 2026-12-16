@@ -2611,3 +2611,247 @@ fn a_file_open_as_sparql_gets_no_edits_of_its_saved_rdf() {
     assert_eq!(referenced(&mut server), both);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ---- the cross-file barrier ----
+
+const OLD_PREFIXES: &str = "@prefix ex: <http://example.org/old#> .\n";
+const NEW_PREFIXES: &str = "@prefix ex: <http://example.org/new#> .\n";
+/// The open document of [`Barrier`]: it names the term that closed `a.ttl`
+/// describes once `ex:` is the new namespace.
+const NAMES_THING: &str = "<http://example.org/new#Thing> a <http://example.org/C> .\n";
+
+/// A server on threads over a folder with a prefixes.ttl, closed `a.ttl`
+/// (`ex:Thing a ex:Class .`) and open `b.ttl` ([`NAMES_THING`]), indexed.
+struct Barrier {
+    server: Server,
+    _host: wire::Outbox,
+    dir: PathBuf,
+}
+
+/// A reparse in flight that the test holds back.
+struct HeldReparse {
+    /// Let it go: its result is sent after this long.
+    go: crossbeam_channel::Sender<Duration>,
+    /// The result was sent (set just before).
+    released: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HeldReparse {
+    fn released(&self) -> bool {
+        self.released.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Barrier {
+    fn new(name: &str) -> Barrier {
+        let dir = std::env::temp_dir().join(format!("turtle-lsp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::workspace::real(&dir);
+        std::fs::write(dir.join("prefixes.ttl"), OLD_PREFIXES).unwrap();
+        std::fs::write(dir.join("a.ttl"), "ex:Thing a ex:Class .\n").unwrap();
+        let (here, host) = wire::memory();
+        let root = path_to_uri(&dir).unwrap();
+        let (mut server, _, roots) = Server::configure(
+            here,
+            json!({"capabilities": {}, "workspaceFolders": [{"uri": root, "name": "w"}]}),
+            Spawn::Thread,
+        )
+        .unwrap();
+        let mut reader = Workspace::new(roots.clone(), Default::default());
+        server.merge_index(Ok(reader.parse_paths(Workspace::scan_roots(&roots))));
+        let mut barrier = Barrier {
+            server,
+            _host: host,
+            dir,
+        };
+        let b = barrier.uri("b.ttl");
+        let fx = barrier.server.ws.open_doc(b, NAMES_THING.into(), 1);
+        barrier.server.apply(fx);
+        barrier
+    }
+
+    fn uri(&self, name: &str) -> String {
+        path_to_uri(&self.dir.join(name)).unwrap()
+    }
+
+    /// Start a reparse as `reindex_in_background` does, whose thread sends
+    /// what `result` returns once the test lets it go (or after 10 s, so
+    /// that a request that waits where it must not fails its test instead
+    /// of hanging it).
+    fn hold(&mut self, result: impl FnOnce() -> index::Reparsed + Send + 'static) -> HeldReparse {
+        let tx = self.server.index.reparse_started();
+        let (go, let_go) = crossbeam_channel::bounded::<Duration>(1);
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = released.clone();
+        std::thread::spawn(move || {
+            if let Ok(after) = let_go.recv_timeout(Duration::from_secs(10)) {
+                std::thread::sleep(after);
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = tx.send(result());
+        });
+        HeldReparse { go, released }
+    }
+
+    /// prefixes.ttl changes on disk to [`NEW_PREFIXES`], and the reparse of
+    /// `a.ttl` that follows is held.
+    fn hold_the_prefix_reparse(&mut self) -> HeldReparse {
+        let prefixes = self.dir.join("prefixes.ttl");
+        std::fs::write(&prefixes, NEW_PREFIXES).unwrap();
+        let fx = self.server.ws.files_changed(&[(prefixes, Change::Changed)]);
+        assert_eq!(fx.reparse, [self.dir.join("a.ttl")]);
+        let jobs = self.server.ws.prefix_jobs(fx.reparse);
+        let reader = self.server.ws.reader();
+        self.hold(move || Ok(reader.parse(jobs)))
+    }
+
+    /// The answer to `method`, asked at the term in `b.ttl` with every
+    /// field any of the server's requests reads.
+    fn ask(&mut self, method: &str) -> Result<Option<Value>, String> {
+        let b = self.uri("b.ttl");
+        let range =
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}});
+        let params = json!({
+            "textDocument": {"uri": b},
+            "position": {"line": 0, "character": 5},
+            "range": range,
+            "context": {"includeDeclaration": true, "diagnostics": [], "triggerKind": 1},
+            "newName": "http://example.org/new#Renamed",
+            "query": "",
+            "options": {"tabSize": 2, "insertSpaces": true},
+            "label": "x",
+            "title": "x",
+            "command": "none",
+            "item": {"name": "x", "kind": 5, "uri": b, "range": range, "selectionRange": range},
+        });
+        let answer = self
+            .server
+            .request(Request::new(1.into(), method.into(), params));
+        match answer {
+            Ok(text) => Ok(text.map(|t| serde_json::from_str(&t).unwrap())),
+            Err((_, message)) => Err(message),
+        }
+    }
+}
+
+impl Drop for Barrier {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A1/S9/S9-8: while the closed files are parsed again after a change of
+/// prefixes.ttl, a hover, a completion and a document-symbol request are
+/// answered at once; a rename is answered only when the parse has landed,
+/// and it edits the closed file that names the term with the new prefixes.
+#[test]
+fn a_hover_during_a_prefix_reparse_does_not_wait() {
+    use lsp_types::request::*;
+    let mut barrier = Barrier::new("barrier-hover");
+    let held = barrier.hold_the_prefix_reparse();
+    for method in [
+        HoverRequest::METHOD,
+        Completion::METHOD,
+        DocumentSymbolRequest::METHOD,
+    ] {
+        barrier.ask(method).unwrap();
+        assert!(!held.released(), "{method} waited for the reparse");
+    }
+    held.go.send(Duration::from_millis(50)).unwrap();
+    let edit = barrier.ask(Rename::METHOD).unwrap().unwrap();
+    assert!(held.released(), "rename did not wait for the reparse");
+    let mut files: Vec<&String> = edit["changes"].as_object().unwrap().keys().collect();
+    files.sort();
+    assert_eq!(files, [&barrier.uri("a.ttl"), &barrier.uri("b.ttl")]);
+}
+
+#[test]
+fn references_and_definition_wait_for_a_prefix_reparse_too() {
+    use lsp_types::request::*;
+    for method in [References::METHOD, GotoDefinition::METHOD] {
+        let mut barrier = Barrier::new("barrier-references");
+        let held = barrier.hold_the_prefix_reparse();
+        held.go.send(Duration::from_millis(50)).unwrap();
+        let found = barrier.ask(method).unwrap().unwrap();
+        assert!(held.released(), "{method} did not wait for the reparse");
+        let in_a = barrier.uri("a.ttl");
+        let found = found.as_array().unwrap();
+        assert!(
+            found.iter().any(|l| l["uri"] == in_a.as_str()),
+            "{method}: {found:?}"
+        );
+    }
+}
+
+/// The class of A1/S9/S9-8: every request the server answers is in this
+/// table, marked by hand as one that reads other files or not. With a
+/// reparse held, exactly the marked ones wait for it. A request added to
+/// `Server::request` is added here, or this test fails.
+#[test]
+fn every_request_that_reads_other_files_settles_first() {
+    use lsp_types::request::*;
+    macro_rules! row {
+        ($request:ident, $reads_other_files:expr) => {
+            (stringify!($request), $request::METHOD, $reads_other_files)
+        };
+    }
+    let table = [
+        row!(Completion, false),
+        row!(ResolveCompletionItem, false),
+        row!(HoverRequest, false),
+        row!(GotoDefinition, true),
+        row!(GotoTypeDefinition, true),
+        row!(GotoImplementation, true),
+        row!(References, true),
+        row!(DocumentHighlightRequest, false),
+        row!(PrepareRenameRequest, true),
+        row!(Rename, true),
+        row!(DocumentSymbolRequest, false),
+        row!(WorkspaceSymbolRequest, true),
+        row!(FoldingRangeRequest, false),
+        row!(DocumentDiagnosticRequest, false),
+        row!(CodeActionRequest, false),
+        row!(ExecuteCommand, false),
+        row!(CodeActionResolveRequest, false),
+        row!(Formatting, false),
+        row!(TypeHierarchyPrepare, true),
+        row!(TypeHierarchySupertypes, true),
+        row!(TypeHierarchySubtypes, true),
+        row!(SemanticTokensFullRequest, false),
+        row!(SemanticTokensRangeRequest, false),
+        row!(InlayHintRequest, false),
+        row!(CodeLensRequest, false),
+        row!(CodeLensResolve, false),
+    ];
+    // The table names every request `Server::request` matches.
+    let source = include_str!("../server.rs");
+    let from = source.find("    fn request(&mut self").unwrap();
+    let to = from + source[from..].find("\n    }\n").unwrap();
+    let mut before: Vec<&str> = source[from..to].split("::METHOD").collect();
+    before.pop(); // what follows the last one
+    let mut matched: Vec<&str> = before
+        .iter()
+        .filter_map(|text| text.rsplit(|c: char| !c.is_alphanumeric()).next())
+        .collect();
+    matched.sort_unstable();
+    matched.dedup();
+    let mut listed: Vec<&str> = table.iter().map(|(name, ..)| *name).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, matched, "add the request to the table");
+
+    let mut barrier = Barrier::new("barrier-table");
+    for (name, method, reads_other_files) in table {
+        let held = barrier.hold(|| Ok(Vec::new()));
+        if reads_other_files {
+            held.go.send(Duration::from_millis(30)).unwrap();
+            let _ = barrier.ask(method);
+            assert!(held.released(), "{name} did not wait for the reparse");
+        } else {
+            let _ = barrier.ask(method);
+            assert!(!held.released(), "{name} waited for the reparse");
+            held.go.send(Duration::ZERO).unwrap();
+            barrier.server.settle_cross_file();
+        }
+    }
+}

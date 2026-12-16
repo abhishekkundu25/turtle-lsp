@@ -1,0 +1,17 @@
+[
+  {"pattern": "ttl", "match": "extension", "kind": "rdf/turtle", "case": "any", "languageId": "turtle"},
+  {"pattern": "turtle", "match": "extension", "kind": "rdf/turtle", "case": "any", "languageId": "turtle"},
+  {"pattern": "trig", "match": "extension", "kind": "rdf/trig", "case": "any", "languageId": "trig"},
+  {"pattern": "nt", "match": "extension", "kind": "rdf/ntriples", "case": "any", "languageId": "ntriples"},
+  {"pattern": "nq", "match": "extension", "kind": "rdf/nquads", "case": "any", "languageId": "nquads"},
+  {"pattern": "jsonld", "match": "extension", "kind": "rdf/jsonld", "case": "any", "languageId": "jsonld"},
+  {"pattern": "json", "match": "extension", "kind": "json", "case": "any", "languageId": "json"},
+  {"pattern": "rdf", "match": "extension", "kind": "ontology", "case": "any", "languageId": "xml"},
+  {"pattern": "owl", "match": "extension", "kind": "ontology", "case": "any", "languageId": "xml"},
+  {"pattern": "ofn", "match": "extension", "kind": "rdf/ofn", "case": "any", "languageId": "ofn"},
+  {"pattern": "owx", "match": "extension", "kind": "rdf/owx", "case": "any", "languageId": "xml"},
+  {"pattern": "rq", "match": "extension", "kind": "sparql", "case": "any", "languageId": "sparql"},
+  {"pattern": "sparql", "match": "extension", "kind": "sparql", "case": "any", "languageId": "sparql"},
+  {"pattern": "ru", "match": "extension", "kind": "sparql", "case": "any", "languageId": "sparql"},
+  {"pattern": "catalog-v001.xml", "match": "name", "kind": "catalog", "case": "exact", "languageId": "xml"}
+]

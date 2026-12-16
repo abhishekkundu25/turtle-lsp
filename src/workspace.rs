@@ -213,6 +213,10 @@ impl Effects {
 pub(crate) struct Workspace {
     roots: Vec<PathBuf>,
     open: FxHashMap<String, Doc>,
+    /// The open RDF documents whose analysis is out of date: what
+    /// [`Workspace::knowledge`] analyzes on its next call. Written by
+    /// [`Workspace::stale`] alone.
+    stale_open: rustc_hash::FxHashSet<String>,
     /// How many times a document was opened ([`Workspace::opened`]).
     opens: u64,
     disk: FxHashMap<String, Arc<Analysis>>,
@@ -222,10 +226,14 @@ pub(crate) struct Workspace {
     knowledge: Knowledge,
     /// Directory -> the prefixes.ttl that serves it (None = no file found).
     prefix_dirs: FxHashMap<PathBuf, Option<PathBuf>>,
-    /// A prefixes.ttl -> its prefixes over the settings prefixes, with the
-    /// file's stamp when they were read. Every directory the file serves
-    /// shares the one map.
+    /// A prefixes.ttl -> its saved state: the file's prefixes over the
+    /// settings prefixes, as last read. Every
+    /// directory the file serves shares the one map.
     prefix_files: FxHashMap<PathBuf, PrefixEntry>,
+    /// The directory of an open prefixes.ttl -> its live state: the
+    /// buffer's prefixes over the settings prefixes, which the open
+    /// documents below read.
+    live_prefixes: FxHashMap<PathBuf, Arc<PrefixMap>>,
     /// The settings prefixes alone: the map of a file no prefixes.ttl serves.
     settings_map: Option<Arc<PrefixMap>>,
     /// The same for documents without a file path (the browser build): URI
@@ -246,6 +254,9 @@ pub(crate) struct Workspace {
     /// before one asked for contexts its record did not hold yet
     /// ([`Workspace::add_reparsed`]).
     context_changes: u64,
+    /// The open context files edited since their closed users were parsed
+    /// ([`Workspace::settle_contexts`]), by key.
+    unsettled_contexts: rustc_hash::FxHashSet<String>,
     /// What changed on disk since the workspace was created, kept until the
     /// initial index is merged (see [`Workspace::expect_initial_index`]).
     touched: Option<Touched>,
@@ -272,6 +283,10 @@ thread_local! {
     /// How many times this thread has parsed files into the disk index
     /// ([`Workspace::index_paths`]), to tell a batch from one by one.
     pub(crate) static INDEX_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many open documents [`Workspace::knowledge`] has looked at on
+    /// this thread, to find those to analyze: the work of a call, which a
+    /// clock cannot tell from a slow machine.
+    pub(crate) static KNOWLEDGE_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Workspace {
@@ -360,6 +375,13 @@ impl Workspace {
     /// The version the client gave the open document `uri`.
     pub(crate) fn version(&self, uri: &str) -> Option<i32> {
         self.open.get(uri).map(|d| d.version)
+    }
+
+    /// How many changes the open document `uri` took since it was opened:
+    /// another text has another count, though a client may give two texts
+    /// one version.
+    pub(crate) fn revision(&self, uri: &str) -> Option<u32> {
+        self.open.get(uri).map(|d| d.revision)
     }
 
     /// Which open of the workspace the open document `uri` is: a document
@@ -481,6 +503,7 @@ impl Workspace {
                 text,
                 version,
                 opened: self.opens,
+                revision: 0,
                 kind,
                 from,
                 analyzed: Analyzed::No,
@@ -502,10 +525,12 @@ impl Workspace {
 
     /// Apply the client's edits to the open document `uri`. The document is
     /// due for diagnostics. An edit to a prefixes.ttl analyzes the open
-    /// documents below it again and changes knowledge; the indexed files
-    /// follow when it is saved or closed (re-reading the workspace per
-    /// keystroke stalls). An edit to a context file analyzes the open
-    /// documents that use it again.
+    /// documents below it again, when it changes a prefix, and changes
+    /// knowledge; the indexed files read the saved file, and follow when it
+    /// is saved or closed (re-reading the workspace per keystroke stalls).
+    /// An edit to a context file analyzes the open documents that use it
+    /// again; the indexed ones follow when a request reads them
+    /// ([`Workspace::settle_contexts`]).
     pub(crate) fn change_doc(
         &mut self,
         uri: &str,
@@ -514,6 +539,10 @@ impl Workspace {
         enc: Encoding,
     ) -> Effects {
         if let Some(doc) = self.open.get_mut(uri) {
+            if version < doc.version {
+                // Late: the text is already that of a newer version.
+                return Effects::default();
+            }
             // Each change's positions are in the text the changes before it
             // left. The line starts are those of the last analysis, or found
             // once, when the first ranged change comes, and moved along with
@@ -528,16 +557,10 @@ impl Workspace {
                         scratch = None;
                     }
                     Some(r) => {
-                        let lines = match doc.analyzed.starts() {
-                            Some(starts) => starts,
-                            None => scratch.get_or_insert_with(|| LineStarts::new(&doc.text)),
-                        };
-                        let (Some(s), Some(e)) = (
-                            lines.offset(&doc.text, enc, r.start),
-                            lines.offset(&doc.text, enc, r.end),
-                        ) else {
-                            continue;
-                        };
+                        let lines = doc.analyzed.starts(&doc.text, &mut scratch);
+                        // The start last: the next change is found from it.
+                        let e = lines.offset(&doc.text, enc, r.end);
+                        let s = lines.offset(&doc.text, enc, r.start);
                         let (s, e) = (s.min(e) as usize, e.max(s) as usize);
                         let range = s.min(doc.text.len())..e.min(doc.text.len());
                         doc.text.replace_range(range.clone(), &ch.text);
@@ -547,6 +570,7 @@ impl Workspace {
                 }
             }
             doc.version = version;
+            doc.revision += 1;
             doc.query = None;
             // A text whose syntax its content gives may now be in another:
             // what was analyzed is nothing to build on.
@@ -564,10 +588,11 @@ impl Workspace {
     /// The text of `uri` (open, or not open when the client skipped the
     /// open) is new: what that means beyond the document itself.
     fn edited(&mut self, uri: &str) -> Effects {
+        self.stale(uri);
         let mut fx = Effects::one(uri);
         if is_prefix_uri(uri) {
             match uri_to_path(uri) {
-                Some(file) => self.invalidate_open_prefixes(&file),
+                Some(file) => self.open_prefixes_edited(uri, &file),
                 // No file path (the browser build): every open document.
                 None => {
                     self.prefixes_changed(None);
@@ -613,6 +638,7 @@ impl Workspace {
     /// the file's come back.
     pub(crate) fn close_doc(&mut self, uri: &str) -> Effects {
         let gone = self.open.remove(uri);
+        self.stale_open.remove(uri);
         let mut data = false;
         if !gone.as_ref().is_some_and(|d| !d.standing.registered()) {
             // Only what the scan would index goes back to the index: an RDF file
@@ -648,6 +674,27 @@ impl Workspace {
         fx
     }
 
+    /// The open RDF document `uri` has no analysis of its text, prefixes and
+    /// contexts as they are now: [`Workspace::knowledge`] makes one on its
+    /// next call. Every place that leaves an open document without a
+    /// current analysis says so here, so that `knowledge` need not look at
+    /// every open document to find them.
+    fn stale(&mut self, uri: &str) {
+        let stale = |d: &Doc| matches!(d.kind, DocKind::Rdf(_)) && d.analyzed.current().is_none();
+        if self.open.get(uri).is_some_and(stale) && !self.stale_open.contains(uri) {
+            self.stale_open.insert(uri.to_string());
+        }
+    }
+
+    /// The prefixes or the contexts that the analysis of the open document
+    /// `uri` used changed: it is out of date.
+    fn outdate(&mut self, uri: &str) {
+        if let Some(d) = self.open.get_mut(uri) {
+            d.analyzed.outdate();
+        }
+        self.stale(uri);
+    }
+
     /// Register the winning analysis of `uri` with the knowledge index: the
     /// open document's (once analyzed; none for a SPARQL document), else the
     /// disk copy's.
@@ -671,12 +718,21 @@ impl Workspace {
     /// The knowledge index, after analyzing open documents edited since the
     /// last call. Several are analyzed in parallel.
     pub(crate) fn knowledge(&mut self) -> &Knowledge {
-        let stale: Vec<(String, Syntax)> = self
-            .open
-            .iter()
-            .filter_map(|(u, d)| match d.kind {
-                DocKind::Rdf(s) if d.analyzed.current().is_none() => Some((u.clone(), s)),
-                _ => None,
+        if self.stale_open.is_empty() {
+            return &self.knowledge;
+        }
+        // Analyzed on its own meanwhile, closed, or a query now: not stale.
+        let stale: Vec<String> = self.stale_open.drain().collect();
+        #[cfg(test)]
+        KNOWLEDGE_LOOKS.with(|c| c.set(c.get() + stale.len()));
+        let stale: Vec<(String, Syntax)> = stale
+            .into_iter()
+            .filter_map(|u| match self.open.get(&u)? {
+                d if d.analyzed.current().is_some() => None,
+                d => match d.kind {
+                    DocKind::Rdf(s) => Some((u, s)),
+                    DocKind::Sparql => None,
+                },
             })
             .collect();
         if stale.len() < 2 {
@@ -776,6 +832,9 @@ impl Workspace {
             _ => doc.kept.drop_all(),
         }
         doc.analyzed = analyzed;
+        if !self.stale_open.is_empty() {
+            self.stale_open.remove(uri);
+        }
         current
     }
 
@@ -812,3 +871,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod review_tests;
+
+#[cfg(test)]
+mod replay_tests;

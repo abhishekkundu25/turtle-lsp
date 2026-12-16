@@ -322,3 +322,34 @@ test("a setting left at its default is not sent, so turtle-lsp.json can decide (
   const sent = settingsFrom({ properties: settings, restricted, inspect: () => ({ defaultValue: 100 }), trusted: true })
   assert.equal(sent.format, undefined)
 })
+
+// The file-kind table of src/workspace/kinds.rs, as the clients read it: its
+// RDF, ontology and SPARQL rows are the documents the extension serves.
+const served = JSON.parse(fs.readFileSync(new URL("../../../data/file-kinds.json", import.meta.url), "utf8")).filter(
+  (row) => row.kind.startsWith("rdf/") || row.kind === "ontology" || row.kind === "sparql",
+)
+
+test("every format the server reads has both graph menu entries", () => {
+  const menus = pkg.contributes.menus
+  const explorer = menus["explorer/context"].find((m) => m.command === "turtle.showGraph").when
+  const regex = new RegExp(explorer.match(/resourceExtname =~ \/(.*)\/\)/)[1])
+  const title = menus["editor/title"].find((m) => m.command === "turtle.showGraph").when
+  assert.ok(served.length > 0)
+  for (const { pattern, languageId } of served) {
+    assert.ok(regex.test(`.${pattern}`), `.${pattern} has no Explorer entry: ${explorer}`)
+    const named = title.includes(`resourceLangId == ${languageId})`) || title.includes(`resourceLangId == ${languageId} `)
+    assert.ok(named || title.includes(`resourceExtname == .${pattern}`), `.${pattern} has no editor title entry: ${title}`)
+  }
+})
+
+test("the manifest, the glob and the selectors cover every row of the file-kind table", () => {
+  const globbed = RDF_GLOB.match(/\{([^}]*)\}/)[1].split(",")
+  const patterns = documentSelector(["file"]).flatMap((f) => ("pattern" in f ? [f.pattern] : []))
+  const byPattern = (name) => patterns.some((p) => new RegExp(`^\\*\\*/\\*\\.(?:${p.slice(5).replace(/[{}]/g, "").replace(/,/g, "|")})$`).test(`**/*.${name}`))
+  for (const { pattern, languageId } of served) {
+    assert.ok(globbed.includes(pattern), `.${pattern} is not in RDF_GLOB: ${RDF_GLOB}`)
+    const language = pkg.contributes.languages.find((l) => (l.extensions ?? []).includes(`.${pattern}`))
+    if (language) assert.equal(language.id, languageId, `.${pattern}`)
+    else assert.ok(byPattern(pattern), `.${pattern} has no language and no selector pattern: ${patterns.join(", ")}`)
+  }
+})

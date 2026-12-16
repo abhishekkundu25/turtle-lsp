@@ -110,7 +110,9 @@ impl<'w> Session<'w> {
 
     /// The document at `uri` (in any spelling the client uses): an open
     /// SPARQL document's parse, else the RDF analysis of the open or indexed
-    /// document. `None` when the workspace has no such document.
+    /// document, else the parse of a closed query that the scan shows
+    /// ([`Workspace::closed_query`]). `None` when the workspace has no such
+    /// document.
     pub(crate) fn doc(&mut self, uri: &str) -> Option<Doc> {
         self.find(uri).map(|(_, doc)| doc)
     }
@@ -139,9 +141,10 @@ impl<'w> Session<'w> {
     /// [`Session::doc`] with the URI the workspace keys it by.
     fn find(&mut self, uri: &str) -> Option<(String, Doc)> {
         let u = normalize_uri(uri);
-        let doc = match self.ws.sparql(&u) {
-            Some(q) => Doc::Sparql(q),
-            None => Doc::Rdf(self.ws.analysis(&u)?),
+        let doc = match (self.ws.sparql(&u), self.ws.analysis(&u)) {
+            (Some(q), _) => Doc::Sparql(q),
+            (None, Some(a)) => Doc::Rdf(a),
+            (None, None) => Doc::Sparql(self.ws.closed_query(&u)?),
         };
         Some((u, doc))
     }

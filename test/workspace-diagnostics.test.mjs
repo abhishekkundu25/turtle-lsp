@@ -259,6 +259,52 @@ test("opening a file switches it to live diagnostics; closing hands it back", as
   assert.deepEqual(fromServer(back), check(dir)["data/broken.ttl"])
 })
 
+// B2/T5/b2-T5-4: a closed query has one answer, whoever asks. The pull has
+// no result ID: nothing names the text of a closed query, so it is never
+// "unchanged".
+test("a document pull for a closed query gives what the workspace pass pushed", async (t) => {
+  const dir = workspace(t, { "q.rq": "SELECT ?x WHERE { ?a bad:foo ?b }\n" })
+  const s = await session(t, dir, ON)
+  const u = uri(dir, "q.rq")
+  const pushed = await until(s, u, (d) => d.length === 2)
+  const pull = (previousResultId) => s.request("textDocument/diagnostic", { textDocument: { uri: u }, previousResultId })
+  const first = await pull()
+  assert.equal(first.kind, "full")
+  assert.deepEqual(fromServer(first.items), fromServer(pushed))
+  assert.equal(first.resultId, undefined)
+  const again = await pull(first.resultId ?? "none")
+  assert.equal(again.kind, "full")
+  assert.deepEqual(fromServer(again.items), fromServer(pushed))
+})
+
+// B2/T6/b2-T6-13 (dup B2/T5/b2-T5-5): the close of a query that the scan
+// does not reach shows nothing for it, as the pass shows nothing.
+test("closing a query the scan skips shows nothing for it", async (t) => {
+  const query = "SELECT ?x WHERE { ?a bad:foo ?b }\n"
+  const dir = workspace(t, { "q.rq": query, "node_modules/ignored.rq": query, "outside/target.rq": query })
+  // Behind a link, and over the size limit of an indexed file.
+  fs.symlinkSync(path.join(dir, "q.rq"), path.join(dir, "linked.rq"))
+  fs.writeFileSync(path.join(dir, "huge.rq"), Buffer.alloc(50 * 1024 * 1024 + 1, 0x20))
+  const s = await session(t, dir, ON)
+  await until(s, uri(dir, "q.rq"), (d) => d.length === 2)
+  for (const name of ["node_modules/ignored.rq", "linked.rq", "huge.rq"]) {
+    const u = uri(dir, name)
+    s.open(u, query, "sparql")
+    await until(s, u, (d, p) => p.version === 1 && d.length === 2)
+    s.close(u)
+    await until(s, u, (_, p) => p.version == null)
+    assert.deepEqual(latest(s, u).diagnostics, [], name)
+    const pulled = await s.request("textDocument/diagnostic", { textDocument: { uri: u } })
+    assert.deepEqual(pulled.items, [], name)
+  }
+  // The control: a query the scan reaches is shown again when it closes.
+  const u = uri(dir, "q.rq")
+  s.open(u, "SELECT * WHERE { ?s ?p ?o }\n", "sparql")
+  await until(s, u, (d, p) => p.version === 1 && d.length === 0)
+  s.close(u)
+  await until(s, u, (d, p) => p.version == null && d.length === 2)
+})
+
 test("a file changed on disk is diagnosed again; a deleted one is cleared", async (t) => {
   const dir = workspace(t)
   const s = await session(t, dir, ON)

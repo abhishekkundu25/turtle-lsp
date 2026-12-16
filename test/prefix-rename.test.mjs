@@ -199,6 +199,54 @@ test("a shared prefix can be renamed and then renamed back", async () => {
   }
 })
 
+// A1/S9/S9-8: after a save of prefixes.ttl the closed files below it are
+// parsed again on a thread. A rename that the server reads together with
+// the save waits for that parse, so no file that uses the term is left out.
+test("a rename sent with the save of prefixes.ttl edits every file that uses the term", { timeout: 60_000 }, async () => {
+  const dir = tempDir("turtle-prefix-rename-save-")
+  const at = (name) => uriOf(path.join(dir, name))
+  const OLD = "@prefix ex: <http://example.org/old#> .\n@prefix f: <http://example.org/filler#> .\n"
+  const NEW = "@prefix ex: <http://example.org/new#> .\n@prefix f: <http://example.org/filler2#> .\n"
+  fs.writeFileSync(path.join(dir, "prefixes.ttl"), OLD)
+  // A closed file that uses the project prefix.
+  fs.writeFileSync(path.join(dir, "a.ttl"), "ex:Thing a ex:Class .\n")
+  for (let i = 0; i < 200; i++) {
+    let t = ""
+    for (let j = 0; j < 200; j++) t += `f:s${i}_${j} f:p f:o${j} .\n`
+    fs.writeFileSync(path.join(dir, `filler${i}.ttl`), t)
+  }
+  const server = await startServer({ cwd: dir })
+  try {
+    const text = "<http://example.org/x> a <http://example.org/new#Thing> .\n"
+    server.open(at("b.ttl"), text)
+    server.open(at("prefixes.ttl"), OLD)
+    // Past the initial index.
+    await server.request("workspace/symbol", { query: "" })
+    server.change(at("prefixes.ttl"), NEW)
+    fs.writeFileSync(path.join(dir, "prefixes.ttl"), NEW)
+    // The change is written before the raw messages: an answer says so.
+    await server.request("textDocument/foldingRange", { textDocument: { uri: at("b.ttl") } })
+    server.sendRaw([
+      { method: "textDocument/didSave", params: { textDocument: { uri: at("prefixes.ttl") } } },
+      {
+        id: "raw-rename-with-save",
+        method: "textDocument/rename",
+        params: {
+          textDocument: { uri: at("b.ttl") },
+          position: positionOf(text, "<http://example.org/new#Thing>", 3),
+          newName: "http://example.org/new#Renamed",
+        },
+      },
+    ])
+    const answer = await server.rawResponse("raw-rename-with-save", 30000)
+    const files = Object.keys(answer.result?.changes ?? {}).map((u) => path.basename(fileURLToPath(u)))
+    assert.deepEqual(files.sort(), ["a.ttl", "b.ttl"], JSON.stringify(answer).slice(0, 400))
+  } finally {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("a prefix is renamed only to a valid prefix name", async () => {
   // PN_PREFIX: starts with a letter, no trailing dot, no colon or space.
   for (const bad of ["1x", "a.", "-a", "_a", "a b", "a:b", "é!"]) {

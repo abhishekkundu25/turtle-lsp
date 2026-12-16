@@ -23,7 +23,7 @@ position differently from the engine.
 leaves them). `audit-fix-02/13-worker-host` is optional in PR 02: if it was
 built, `WorkerHost` is one more class in that file and the two hunks of this
 ticket are the same; if it was cut, nothing here changes. `audit-fix-02/10-toolbox-removed-file` also edits
-`showLocation` in `web/app/app.js`; it lands first. **Status:** todo. **Size:** S (under 30 lines).
+`showLocation` in `web/app/app.js`; it lands first. **Status:** done. **Size:** S (under 30 lines).
 
 Files: `web/app/text.js` (~:88), `web/app/lsp-host.js` (`initialize`, ~:134-139), `web/app/app.js` (~:576-582), `web/test/host.test.mjs`, `web/test/toolbox.test.mjs`.
 

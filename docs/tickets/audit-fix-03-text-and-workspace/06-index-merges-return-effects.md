@@ -20,7 +20,7 @@ Both return `Effects`; the server applies them.
   merged file with a non-empty `asked` list goes in `Effects.reparse` (the
   reader parses with the loader, as `add_reparsed` already expects).
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 50 lines; two
+**Blocked by:** none. **Status:** done. **Size:** S (about 50 lines; two
 hand-built `Effects` values are deleted).
 
 Files: `src/workspace/disk.rs` (~:168-186, ~:237-270; not `files_changed`, not `remove_under_any`), `src/server.rs` (`reindexed` ~:1242-1255, `merge_index` ~:1418-1446), `src/workspace/tests.rs`, `src/server/review_tests.rs`.

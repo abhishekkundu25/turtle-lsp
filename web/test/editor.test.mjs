@@ -247,6 +247,26 @@ test("an .owx file opens as OWL/XML, coloured as XML, with the server's errors a
   }
 })
 
+test("a query file is a query whatever the case of its extension", async () => {
+  const { page, errors, close } = await open()
+  try {
+    // The same text under a Turtle name is a syntax error.
+    const file = (name) => ({ name, mimeType: "text/plain", buffer: Buffer.from("ASK {}") })
+    await page.locator("#files-input").setInputFiles([file("q.RQ"), file("t.TTL")])
+    await item(page, "q.RQ").waitFor()
+    await openFile(page, "t.TTL")
+    await openFile(page, "q.RQ")
+    const markers = (name) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(`file:///work/${name}`) }).map((m) => m.code)
+    await page.waitForFunction((name) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(`file:///work/${name}`) }).length > 0, "t.TTL", { timeout: 10_000 })
+    await settled(page)
+    assert.equal(await page.evaluate(() => window.monaco.editor.getModel(window.monaco.Uri.parse("file:///work/q.RQ")).getLanguageId()), "sparql")
+    assert.deepEqual(await page.evaluate(markers, "q.RQ"), [])
+    assert.deepEqual(errors, [])
+  } finally {
+    await close()
+  }
+})
+
 test("a .jsonld file opens with JSON colouring, and the language server checks and explains it", async () => {
   const { page, errors, close } = await open()
   try {

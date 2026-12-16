@@ -2,9 +2,7 @@
 //! contexts each document asked for, and the documents analyzed or parsed
 //! again when a context changes.
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::Effects;
-use super::{Doc, DocKind, Workspace, canonical, file_key, is_view, path_to_uri, uri_to_path};
+use super::{Doc, DocKind, Effects, Workspace, file_key, is_view, uri_to_path};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -33,9 +31,15 @@ fn context_keys(mut asked: Vec<String>) -> Vec<String> {
 /// letter case the file system has (`INNER.jsonld` opens `inner.jsonld`
 /// where case is ignored). This asks the file system (one `canonicalize`),
 /// for each `file:` context that an analysis asked for (so at a keystroke
-/// in a document that names one) and for a file that changed.
+/// in a document that names one) and for a file that changed. The browser
+/// build has no files: there it is the key as its clients spell the
+/// document ([`super::uri::spelled`]), which the JSON-LD resolution does not
+/// (`a@b.json`, `a[1].json` for VS Code's `a%40b.json`, `a%5B1%5D.json`).
 fn read_key(key: &str) -> Option<String> {
-    let read = path_to_uri(&canonical(&uri_to_path(key)?))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let read = super::path_to_uri(&super::canonical(&uri_to_path(key)?))?;
+    #[cfg(target_arch = "wasm32")]
+    let read = super::uri::spelled(key);
     (read != key).then_some(read)
 }
 
@@ -125,10 +129,17 @@ impl<'a> DocContexts<'a> {
                 text: text.into(),
             })
         }
+        // The open document under the spelling its client gave it.
         #[cfg(target_arch = "wasm32")]
         {
             let _ = self.roots;
-            Err(LoadError::NotFound)
+            let d = read_key(&key)
+                .and_then(|k| self.open.get(&k))
+                .ok_or(LoadError::NotFound)?;
+            Ok(RemoteDocument {
+                url: url.to_string(),
+                text: Arc::from(d.text.as_str()),
+            })
         }
     }
 }
@@ -161,10 +172,15 @@ impl Workspace {
     pub(crate) fn set_context_loader(&mut self, loader: Arc<dyn ContextLoader>) {
         self.contexts = Some(loader);
         self.context_changes += 1;
-        for d in self.open.values_mut() {
-            if d.kind == DocKind::Rdf(Syntax::JsonLd) {
-                d.analyzed.outdate();
-            }
+        let jsonld = |d: &Doc| d.kind == DocKind::Rdf(Syntax::JsonLd);
+        let open: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, d)| jsonld(d))
+            .map(|(u, _)| u.clone())
+            .collect();
+        for uri in open {
+            self.outdate(&uri);
         }
         let on_web: Vec<PathBuf> = self
             .context_users(|url| !url.starts_with("file:"))
@@ -244,15 +260,62 @@ impl Workspace {
         if disk {
             self.context_changes += 1;
         }
+        // No document uses any context: nothing to look for, at a keystroke.
+        if self
+            .context_uses
+            .get_mut()
+            .is_ok_and(|uses| uses.is_empty())
+        {
+            return false;
+        }
         let key = file_key(url);
         // A use is recorded under the file the loader reads too. The changed
         // file's is asked for when the disk changed, not on a keystroke.
         let read = if disk { read_key(&key) } else { None };
-        let users = self.context_users(|u| u == key || read.as_deref() == Some(u));
+        let used = self.contexts_changed(|u| u == key || read.as_deref() == Some(u), disk);
+        if disk {
+            self.unsettled_contexts.remove(&key);
+        } else if used {
+            // An unsaved edit: the closed users are parsed when asked for.
+            self.unsettled_contexts.insert(key);
+        }
+        used
+    }
+
+    /// Parse again the indexed documents that use an open context file
+    /// edited since they were parsed, with the buffer's text: before an
+    /// answer that reads them (a term's identity holds the span of its key
+    /// in the context). An edit does not do it: a keystroke in a context
+    /// file parses no closed file.
+    pub(crate) fn settle_contexts(&mut self) -> Effects {
+        if self.unsettled_contexts.is_empty() {
+            return Effects::default();
+        }
+        let keys = std::mem::take(&mut self.unsettled_contexts);
+        let closed: Vec<PathBuf> = self
+            .context_users(|u| keys.contains(u))
+            .into_iter()
+            .filter(|u| !self.open.contains_key(u) && self.disk.contains_key(u))
+            .filter_map(|u| uri_to_path(&u))
+            .collect();
+        if closed.is_empty() {
+            return Effects::default();
+        }
+        self.index_paths(closed);
+        Effects {
+            data: true,
+            ..Effects::knowledge()
+        }
+    }
+
+    /// [`Workspace::context_changed`] for every context URL that `wanted`
+    /// accepts: their users are parsed again in one pass.
+    pub(super) fn contexts_changed(&mut self, wanted: impl Fn(&str) -> bool, disk: bool) -> bool {
+        let users = self.context_users(wanted);
         let mut paths = Vec::new();
         for u in &users {
-            if let Some(d) = self.open.get_mut(u) {
-                d.analyzed.outdate();
+            if self.open.contains_key(u) {
+                self.outdate(u);
             } else if disk && self.disk.contains_key(u) {
                 paths.extend(uri_to_path(u));
             }

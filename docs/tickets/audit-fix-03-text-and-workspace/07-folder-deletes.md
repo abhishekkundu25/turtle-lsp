@@ -26,7 +26,7 @@ SPARQL list.
 
 **Blocked by:** 08 (lock only: both edit `files_changed` in
 `src/workspace/disk.rs`, a few lines apart). 06 edits other functions of
-that file. **Status:** todo. **Size:** S to M (about
+that file. **Status:** done. **Size:** S to M (about
 80 lines).
 
 Files: `src/workspace/disk.rs` (~:339-372, ~:379-387), `src/server.rs` (`watched_files_changed` ~:1184-1210), `src/workspace/tests.rs`, `test/imports.test.mjs`.

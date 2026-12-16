@@ -103,6 +103,67 @@
   them; the hover itself still comes when the proofs do.
 - **An edit of a SPARQL query no longer starts a SHACL validation.** A
   query adds no triples to validate.
+- **A line ends at `\n`, `\r\n` or a lone `\r`, everywhere.** The lexers
+  already read a lone CR as a line end; the N-Triples line rule, comments,
+  the syntax sniffer, the position of a `query` syntax error, formatting,
+  folds and the outline now read it so too, in Turtle and in SPARQL. A
+  file with CR-only line ends gets the same results as the same file with
+  `\n`. The fixes this brings are listed under Fixed.
+- **A `didChange` with a lower version than the document's is refused.**
+  It used to replace the newer text. A change with the same version is
+  still taken, and the result ID of pulled diagnostics counts the changes
+  the server took since the open, so the second change gets new
+  diagnostics, not `unchanged`.
+  <!-- B2/T6/b2-T6-8 -->
+- **A position past the end of its line is the end of the line.** A
+  ranged change whose column is past its line, up to 4294967295, applies at
+  the line's end. The server dropped such a change without a word, and its
+  text was no longer the editor's.
+  <!-- A1/S9/S9-3 -->
+- **SPARQL files are read in any letter case of their extension**, as
+  every other kind of file already was: `q.RQ`, `q.Sparql` and `u.RU` are
+  queries for the server, `check` and the browser. Only
+  `catalog-v001.xml` is matched as written.
+- **Only a file named exactly `prefixes.ttl` supplies prefixes**, on every
+  volume. On macOS and Windows a `Prefixes.ttl` supplied prefixes, but no
+  change to it reached any file, and `check` gave other results than on
+  Linux. A link named `prefixes.ttl` still counts.
+  <!-- B1/S9/B1-S9-1 -->
+- **Files that are not open take the prefixes of the saved
+  `prefixes.ttl`.** An open document takes the prefixes of an open
+  `prefixes.ttl` as you type; a save reads the file. A closed file indexed
+  again while `prefixes.ttl` had unsaved edits took the unsaved prefixes,
+  and the closed files beside it kept the saved ones.
+  <!-- B1/S9/B1-S9-5 -->
+- **Neovim attaches to every file turtle-lsp reads, in any letter case,
+  and reads no modeline in any of them.** `.ru` stays Ruby, as before.
+  `data.NQ` or `a.OFN` got no file type and no server. A literal such as `"see ex:Book"` in a `.nt`,
+  `.nq` or `.jsonld` file raised E518 on open, and so did `@prefix ex:` in
+  a `.OWL` file. A file type you set yourself for a lower-case extension
+  still wins.
+  <!-- B2/T9/b2-T9-2, B2/T9/b2-T9-3 -->
+- **VS Code for the Web reads the JSON-LD contexts its documents name.**
+  A document with `"@context": "ctx.json"` reported `jsonld-context` and
+  `jsonld-undefined-term` in the browser and nothing on the desktop. The
+  extension now reads the local `@context` and `@import` files that a
+  document names, within the same file and size limits, and reads one
+  again when it changes. A `.json` file is read only as such a context; its
+  own diagnostics are not shown.
+  <!-- B2/T8/b2-T8-10 -->
+- **The browser Editor gives a file the kind the Toolbox gives it.** It
+  opens a `.json` file as JSON and `catalog-v001.xml` as XML, where it
+  used to open both as Turtle, and `q.RQ` is a query on both pages.
+  <!-- B2/T10/b2-T10-15 -->
+- **A clean `check` of many files takes time in proportion to their
+  number.** Each file looked at every other for changes, twice for JSON and
+  SARIF output. On 16,000 one-comment files `check` took 1.0 to 1.45 s and
+  now takes 0.3 to 0.45 s.
+  <!-- B2/T5/b2-T5-9 -->
+- **Edits are applied in time in proportion to the batch.** A batch of
+  replacements on one long line (what Replace All sends) took time
+  quadratic in its size with UTF-16 positions, and an edit that keeps the
+  length moved every later line start.
+  <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
 
 ### Fixed
 
@@ -525,6 +586,99 @@
 - **A subquery in `MINUS` or `EXISTS` whose trailing `VALUES` or
   `GROUP BY … AS` binds its projection** no longer gets an "is projected but
   never bound" warning.
+- **N-Triples and N-Quads with CR-only line ends** no longer report "one
+  triple per line" on every line after the first.
+  <!-- A1/S1/S1-2, A1/A1/A1-02 -->
+- **A header comment that ends with a lone CR** no longer makes an OWL
+  Functional document in a `.owl` or `.rdf` file read as Turtle.
+  <!-- B2/T4/b2-T4-8 -->
+- **`query` reports a syntax error in a CR-only query on its line**, as
+  `check` does. It said line 1.
+  <!-- A1/A1/A1-09 -->
+- **Formatting CR-only Turtle keeps a comment on its own line.** It moved
+  the comment onto the statement before.
+  <!-- A1/A1/A1-10 -->
+- **Formatting leaves no space at the end of a line** where an own-line
+  comment comes before a term inside a statement.
+  <!-- A1/S1/S1-3, B1/S2/S2b-7 -->
+- **A SPARQL comment fold holds only comments.** Trailing comments on two
+  lines in a row made a fold that hid the code of those lines.
+  <!-- A1/S2/S2-4 -->
+- **Comment runs fold in CR-only Turtle**, and a folding request takes
+  linear time there. It found no comment fold and took time quadratic in
+  the number of comments.
+  <!-- B2/T4/b2-T4-4 -->
+- **A nested fold that ends after a multi-line string** hides the string's
+  last line too.
+  <!-- B2/T4/b2-T4-7 -->
+- **The browser editor replays the text the engine has** after a restart.
+  An edit whose column was past its line went on the same line in the
+  engine and on the next line in the editor's copy, so the replay sent
+  another text. The editor also asks the engine for UTF-16 positions,
+  whatever the page offers.
+  <!-- B2/T10/b2-T10-14 -->
+- **A Toolbox problem in a CRLF file selects its own place.** The
+  selection was one character late for each CRLF before it.
+  <!-- B2/T10/b2-T10-6 -->
+- **A rename, references or definition sent right after a save of
+  `prefixes.ttl`** waits for the closed files to be read again with the new
+  prefixes. It read them with the old ones, and a rename left out the files
+  that use the term. Requests that stay in one document, such as hover and
+  completion, do not wait.
+  <!-- A1/S9/S9-8, A1/A5/A5-7 -->
+- **A rename started in an open JSON-LD context with unsaved edits**
+  reaches the closed documents that use the context. One unsaved space in
+  the context made it skip them without a word.
+  <!-- B2/T1/b2-T1-12 -->
+- **A `prefixes.ttl` that changes on disk while it is open** (a `git pull`,
+  a branch switch) reaches the closed files. They kept the old prefixes
+  until the tab was saved or closed.
+  <!-- A1/S9/S9-7 -->
+- **A `prefixes.ttl` saved or changed on disk while the workspace is first
+  indexed** reaches the closed files below it. They kept the old prefixes
+  for the session.
+  <!-- A1/S9/S9-9 -->
+- **A JSON-LD context file that changes on disk while the workspace is
+  first indexed** reaches the closed documents that use it.
+  <!-- B1/S9/B1-S9-7 -->
+- **A change of `prefixes.ttl` is no longer dropped as unchanged** when
+  another file had read the new text before the change event came. The
+  other files of the folder kept the old prefixes until a restart. Nor is
+  it dropped when the file is written again with other text of the same
+  length within one tick of the file system's clock: the change is told by
+  what the file says, not by its modification time and length.
+  <!-- B1/S9/B1-S9-6 -->
+- **A new `prefixes.ttl` that is not saved yet supplies its prefixes** to
+  the open files below it.
+  <!-- A1/A5/A5-6 -->
+- **A relative namespace in `prefixes.ttl`** is resolved against
+  `prefixes.ttl` in the file itself and in the files it serves. The two
+  gave different IRIs for the same name.
+  <!-- A1/A5/A5-2 -->
+- **A deleted folder takes all its files with it**, also when its name
+  looks like a file (`data.ttl`, `vocab.json`): it kept its triples.
+  <!-- B2/T6/b2-T6-12 -->
+- **Files made in a folder of the same name as a deleted one** no longer
+  get the prefixes of the deleted folder's `prefixes.ttl`.
+  <!-- A1/S9/S9-5 -->
+- **Deleting a folder that holds a JSON-LD context** analyses the
+  documents that use the context again, and they report `jsonld-context`.
+  <!-- A1/S9/S9-6 -->
+- **Deleting a folder that holds a catalog** stops its mappings.
+  <!-- B2/T7/b2-T7-11 -->
+- **A file whose extension is not in lower case** (`Data.TTL`) is watched
+  for changes on disk. It was indexed, but its changes were not seen.
+  <!-- B1/S9/B1-S9-8 -->
+- **A document pull for a closed query** gives the problems the server
+  pushed for it. It said the file was clean.
+  <!-- B2/T5/b2-T5-4 -->
+- **Closing a query in a skipped folder** (such as `node_modules`), behind
+  a link or over the size limit shows no problems for it, as the workspace
+  scan shows none.
+  <!-- B2/T6/b2-T6-13, B2/T5/b2-T5-5 -->
+- **OWL Functional documents (`.ofn`) have the graph entries** in the
+  editor title and the Explorer of VS Code.
+  <!-- B2/T8/b2-T8-18 -->
 
 ## 0.26.0 — 2026-12-13
 

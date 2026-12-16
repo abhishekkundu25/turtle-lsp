@@ -293,7 +293,7 @@ fn in_literal(q: &SparqlAnalysis, toks: &[Token], offset: usize) -> bool {
     }
     // An IRI not closed yet: no whitespace or `>` since a `<` token (not
     // one inside `<<`) that the lexer read as no comparison.
-    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_start = crate::syntax::lines::line_start(text, offset);
     let Some(lt) = text[line_start..offset].rfind('<').map(|p| line_start + p) else {
         return false;
     };

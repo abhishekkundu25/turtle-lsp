@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { serverPath, tempDir } from "./lsp-client.mjs"
 
 // The project's prefixes; the data files below declare none.
@@ -48,6 +49,23 @@ test("query: SELECT prints an aligned table with the project's prefixes", (t) =>
     r.out,
     '?s       | ?name\n---------+-----------\nex:alice | "Alice, A"\nex:bob   | "Bob"\n',
   )
+})
+
+// A1/A5/A5-2: a relative namespace resolves against the prefixes.ttl, in
+// the file itself and in every file it serves.
+test("query: a relative namespace in prefixes.ttl names one predicate in every file", (t) => {
+  const ws = workspace(t, {
+    ".git/HEAD": "",
+    "prefixes.ttl": "@prefix ex: <vocab/> .\nex:a ex:p ex:b .\n",
+    "data.ttl": "ex:c ex:p ex:d .\n",
+  })
+  const base = pathToFileURL(fs.realpathSync(ws) + "/vocab/").href
+  const ask = (s, o) => query(ws, ["-e", `ASK { <${base}${s}> <${base}p> <${base}${o}> }`])
+  for (const [s, o] of [["a", "b"], ["c", "d"]]) {
+    const r = ask(s, o)
+    assert.equal(r.out, "true\n", `${s} ${o}: ${r.err}`)
+    assert.equal(r.code, 0)
+  }
 })
 
 test("query: --limit cuts the table and says so", (t) => {

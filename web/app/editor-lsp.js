@@ -3,11 +3,13 @@
 // its LSP request (connect). Positions match: LSP counts UTF-16 units from
 // 0, Monaco from 1.
 
+import { kindOf } from "./files.js"
 import { track } from "./lsp-host.js"
 
 export const LANGUAGES = ["turtle", "trig", "ntriples", "nquads", "sparql"]
 
-// The language of a path, as the server and Monaco know it. JSON-LD is
+// The language of a path, as the server and Monaco know it: the language id
+// of its kind of file (`kindOf`), Turtle for a name of no kind. JSON-LD is
 // Monaco's own JSON (its highlighting); the server knows a `.jsonld` name
 // is JSON-LD. `.owl`, `.rdf` and `.owx` are Monaco's own XML, with the
 // server's providers that read (connect): the server reads them as
@@ -16,8 +18,8 @@ export const LANGUAGES = ["turtle", "trig", "ntriples", "nquads", "sparql"]
 // registerSyntax), which the server reads as RDF and writes only by
 // completion and rename.
 export function languageOf(path) {
-  const ext = path.toLowerCase().split(".").pop()
-  return { ttl: "turtle", turtle: "turtle", trig: "trig", nt: "ntriples", nq: "nquads", rq: "sparql", sparql: "sparql", ru: "sparql", jsonld: "json", owl: "xml", rdf: "xml", ofn: "ofn", owx: "xml" }[ext] ?? "turtle"
+  const id = kindOf(path)?.languageId ?? "turtle"
+  return id === "jsonld" ? "json" : id
 }
 
 // The languages whose documents the server writes only by completion and

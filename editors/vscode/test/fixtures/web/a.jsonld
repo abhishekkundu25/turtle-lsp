@@ -1,0 +1,5 @@
+{
+  "@context": "ctx.json",
+  "@id": "urn:a",
+  "label": "A"
+}

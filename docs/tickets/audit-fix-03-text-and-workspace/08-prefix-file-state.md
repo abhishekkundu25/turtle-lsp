@@ -43,7 +43,7 @@ files (`prefix_jobs`, `src/workspace/disk.rs` ~:195) always read saved.
 `workspace::uri::normalize_uri`, which keeps the query and the fragment
 after that ticket, and `workspace::uri::file_key` is the file without them.
 This ticket reads `self.open` through that key.
-**Status:** todo. **Size:** M (about 150 lines in one 282-line file). It is
+**Status:** done. **Size:** M (about 150 lines in one 282-line file). It is
 one state model, so it is one ticket; if it must be split, A5-2 and A5-6
 (lookups) go first and the saved/live/announced state second, in order.
 

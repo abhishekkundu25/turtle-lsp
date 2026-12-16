@@ -648,6 +648,23 @@ fn cr_only_file_keeps_its_triples_after_a_comment() {
     assert_eq!(r.triples.len(), 2, "{:?}", r.errors);
 }
 
+/// A lone CR ends a line of N-Triples and N-Quads, as it does for the lexer.
+#[test]
+fn cr_only_n_triples_is_one_triple_per_line() {
+    for end in ["\r", "\r\n", "\n"] {
+        let src = format!(
+            "<urn:a> <urn:p> <urn:o> .{end}<urn:b> <urn:p> \"x\" .{end}<urn:c> <urn:p> <urn:o> .{end}"
+        );
+        for r in [nt(&src), nq(&src)] {
+            assert_eq!(messages(&r), [""; 0], "{end:?}");
+            assert_eq!(r.triples.len(), 3, "{end:?}");
+        }
+    }
+    // Two on one line, and one on two lines, are still errors.
+    let r = nt("<urn:a> <urn:p> <urn:o> . <urn:b> <urn:p> <urn:o> .\r<urn:c> <urn:p>\r<urn:o> .\r");
+    assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+}
+
 #[test]
 fn a_base_direction_is_kept_apart_from_the_language_tag() {
     let r = p("<http://e/a> <http://e/p> \"x\"@AR--rtl, \"y\"@en--ltr, \"z\"@en, \"w\" .");

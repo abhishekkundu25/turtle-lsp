@@ -24,7 +24,7 @@
   (`prev_line = here`, ~:386). It keeps the previous token's end line, as
   `outline.rs` (~:150) does.
 
-**Blocked by:** 02 (`syntax::lines`). **Status:** todo. **Size:** S (under
+**Blocked by:** 02 (`syntax::lines`). **Status:** done. **Size:** S (under
 60 changed source lines).
 
 Files: `src/layout/doc.rs` (~:49, ~:129-131), `src/layout/printer.rs` (~:156-167, ~:180-200), `src/features/symbols.rs` (~:330-334, ~:355-394), `src/sparql/features/outline.rs` (~:158-173), `tests/format.rs`, `tests/line_ends.rs`.

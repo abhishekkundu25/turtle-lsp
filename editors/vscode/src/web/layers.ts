@@ -24,6 +24,7 @@
 // maps them for the server.
 
 import { track } from "../../../../web/app/lsp-host.js"
+import { isContextFile } from "./contexts.ts"
 
 /** A notification for the server (the host adds `jsonrpc`). */
 export interface ServerNotification {
@@ -147,8 +148,10 @@ export class Layers {
     return server
   }
 
-  // An empty language id: the server goes by the file name, as for files on disk.
+  // An empty language id: the server goes by the file name, as for files on
+  // disk; a `.json` file, which is sent only as a context, is JSON-LD.
   private open(uri: string, languageId: string, text: string, client: number | null = null): ServerNotification {
+    if (!languageId && isContextFile(uri)) languageId = "jsonld"
     return { method: "textDocument/didOpen", params: { textDocument: { uri, languageId, version: this.next(uri, client), text } } }
   }
 

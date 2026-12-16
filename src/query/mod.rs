@@ -49,7 +49,7 @@ use crate::rdf::graph::{Graph, NodeTriple};
 use crate::reasoning::{Closure, Halt};
 use crate::settings::Reasoning;
 use crate::sparql::{Document, Level};
-use crate::syntax::{PrefixMap, Triple as DocTriple};
+use crate::syntax::{PrefixMap, Triple as DocTriple, lines};
 use rustc_hash::FxHashSet;
 use spareval::{
     InternalQuad, QueryEvaluationError, QueryEvaluator, QueryResults, QueryableDataset,
@@ -472,12 +472,11 @@ fn located(text: &str, tokens: &[crate::sparql::lexer::Token], parser: SparqlPar
 fn syntax_error(text: &str, message: String, offset: usize) -> QueryError {
     let offset = text.floor_char_boundary(offset.min(text.len()));
     let before = &text[..offset];
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     QueryError::Syntax {
         message,
         offset,
-        line: before.matches('\n').count() as u32 + 1,
-        column: before[line_start..].chars().count() as u32 + 1,
+        line: lines::count(before) as u32 + 1,
+        column: before[lines::line_start(text, offset)..].chars().count() as u32 + 1,
     }
 }
 

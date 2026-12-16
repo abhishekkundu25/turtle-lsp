@@ -94,6 +94,22 @@ test("5,000 problems draw in under half a second, the list is capped at 500 and 
   }
 })
 
+test("a problem's location in a CRLF file selects the term", async (t) => {
+  const { page, close, errors } = await open()
+  t.after(close)
+  await ready(page)
+  await tab(page, "Validate").click()
+  // From a file: a pasted text has its line ends changed by the paste box.
+  const text = "# one\r\n# two\r\nxxx:s <urn:p> <urn:o> .\r\n"
+  await page.locator("#picker").setInputFiles([{ name: "crlf.ttl", mimeType: "text/turtle", buffer: Buffer.from(text) }])
+  const row = page.locator('[data-loc="crlf.ttl"][data-line="2"]').first()
+  await row.waitFor()
+  await row.click()
+  const selected = await editor(page).evaluate((ed) => ed.value.slice(ed.selectionStart, ed.selectionEnd))
+  assert.equal(selected, "xxx:s")
+  assert.deepEqual(errors, [])
+})
+
 test("a 20,000-line file draws the lines in view only, edits quickly, and draws the lines scrolled to", async () => {
   const { page, errors, close } = await open()
   try {
@@ -135,6 +151,20 @@ test("a 20,000-line file draws the lines in view only, edits quickly, and draws 
   } finally {
     await close()
   }
+})
+
+test("a query file is a query whatever the case of its extension", async (t) => {
+  const { page, close, errors } = await open()
+  t.after(close)
+  await ready(page)
+  await tab(page, "Validate").click()
+  // The same text under a Turtle name is a syntax error: the problems of both files are listed.
+  const file = (name) => ({ name, mimeType: "text/plain", buffer: Buffer.from("ASK {}") })
+  await page.locator("#picker").setInputFiles([file("q.RQ"), file("t.TTL")])
+  await page.locator('[data-loc="t.TTL"]').first().waitFor()
+  await settled(page)
+  assert.equal(await page.locator('[data-loc="q.RQ"]').count(), 0)
+  assert.deepEqual(errors, [])
 })
 
 test("one analysis runs at a time: typing while it runs waits for it, then analyses the latest text once", async () => {

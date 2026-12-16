@@ -37,10 +37,8 @@
 
 use super::Server;
 use super::worker::Spawn;
-use crate::analysis::SparqlAnalysis;
 use crate::clock::Instant;
-use crate::diagnose::{self, DiagnosticInputs, Doc};
-use crate::workspace::{is_rdf_file, is_sparql_path, is_view, path_to_uri, uri_to_path};
+use crate::workspace::{is_rdf_file, is_view, path_to_uri, uri_to_path};
 use lsp_types::Diagnostic;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -49,12 +47,13 @@ use std::time::Duration;
 // workspace diagnostics are always off.
 #[cfg(not(target_arch = "wasm32"))]
 use {
-    crate::analysis::Encoding,
+    crate::analysis::{Encoding, SparqlAnalysis},
+    crate::diagnose::{self, DiagnosticInputs, Doc},
     crate::features::shacl_validate,
     crate::imports::Status,
     crate::knowledge::{Knowledge, Mirror, Source},
     crate::settings::Settings,
-    crate::workspace::{Workspace, scan_roots_matching},
+    crate::workspace::{Workspace, is_sparql_path, scan_roots_matching},
     crossbeam_channel::{Receiver, Sender, never, unbounded},
     std::sync::Arc,
     std::sync::atomic::{AtomicU64, Ordering},
@@ -437,7 +436,8 @@ impl Server {
 
     /// A document was closed: show its diagnostics as a closed file, as a
     /// pass would. False when it is not a workspace file (a view of a file
-    /// is none, or the setting is off), and the caller clears them as usual.
+    /// is none, nor is a file the scan does not show, or the setting is
+    /// off), and the caller clears them as usual.
     pub(super) fn wsdiag_closed(&mut self, uri: &str) -> bool {
         if !self.wsdiag.enabled
             || !self.index.merged()
@@ -447,24 +447,10 @@ impl Server {
             return false;
         }
         self.wsdiag.yield_to_edit();
-        let Some(path) = uri_to_path(uri) else {
-            return false;
-        };
-        let d = if is_rdf_file(&path) {
-            match self.diagnostics_for(uri) {
-                Ok(d) => d,
-                Err(msg) => Some(vec![super::internal_error_diagnostic(&msg)]),
-            }
-        } else if is_sparql_path(&path) {
-            let text = crate::workspace::read_text(&path);
-            text.map(|text| {
-                let external = self.ws.external_prefixes_for(uri);
-                let q = SparqlAnalysis::new(uri.to_string(), &text, external);
-                let inputs = DiagnosticInputs::new(self.layers.settings());
-                diagnose::document(Doc::Sparql(&q), self.ws.knowledge(), self.enc, &inputs)
-            })
-        } else {
-            None
+        // The indexed copy of an RDF file, or a closed query the scan shows.
+        let d = match self.diagnostics_for(uri) {
+            Ok(d) => d,
+            Err(msg) => Some(vec![super::internal_error_diagnostic(&msg)]),
         };
         let Some(d) = d else { return false };
         self.wsdiag.shown.remove(uri);

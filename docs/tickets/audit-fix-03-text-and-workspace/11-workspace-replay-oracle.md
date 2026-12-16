@@ -25,7 +25,7 @@ compares with the fresh workspace: each file's diagnostics, the
 `src/analysis.rs` ~:1072, as `src/oracle.rs` uses it). A failure prints a
 replay line (seed and iteration), as the chaos tests do.
 
-**Blocked by:** 06, 07, 08, 09. **Status:** todo. **Size:** source 0; the
+**Blocked by:** 06, 07, 08, 09. **Status:** done. **Size:** source 0; the
 test is large (about 400 lines).
 
 Files: `src/workspace/replay_tests.rs` (new; `#[cfg(test)] mod replay_tests;` in `src/workspace.rs`).

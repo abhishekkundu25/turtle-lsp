@@ -253,6 +253,37 @@ test("an import mapped by a local catalog makes its terms (and its imports') kno
   }
 })
 
+// B2/T7/b2-T7-11: a folder is deleted with the catalog in it, and the client
+// reports the folder alone. The imports are resolved again without it.
+test("deleting the folder that holds the catalog stops its mappings", async () => {
+  const root = tempDir("catalog-folder")
+  const ws = path.join(root, "ws")
+  fs.mkdirSync(path.join(ws, "maps"), { recursive: true })
+  const text = "<urn:me> <http://www.w3.org/2002/07/owl#imports> <urn:book> .\n<urn:x> a <urn:Book> .\n"
+  const file = path.join(ws, "main.ttl")
+  fs.writeFileSync(file, text)
+  // The target is outside the folder, and stays.
+  fs.writeFileSync(path.join(ws, "book.xml"), "<urn:Book> a <http://www.w3.org/2002/07/owl#Class> .\n")
+  fs.writeFileSync(path.join(ws, "maps", "catalog-v001.xml"), '<catalog><uri name="urn:book" uri="../book.xml"/></catalog>')
+  const s = await start(ws, path.join(root, "cache"))
+  try {
+    const uri = uriOf(file)
+    s.open(uri, text)
+    const unresolved = (d) => d.filter((x) => x.code === "unresolved-import").length
+    const definitions = async () =>
+      (await s.request("textDocument/definition", { textDocument: { uri }, position: positionOf(text, "urn:Book", 2) }))?.length ?? 0
+    await diagnosticsUntil(s, uri, (d) => unresolved(d) === 0)
+    for (let i = 0; i < 100 && (await definitions()) === 0; i++) await sleep(50)
+    assert.equal(await definitions(), 1)
+    fs.rmSync(path.join(ws, "maps"), { recursive: true })
+    s.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: uriOf(path.join(ws, "maps")), type: 3 }] })
+    await diagnosticsUntil(s, uri, (d) => unresolved(d) === 1, 5000)
+    assert.equal(await definitions(), 0)
+  } finally {
+    await s.stop()
+  }
+})
+
 // S9-1: an import that the resolver reads from a file of the workspace (a
 // relative IRI, or a catalog target) is the file the index holds. It is one
 // source: the workspace's.

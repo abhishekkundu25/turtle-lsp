@@ -101,12 +101,6 @@ use timers::{Timer, Timers};
 use wire::Out;
 use worker::{Fed, Feed, Spawn};
 
-/// The files the client is asked to report changes of: RDF documents, SPARQL
-/// queries, JSON-LD context files (`.json` too), imports sources and the
-/// settings file (a `.json` file). It is the glob of every row of the
-/// file-kind table ([`crate::workspace::kinds::ROWS`]), which a test checks.
-pub(crate) const WATCHED_FILES: &str = "**/{*.ttl,*.turtle,*.trig,*.nt,*.nq,*.jsonld,*.json,*.rdf,*.owl,*.ofn,*.owx,*.rq,*.sparql,*.ru,catalog-v001.xml}";
-
 /// Pause after a described-set change before other documents are refreshed.
 const DESCRIBED_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -684,6 +678,7 @@ impl Server {
                 }
                 recv(self.index.reparsed()) -> done => {
                     if let Ok(done) = done {
+                        self.index.reparse_landed();
                         self.guarded("reindexing", |s| s.reindexed(done));
                     }
                     None
@@ -1217,10 +1212,10 @@ impl Server {
                 self.reload_settings_file();
                 continue;
             }
-            if is_import_source(&path) {
+            if is_import_source(&path) || ch.typ == FileChangeType::DELETED {
                 // A catalog, or an `.owl` or `.rdf` file a catalog may map
                 // an import to (an indexed file too: the workspace reads it
-                // below).
+                // below). A deleted path may be a folder that held one.
                 self.imports.retry();
             }
             self.query_changed(is_sparql_path(&path));
@@ -1246,7 +1241,8 @@ impl Server {
         let reader = self.ws.reader();
         #[cfg(not(target_arch = "wasm32"))]
         if self.spawn == Spawn::Thread {
-            let (tx, failed) = (self.index.reparsed_sender(), self.index.reparsed_sender());
+            let tx = self.index.reparse_started();
+            let failed = tx.clone();
             let started = self.spawn.run(
                 "reindex",
                 WORKER_STACK,
@@ -1268,12 +1264,8 @@ impl Server {
     fn reindexed(&mut self, done: Result<Vec<crate::workspace::Reparsed>, String>) {
         match done {
             Ok(files) => {
-                if self.ws.add_reparsed(files) > 0 {
-                    self.apply(Effects {
-                        data: true,
-                        ..Effects::knowledge()
-                    });
-                }
+                let fx = self.ws.add_reparsed(files);
+                self.apply(fx);
             }
             Err(msg) => self.client.warn(msg),
         }
@@ -1470,12 +1462,9 @@ impl Server {
                 Vec::new()
             }
         };
-        self.ws.merge_initial_index(files);
+        let fx = self.ws.merge_initial_index(files);
         self.index.set_merged();
-        self.apply(Effects {
-            data: true,
-            ..Effects::knowledge()
-        });
+        self.apply(fx);
     }
 
     /// Answers that look across the workspace (definition, references, rename,
@@ -1486,6 +1475,21 @@ impl Server {
             let got = self.index.wait();
             self.index_arrived(got);
         }
+    }
+
+    /// A request that reads other files (rename, references, definition,
+    /// ...) must not answer from closed files as they were before a change
+    /// that reaches them: wait for the reparses in flight (their prefixes
+    /// changed) and merge them, and parse again the closed users of open
+    /// context files edited since. Requests that stay in one document do
+    /// not call this and do not wait.
+    fn settle_cross_file(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Some(done) = self.index.wait_reparsed() {
+            self.reindexed(done);
+        }
+        let fx = self.ws.settle_contexts();
+        self.apply(fx);
     }
 
     /// A document was opened or edited: act on what that means, and let
@@ -1577,7 +1581,7 @@ impl Server {
     /// may give a document opened again the version of the last open.
     fn pull_diagnostics(&mut self, p: DocumentDiagnosticParams) -> DocumentDiagnosticReportResult {
         let uri = normalize_uri(p.text_document.uri.as_str());
-        let version = match (self.ws.opened(&uri), self.ws.version(&uri)) {
+        let version = match (self.ws.opened(&uri), self.ws.revision(&uri)) {
             (Some(open), Some(v)) => format!("{open}.{v}"),
             // The index's change counter names the text on disk: it moves
             // when the file is indexed again, as at the close of a saved one.
@@ -1585,6 +1589,10 @@ impl Server {
         };
         let described = self.ws.knowledge().described_generation();
         let mut result_id = Some(self.refresh.report_id(&version, described));
+        // No counter names the text of a closed query: it has no result ID.
+        if !self.ws.is_open(&uri) && crate::workspace::is_sparql_name(&uri) {
+            result_id = None;
+        }
         if p.previous_result_id.is_some() && p.previous_result_id == result_id {
             return DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
                 related_documents: None,
@@ -1629,7 +1637,7 @@ impl Server {
         let opts = DidChangeWatchedFilesRegistrationOptions {
             watchers: vec![
                 FileSystemWatcher {
-                    glob_pattern: GlobPattern::String(WATCHED_FILES.into()),
+                    glob_pattern: GlobPattern::String(crate::workspace::kinds::watched_glob()),
                     kind: None,
                 },
                 // A deleted or renamed folder takes the files below it along,
@@ -1731,6 +1739,7 @@ impl Server {
                 json(&hover)
             }
             GotoDefinition::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1739,6 +1748,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             GotoTypeDefinition::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1747,6 +1757,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             GotoImplementation::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1755,6 +1766,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             References::METHOD => {
+                self.settle_cross_file();
                 let p = params!(ReferenceParams);
                 let at = p.text_document_position;
                 json(&self.session().references(
@@ -1773,6 +1785,7 @@ impl Server {
                 )
             }
             PrepareRenameRequest::METHOD => {
+                self.settle_cross_file();
                 let p = params!(TextDocumentPositionParams);
                 match self
                     .session()
@@ -1783,6 +1796,7 @@ impl Server {
                 }
             }
             Rename::METHOD => {
+                self.settle_cross_file();
                 let p = params!(RenameParams);
                 let at = p.text_document_position;
                 match self
@@ -1805,6 +1819,7 @@ impl Server {
                 }
             }
             WorkspaceSymbolRequest::METHOD => {
+                self.settle_cross_file();
                 let p = params!(WorkspaceSymbolParams);
                 json(&WorkspaceSymbolResponse::Flat(
                     self.session().workspace_symbols(&p.query),
@@ -1856,6 +1871,7 @@ impl Server {
                 )
             }
             TypeHierarchyPrepare::METHOD => {
+                self.settle_cross_file();
                 let p = params!(TypeHierarchyPrepareParams);
                 let at = p.text_document_position_params;
                 json(
@@ -1865,6 +1881,7 @@ impl Server {
                 )
             }
             TypeHierarchySupertypes::METHOD | TypeHierarchySubtypes::METHOD => {
+                self.settle_cross_file();
                 let item = params!(TypeHierarchySupertypesParams).item;
                 let mut s = self.session();
                 json(&if req.method == TypeHierarchySupertypes::METHOD {

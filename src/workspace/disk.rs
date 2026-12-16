@@ -5,9 +5,10 @@
 use super::INDEX_PASSES;
 use super::contexts::DocContexts;
 use super::kinds::is_watched_file;
+use super::prefixes::is_prefix_path;
 use super::{
-    Change, Doc, Effects, MAX_FILE_BYTES, MAX_FILES, PREFIX_FILE, SKIP_DIRS, Workspace, analyze,
-    is_catalog, is_rdf_file, is_sparql_path, path_to_uri, prepared, uri_to_path,
+    Change, Doc, Effects, MAX_FILE_BYTES, MAX_FILES, SKIP_DIRS, Workspace, analyze, is_catalog,
+    is_rdf_file, is_sparql_path, path_to_uri, prepared, uri_to_path,
 };
 use crate::analysis::Analysis;
 use crate::jsonld::ContextLoader;
@@ -56,6 +57,8 @@ pub(super) fn stamp_of(path: &Path) -> Option<Stamp> {
 pub(super) struct Touched {
     uris: rustc_hash::FxHashSet<String>,
     dirs: Vec<PathBuf>,
+    /// [`Workspace::context_changes`] when the index began.
+    context_changes: u64,
 }
 
 impl Workspace {
@@ -166,15 +169,27 @@ impl Workspace {
     /// undo it with what the index read before.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn expect_initial_index(&mut self) {
-        self.touched = Some(Touched::default());
+        self.touched = Some(Touched {
+            context_changes: self.context_changes,
+            ..Touched::default()
+        });
     }
 
     /// Add the initial index, built elsewhere, without the files and
     /// folders that changed on disk since [`Workspace::expect_initial_index`]
     /// (those are as the changes left them), and files indexed meanwhile.
-    pub(crate) fn merge_initial_index(&mut self, files: Vec<Parsed>) {
-        let touched = self.touched.take().unwrap_or_default();
-        let files = files
+    /// What the index read may be out of date for more than those: a file
+    /// read with prefixes that differ now, or one that asked for a context
+    /// when a context changed since, is left to parse again.
+    pub(crate) fn merge_initial_index(&mut self, files: Vec<Parsed>) -> Effects {
+        // No index was expected (a test, the embedded server): no context
+        // changed under it.
+        let touched = self.touched.take().unwrap_or_else(|| Touched {
+            context_changes: self.context_changes,
+            ..Touched::default()
+        });
+        let contexts_moved = touched.context_changes != self.context_changes;
+        let files: Vec<Parsed> = files
             .into_iter()
             .filter(|Parsed { uri, .. }| {
                 !touched.uris.contains(uri)
@@ -182,7 +197,53 @@ impl Workspace {
                         .is_some_and(|p| touched.dirs.iter().any(|d| p.starts_with(d)))
             })
             .collect();
+        // The index's maps are another workspace's: equal ones are told by
+        // value, once per pair (a folder's files share one map).
+        let mut equal: FxHashMap<(*const PrefixMap, *const PrefixMap), bool> = FxHashMap::default();
+        let mut reparse = Vec::new();
+        for Parsed {
+            uri,
+            analysis,
+            asked,
+        } in &files
+        {
+            if self.open.contains_key(uri) || self.disk.contains_key(uri) {
+                continue;
+            }
+            let was = &analysis.external;
+            let now = self.external_prefixes_as(uri, analysis.parsed.syntax);
+            let same = *equal
+                .entry((Arc::as_ptr(&now), Arc::as_ptr(was)))
+                .or_insert_with(|| *now == **was);
+            if !same || (contexts_moved && !asked.is_empty()) {
+                reparse.extend(uri_to_path(uri));
+            }
+        }
+        self.unsettle_open_contexts(&files);
         self.add_disk(files, false);
+        Effects {
+            data: true,
+            reparse,
+            ..Effects::knowledge()
+        }
+    }
+
+    /// `files` were parsed where no open document is seen (the index
+    /// thread, a reparse): one that asked for a context file that is open
+    /// here read the file, not the buffer. The users of that context are
+    /// parsed again when a request reads them
+    /// ([`Workspace::settle_contexts`]).
+    fn unsettle_open_contexts(&mut self, files: &[Parsed]) {
+        if self.open.is_empty() {
+            return;
+        }
+        let asked = files.iter().flat_map(|f| &f.asked);
+        for url in asked.filter(|u| u.starts_with("file:")) {
+            let key = super::file_key(url);
+            if self.open.contains_key(&key) {
+                self.unsettled_contexts.insert(key);
+            }
+        }
     }
 
     fn touch(&mut self, uri: &str) {
@@ -233,8 +294,9 @@ impl Workspace {
     /// they were when the parse began, and parsed with the prefixes they
     /// have now. A file that asked for contexts while one changed (a fetch
     /// arrived, a context file was saved) is parsed again here: the change
-    /// found no record of its new uses. How many were replaced.
-    pub(crate) fn add_reparsed(&mut self, files: Vec<Reparsed>) -> usize {
+    /// found no record of its new uses. Knowledge and the data changed when
+    /// any was replaced.
+    pub(crate) fn add_reparsed(&mut self, files: Vec<Reparsed>) -> Effects {
         let mut current = Vec::new();
         let mut again = Vec::new();
         for Reparsed { file, was, changes } in files {
@@ -256,12 +318,18 @@ impl Workspace {
                 current.push(file);
             }
         }
-        let n = current.len() + again.len();
+        if current.is_empty() && again.is_empty() {
+            return Effects::default();
+        }
+        self.unsettle_open_contexts(&current);
         self.add_disk(current, true);
         if !again.is_empty() {
             self.index_paths(again);
         }
-        n
+        Effects {
+            data: true,
+            ..Effects::knowledge()
+        }
     }
 
     /// Bring the index up to date with the file at `path`, which changed on
@@ -334,8 +402,11 @@ impl Workspace {
         had
     }
 
-    /// The directories `dirs` were deleted or renamed: drop the files indexed
-    /// below them, in one pass over the index. Whether there were any.
+    /// The directories `dirs` were deleted or renamed: drop all that the
+    /// workspace holds below them. The indexed files, in one pass over the
+    /// index; then the prefixes.ttl files, as deleted ones; then the
+    /// JSON-LD context files, whose users are analyzed or parsed again.
+    /// Whether there was anything.
     pub(crate) fn remove_under_any(&mut self, dirs: &[PathBuf]) -> bool {
         if dirs.is_empty() {
             return false;
@@ -344,21 +415,33 @@ impl Workspace {
             t.dirs.extend(dirs.iter().cloned());
         }
         let dirs: rustc_hash::FxHashSet<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let below = |p: &Path| p.ancestors().skip(1).any(|a| dirs.contains(a));
         if let Some(files) = &mut self.sparql_files {
-            files.retain(|p, _| !p.ancestors().skip(1).any(|a| dirs.contains(a)));
+            files.retain(|p, _| !below(p));
         }
         let gone: Vec<String> = self
             .disk
             .keys()
-            .filter(|uri| {
-                uri_to_path(uri).is_some_and(|p| p.ancestors().skip(1).any(|a| dirs.contains(a)))
-            })
+            .filter(|uri| uri_to_path(uri).is_some_and(|p| below(&p)))
             .cloned()
             .collect();
         for uri in &gone {
             self.forget_disk(uri);
         }
-        !gone.is_empty()
+        // Which prefixes.ttl serves a directory that went is asked again,
+        // whatever was read of the file (an open one's saved state may never
+        // have been): a folder of that name made later is another folder.
+        self.prefix_dirs
+            .retain(|d, _| !d.ancestors().any(|a| dirs.contains(a)));
+        let prefix_files = self.prefix_files_where(below);
+        for file in &prefix_files {
+            self.prefixes_changed(Some(file));
+        }
+        // A parse on its way may have read a context that went with them.
+        self.context_changes += 1;
+        let contexts =
+            self.contexts_changed(|url| uri_to_path(url).is_some_and(|p| below(&p)), true);
+        !gone.is_empty() || !prefix_files.is_empty() || contexts
     }
 
     /// Files changed on disk, as the client's watchers report. JSON-LD
@@ -380,22 +463,34 @@ impl Workspace {
         let mut sparql_paths: Vec<PathBuf> = Vec::new();
         let mut reindex: Vec<PathBuf> = Vec::new();
         for (path, change) in changes {
-            // A deleted path that no watched kind of file names may be a
-            // folder, and the files indexed below it are gone with it.
-            if *change == Change::Deleted && !is_watched_file(path) {
-                if self.watched_dir(path) {
-                    gone_dirs.push(path.clone());
+            let key = path_to_uri(path).unwrap_or_default();
+            // A deleted path may be a folder, whatever its name says (only
+            // an indexed file was a file for sure), and what the workspace
+            // holds below it is gone with it.
+            if *change == Change::Deleted && self.watched_dir(path) && !self.disk.contains_key(&key)
+            {
+                gone_dirs.push(path.clone());
+                // Listed below when its name is an RDF file's or a query's.
+                if !is_rdf_file(path) && !is_sparql_path(path) {
                     fx.on_disk.push(path.clone());
                 }
+            }
+            if *change == Change::Deleted && !is_watched_file(path) {
                 continue;
             }
             if is_catalog(path) {
                 continue;
             }
-            let key = path_to_uri(path).unwrap_or_default();
-            let open = self.open.contains_key(&key);
-            // A JSON-LD context file on disk (the open copy wins).
-            if !open && self.context_changed(&key, true) {
+            let open = self.open.get(&key);
+            // A JSON-LD context file on disk. The open copy wins while it
+            // differs from the file; once it is the file's text (the editor
+            // read the file again), the closed users follow, as on a save.
+            let saved = open.is_none_or(|d| {
+                self.unsettled_contexts.contains(&key)
+                    && read_text(path).is_some_and(|t| t == d.text)
+            });
+            let open = open.is_some();
+            if saved && self.context_changed(&key, true) {
                 disk_changed = true;
             }
             if !self.watched(path) {
@@ -407,12 +502,17 @@ impl Workspace {
                 fx.on_disk.push(path.clone());
                 continue;
             }
-            if !is_rdf_file(path) || open {
-                // An open prefixes.ttl was handled on save.
+            if !is_rdf_file(path) {
                 continue;
             }
-            if path.file_name().is_some_and(|f| f == PREFIX_FILE) {
+            // An open prefixes.ttl too: its saved state serves the closed
+            // files. Not the echo of its save, which was handled then.
+            if is_prefix_path(path) && !(open && self.prefix_file_announced(path)) {
                 prefix_files.push(path.clone());
+            }
+            if open {
+                // The open text is the document; the file is read on close.
+                continue;
             }
             fx.on_disk.push(path.clone());
             reindex.push(path.clone());

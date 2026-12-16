@@ -4,6 +4,7 @@
 use super::prefixes::{Scope, Sweep, declaration_edit, declaration_point, used_names};
 use crate::analysis::{Analysis, Encoding};
 use crate::syntax::lexer::{Kind, Token};
+use crate::syntax::lines::line_start;
 use crate::syntax::names::{
     declarable_namespace, is_pn_local, is_pn_prefix, newline, shorten, turtle_token_edits,
 };
@@ -613,15 +614,8 @@ fn leading_block(a: &Analysis) -> Option<Vec<&PrefixDecl>> {
     (!block.is_empty()).then_some(block)
 }
 
-// A bare `\r` ends a line too, as in the Turtle and SPARQL grammars.
-fn line_start(text: &str, at: usize) -> usize {
-    text[..at].rfind(['\n', '\r']).map_or(0, |i| i + 1)
-}
-
-/// End of the line's content: before its `\n`, `\r\n` or bare `\r`.
-pub(crate) fn line_content_end(text: &str, at: usize) -> usize {
-    text[at..].find(['\n', '\r']).map_or(text.len(), |i| at + i)
-}
+/// End of the line's content ([`lines::line_end`]).
+pub(crate) use crate::syntax::lines::line_end as line_content_end;
 
 /// Text after applying `edits` (positions in `enc`), for tests.
 pub fn apply(a: &Analysis, enc: Encoding, edits: &[TextEdit]) -> String {

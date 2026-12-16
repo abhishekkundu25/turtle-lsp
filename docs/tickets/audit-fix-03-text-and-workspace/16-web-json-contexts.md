@@ -38,7 +38,7 @@ turns up that the walk misses; it is logged as a follow-up.
 **Blocked by:** none in this PR. `files.ts` is also edited by
 `audit-fix-05` (the generation-bound sync and the cap warning): this ticket
 adds one new file and two call sites, in `sendAll`'s batch mapping (~:74-79)
-and in `changed` (~:101-104). **Status:** todo. **Size:** M (about 120
+and in `changed` (~:101-104). **Status:** done. **Size:** M (about 120
 lines, most of them the new file and the watcher).
 
 Files: `editors/vscode/src/web/contexts.ts` (new), `editors/vscode/src/web/files.ts` (~:74-79, ~:101-104, ~:120-126), `editors/vscode/src/web/layers.ts` (`open` ~:150-153), `editors/vscode/src/web/handler.ts` (the `diagnostics` event ~:117 only), `editors/vscode/test/web-files.test.mjs`, `editors/vscode/test/web-layers.test.mjs`, `editors/vscode/test/web/suite.mjs` and its fixture folder.

@@ -276,9 +276,108 @@ test("a document's lines end with \\n, \\r\\n or \\r when edits are applied to t
   assert.equal(host.open.get(URI).text, "# a\r\n# B\r# C\n# D\r\n")
 })
 
-// How a ranged change applied before the host kept line starts: each
-// position found by scanning the text from its start. The reference the
-// tracked text is checked against.
+// What a client that pulls diagnostics sees of the document, with no wait
+// for a timer of the server: its problems and its outline.
+const pulls = { textDocument: { diagnostic: {} } }
+const seen = async (host, uri = URI) => {
+  const report = await host.request("textDocument/diagnostic", { textDocument: { uri } })
+  const symbols = await host.request("textDocument/documentSymbol", { textDocument: { uri } })
+  return { problems: report.items.map((d) => [d.code, d.range]), symbols }
+}
+
+// The engine refuses a didChange for a lower version than the document's (a
+// late message). The host refuses it for its own copy too, and does not
+// merge it into the newer change before it: the merged pair took the lower
+// version, so the engine refused both and lost the newer text.
+test("a late didChange for a lower version, alone or in a batch, changes neither the host's copy nor the engine's text", async () => {
+  const newer = "<urn:new> <urn:p> 1 .\n"
+  const older = "<urn:old> <urn:p> 1 .\n<urn:older> <urn:p> 2 .\n"
+  for (const batched of [true, false]) {
+    const host = new EmbeddedServer(await createEngine(wasm))
+    await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+    host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 4, text: TEXT } })
+    const send = () => {
+      host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 5 }, contentChanges: [{ text: newer }] })
+      host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 3 }, contentChanges: [{ text: older }] })
+    }
+    if (batched) host.batch(send)
+    else send()
+    assert.deepEqual([host.open.get(URI).text, host.open.get(URI).version], [newer, 5], `batched: ${batched}`)
+    // The engine has the newer text, and a server started from the host's
+    // copy answers the same.
+    const live = await seen(host)
+    assert.match(JSON.stringify(live.symbols), /urn:new/, `batched: ${batched}`)
+    assert.doesNotMatch(JSON.stringify(live.symbols), /urn:old/, `batched: ${batched}`)
+    host.restart()
+    assert.deepEqual(await seen(host), live, `batched: ${batched}`)
+    host.stop()
+  }
+})
+
+test("a late didChange before a newer one in a batch is not merged into it", async () => {
+  // The document is at version 4. A late version 3 and then a version 5 come
+  // in one batch, also with a newer full text first: the engine must apply
+  // only what is not older than its text, as the host's copy does.
+  const at = { line: 1, character: 0 }
+  const cases = [
+    [
+      { version: 3, contentChanges: [{ text: "<urn:stale> <urn:p> 1 .\n" }] },
+      { version: 5, contentChanges: [{ range: { start: at, end: at }, text: "<urn:added> <urn:p> 2 .\n" }] },
+    ],
+    [
+      { version: 5, contentChanges: [{ text: "<urn:v5> <urn:p> 1 .\n" }] },
+      { version: 3, contentChanges: [{ text: "<urn:stale3> <urn:p> 1 .\n" }] },
+      { version: 6, contentChanges: [{ range: { start: at, end: at }, text: "<urn:v6> <urn:p> 2 .\n" }] },
+    ],
+  ]
+  for (const changes of cases) {
+    const host = new EmbeddedServer(await createEngine(wasm))
+    await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+    host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 4, text: "<urn:orig> <urn:p> 1 .\n" } })
+    host.batch(() => {
+      for (const { version, contentChanges } of changes) host.notify("textDocument/didChange", { textDocument: { uri: URI, version }, contentChanges })
+    })
+    const live = await seen(host)
+    assert.doesNotMatch(JSON.stringify(live.symbols), /urn:stale/, JSON.stringify(live.symbols))
+    host.restart()
+    assert.deepEqual(await seen(host), live, "a server started from the host's copy answers the same")
+    host.stop()
+  }
+})
+
+test("an edit past the end of its line is replayed where the engine applied it", async () => {
+  const host = new EmbeddedServer(await createEngine(wasm))
+  await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+  host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: "#\n<urn:s> <urn:p> <urn:o> ." } })
+  const at = { line: 0, character: 100 }
+  host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 2 }, contentChanges: [{ range: { start: at, end: at }, text: "XXX" }] })
+  const live = await seen(host)
+  assert.deepEqual(live.problems, [])
+  assert.equal(host.open.get(URI).text, "#XXX\n<urn:s> <urn:p> <urn:o> .")
+  host.restart()
+  assert.deepEqual(await seen(host), live)
+  host.stop()
+})
+
+test("the host asks the engine for UTF-16 positions whatever the client offers", async () => {
+  const host = new EmbeddedServer(await createEngine(wasm))
+  const init = await host.initialize({ processId: null, rootUri: null, capabilities: { ...pulls, general: { positionEncodings: ["utf-8", "utf-16"] } } })
+  assert.equal(init.capabilities.positionEncoding, "utf-16")
+  host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: "#😀\n<urn:s> <urn:p> <urn:o> ." } })
+  // After the comment, whose `😀` is two UTF-16 units and four UTF-8 bytes.
+  const at = { line: 0, character: 3 }
+  host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 2 }, contentChanges: [{ range: { start: at, end: at }, text: "\n<urn:t> <urn:p> 1 ." }] })
+  const live = await seen(host)
+  assert.deepEqual(live.problems, [])
+  assert.deepEqual(live.symbols.map((x) => x.name), ["<urn:t>", "<urn:s>"])
+  host.restart()
+  assert.deepEqual(await seen(host), live)
+  host.stop()
+})
+
+// A ranged change applied as the engine applies it, each position found by
+// scanning the text from its start. The reference the tracked text is
+// checked against.
 function spliced(text, range, insert) {
   const lineStart = (line) => {
     if (line === 0) return 0
@@ -286,11 +385,16 @@ function spliced(text, range, insert) {
     for (let l = 1, m; (m = eol.exec(text)); l++) if (l === line) return m.index + m[0].length
     return -1
   }
+  // A column past the end of its line is the end of the line's content.
   const at = ({ line, character }) => {
     const i = lineStart(line)
-    return i < 0 ? text.length : Math.min(text.length, i + character)
+    if (i < 0) return text.length
+    const content = /^[^\r\n]*/.exec(text.slice(i))[0].length
+    return i + Math.min(character, content)
   }
-  return text.slice(0, at(range.start)) + insert + text.slice(at(range.end))
+  // A range that ends before it starts is the range between the two.
+  const [a, b] = [at(range.start), at(range.end)]
+  return text.slice(0, Math.min(a, b)) + insert + text.slice(Math.max(a, b))
 }
 const applied = (text, changes) => changes.reduce((t, c) => (c.range ? spliced(t, c.range, c.text) : c.text), text)
 
@@ -359,6 +463,35 @@ test("ranged changes in one didChange apply as they do one by one: touching, at 
     assert.equal(tracked(text, changes), want, `seed ${seed}: ${input}`)
     assert.equal(tracked(text, changes, true), want, `seed ${seed}: ${input}`)
   }
+})
+
+test("random ranged changes leave the host's copy equal to the engine's text", async () => {
+  const host = new EmbeddedServer(await createEngine(wasm))
+  await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+  const ends = ["\n", "\r\n", "\r"]
+  const inserts = ["", "x", " ", "😀", "# c", "<urn:n> <urn:p> 1 .", "\n", "\r", "\r\n", "\n<urn:m> <urn:q> \"é\" .\r\n"]
+  for (let seed = 1; seed <= 1_500; seed++) {
+    const r = random(seed)
+    const line = (i) => [`<urn:s${i}> <urn:p> <urn:o${i}> .`, `# 😀 ${i}`, "", `<urn:s${i}> <urn:p> "é😀" ; <urn:q> ${i} .`][r(4)]
+    const text = Array.from({ length: r(8) }, (_, i) => line(i) + ends[r(3)]).join("")
+    const rows = text.split(/\r\n?|\n/).length
+    // Columns in and past the line, lines in and past the document.
+    const pos = () => ({ line: r(rows + 2), character: [r(6), r(40), 100, 4294967295][r(4)] })
+    const changes = Array.from({ length: 1 + r(5) }, () => {
+      const start = pos()
+      const end = r(3) ? start : pos()
+      return { range: { start, end }, text: inserts[r(inserts.length)] }
+    })
+    const uri = `file:///work/random-${seed}.ttl`
+    host.notify("textDocument/didOpen", { textDocument: { uri, languageId: "turtle", version: 1, text } })
+    host.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: changes })
+    const live = await seen(host, uri)
+    // A server started from the host's copy, as after a crash.
+    host.restart()
+    assert.deepEqual(await seen(host, uri), live, `seed ${seed}: ${JSON.stringify({ text, changes, copy: host.open.get(uri).text })}`)
+    host.notify("textDocument/didClose", { textDocument: { uri } })
+  }
+  host.stop()
 })
 
 test("a keystroke on the last line and a Replace All scan what they change, not the lines before it", () => {
