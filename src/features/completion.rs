@@ -347,12 +347,7 @@ fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirectiv
     let keyword = loop {
         let tok = operands.next()?;
         match tok.kind {
-            Kind::PrefixDirective
-            | Kind::BaseDirective
-            | Kind::VersionDirective
-            | Kind::SparqlPrefix
-            | Kind::SparqlBase
-            | Kind::SparqlVersion => break tok,
+            kind if is_directive(kind) => break tok,
             Kind::PName | Kind::Iri | Kind::String | Kind::Error if n < 2 => {
                 between = Some(tok);
                 n += 1;
