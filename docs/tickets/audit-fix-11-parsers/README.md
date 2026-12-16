@@ -22,7 +22,7 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 09 | [Vendored spargebra: blank node labels per pattern, and `GROUP BY (?v AS ?alias)`](09-spargebra-labels-and-alias.md) | `A1/S2/S2-5`, `B1/S2/S2b-1`, `B1/S2/S2b-2` | done | — | **`vendor/spargebra/src/parser.rs`** (~:1100, ~:1255-1267, ~:2383-2385), `vendor/spargebra/blank-node-scopes.patch` (new), `vendor/spargebra/group-alias.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/validate.rs`** (~:162-166), **`src/sparql/tests.rs`**, **`src/query/tests.rs`**, `tests/w3c_sparql.rs` |
 | 10 | [A syntax error is reported where the query stops making sense](10-keyword-failures.md) | `A1/S2/S2-3` (+dup `A1/S2/S2-9`) | done (step 1) | 09, 08 (lock) | **`src/sparql/validate.rs`** (`locate` ~:162-178), **`vendor/spargebra/src/parser.rs`** (~:2598-2609), `vendor/spargebra/keyword-start.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/tests.rs`** |
 | 11 | [A bad `PREFIX` or `BASE` after an update separator is an error](11-update-prologues.md) | `A1/A1/A1-03` | done | 08 (lock) | **`src/sparql/diagnostics.rs`** (~:85-128), `src/sparql/structure.rs` (~:707-775), **`src/sparql/tests.rs`** |
-| 12 | [The W3C SPARQL 1.2 evaluation tests run](12-sparql12-eval.md) | — (CI gap 6) | todo | — | `tests/w3c_sparql_eval.rs`, `tests/w3c/sparql-tests/sparql12/eval-status.tsv` (new) |
+| 12 | [The W3C SPARQL 1.2 evaluation tests run](12-sparql12-eval.md) | — (CI gap 6) | done | — | `tests/w3c_sparql_eval.rs`, `tests/w3c/sparql-tests/sparql12/eval-status.tsv` (new) |
 | 13 | [RDF/XML: the grammar reports what the specification refuses, and keeps what it keeps](13-rdfxml-grammar.md) | `A1/S4/S4-2`, `A1/S4/S4-3`, `A1/S4/S4-4` (+dup `A1/A2/A2-10`), `B1/S4/S4b-2` | todo | PR 06 (tickets 01, 04) | **`src/rdfxml/grammar.rs`**, `src/rdfxml/expected.rs` (`fixes_object` ~:517-542), **`src/rdfxml/xml.rs`** (one accessor), **`src/rdfxml/grammar/tests.rs`** |
 | 14 | [RDF/XML: long lists, large entities and unexpanded references](14-rdfxml-limits-and-entities.md) | `B1/S4/S4b-1`, `B1/S4/S4b-6`, `A1/S4/S4-5` | todo | 13 (lock); PR 06 (ticket 01) | **`src/rdfxml/xml.rs`** (`Scanner`, `Refs`, `entity_decl`, `expand`, `start_tag`), **`src/rdfxml/grammar.rs`** (~:218-221, ~:876-911, ~:1119-1152, ~:1508-1515), `src/rdfxml/rename.rs` (~:517-538), `src/rdfxml/mod.rs`, **`src/rdfxml/grammar/tests.rs`**, `src/owx/tests.rs` (~:1279) |
 | 15 | [OWL Functional: one typing mistake costs one error and loses one item](15-ofn-recovery.md) | `A1/S5/S5-1`, `B1/S5/S5b-1`, `A1/S5/S5-3`, `A1/A3/A3-9`, `A1/A3/A3-8` (+dup `A1/S5/S5-6`) | todo | — | `src/ofn/grammar.rs`, `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, `test/ofn-editor.test.mjs` |
@@ -337,6 +337,13 @@ of `check` is a follow-up, not part of A2-14.
   RDF 1.1 suite runs.
 - The duplicate later-prologue loop of `sparql::format` (~:173-197) and
   `diagnostics` (~:85-128), with different rules.
+- The SPARQL 1.2 evaluation tests (ticket 12): 65 found, 42 pass, 23
+  known failures, in `tests/w3c/sparql-tests/sparql12/eval-status.tsv`.
+  21 are the test harness's: its `.srj` and `.srx` readers read no triple
+  term in a result (18 and 2) and it reads no `.nt` result (1). One is
+  spargebra's (`select-variable-reuse`, also allowed in the syntax suite).
+  One is `query::run`'s: `GRAPH ?g` over the named graphs of a TriG data
+  file matches nothing (`eval-triple-terms` `expr-1`).
 - `A1/S2/S2-9` (ticket 10, step 2) stays open: the keyword-start spike
   (`keyword_text` as a lookahead, `/ expected!(literal)`) changed 39,676 of
   the 82,165 syntax messages over every known query cut after each token,
