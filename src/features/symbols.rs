@@ -6,7 +6,7 @@ use crate::features::navigation::uri;
 use crate::knowledge::{DocId, Knowledge, Source};
 use crate::syntax::lexer::{Kind, tokenize};
 use crate::syntax::names::shorten;
-use crate::syntax::{GraphName, Iri, Span, Statement, Syntax};
+use crate::syntax::{GraphName, Iri, Span, Statement, Syntax, lines};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -328,9 +328,10 @@ pub fn workspace_symbols(k: &Knowledge, enc: Encoding, query: &str) -> Vec<Symbo
 
 /// Whether only blanks precede `offset` on its line.
 fn on_own_line(text: &str, offset: u32) -> bool {
-    let before = &text[..offset as usize];
-    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
-    line.trim().is_empty()
+    let offset = offset as usize;
+    text[lines::line_start(text, offset)..offset]
+        .trim()
+        .is_empty()
 }
 
 pub fn folding_ranges(a: &Analysis) -> Vec<FoldingRange> {
@@ -357,7 +358,8 @@ pub fn folding_ranges(a: &Analysis) -> Vec<FoldingRange> {
     // stop the fold one line earlier so the closer stays visible.
     let mut nested = Vec::new();
     let mut open: Vec<(Kind, u32)> = Vec::new();
-    let mut prev_line = 0;
+    // Where the token before ends: a string of several lines ends below its start.
+    let mut prev_end = 0;
     for t in a.tokens().iter().filter(|t| t.kind != Kind::Comment) {
         let closes = match t.kind {
             Kind::LBracket
@@ -377,12 +379,16 @@ pub fn folding_ranges(a: &Analysis) -> Vec<FoldingRange> {
             Kind::RTripleTerm => Some(Kind::LTripleTerm),
             _ => None,
         };
-        let here = line(t.start);
         if let Some(opener) = closes
             && let Some(i) = open.iter().rposition(|(k, _)| *k == opener)
         {
             let (_, start) = open.remove(i);
-            let end_line = if here > prev_line { here - 1 } else { here };
+            let here = line(t.start);
+            let end_line = if here > line(prev_end) {
+                here - 1
+            } else {
+                here
+            };
             if end_line > line(start) {
                 nested.push(FoldingRange {
                     start_line: line(start),
@@ -391,7 +397,7 @@ pub fn folding_ranges(a: &Analysis) -> Vec<FoldingRange> {
                 });
             }
         }
-        prev_line = here;
+        prev_end = t.end;
     }
     // Runs of consecutive comment lines; a comment after code is not one.
     let mut run: Option<(u32, u32, u32)> = None; // (start, end, last line)
@@ -463,6 +469,62 @@ mod tests {
         assert_eq!(
             comment_folds("  # a\n\t# b\nex:s ex:p ex:o .\n"),
             vec![(0, 1)]
+        );
+    }
+
+    /// A lone `\r` ends a comment line as `\n` and `\r\n` do.
+    #[test]
+    fn cr_only_comment_lines_fold() {
+        let text = "# a\n# b\nex:s ex:p ex:o . # tail\n# c\nex:t ex:p ex:o .\n  # d\n\t# e\n";
+        for end in ["\n", "\r\n", "\r"] {
+            let folds = comment_folds(&text.replace('\n', end));
+            assert_eq!(folds, vec![(0, 1), (5, 6)], "{end:?}");
+        }
+    }
+
+    /// A fold ends on the line of its closing bracket unless the bracket
+    /// starts that line: after a string of several lines, it does not.
+    #[test]
+    fn a_closer_on_the_last_line_of_a_string_folds_to_that_line() {
+        let nested = |text: &str| -> Vec<(u32, u32)> {
+            folding_ranges(&analysis("file:///t/doc.ttl", text))
+                .into_iter()
+                .filter(|f| f.kind.is_none())
+                .map(|f| (f.start_line, f.end_line))
+                .collect()
+        };
+        // The statement, then the `[ ]` in it.
+        let text = "<urn:s> <urn:p>\n  [ <urn:q>\n    \"\"\"a\n    b\"\"\" ] .\n";
+        assert_eq!(nested(text), [(0, 3), (1, 3)]);
+        // A bracket that starts its line stays visible.
+        let text = "<urn:s> <urn:p>\n  [ <urn:q>\n    \"\"\"a\n    b\"\"\"\n  ] .\n";
+        assert_eq!(nested(text), [(0, 4), (1, 3)]);
+    }
+
+    /// Whether a comment starts its line is found from the line, not from
+    /// the start of the file: twice the comment lines take about twice the
+    /// time, also when they end at a lone `\r`.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_folding_cr_only_comments_is_linear() {
+        let time = |n: usize| {
+            let text: String = (0..n).map(|i| format!("# comment {i}\r")).collect();
+            let a = analysis("file:///t/doc.ttl", &text);
+            let run = || {
+                let start = std::time::Instant::now();
+                let folds = folding_ranges(&a);
+                (start.elapsed(), folds.len())
+            };
+            let (took, folds) = (0..5).map(|_| run()).min().unwrap();
+            assert_eq!(folds, 1);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(16_000), time(32_000));
+        // 2.2 times, and half a millisecond for a text that leaves a cache
+        // the smaller one fits in; from the start of the file it is seconds.
+        assert!(
+            large <= 2.2 * small + 0.5,
+            "16,000 lines {small:.2} ms, 32,000 lines {large:.2} ms"
         );
     }
 
