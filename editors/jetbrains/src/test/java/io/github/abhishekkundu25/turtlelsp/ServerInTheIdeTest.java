@@ -338,8 +338,18 @@ public class ServerInTheIdeTest extends UsefulTestCase {
             try {
                 highlights = fixture.doHighlighting();
             } catch (AssertionError e) {
-                // An error the IDE logged while highlighting (the test framework
-                // throws it here): say when, and what was highlighted before.
+                // LSP4IJ refreshes its inlay hints when the server's answers
+                // arrive, and that refresh restarts the daemon; when it runs
+                // inside doHighlighting, the IDE logs "changes are not allowed
+                // during highlighting" and the test framework throws it here.
+                // That is LSP4IJ's timing, not this plugin's: highlight again.
+                if (restartedDuringHighlighting(e)) {
+                    PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+                    sleep(150);
+                    continue;
+                }
+                // Any other error the IDE logged while highlighting: say when,
+                // and what was highlighted before.
                 throw new AssertionError("highlighting failed after " + (System.nanoTime() - start) / 1_000_000
                         + " ms; highlighted before: " + seen(highlights), e);
             }
@@ -366,5 +376,14 @@ public class ServerInTheIdeTest extends UsefulTestCase {
                 .filter(h -> h.forcedTextAttributesKey != null)
                 .map(h -> h.getText() + "->" + h.forcedTextAttributesKey.getExternalName())
                 .toList();
+    }
+
+    /** Whether {@code e} is the IDE's error for a daemon restart that came during highlighting. */
+    private static boolean restartedDuringHighlighting(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.contains("changes are not allowed during highlighting")) return true;
+        }
+        return false;
     }
 }

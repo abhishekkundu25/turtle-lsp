@@ -129,10 +129,11 @@ test("the frame reader takes a response twice as large in about twice the time",
   }
   const [small, large] = [await best(16), await best(32)]
   // A reader that joins its buffer with every chunk takes four times as long
-  // (hundreds of milliseconds more). The 20 ms are for one copy of the frame,
+  // (hundreds of milliseconds more). The 100 ms are for one copy of the frame,
   // which costs a few milliseconds and more than twice as much past the
-  // processor's cache.
-  assert.ok(large <= 2.2 * small + 20, `16 MiB in ${small.toFixed(1)} ms, 32 MiB in ${large.toFixed(1)} ms: ${(large / small).toFixed(2)} times`)
+  // processor's cache, and for a pause of a shared CI runner (a macOS runner
+  // read 32 MiB in 38.8 ms after 16 MiB in 4.9 ms).
+  assert.ok(large <= 2.2 * small + 100, `16 MiB in ${small.toFixed(1)} ms, 32 MiB in ${large.toFixed(1)} ms: ${(large / small).toFixed(2)} times`)
 })
 
 test("a server stopped in a file-level hook is not a leak", () => {
