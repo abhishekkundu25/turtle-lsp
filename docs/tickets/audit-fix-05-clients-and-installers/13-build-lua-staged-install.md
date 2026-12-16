@@ -32,7 +32,7 @@ installed.
 
 **Blocked by:** none. `build.lua` and `test/nvim-plugin.test.mjs` are
 shared with 12 (separate hunks: 12 edits `asset`, ~:61-73). **Status:**
-todo. **Size:** S (about 35 lines).
+done. **Size:** S (about 35 lines).
 
 Files: `build.lua` (~:32-46, ~:128-134, ~:174, ~:200-224), `test/nvim-plugin.test.mjs`.
 

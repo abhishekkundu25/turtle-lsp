@@ -204,7 +204,7 @@ test("the server's registered selector, in the client's schemes, leaves .owl, .r
   const activate = fs.readFileSync(new URL("../src/activate.ts", import.meta.url), "utf8")
   assert.match(activate, /initializationOptions: \{ \.\.\.settingsFor\(context, setup\), \[OPT_IN\]: true \}/)
   assert.equal(activate.match(/OPT_IN/g).length, 2, "OPT_IN is sent in initialize only (the import and initializationOptions)")
-  assert.match(activate, /handleRegisterCapability: .*\n.*registrationsInSchemes\(params, setup\.documentSelector\)/)
+  assert.match(activate, /handleRegisterCapability: .*\n.*registrationsInSchemes\(params, selector\)/)
 })
 
 test("the browser entry runs in a virtual workspace, with what is off described", () => {

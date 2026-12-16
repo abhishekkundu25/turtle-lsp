@@ -364,6 +364,47 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.key.outputs.key }}
 
+  # The plugin's plain JUnit tests and one IDE test class on Windows, where
+  # the server is turtle-lsp.exe. Its own Gradle cache: the IDE download is
+  # per OS.
+  jetbrains-windows:
+    name: JetBrains plugin (windows-latest)
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turtle-lsp-windows
+          path: target/release
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - id: key
+        shell: bash
+        run: echo "key=jetbrains-gradle-windows-${{ hashFiles('editors/jetbrains/gradle.properties', 'editors/jetbrains/build.gradle.kts', 'editors/jetbrains/gradle/wrapper/gradle-wrapper.properties') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.key.outputs.key }}
+      - working-directory: editors/jetbrains
+        shell: bash
+        run: ./gradlew --no-daemon test --tests '*ServerLocatorTest' --tests '*ServerInTheIdeTest'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.key.outputs.key }}
+
   vscode-macos:
     name: VS Code extension (macos-15)
     needs: build-macos
@@ -767,6 +808,7 @@ jobs:
       - vscode-macos
       - vscode-windows
       - jetbrains
+      - jetbrains-windows
       - web-build
       - web-engine
       - web-browser

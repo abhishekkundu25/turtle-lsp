@@ -157,8 +157,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Turtle
   await baseSettings.load()
   context.subscriptions.push(files, baseSettings)
   return shared.activate(context, {
-    documentSelector: documentSelector(schemes()),
+    documentSelector: () => documentSelector(schemes()),
     baseSettings,
+    filesSent: files.onDidSend,
     createClient: (options) => {
       const client = new WorkerClient(serverWorker(script, engine), {
         ...options,

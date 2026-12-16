@@ -9,7 +9,7 @@ import { LanguageClient } from "vscode-languageclient/node"
 import * as shared from "./activate"
 import type { TurtleApi } from "./activate"
 import { documentSelector } from "./client"
-import { findServer, planWorkspace, type VirtualNotice } from "./server"
+import { findServer, planWorkspace, restartFor, type FolderUri, type VirtualNotice } from "./server"
 
 export type { TurtleApi }
 
@@ -51,16 +51,23 @@ async function showVirtualNotice(notice: VirtualNotice): Promise<void> {
   else if (choice === browser) await vscode.env.openExternal(vscode.Uri.parse(notice.browserUrl))
 }
 
-/** The plan for the window's folders as they are now. */
-const currentPlan = () =>
-  planWorkspace((vscode.workspace.workspaceFolders ?? []).map((f) => ({ scheme: f.uri.scheme, authority: f.uri.authority, path: f.uri.path, name: f.name })))
+/** The window's folders as they are now. */
+const currentFolders = (): FolderUri[] =>
+  (vscode.workspace.workspaceFolders ?? []).map((f) => ({ scheme: f.uri.scheme, authority: f.uri.authority, path: f.uri.path, name: f.name }))
+
+/** The documents the desktop server handles: on disk and untitled, whatever the folders. */
+const SELECTOR = documentSelector(["file", "untitled"])
 
 export function activate(context: vscode.ExtensionContext): Promise<TurtleApi> {
   // A virtual workspace (GitHub Repositories) has no files on disk for the
   // binary: say so when an RDF document there is open, or opens. The plan
-  // follows the folders: each start uses it as it is then, and a change that
-  // turns the server on or off restarts it.
-  let plan = currentPlan()
+  // follows the folders: each start uses it as it is then. The server reads
+  // its roots when it starts, so a change of the folders on disk, or of
+  // whether a server runs, restarts it.
+  let plan = planWorkspace(currentFolders())
+  // The folders of the last client created; none until one is, or while a
+  // restart asked for is still to create one (it reads the folders then).
+  let served: FolderUri[] | undefined
   const tell = (doc: vscode.TextDocument): void => {
     const notice = plan.notice
     if (notice && vscode.languages.match(documentSelector(plan.unserved), doc) > 0) void showVirtualNotice(notice)
@@ -69,10 +76,12 @@ export function activate(context: vscode.ExtensionContext): Promise<TurtleApi> {
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(tell),
     vscode.workspace.onDidChangeWorkspaceFolders(async () => {
-      const before = plan.runServer
-      plan = currentPlan()
+      plan = planWorkspace(currentFolders())
       vscode.workspace.textDocuments.forEach(tell)
-      if (plan.runServer !== before) await vscode.commands.executeCommand("turtle.restartServer")
+      if (served && restartFor(served, currentFolders())) {
+        served = undefined
+        await vscode.commands.executeCommand("turtle.restartServer")
+      }
     }),
     vscode.workspace.onDidChangeConfiguration(async (e) => {
       if (e.affectsConfiguration("turtle.server.path")) {
@@ -81,9 +90,10 @@ export function activate(context: vscode.ExtensionContext): Promise<TurtleApi> {
     }),
   )
   return shared.activate(context, {
-    documentSelector: documentSelector(["file", "untitled"]),
+    documentSelector: () => SELECTOR,
     createClient: (options) => {
-      plan = currentPlan()
+      served = currentFolders()
+      plan = planWorkspace(served)
       if (!plan.runServer) {
         if (plan.notice) void showVirtualNotice(plan.notice)
         return undefined

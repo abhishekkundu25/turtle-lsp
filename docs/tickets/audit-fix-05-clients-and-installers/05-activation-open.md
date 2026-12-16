@@ -11,7 +11,7 @@ when the search or the listener says "wanted", start once (the existing
 no-op) and dispose the listener.
 
 **Blocked by:** 01 (the stand-in). `editors/vscode/src/activate.ts` is
-shared with 04 and 06 (separate hunks). **Status:** todo. **Size:** S
+shared with 04 and 06 (separate hunks). **Status:** done. **Size:** S
 (about 8 lines).
 
 Files: `editors/vscode/src/activate.ts` (~:215-224 only), `editors/vscode/test/activation.test.mjs` (new).

@@ -1,0 +1,16 @@
+{
+  "description": "The server archives a release publishes (.github/workflows/release.yml, the build job's matrix and its Server archive step), and every name an operating system or a runtime gives their architectures. Targets that ship only a .vsix (vsixOnly) have no archive: no installer may ask for one. test/release-targets.test.mjs holds every selector to this list.",
+  "architectures": {
+    "x64": ["x86_64", "amd64", "AMD64"],
+    "arm64": ["arm64", "aarch64", "ARM64"]
+  },
+  "archives": [
+    { "target": "darwin-arm64", "os": "darwin", "arch": "arm64", "archive": "turtle-lsp-darwin-arm64.tar.gz", "binary": "turtle-lsp" },
+    { "target": "darwin-x64", "os": "darwin", "arch": "x64", "archive": "turtle-lsp-darwin-x64.tar.gz", "binary": "turtle-lsp" },
+    { "target": "linux-x64", "os": "linux", "arch": "x64", "archive": "turtle-lsp-linux-x64.tar.gz", "binary": "turtle-lsp" },
+    { "target": "linux-arm64", "os": "linux", "arch": "arm64", "archive": "turtle-lsp-linux-arm64.tar.gz", "binary": "turtle-lsp" },
+    { "target": "win32-x64", "os": "win32", "arch": "x64", "archive": "turtle-lsp-win32-x64.zip", "binary": "turtle-lsp.exe" },
+    { "target": "win32-arm64", "os": "win32", "arch": "arm64", "archive": "turtle-lsp-win32-arm64.zip", "binary": "turtle-lsp.exe" }
+  ],
+  "vsixOnly": ["alpine-x64"]
+}

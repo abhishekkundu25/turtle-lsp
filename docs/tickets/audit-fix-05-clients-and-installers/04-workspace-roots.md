@@ -32,7 +32,7 @@ high. If it does not show at all in real VS Code, the ticket reports "not
 reproduced" for the live editor, keeps the pure comparison and its test,
 and does not claim the finding fixed.
 
-**Blocked by:** 01 (the stand-in, for `B2/T8/b2-T8-7`). **Status:** todo.
+**Blocked by:** 01 (the stand-in, for `B2/T8/b2-T8-7`). **Status:** done.
 **Size:** S (about 30 lines).
 
 Files: `editors/vscode/src/extension.ts` (~:55-56, ~:71-76, ~:84), `editors/vscode/src/server.ts` (the comparison), `editors/vscode/src/activate.ts` (~:15-30, ~:70-92, ~:161-172), `editors/vscode/src/web/extension.ts` (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs` (a second launch), `editors/vscode/test/fixtures/roots.code-workspace` (new, with two fixture folders).

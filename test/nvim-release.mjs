@@ -2,7 +2,9 @@
 // release archive build.lua downloads on this machine, made from the built
 // server as the release workflow makes it.
 import { spawnSync, execFileSync } from "node:child_process"
+import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 export const hasNvim = spawnSync("nvim", ["--version"]).status === 0
 // In CI a missing nvim is a broken install step, not a reason to skip.
@@ -16,14 +18,14 @@ const windows = process.platform === "win32"
 // The server's file name in the archive and in the plugin's bin/.
 export const EXE = windows ? "turtle-lsp.exe" : "turtle-lsp"
 
-// The release asset build.lua asks for on this machine (release.yml's names).
-export const ASSET = {
-  "darwin-arm64": "turtle-lsp-darwin-arm64.tar.gz",
-  "darwin-x64": "turtle-lsp-darwin-x64.tar.gz",
-  "linux-arm64": "turtle-lsp-linux-arm64.tar.gz",
-  "linux-x64": "turtle-lsp-linux-x64.tar.gz",
-  "win32-x64": "turtle-lsp-win32-x64.zip",
-}[`${process.platform}-${process.arch}`]
+// The archives a release publishes (test/release-targets.test.mjs holds the
+// installers and release.yml to them).
+export const releaseTargets = JSON.parse(
+  fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "release-targets.json"), "utf8"),
+)
+
+// The release asset build.lua asks for on this machine.
+export const ASSET = releaseTargets.archives.find((t) => t.os === process.platform && t.arch === process.arch)?.archive
 
 // Windows' own tar (bsdtar), which build.lua extracts the zip with. It writes
 // a zip for a .zip name (-a); the GNU tar of Git for Windows, which can come

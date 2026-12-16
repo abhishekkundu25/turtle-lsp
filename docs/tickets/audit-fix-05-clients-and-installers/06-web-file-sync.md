@@ -29,7 +29,7 @@
 `activate.ts` ~:15-30 and the wiring in `web/extension.ts` ~:153-161).
 `files.ts` is also edited by `audit-fix-03` (its ticket 16 adds two call
 sites, in the batch mapping ~:74-79 and in `changed` ~:101-104, and one
-watcher). **Status:** todo. **Size:** S to M (about 60 lines).
+watcher). **Status:** done. **Size:** S to M (about 60 lines).
 
 Files: `editors/vscode/src/web/files.ts` (~:33-50, ~:68-111, ~:127-130), `editors/vscode/src/web/extension.ts` (~:153-161), `editors/vscode/src/activate.ts` (~:15-30, ~:183), `editors/vscode/src/graph.ts` (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new).
 

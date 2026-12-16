@@ -43,7 +43,7 @@ asset() {
     arm64 | aarch64) arch=arm64 ;;
     *) die "no release build for $os on $arch; build it from source with cargo (see the README)" ;;
   esac
-  echo "turtle-lsp-$os-$arch.tar.gz"
+  printf '%s\n' "turtle-lsp-$os-$arch.tar.gz"
 }
 
 fetch() { # url file
@@ -85,8 +85,8 @@ main() {
   say "downloading $name from $base"
   fetch "$base/$name" "$tmp/$name"
   fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
-  # The line for this archive, by its exact name.
-  want=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$tmp/SHA256SUMS")
+  # The line for this archive, by its exact name, with CRLF line ends too.
+  want=$(awk -v n="$name" '{ sub(/\r$/, "") } $2 == n || $2 == "*" n { print $1 }' "$tmp/SHA256SUMS")
   [ -n "$want" ] || die "SHA256SUMS at $base has no line for $name"
   got=$(sha256 "$tmp/$name")
   [ "$got" = "$want" ] || die "$name does not match SHA256SUMS (got $got, expected $want)"
@@ -126,7 +126,8 @@ main() {
       ;;
     *) say "$dir is not on PATH: add it, or run $dir/turtle-lsp" ;;
   esac
-  echo "$dir/turtle-lsp"
+  # printf, not echo: dash's echo reads \c in a path as "stop here".
+  printf '%s\n' "$dir/turtle-lsp"
 }
 
 main "$@"

@@ -2,6 +2,7 @@
 // with this extension loaded and a temporary copy of test/fixtures as the
 // workspace: the suite writes files into its workspace, and the Node tests
 // and the chaos test read the real fixtures, which must stay as they are.
+// Then test/suite-roots.cjs, in a window of two folders of that copy.
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -54,17 +55,25 @@ function printTurtleOutput() {
   }
 }
 
-try {
+/** Runs `suite` in VS Code with `workspace` (a folder or a .code-workspace file) open. */
+async function launch(suite, workspace) {
   await runTests({
     version: process.env.VSCODE_VERSION ?? "stable",
     // VSCODE_EXECUTABLE runs the suite in another build of VS Code, such as
     // VSCodium or Cursor (the binary under the app's Contents/MacOS).
     vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
     extensionDevelopmentPath,
-    extensionTestsPath: path.join(here, "suite.cjs"),
-    launchArgs: [fixtures, "--disable-extensions", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", `--user-data-dir=${userData}`, "--log=abhishekkundu25.turtle-language-server:trace"],
+    extensionTestsPath: path.join(here, suite),
+    launchArgs: [workspace, "--disable-extensions", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", `--user-data-dir=${userData}`, "--log=abhishekkundu25.turtle-language-server:trace"],
     extensionTestsEnv: { TURTLE_FIXTURES: fixtures, TURTLE_LSP_CACHE_DIR: path.join(userData, "cache") },
   })
+}
+
+try {
+  await launch("suite.cjs", fixtures)
+  // A window of several folders, which gains one (test/suite-roots.cjs).
+  fs.copyFileSync(path.join(here, "fixtures", "roots.code-workspace"), path.join(fixtures, "roots.code-workspace"))
+  await launch("suite-roots.cjs", path.join(fixtures, "roots.code-workspace"))
   // Quitting VS Code must not leave a server behind.
   const alive = await leftRunning(server, processesOf(server))
   if (alive.length > 0) throw new Error(`turtle-lsp still running after VS Code quit: ${alive.join(", ")}`)

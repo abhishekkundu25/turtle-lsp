@@ -26,6 +26,8 @@ export interface GraphProbe {
   nodes: number
   /** The view's status line after its last draw ("Showing N of M nodes"). */
   status: string
+  /** The diagnostics sent with the last answer, by file URI. */
+  diagnostics: Diagnostics
   /** Handles `message` as if the webview had posted it. */
   receive(message: unknown): Promise<void>
 }
@@ -34,6 +36,8 @@ interface Host {
   context: vscode.ExtensionContext
   client(): BaseLanguageClient | undefined
   served(doc: vscode.TextDocument): boolean
+  /** Fires when the server has files that no document or file event told of (the browser's file sync). */
+  filesSent?: vscode.Event<void>
 }
 
 let current: GraphPanel | undefined
@@ -57,6 +61,7 @@ export function registerGraphCommand(host: Host): vscode.Disposable {
 
 type Position = { line: number; character: number }
 type Range = { start: Position; end: Position }
+type Diagnostics = Record<string, { range: Range; severity: number }[]>
 
 const isPosition = (p: unknown): p is Position =>
   typeof p === "object" && p !== null && Number.isInteger((p as Position).line) && Number.isInteger((p as Position).character)
@@ -85,7 +90,7 @@ class GraphPanel {
       localResourceRoots: [root],
     })
     this.panel.webview.html = page(this.panel.webview, root)
-    this.probe = { answers: 0, nodes: 0, status: "", receive: (m) => this.receive(m) }
+    this.probe = { answers: 0, nodes: 0, status: "", diagnostics: {}, receive: (m) => this.receive(m) }
     const refreshOn = (doc: vscode.TextDocument) => {
       if (host.served(doc)) this.scheduleRefresh()
     }
@@ -99,6 +104,7 @@ class GraphPanel {
       watcher.onDidChange(() => this.scheduleRefresh()),
       watcher.onDidDelete(() => this.scheduleRefresh()),
       vscode.window.onDidChangeActiveColorTheme(() => void this.post({ type: "theme" })),
+      ...(host.filesSent ? [host.filesSent(() => this.scheduleRefresh())] : []),
     )
     this.panel.onDidDispose(() => this.dispose())
   }
@@ -124,13 +130,13 @@ class GraphPanel {
   private async receive(message: unknown): Promise<void> {
     if (typeof message !== "object" || message === null) return
     const m = message as Record<string, unknown>
-    if (m.type === "request" && typeof m.id === "number") await this.answer(m.id, m.method, m.params)
+    if (m.type === "request" && typeof m.id === "number") await this.answer(m.id, m.token, m.method, m.params)
     else if (m.type === "reveal" && typeof m.uri === "string" && isRange(m.range)) await reveal(m.uri, m.range)
     else if (m.type === "drawn" && typeof m.status === "string") this.probe.status = m.status
   }
 
-  /** Forwards request `id` to the server; the answer goes back with the diagnostics of its files. */
-  private async answer(id: number, method: unknown, params: unknown): Promise<void> {
+  /** Forwards request `id` of the page `token` to the server; the answer goes back with the diagnostics of its files. */
+  private async answer(id: number, token: unknown, method: unknown, params: unknown): Promise<void> {
     const client = this.host.client()
     try {
       if (method !== GRAPH_METHOD) throw new Error(`unknown request ${String(method)}`)
@@ -138,19 +144,19 @@ class GraphPanel {
       const result = await client.sendRequest<{ nodes?: { uri?: string }[] }>(GRAPH_METHOD, params ?? {})
       this.probe.answers++
       this.probe.nodes = result?.nodes?.length ?? 0
-      await this.post({ type: "response", id, result, diagnostics: diagnosticsOf(result?.nodes ?? []) })
+      this.probe.diagnostics = diagnosticsOf(result?.nodes ?? [])
+      await this.post({ type: "response", id, token, result, diagnostics: this.probe.diagnostics })
     } catch (err) {
-      await this.post({ type: "response", id, error: err instanceof Error ? err.message : String(err) })
+      await this.post({ type: "response", id, token, error: err instanceof Error ? err.message : String(err) })
     }
   }
 }
 
-/** Each node file's diagnostics, as LSP ranges and severities (1 = error … 4 = hint). */
-function diagnosticsOf(nodes: { uri?: string }[]): Record<string, { range: Range; severity: number }[]> {
-  const out: Record<string, { range: Range; severity: number }[]> = {}
+/** Each node file's diagnostics, as LSP ranges and severities (1 = error … 4 = hint); a clean file has an empty list. */
+function diagnosticsOf(nodes: { uri?: string }[]): Diagnostics {
+  const out: Diagnostics = {}
   for (const uri of new Set(nodes.map((n) => n.uri).filter((u): u is string => typeof u === "string"))) {
-    const diags = vscode.languages.getDiagnostics(vscode.Uri.parse(uri))
-    if (diags.length) out[uri] = diags.map((d) => ({ range: fromRange(d.range), severity: d.severity + 1 }))
+    out[uri] = vscode.languages.getDiagnostics(vscode.Uri.parse(uri)).map((d) => ({ range: fromRange(d.range), severity: d.severity + 1 }))
   }
   return out
 }

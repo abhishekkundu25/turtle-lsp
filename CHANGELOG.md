@@ -4,6 +4,38 @@
 
 ### Changed
 
+- **Neovim gives a file outside any project a server of its own.** A file
+  with no `turtle-lsp.json`, `.git` or `prefixes.ttl` above it shared one
+  server with every other such file, so a rename in one edited the others.
+  The server of such a file stops when its last buffer leaves it: when you
+  close the buffer, or save it into a project.
+  <!-- B2/T9/b2-T9-1 -->
+- **In Neovim, a buffer saved into another project (`:saveas`, `:file`)
+  moves to that project's server.** It stayed with the server of the old
+  project, so a rename edited the old project and missed the new one.
+  <!-- B2/T9/b2-T9-17 -->
+- **Neovim's `build.lua` replaces the server only with one that runs.** It
+  runs the new binary's `--version` before it moves the binary into `bin/`,
+  and prints the version it installed. A binary that fails stays out, the
+  old server stays, and the install fails. It used to replace the server
+  and report success.
+  <!-- B2/T9/b2-T9-6 -->
+- **Neovim on Windows ARM64 downloads the published server.** `build.lua`
+  asked for Rust to build one, though the release has a Windows ARM64
+  archive. It also reads the machine name in any letter case.
+  <!-- B2/T9/b2-T9-4 -->
+- **A rerun in the JetBrains Query Results tab cancels the run before it.**
+  Only the newest run's result is shown, as before; the older query no
+  longer runs on in the server.
+- **A configured JetBrains server path that cannot run is an error** that
+  names the path, as a path that does not exist already was. The plugin
+  made such a file executable; it now changes the mode only of the server
+  it bundles. A `turtle-lsp` on `PATH` that is not executable is skipped,
+  so a working one later on `PATH` is used.
+  <!-- B2/T9/b2-T9-13 -->
+- **`install.sh` prints the whole path it installed to.** Under `dash`
+  (the `sh` of Debian and Ubuntu), a `\c` in the path cut the line short.
+  <!-- B2/T9/b2-T9-9 -->
 - **`format` and `check --fix` no longer sync each file to disk** before
   they rename the new text over it. The rename still replaces a file in
   one step, so a reader sees the old text or the new; only a power loss
@@ -91,6 +123,81 @@
 
 ### Fixed
 
+- **The VS Code graph drops an error mark when its file is clean.** The
+  extension left out the files with no problems, and the view kept their
+  last marks.
+  <!-- B2/T8/b2-T8-3 -->
+- **The VS Code graph shows the answer to the question it asked.** After
+  the graph tab was hidden and shown again, the answer to a request made
+  before could replace the new graph.
+  <!-- B2/T8/b2-T8-4 -->
+- **A failed query no longer closes the Query Results panel of a later
+  run** in VS Code.
+  <!-- B2/T8/b2-T8-12 -->
+- **Copy and Export in the VS Code Query Results panel take the result on
+  screen.** A click handled while a new result arrived could copy or export
+  the other one.
+  <!-- B2/T8/b2-T8-13 -->
+- **VS Code reads a local folder added to a workspace of several
+  folders.** Its triples were left out of queries, references and rename.
+  The extension now restarts the server when the list of local folders
+  changes, once for several changes at a time.
+  <!-- B2/T8/b2-T8-8 -->
+- **A Turtle document opened while the VS Code extension starts starts the
+  server.** The server could stay stopped until another document opened.
+  <!-- B2/T8/b2-T8-5 -->
+- **In VS Code for the Web, Restart Language Server serves a folder added
+  with a new kind of URI** (such as a `memfs:` folder in a `vscode-vfs:`
+  window). The extension read the URI schemes once, at its start.
+  <!-- B2/T8/b2-T8-7 -->
+- **In VS Code for the Web, a scan of the workspace removes from the server
+  the files it no longer finds.** After Restart Language Server, the files
+  of a removed folder, or a file deleted meanwhile, could stay in the
+  workspace.
+  <!-- B2/T8/b2-T8-15 -->
+- **In VS Code for the Web, a file that grows past the workspace limit is
+  named in a message.** It left the workspace without a word.
+  <!-- B2/T8/b2-T8-16 -->
+- **The graph in VS Code for the Web refreshes when the workspace's files
+  have reached the server.** It could stay empty after the files were
+  read.
+  <!-- B2/T8/b2-T8-14 -->
+- **In Neovim, an `.owl`, `.rdf` or `.owx` buffer gets its client back when
+  `turtle_lsp` is disabled and enabled again.** An ontology buffer open
+  before `vim.lsp.enable("turtle_lsp")` now gets its client too; it needed
+  `:edit`.
+  <!-- B2/T9/b2-T9-7 -->
+- **In Neovim, disabling `turtle_lsp` while the root of an ontology buffer
+  is looked up** no longer starts the server when the lookup ends.
+  <!-- B2/T9/b2-T9-8 -->
+- **`build.lua` installs the server Cargo built**, also when
+  `CARGO_TARGET_DIR` or a Cargo config puts it outside `target/release`.
+  It copied `target/release/turtle-lsp`, which could be an old build.
+  <!-- B2/T9/b2-T9-5 -->
+- **A Cargo build stopped by a signal fails `build.lua`.** It counted as a
+  success, and an old output replaced the installed server.
+  <!-- B2/T9/b2-T9-11 -->
+- **On Windows, `build.lua` unpacks the release with Windows' own
+  `tar.exe`**, so the install works when Git's `tar` comes first on `PATH`.
+  <!-- B2/T9/b2-T9-12 -->
+- **`install.sh` accepts a `SHA256SUMS` file with CRLF line ends.** It
+  refused a matching checksum.
+  <!-- B2/T9/b2-T9-10 -->
+- **A JetBrains Query Results tab closed while the plugin looks up the
+  server starts no query.**
+  <!-- B2/T9/b2-T9-15 -->
+- **A large query result no longer holds up the JetBrains IDE.** The
+  answer is read and turned into the page's data once, off the UI thread,
+  and an export is written off it too. In a test with a stand-in server
+  that answers 100,000 rows (the server's default limit is 1,000), the
+  longest wait of the UI thread went from about 120 ms to about 30 ms.
+- **One malformed folder on `PATH` no longer stops the JetBrains plugin's
+  search for `turtle-lsp`:** the plugin skips it. A malformed configured
+  path is an error that names it.
+  <!-- B2/T9/b2-T9-14 -->
+- **The JetBrains plugin's tests run on Windows.** They looked for the
+  server without `.exe`. CI runs them on Windows now.
+  <!-- B2/T9/b2-T9-16 -->
 - **`format` and `check --fix` keep a save made while they write.** They
   compared the file with the text they had read only before they wrote
   their temporary file, so a save in the editor during the write was

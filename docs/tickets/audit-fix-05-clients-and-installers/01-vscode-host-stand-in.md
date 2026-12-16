@@ -26,7 +26,7 @@ The other way is to move each decision into a pure function and test that
 (tickets 03 and 04 say where), but it cannot show an ordering fault between
 two real listeners, and it moves code only to make it testable.
 
-**Blocked by:** none. **Status:** todo. **Size:** source 0; the harness is
+**Blocked by:** none. **Status:** done. **Size:** source 0; the harness is
 about 200 lines of test code.
 
 Files: `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new).

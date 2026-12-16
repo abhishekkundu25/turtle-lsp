@@ -38,7 +38,7 @@ Both use one helper, "the root of this buffer's name".
 
 **Blocked by:** none. `plugin/turtle_lsp.lua` is also edited by
 `audit-fix-03` (the extension lists, ~:1-22); this ticket adds code after
-~:96. **Status:** todo. **Size:** S (about 40 lines).
+~:96. **Status:** done. **Size:** S (about 40 lines).
 
 Files: `lsp/turtle_lsp.lua` (~:8-15), `plugin/turtle_lsp.lua` (new code after ~:96, and the root helper), `test/nvim/spec.lua`.
 

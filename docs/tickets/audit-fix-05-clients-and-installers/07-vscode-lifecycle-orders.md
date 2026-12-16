@@ -23,7 +23,7 @@ sample with a replay line) and checks the invariant at the end:
   disposals, the files the server holds are those of the last scan plus the
   later events, within the caps (06).
 
-**Blocked by:** 02, 03, 04, 05, 06. **Status:** todo. **Size:** source 0;
+**Blocked by:** 02, 03, 04, 05, 06. **Status:** done. **Size:** source 0;
 the test is about 300 lines.
 
 Files: `editors/vscode/test/lifecycle-orders.test.mjs` (new).
