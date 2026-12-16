@@ -204,7 +204,7 @@ impl<'a> Checks<'a> {
         let mut seen: FxHashSet<(Span, Iri, Iri)> = FxHashSet::default();
         for (i, t) in triples
             .into_iter()
-            .filter(|(_, t)| predicates.contains(&t.p))
+            .filter(|(_, t)| !t.unresolved && predicates.contains(&t.p))
         {
             let (Node::Iri(s), Node::Literal { value, lang, .. }) = (&t.s, &t.o) else {
                 continue;
@@ -400,7 +400,7 @@ impl<'a> Checks<'a> {
                         d.parsed
                             .triples
                             .iter()
-                            .any(|t| t.s == Node::Iri(o) && props.contains(&t.p))
+                            .any(|t| !t.unresolved && t.s == Node::Iri(o) && props.contains(&t.p))
                     })
             };
             let checks = [
@@ -1223,6 +1223,23 @@ mod tests {
                 "\" pump\"",
                 "Label \"pump\" is also the label of ex:Pump"
             )]
+        );
+    }
+
+    /// A label written with an undeclared datatype prefix describes
+    /// nothing, in the knowledge index as in the analysis: it collides with
+    /// no other label, on neither term.
+    #[test]
+    fn a_label_with_an_undeclared_datatype_prefix_collides_with_nothing() {
+        let files = [(
+            "a.ttl",
+            "ex:A a owl:Class ; rdfs:label \"Foo\"^^zz:dt .\n\
+             ex:B a owl:Class ; rdfs:label \"Foo\" .\n",
+        )];
+        let found = by_default(&files, "a.ttl");
+        assert!(
+            found.iter().all(|(code, ..)| code != DUPLICATE_LABEL),
+            "{found:?}"
         );
     }
 
