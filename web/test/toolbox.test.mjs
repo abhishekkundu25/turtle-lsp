@@ -94,6 +94,22 @@ test("5,000 problems draw in under half a second, the list is capped at 500 and 
   }
 })
 
+test("a problem's location in a CRLF file selects the term", async (t) => {
+  const { page, close, errors } = await open()
+  t.after(close)
+  await ready(page)
+  await tab(page, "Validate").click()
+  // From a file: a pasted text has its line ends changed by the paste box.
+  const text = "# one\r\n# two\r\nxxx:s <urn:p> <urn:o> .\r\n"
+  await page.locator("#picker").setInputFiles([{ name: "crlf.ttl", mimeType: "text/turtle", buffer: Buffer.from(text) }])
+  const row = page.locator('[data-loc="crlf.ttl"][data-line="2"]').first()
+  await row.waitFor()
+  await row.click()
+  const selected = await editor(page).evaluate((ed) => ed.value.slice(ed.selectionStart, ed.selectionEnd))
+  assert.equal(selected, "xxx:s")
+  assert.deepEqual(errors, [])
+})
+
 test("a 20,000-line file draws the lines in view only, edits quickly, and draws the lines scrolled to", async () => {
   const { page, errors, close } = await open()
   try {

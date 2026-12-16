@@ -56,7 +56,12 @@ test("text helpers: a line ends at \\n, \\r\\n or a lone \\r, as the engine coun
   assert.deepEqual(starts, [0, 2, 5, 7, 8, 10])
   assert.deepEqual([0, 1, 2, 3, 4, 5].map((l) => lineAt(text, starts, l)), ["a", "b", "c", "", "d", ""])
   assert.equal(offsetOf(starts, text, { line: 1, character: 1 }), 3)
-  for (let o = 0; o <= text.length; o++) assert.equal(offsetOf(starts, text, positionAt(starts, o)), o)
+  // Each offset is its position's offset; between a \r and its \n it is the end of the line's content.
+  for (let o = 0; o <= text.length; o++) assert.equal(offsetOf(starts, text, positionAt(starts, o)), o === 4 ? 3 : o)
+  // A column past the end of its line is the end of the line's content, a line past the last the end of the text.
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((line) => offsetOf(starts, text, { line, character: 4294967295 })), [1, 3, 6, 7, 9, 10, 10])
+  // A column inside a surrogate pair is the pair's start.
+  assert.deepEqual([0, 1, 2, 3, 4].map((character) => offsetOf([0], "a😀b", { line: 0, character })), [0, 1, 1, 3, 4])
   // A quick fix on the line after a lone CR replaces that line's text, not the end of the file.
   const fix = { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, newText: "B" }
   assert.equal(applyEdits("ex:a\rb .\r", [fix]), "ex:a\rB .\r")

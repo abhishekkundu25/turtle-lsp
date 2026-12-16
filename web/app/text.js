@@ -84,8 +84,23 @@ function firstAtOrAfter(xs, v) {
   return lo
 }
 
-/** The offset of LSP position `p` in `text`, clamped to the text. */
-export const offsetOf = (starts, text, p) => Math.min(text.length, (starts[p.line] ?? text.length) + p.character)
+/**
+ * The offset of LSP position `p` in `text`, where the engine puts it
+ * (`clamped` in src/analysis.rs): a line past the last is the end of the
+ * text, a column past the end of its line is the end of the line's content
+ * (before its \r\n, \n or \r), and a column inside a surrogate pair is the
+ * pair's start.
+ */
+export function offsetOf(starts, text, p) {
+  const start = starts[p.line]
+  if (start === undefined) return text.length
+  let end = p.line + 1 < starts.length ? starts[p.line + 1] : text.length
+  if (end > start && text.charCodeAt(end - 1) === 10) end--
+  if (end > start && text.charCodeAt(end - 1) === 13) end--
+  const at = Math.min(end, start + p.character)
+  const pair = at > start && (text.charCodeAt(at) & 0xfc00) === 0xdc00 && (text.charCodeAt(at - 1) & 0xfc00) === 0xd800
+  return pair ? at - 1 : at
+}
 
 /** The LSP position of `offset` (binary search over `starts`). */
 export function positionAt(starts, offset) {

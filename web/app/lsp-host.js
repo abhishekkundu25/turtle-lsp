@@ -56,10 +56,11 @@ function change(doc, changes) {
       doc.text = replaceSpans(text, starts, run.reverse())
       continue
     }
-    // A range that ends before it starts: its text goes between them, as it
-    // always went.
+    // A range that ends before it starts is the range between the two, as
+    // the engine takes it.
     const { range, text: insert } = changes[i++]
-    doc.text = text.slice(0, offsetOf(starts, text, range.start)) + insert + text.slice(offsetOf(starts, text, range.end))
+    const [a, b] = [offsetOf(starts, text, range.start), offsetOf(starts, text, range.end)]
+    doc.text = text.slice(0, Math.min(a, b)) + insert + text.slice(Math.max(a, b))
     linesOf.delete(doc)
   }
 }
@@ -207,6 +208,10 @@ export class EmbeddedServer {
   }
 
   async initialize(params) {
+    // The host's copy of a document counts columns as JavaScript strings
+    // do: the engine is asked for UTF-16, whatever the client offers.
+    const general = { ...params.capabilities?.general, positionEncodings: ["utf-16"] }
+    params = { ...params, capabilities: { ...params.capabilities, general } }
     this.initParams = params
     const { messages } = this.engine.call("lsp_start", { params })
     const init = messages.find((m) => m.id === 0 && "result" in m)

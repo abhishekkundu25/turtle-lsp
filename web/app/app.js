@@ -585,9 +585,11 @@ function showLocation(name, range) {
   if (!f) return
   if (S.current !== name) select(name)
   const ed = $("editor")
-  const starts = startsOf(f)
+  // In the textarea's value, where each line ends with one \n: the file's
+  // text may have \r\n.
+  const starts = lineStarts(ed.value)
   ed.focus({ preventScroll: true })
-  ed.setSelectionRange(offsetOf(starts, f.text, range.start), offsetOf(starts, f.text, range.end))
+  ed.setSelectionRange(offsetOf(starts, ed.value, range.start), offsetOf(starts, ed.value, range.end))
   ed.scrollTop = Math.max(0, range.start.line * LINE_H - ed.clientHeight / 3)
   S.currentLine = { name, line: range.start.line }
   renderEditor()
