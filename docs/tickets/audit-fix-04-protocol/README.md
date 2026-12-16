@@ -28,7 +28,7 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 | 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | todo | 12-17 | `tests/refresh_oracle.rs` (new) |
 | 19 | [One "newest job wins" worker](19-worker-latest.md) | — (plan items O2, O7) | todo | 17, 21 (lock) | `src/worker.rs`, **`src/features/shacl_validate.rs`**, **`src/server/shacl.rs`**, **`src/reasoning/worker.rs`**, `src/reasoning/diagnostics.rs`, **`src/server/reasoning.rs`**, **`src/server/workspace_diagnostics.rs`** |
 | 20 | [The main loop does not wait for a proof, or validate after a query edit](20-main-loop-leftovers.md) | — (plan items P8, P6) | done | — | `src/features/hover.rs`, **`src/ide/display.rs`** (~:32-50), **`src/server.rs`** (~:768, ~:1057-1060, the hover arm), **`src/server/tests.rs`**, `test/reasoning-hover.test.mjs` |
-| 21 | [One mirror of the index for worker threads](21-knowledge-mirror.md) | — (issue #71) | todo | — | `src/knowledge/mirror.rs` (new), **`src/knowledge.rs`** (one `mod` line), **`src/server/workspace_diagnostics.rs`** (~:285, ~:299-333), `src/extensions/graph.rs`, `src/extensions/mod.rs`, `test/graph.test.mjs` |
+| 21 | [One mirror of the index for worker threads](21-knowledge-mirror.md) | — (issue #71) | done | — | `src/knowledge/mirror.rs` (new), **`src/knowledge.rs`** (one `mod` line), **`src/server/workspace_diagnostics.rs`** (~:285, ~:299-333), `src/extensions/graph.rs`, `src/extensions/mod.rs`, `test/graph.test.mjs` |
 | 22 | [A reasoning run stops inside a round](22-in-round-cancel.md) | — (needs turbowl#22; can move to PR 12) | todo | the release of turbowl#22 | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, **`src/reasoning/worker.rs`** (tests), **`test/query-lsp.test.mjs`** |
 | 23 | [Close-out, PR 04](23-close-out.md) | — | todo | 01-18, 20; 19, 21 and 22 each done or moved to PR 12 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `ARCHITECTURE.md`, `AGENTS.md`, `editors/vscode/schemas/turtle-lsp.schema.json`, the spec, this README |
 
@@ -189,6 +189,16 @@ ticket is written for):
   cost is one comparison of the two texts per change of a document that has
   results (about 23 µs per MB). `relatedInformation` locations and the line
   numbers written in a reasoning message are not moved.
+
+- **21:** the move alone. On `main` (a workspace of 100 files and 20,000
+  triples, best of five, machine under load): a `turtle/graph` request with
+  the default parameters takes 194 ms the first time and 111 to 199 ms
+  after; with one node and one layout step, 3.5 ms and 2.7 ms. The copy of
+  the index is at most the 3.5 ms, under 2% of a default request and
+  inside its noise, so the budget "at most half the time of the first" has
+  nothing to gain from a kept mirror: none is kept, and no test of that
+  budget is added. `Mirror` is in `src/knowledge/mirror.rs`; the graph
+  request syncs a new one in place of `rebuild`, which is deleted.
 
 ## Follow-ups
 

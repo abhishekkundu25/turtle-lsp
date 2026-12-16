@@ -40,6 +40,8 @@ pub(crate) use facts::{
     DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY,
     header_properties, text_key,
 };
+mod mirror;
+pub(crate) use mirror::Mirror;
 mod read;
 pub(crate) use read::Description;
 mod update;
