@@ -696,14 +696,18 @@ fn load_file(
             }
         }
     }
-    let kept = Kept {
-        modified,
-        len: meta.len(),
-        prefixes,
-        network: inputs.network,
-        onto: o.clone(),
-    };
-    memo.files.insert(key, kept);
+    // A JSON-LD file whose context failed is read again next pass: the
+    // context may be there by then.
+    if o.analysis.parsed.syntax != Syntax::JsonLd || o.truncated.is_none() {
+        let kept = Kept {
+            modified,
+            len: meta.len(),
+            prefixes,
+            network: inputs.network,
+            onto: o.clone(),
+        };
+        memo.files.insert(key, kept);
+    }
     Ok((o, true))
 }
 

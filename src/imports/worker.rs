@@ -972,6 +972,48 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A context that failed once is asked for again on the next pass: the
+    /// parse that missed it is not kept.
+    #[test]
+    fn a_failed_context_is_tried_again_on_the_next_pass() {
+        let root = tmp("context-again");
+        let served = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on = served.clone();
+        let (base, _) = serve_with(move |path| match path {
+            "/ctx.jsonld" if on.load(std::sync::atomic::Ordering::SeqCst) => {
+                document("application/ld+json", CONTEXT)
+            }
+            _ => NOT_FOUND.into(),
+        });
+        fs::write(
+            root.join("o.jsonld"),
+            USES.replace("ctx.jsonld", &format!("{base}/ctx.jsonld")),
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o" uri="o.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let mut j = job(&["http://ex.com/o"], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let mut memo = Memo::default();
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            matches!(statuses(&first)["http://ex.com/o"], Status::Truncated(..)),
+            "{:?}",
+            first.status
+        );
+        served.store(true, std::sync::atomic::Ordering::SeqCst);
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            matches!(statuses(&again)["http://ex.com/o"], Status::Loaded(_)),
+            "{:?}",
+            again.status
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_local_import_uses_its_folders_prefixes() {
         let root = tmp("folder-prefixes");
