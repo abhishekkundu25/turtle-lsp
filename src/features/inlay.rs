@@ -30,18 +30,21 @@ pub fn inlay_hints(
         let Some((at, local)) = placed(a.parsed.syntax, &a.text, r) else {
             continue;
         };
-        out.extend(label_hint(k, &r.iri, local, mode, || a.position(enc, at)));
+        if (from..=to).contains(&at) {
+            out.extend(label_hint(k, &r.iri, local, mode, || a.position(enc, at)));
+        }
     }
     out
 }
 
 /// Where the label hint of `r` goes in `text`, a document of `syntax`, and
 /// the local name written there; `None` where no name is written for the
-/// label to stand beside. In Turtle, JSON-LD and OWL Functional syntax the
-/// hint follows the term. In XML it follows the markup that closes the
-/// term: an attribute value's closing quote, or the end tag of an
-/// element's text (`</IRI>`); none follows a qualified name, an element's
-/// or an attribute's, where it would part the name from what comes next.
+/// label to stand beside. In Turtle and OWL Functional syntax the hint
+/// follows the term, in JSON-LD the string's closing quote. In XML it
+/// follows the markup that closes the term: an attribute value's closing
+/// quote, or the end tag of an element's text (`</IRI>`); none follows a
+/// qualified name, an element's or an attribute's, where it would part the
+/// name from what comes next.
 fn placed<'a>(syntax: Syntax, text: &'a str, r: &'a Ref) -> Option<(u32, &'a str)> {
     let local = match r.form {
         // No name is written at an anchor for the label to stand beside.
@@ -56,8 +59,10 @@ fn placed<'a>(syntax: Syntax, text: &'a str, r: &'a Ref) -> Option<(u32, &'a str
         | Syntax::TriG
         | Syntax::NTriples
         | Syntax::NQuads
-        | Syntax::JsonLd
         | Syntax::OwlFunctional => r.span.end,
+        Syntax::JsonLd => {
+            r.span.end + u32::from(text.as_bytes().get(r.span.end as usize) == Some(&b'"'))
+        }
         Syntax::RdfXml | Syntax::OwlXml => {
             let rest = &text[r.span.end as usize..];
             let next = rest.trim_start_matches([' ', '\t', '\n', '\r']);
@@ -495,12 +500,55 @@ mod tests {
         let want = hints_after(
             text,
             &[
-                ("\"ex:p", "pump"),
-                ("\\u0041€€:p", "pump"),
-                ("1, \"ex:p", "pump"),
+                ("\"ex:p\"", "pump"),
+                ("\\u0041€€:p\"", "pump"),
+                ("1, \"ex:p\"", "pump"),
             ],
         );
         assert_eq!(got, want);
+    }
+
+    /// S8-9: a JSON-LD hint follows the string's closing quote, not the
+    /// name inside it.
+    #[test]
+    fn a_jsonld_hint_follows_the_closing_quote() {
+        let text = r#"{"@context": {"ex": "http://example.org/", "rdfs": "http://www.w3.org/2000/01/rdf-schema#"},
+"@graph": [{"@id": "ex:Person", "rdfs:label": "A person"},
+{"@id": "ex:a", "@type": "ex:Person"}]}"#;
+        let got = shown(text, Syntax::JsonLd, InlayLabels::All, 0, 99);
+        let want = hints_after(
+            text,
+            &[
+                ("\"@id\": \"ex:Person\"", "A person"),
+                ("\"rdfs:label\"", "label"),
+                ("\"@type\": \"ex:Person\"", "A person"),
+            ],
+        );
+        assert_eq!(got, want);
+    }
+
+    /// A4-14: a reference that overlaps the range asked for gets no hint
+    /// when the hint would sit outside it.
+    #[test]
+    fn no_hint_is_placed_outside_the_range() {
+        let text = "@prefix ex: <http://example.org/> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    ex:P0042 rdfs:label \"pump pressure\" .\n\
+                    ex:x ex:p ex:P0042 .\n";
+        let uri = "file:///t.ttl";
+        let a = Arc::new(Analysis::new(uri.into(), text, Arc::default(), true));
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a.clone());
+        let hints = |end: Position| {
+            let range = Range::new(Position::new(3, 0), end);
+            inlay_hints(&a, &k, Encoding::Utf16, range, InlayLabels::Opaque)
+                .into_iter()
+                .map(|h| h.position)
+                .collect::<Vec<_>>()
+        };
+        // The range ends inside `ex:P0042` of line 3: its hint, after it, is out.
+        assert_eq!(hints(Position::new(3, 13)), []);
+        assert_eq!(hints(Position::new(3, 18)), [Position::new(3, 18)]);
     }
 
     #[test]

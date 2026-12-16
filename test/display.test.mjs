@@ -125,6 +125,21 @@ describe("display (UTF-16 positions)", () => {
     assert.equal(hints[0].position.line, line)
   })
 
+  test("inlay hints: none outside the range asked, and a JSON-LD hint after the closing quote", async () => {
+    // A range that ends inside the second ex:P0042: its hint, after it, is out.
+    const second = positionOf(data, "ex:café ex:P0042")
+    const range = { start: { line: second.line, character: 0 }, end: { line: second.line, character: second.character - 2 } }
+    assert.deepEqual(await s.request("textDocument/inlayHint", { textDocument: { uri }, range }), [])
+    const json = '{"@context": {"ex": "https://example.com/plant#"}, "@id": "ex:pump1", "ex:P0042": 1}\n'
+    const jsonUri = uriOf(path.join(dir, "__inlay.jsonld"))
+    s.open(jsonUri, json, "jsonld")
+    await s.diagnosticsFor(jsonUri)
+    const hints = await s.request("textDocument/inlayHint", { textDocument: { uri: jsonUri }, range: wholeFile })
+    s.close(jsonUri)
+    const quote = positionOf(json, '"ex:P0042"')
+    assert.deepEqual(labels(hints), [["pump pressure", quote.line, quote.character]])
+  })
+
   test("didChangeConfiguration switches labels to all, then off", async () => {
     s.notify("workspace/didChangeConfiguration", { settings: { turtle: { inlayHints: { labels: "all" } } } })
     const all = await s.request("textDocument/inlayHint", { textDocument: { uri }, range: wholeFile })
