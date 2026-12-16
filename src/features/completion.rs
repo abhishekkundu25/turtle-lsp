@@ -928,7 +928,8 @@ pub(crate) fn items<E: Into<Option<TextEdit>>>(
 
 /// The items whose edit is `replace`, which ends at byte `end` of `text`
 /// where a token starts that they would join (`true2020`, `:Pump"pump"`):
-/// each is written with a space after it.
+/// each is written with a space after it. Not a prefix (`ex:`): half a
+/// name, typed on from its end.
 pub(crate) fn spaced(items: &mut [CompletionItem], replace: Range, text: &str, end: usize) {
     let joins = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '"' | '\'');
     if !text[end..].starts_with(joins) {
@@ -937,6 +938,7 @@ pub(crate) fn spaced(items: &mut [CompletionItem], replace: Range, text: &str, e
     for item in items {
         if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit
             && e.range == replace
+            && !e.new_text.ends_with(':')
         {
             e.new_text.push(' ');
         }
@@ -1343,6 +1345,13 @@ pub(crate) mod tests {
             panic!("no edit")
         };
         assert_eq!(e.new_text, "true ");
+        // Oracle (Neon review): a prefix is half a name, which the user
+        // types on from its end: no space after it.
+        let item = items.iter().find(|i| i.label == "ex:").expect("ex:");
+        let Some(CompletionTextEdit::Edit(e)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        assert_eq!(e.new_text, "ex:");
         // Before a delimiter, no space.
         let items = items_at(
             "@prefix ex: <http://example.org/> .\nex:s ex:p .\n",
