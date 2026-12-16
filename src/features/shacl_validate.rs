@@ -35,6 +35,7 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::clock::elapsed;
+use crate::features::curation::prefixes_of;
 use crate::features::diagnostics::SOURCE;
 use crate::features::hover::short;
 use crate::features::navigation;
@@ -945,16 +946,20 @@ impl Placer<'_, '_, '_> {
         }
     }
 
-    fn name(&mut self, d: u32, id: Id) -> String {
+    /// The prefixes IRIs in document `d` are named with: those it
+    /// declares, or in JSON-LD those it writes.
+    fn prefixes(&mut self, d: u32) -> &PrefixMap {
         let a = self.doc(d).clone();
-        let prefixes = self.prefixes.entry(d).or_insert_with(|| a.prefix_map());
-        term_name(self.g, prefixes, id)
+        self.prefixes.entry(d).or_insert_with(|| prefixes_of(&a))
+    }
+
+    fn name(&mut self, d: u32, id: Id) -> String {
+        let g = self.g;
+        term_name(g, self.prefixes(d), id)
     }
 
     fn path_name(&mut self, d: u32, p: &Path) -> String {
-        let a = self.doc(d).clone();
-        let prefixes = self.prefixes.entry(d).or_insert_with(|| a.prefix_map());
-        path_name(prefixes, p)
+        path_name(self.prefixes(d), p)
     }
 
     fn diagnostic(&mut self, r: &ValidationResult) -> Option<(String, Diagnostic)> {
@@ -2012,6 +2017,67 @@ mod tests {
     }
 
     const PERSON_SHAPES: &str = "ex:S a sh:NodeShape ; sh:targetClass ex:P ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:age ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] ;\n  sh:property [ sh:path ex:knows ; sh:class ex:P ] ;\n  sh:property [ sh:path ex:nick ; sh:maxCount 1 ] .\n";
+
+    /// B1/S7/B1-S7-8: a result in a JSON-LD file names IRIs with the
+    /// prefixes the file writes.
+    #[test]
+    fn jsonld_results_name_iris_with_the_documents_prefixes() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:maxCount 1 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.jsonld",
+            r#"{ "@context": { "ex": "http://example.com/" }, "@id": "ex:b", "@type": "ex:C", "ex:p": [ {"@id": "ex:y"}, 5 ] }"#,
+        );
+        assert_eq!(
+            found(vec![shapes, data]),
+            ["file:///w/data.jsonld: ex:p of ex:b: expected at most 1 value(s)"]
+        );
+    }
+
+    /// The class of B1/S7/B1-S7-8: the same data in Turtle, JSON-LD and
+    /// OWL Functional syntax gets the same message.
+    #[test]
+    fn a_message_reads_the_same_in_every_syntax() {
+        let shapes = || {
+            analysis(
+                "file:///w/shapes.ttl",
+                &format!(
+                    "{HEAD}ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:maxCount 1 ] , [ sh:path ex:p ; sh:class ex:D ] .\n"
+                ),
+            )
+        };
+        let data = [
+            (
+                "file:///w/data.ttl",
+                "@prefix ex: <http://example.com/> .\nex:b a ex:C ; ex:p ex:y, ex:z .\n",
+            ),
+            (
+                "file:///w/data.jsonld",
+                r#"{ "@context": { "ex": "http://example.com/" }, "@id": "ex:b", "@type": "ex:C", "ex:p": [ {"@id": "ex:y"}, {"@id": "ex:z"} ] }"#,
+            ),
+            (
+                "file:///w/data.ofn",
+                "Prefix(ex:=<http://example.com/>)\nOntology(\nClassAssertion(ex:C ex:b)\nObjectPropertyAssertion(ex:p ex:b ex:y)\nObjectPropertyAssertion(ex:p ex:b ex:z)\n)\n",
+            ),
+        ];
+        let messages: Vec<Vec<String>> = data
+            .iter()
+            .map(|(uri, text)| {
+                found(vec![shapes(), analysis(uri, text)])
+                    .into_iter()
+                    .map(|m| m.trim_start_matches(&format!("{uri}: ")).to_string())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(messages[0].len(), 3, "{messages:?}");
+        assert!(messages[0].iter().all(|m| !m.contains('<')), "{messages:?}");
+        assert_eq!(messages[1], messages[0]);
+        assert_eq!(messages[2], messages[0]);
+    }
 
     #[test]
     fn jsonld_results_on_the_key_value_id_or_brace() {

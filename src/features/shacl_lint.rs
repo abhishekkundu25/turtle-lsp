@@ -13,6 +13,7 @@
 //! unknown-term already reports typos.
 
 use crate::analysis::Analysis;
+use crate::features::curation::prefixes_of;
 use crate::features::hover::short;
 use crate::knowledge::{DocId, Knowledge, namespace_of};
 use crate::rdf::Graph;
@@ -92,7 +93,7 @@ impl Ctx<'_> {
 
     fn name(&mut self, iri: &str) -> String {
         let a = self.a;
-        short(iri, self.prefixes.get_or_insert_with(|| a.prefix_map()))
+        short(iri, self.prefixes.get_or_insert_with(|| prefixes_of(a)))
     }
     fn push(&mut self, span: Span, error: bool, code: &'static str, message: String) {
         self.out.push(Finding {
@@ -651,6 +652,44 @@ mod tests {
                     "Shape ex:Gone is not described anywhere in the workspace".to_owned()
                 ),
             ]
+        );
+    }
+
+    /// B1/S7/B1-S7-8: a lint message in a JSON-LD shapes file names IRIs
+    /// with the prefixes the file writes.
+    #[test]
+    fn a_jsonld_shapes_file_is_named_with_its_prefixes() {
+        let text = r#"{
+  "@context": { "sh": "http://www.w3.org/ns/shacl#", "ex": "http://example.org/",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#", "owl": "http://www.w3.org/2002/07/owl#",
+    "sh:path": {"@type": "@id"}, "sh:targetClass": {"@type": "@id"},
+    "sh:class": {"@type": "@id"}, "rdfs:subClassOf": {"@type": "@id"} },
+  "@graph": [
+    { "@id": "ex:C", "@type": "owl:Class", "rdfs:subClassOf": "ex:C" },
+    { "@id": "ex:S", "@type": "sh:NodeShape", "sh:targetClass": "ex:C",
+      "sh:property": { "sh:path": "ex:p", "sh:class": "ex:Missing" } },
+    { "@id": "ex:a", "@type": "ex:C", "ex:p": {"@id": "ex:x"} }
+  ]
+}"#;
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.jsonld".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.jsonld", Source::Open, a.clone());
+        let messages: Vec<String> = lint(&a, &k)
+            .into_iter()
+            .filter(|f| f.code == "shacl-unknown-class")
+            .map(|f| f.message)
+            .collect();
+        assert!(
+            !messages.is_empty()
+                && messages
+                    .iter()
+                    .all(|m| m.contains("ex:Missing") && !m.contains('<')),
+            "{messages:?}"
         );
     }
 
