@@ -140,6 +140,42 @@ pub(crate) fn turtle_lang(tag: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A literal as Turtle (and SPARQL) writes it: the integers, decimals and
+/// booleans that Turtle reads back with their datatype bare, a string
+/// quoted, a language tag after it, any other datatype written by
+/// `name_datatype`.
+pub(crate) fn literal(
+    value: &str,
+    datatype: &str,
+    lang: Option<&str>,
+    dir: Option<&str>,
+    name_datatype: &mut dyn FnMut(&str) -> String,
+) -> String {
+    let quoted = quoted(value);
+    if let Some(lang) = lang {
+        return match dir {
+            Some(d) => format!("{quoted}@{lang}--{d}"),
+            None => format!("{quoted}@{}", turtle_lang(lang)),
+        };
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let bare = match datatype.strip_prefix(super::XSD).unwrap_or("") {
+        "string" => return quoted,
+        "boolean" => matches!(value, "true" | "false"),
+        "integer" => digits(unsigned),
+        "decimal" => unsigned
+            .split_once('.')
+            .is_some_and(|(i, f)| (i.is_empty() || digits(i)) && digits(f)),
+        _ => false,
+    };
+    if bare {
+        value.to_owned()
+    } else {
+        format!("{quoted}^^{}", name_datatype(datatype))
+    }
+}
+
 /// The map between the offsets of a string's value and those of its raw
 /// text (after the opening delimiter). An offset inside an escape has no
 /// counterpart.
@@ -364,5 +400,82 @@ mod tests {
         assert!(StringMap::new("42", "x").is_none());
         assert!(StringMap::new("a\\nb\"", "a b").is_none());
         assert!(StringMap::new("ab", "abc").is_none());
+    }
+
+    #[test]
+    fn literals_are_written_as_turtle() {
+        let x = |l: &str| format!("{}{l}", crate::syntax::XSD);
+        let t = |value: &str, dt: &str, lang| {
+            literal(value, &x(dt), lang, None, &mut |d| {
+                d.replace(crate::syntax::XSD, "xsd:")
+            })
+        };
+        assert_eq!(t("a \"b\"\n", "string", None), r#""a \"b\"\n""#);
+        assert_eq!(t("Mill", "langString", Some("en")), r#""Mill"@en"#);
+        assert_eq!(t("-12", "integer", None), "-12");
+        assert_eq!(t("1.5", "decimal", None), "1.5");
+        assert_eq!(t("+.5", "decimal", None), "+.5");
+        assert_eq!(t("1", "decimal", None), r#""1"^^xsd:decimal"#);
+        assert_eq!(t("true", "boolean", None), "true");
+        assert_eq!(t("1", "boolean", None), r#""1"^^xsd:boolean"#);
+        assert_eq!(t("1e3", "double", None), r#""1e3"^^xsd:double"#);
+        assert_eq!(t("x", "langString", Some("base")), r#""x"@BASE"#);
+    }
+
+    /// The class of A1/S7/S7-10 and B1/S7/B1-S7-4: a literal written by
+    /// [`literal`] reads back as the same literal, whatever its lexical
+    /// form, script or characters.
+    #[test]
+    fn a_written_literal_reads_back_as_itself() {
+        use crate::syntax::{Node, PrefixMap, Syntax, XSD, parse};
+        let x = |l: &str| format!("{XSD}{l}");
+        let dts = ["integer", "decimal", "double", "boolean", "string", "date"];
+        let forms = [
+            "1", "+1", "-0", "007", "1.", ".5", "+.5", "-.5", "1.50", "1e3", "1E-3", "INF", "NaN",
+            "true", "false", "1", "0", "TRUE", " 1", "1 ", "",
+        ];
+        let mut cases: Vec<(String, String, Option<&str>, Option<&str>)> = Vec::new();
+        for dt in dts {
+            for f in forms {
+                cases.push((f.to_string(), x(dt), None, None));
+            }
+        }
+        for text in [
+            "กำลัง",
+            "हिन्दी",
+            "e\u{301}",
+            "tab\tline\nret\r\u{8}\u{c}\u{1}\u{7f}",
+            "a \"quote\" and \\ back",
+            "'single'",
+            "",
+        ] {
+            cases.push((text.to_string(), x("string"), None, None));
+            cases.push((text.to_string(), x("langString"), Some("th"), None));
+            cases.push((text.to_string(), x("custom"), None, None));
+        }
+        let rdf_dir = "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString";
+        cases.push(("مرحبا".into(), rdf_dir.into(), Some("ar"), Some("rtl")));
+        cases.push(("x".into(), x("langString"), Some("prefix"), None));
+        for (value, dt, lang, dir) in cases {
+            let written = literal(&value, &dt, lang, dir, &mut |d| format!("<{d}>"));
+            let text = format!("<http://e/s> <http://e/p> {written} .\n");
+            let p = parse(&text, &PrefixMap::default(), Syntax::Turtle);
+            assert!(p.errors.is_empty(), "{written}: {:?}", p.errors);
+            let Node::Literal {
+                value: v,
+                datatype: d,
+                lang: l,
+                dir: r,
+            } = &p.triples[0].o
+            else {
+                panic!("{written}: {:?}", p.triples[0].o);
+            };
+            assert_eq!(&**v, value, "{written}");
+            assert_eq!(l.as_deref(), lang, "{written}");
+            assert_eq!(r.map(|r| r.as_str()), dir, "{written}");
+            if lang.is_none() {
+                assert_eq!(d.as_str(), dt, "{written}");
+            }
+        }
     }
 }

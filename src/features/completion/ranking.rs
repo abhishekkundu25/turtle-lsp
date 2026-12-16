@@ -17,7 +17,7 @@
 use crate::analysis::Analysis;
 use crate::knowledge::{DocId, Knowledge, Shape, namespace_of};
 use crate::syntax::lexer::{Kind, Token};
-use crate::syntax::{Iri, Node, PrefixMap, RDF_TYPE, Role, Span, XSD};
+use crate::syntax::{Iri, Node, PrefixMap, RDF_TYPE, Role, Span, XSD, strings};
 use crate::vocab::{TermKind, VOCABS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{LazyLock, OnceLock};
@@ -238,14 +238,25 @@ pub(crate) fn objects_for(
                     for v in pc.in_values.iter().flatten() {
                         match v {
                             Node::Iri(i) => r.hit(*i, REQUIRED, Some(detail.clone()), true),
-                            Node::Literal { .. } => {
-                                if let Some(text) = turtle_literal(v, prefixes)
-                                    && {
-                                        #[cfg(test)]
-                                        LITERAL_CHECKS.with(|c| c.set(c.get() + 1));
-                                        literals.insert(text.clone())
-                                    }
-                                {
+                            Node::Literal {
+                                value,
+                                datatype,
+                                lang,
+                                dir,
+                            } => {
+                                let text = strings::literal(
+                                    value,
+                                    datatype,
+                                    lang.as_deref(),
+                                    dir.map(|d| d.as_str()),
+                                    &mut |dt| {
+                                        super::shorten(dt, prefixes)
+                                            .unwrap_or_else(|| format!("<{dt}>"))
+                                    },
+                                );
+                                #[cfg(test)]
+                                LITERAL_CHECKS.with(|c| c.set(c.get() + 1));
+                                if literals.insert(text.clone()) {
                                     r.literals.push((text, detail.clone()));
                                 }
                             }
@@ -725,77 +736,9 @@ fn shape_name(k: &Knowledge, doc: DocId, shape: &Shape, prefixes: &PrefixMap) ->
     }
 }
 
-/// A literal written as Turtle, with its datatype shortened where possible.
-fn turtle_literal(n: &Node, prefixes: &PrefixMap) -> Option<String> {
-    let Node::Literal {
-        value,
-        datatype,
-        lang,
-        dir,
-    } = n
-    else {
-        return None;
-    };
-    let quoted = || crate::syntax::strings::quoted(value);
-    if let Some(l) = lang {
-        return Some(match dir {
-            Some(d) => format!("{}@{}--{d}", quoted(), &**l),
-            None => format!("{}@{}", quoted(), crate::syntax::strings::turtle_lang(l)),
-        });
-    }
-    let local = datatype.strip_prefix(XSD).unwrap_or("");
-    let bare = match local {
-        "string" => return Some(quoted()),
-        "boolean" => matches!(&**value, "true" | "false"),
-        "integer" => is_integer(value),
-        "decimal" => value.split_once('.').is_some_and(|(i, f)| {
-            (i.is_empty() || is_integer(i))
-                && !f.is_empty()
-                && f.bytes().all(|b| b.is_ascii_digit())
-        }),
-        _ => false,
-    };
-    if bare {
-        return Some(value.to_string());
-    }
-    let dt = super::shorten(datatype, prefixes).unwrap_or_else(|| format!("<{}>", &**datatype));
-    Some(format!("{}^^{dt}", quoted()))
-}
-
-fn is_integer(s: &str) -> bool {
-    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lit(value: &str, dt: &str, lang: Option<&str>) -> Node {
-        Node::Literal {
-            value: value.into(),
-            datatype: Iri::intern(dt),
-            lang: lang.map(Iri::intern),
-            dir: None,
-        }
-    }
-
-    #[test]
-    fn literals_are_written_as_turtle() {
-        let x = |l: &str| format!("{XSD}{l}");
-        let pm = PrefixMap::from_iter([("xsd".to_string(), XSD.to_string())]);
-        let t = |n: Node| turtle_literal(&n, &pm).unwrap();
-        assert_eq!(t(lit("a \"b\"\n", &x("string"), None)), r#""a \"b\"\n""#);
-        assert_eq!(t(lit("Mill", &x("langString"), Some("en"))), r#""Mill"@en"#);
-        assert_eq!(t(lit("-12", &x("integer"), None)), "-12");
-        assert_eq!(t(lit("1.5", &x("decimal"), None)), "1.5");
-        assert_eq!(t(lit("true", &x("boolean"), None)), "true");
-        assert_eq!(t(lit("1e3", &x("double"), None)), r#""1e3"^^xsd:double"#);
-        assert_eq!(
-            turtle_literal(&lit("2026", &x("gYear"), None), &PrefixMap::default()).unwrap(),
-            format!("\"2026\"^^<{XSD}gYear>")
-        );
-    }
 
     use crate::knowledge::Source;
     use crate::syntax::PrefixMap as Prefixes;

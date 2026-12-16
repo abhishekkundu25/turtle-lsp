@@ -44,42 +44,11 @@ fn subject_term(s: &NamedOrBlankNode, prefixes: &PrefixMap) -> String {
     term(&s.clone().into(), prefixes)
 }
 
-/// A literal in Turtle: strings quoted, integers, decimals and booleans bare,
-/// other datatypes written by `datatype`.
+/// A literal in Turtle, other datatypes written by `datatype`.
 fn literal(l: &Literal, datatype: &mut dyn FnMut(&str) -> String) -> String {
-    let quoted = strings::quoted(l.value());
-    if let Some(lang) = l.language() {
-        return match l.direction() {
-            Some(d) => format!("{quoted}@{lang}--{d}"),
-            None => format!("{quoted}@{}", strings::turtle_lang(lang)),
-        };
-    }
+    let dir = l.direction().map(|d| d.to_string());
     let dt = l.datatype().as_str();
-    let bare = match dt.strip_prefix(XSD).unwrap_or("") {
-        "string" => return quoted,
-        "boolean" => matches!(l.value(), "true" | "false"),
-        "integer" => is_integer(l.value()),
-        "decimal" => is_decimal(l.value()),
-        _ => false,
-    };
-    if bare {
-        l.value().to_owned()
-    } else {
-        format!("{quoted}^^{}", datatype(dt))
-    }
-}
-
-fn is_integer(s: &str) -> bool {
-    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_decimal(s: &str) -> bool {
-    s.split_once('.').is_some_and(|(i, f)| {
-        (matches!(i, "" | "+" | "-") || is_integer(i))
-            && !f.is_empty()
-            && f.bytes().all(|b| b.is_ascii_digit())
-    })
+    strings::literal(l.value(), dt, l.language(), dir.as_deref(), datatype)
 }
 
 /// "N row(s)" / "N triple(s)".
@@ -389,20 +358,7 @@ fn full_term(t: &Term) -> String {
     match t {
         Term::NamedNode(n) => format!("<{}>", n.as_str()),
         Term::BlankNode(b) => format!("_:{}", b.as_str()),
-        Term::Literal(l) => {
-            let dt = l.datatype().as_str();
-            let numeric = l.language().is_none()
-                && match dt.strip_prefix(XSD) {
-                    Some("integer") => is_integer(l.value()),
-                    Some("decimal") => is_decimal(l.value()),
-                    _ => false,
-                };
-            if numeric {
-                l.value().to_owned()
-            } else {
-                literal(l, &mut |dt| format!("<{dt}>"))
-            }
-        }
+        Term::Literal(l) => literal(l, &mut |dt| format!("<{dt}>")),
         Term::Triple(t) => format!(
             "<<( {} <{}> {} )>>",
             full_term(&t.subject.clone().into()),

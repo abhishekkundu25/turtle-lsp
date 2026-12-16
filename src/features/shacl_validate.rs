@@ -44,7 +44,7 @@ use crate::rdf::graph::{Graph, Id, Term};
 use crate::shacl::sparql::{Cancel, TIMED_OUT};
 use crate::shacl::validate::{Compiled, compile, validate_compiled, validate_dataset};
 use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult};
-use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, XSD};
+use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, strings};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1106,25 +1106,13 @@ fn term_name(g: &Graph, prefixes: &PrefixMap, id: Id) -> String {
         Term::Iri(i) => short(&i, prefixes),
         Term::Blank(_) => "a blank node".into(),
         t => match t.literal() {
-            Some((lex, dt, lang)) => {
-                if let Some(l) = lang {
-                    match t.direction() {
-                        Some(d) => format!("{lex:?}@{}--{d}", l.as_str()),
-                        None => format!("{lex:?}@{}", l.as_str()),
-                    }
-                } else if dt.as_str() == format!("{XSD}string") {
-                    format!("{lex:?}")
-                } else if ["integer", "decimal", "double", "boolean"]
-                    .iter()
-                    .any(|l| dt.strip_prefix(XSD) == Some(l))
-                    && crate::shacl::literal::well_formed(&dt, lex, json::valid)
-                {
-                    // As Turtle writes them.
-                    lex.to_string()
-                } else {
-                    format!("{lex:?}^^{}", short(&dt, prefixes))
-                }
-            }
+            Some((lex, dt, lang)) => strings::literal(
+                lex,
+                &dt,
+                lang.as_ref().map(|l| l.as_str()),
+                t.direction().map(|d| d.as_str()),
+                &mut |dt| short(dt, prefixes),
+            ),
             None => "a triple term".into(),
         },
     }
@@ -1886,6 +1874,31 @@ mod tests {
         assert_eq!(
             messages("file:///w/g.trig"),
             ["ex:age of ex:c: expected at most 0 value(s)"]
+        );
+    }
+
+    /// A1/S7/S7-10, B1/S7/B1-S7-4: a value in a message is written as
+    /// Turtle reads it back: a decimal `1` keeps its datatype, and text is
+    /// written as it is, combining marks included.
+    #[test]
+    fn result_messages_write_literals_as_turtle_reads_them() {
+        let doc = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+                 ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:d ; sh:datatype xsd:integer ] .\n\
+                 ex:x ex:d \"1\"^^xsd:decimal .\n\
+                 ex:T sh:targetNode ex:a ; sh:property [ sh:path ex:r ; sh:maxLength 2 ] .\n\
+                 ex:a ex:r \"กำลัง\" .\n"
+            ),
+        );
+        let got = found(vec![doc]);
+        assert_eq!(
+            got,
+            [
+                "file:///w/a.ttl: \"1\"^^xsd:decimal (ex:d of ex:x) is not a valid xsd:integer literal",
+                "file:///w/a.ttl: \"กำลัง\" (ex:r of ex:a) is longer than 2 characters",
+            ]
         );
     }
 

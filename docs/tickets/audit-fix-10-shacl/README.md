@@ -25,7 +25,7 @@ earlier waves move some of them.
 | 12 | [`check` reports the reasoning findings the editor shows](12-check-reasoning.md) | `B1/S10/S10b-3` | todo | 11 (lock) | **`src/batch.rs`** (~:274, ~:293-297, ~:648-690), `src/reasoning/mod.rs`, `src/reasoning/worker.rs`, `src/server.rs` (`reason` ~:1962-1990), `src/cli/output.rs` (~:365-546), `src/cli/check.rs` (~:122-133), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`**, `test/cli-codes.test.mjs` |
 | 13 | [The "more problems" note takes the severity of what it hides](13-cap-note-severity.md) | `B2/T5/b2-T5-6` | done | — | `src/features/diagnostics.rs` (`syntax_errors` ~:574-624), `src/owx/mod.rs` (a test text), `test/lsp.test.mjs` |
 | 14 | [The Toolbox SHACL tab says "Incomplete"](14-toolbox-incomplete.md) | `B2/T10/b2-T10-1` | done | — | `web/app/app.js` (~:355-391, ~:523-551), `web/test/browser.test.mjs`, `web/test/engine.test.mjs` |
-| 15 | [One writer for a literal in Turtle form](15-literal-writer.md) | `A1/S7/S7-10`, `B1/S7/B1-S7-4` | todo | — | `src/syntax/strings.rs`, **`src/features/shacl_validate.rs`** (`term_name` ~:1052-1079), `src/query/render.rs` (~:49-84), **`src/features/completion/ranking.rs`** (~:787-823) |
+| 15 | [One writer for a literal in Turtle form](15-literal-writer.md) | `A1/S7/S7-10`, `B1/S7/B1-S7-4` | done | — | `src/syntax/strings.rs`, **`src/features/shacl_validate.rs`** (`term_name` ~:1052-1079), `src/query/render.rs` (~:49-84), **`src/features/completion/ranking.rs`** (~:787-823) |
 | 16 | [SHACL messages on a JSON-LD file use the file's prefixes](16-jsonld-message-prefixes.md) | `B1/S7/B1-S7-8` | todo | 08, 10, 15 (lock) | **`src/features/shacl_validate.rs`** (~:896-906), **`src/features/shacl_lint.rs`** (~:68-71) |
 | 17 | [`$PATH` and subqueries are found in the tokens](17-sparql-tokens.md) | `A1/S7/S7-4` (+dup `A1/A4/A4-09`), `A1/S7/S7-6` | todo | — | `src/shacl/sparql.rs` (~:91-130, ~:355-375), **`src/features/shacl_lint/sparql.rs`** (~:76, ~:162-263), **`src/shacl/validate/tests.rs`**, `test/shacl-sparql-lint.test.mjs` |
 | 18 | [The SHACL blank-node alias exists only in SHACL queries](18-blank-alias.md) | `A1/A1/A1-01` | todo | — | `src/rdf/dataset.rs` (~:34-86), **`src/shacl/validate.rs`** (~:2129, one line), `src/query/tests.rs` |
@@ -310,6 +310,10 @@ Each has a recommendation the ticket is written for.
   compiles the overlay, as before (the engine tests). The line
   `Index::new(g, Some(sparql::SHAPES_GRAPH))` of `report_known` is as it
   was, for ticket 18.
+- Ticket 15: the two old literal writers disagreed on `+.5` as an
+  `xsd:decimal` (`query::render` wrote it bare, completion quoted it).
+  The one writer follows the Turtle grammar (`DECIMAL ::= [+-]? [0-9]* '.'
+  [0-9]+`) and writes it bare.
 
 ## Follow-ups
 
