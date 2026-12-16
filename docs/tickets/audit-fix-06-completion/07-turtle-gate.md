@@ -21,7 +21,7 @@ dispatch (~:151-153) the guard (~:157-166) returns for `Kind::String`,
   literal with its language tag or `^^` datatype; an item whose
   replacement would span lines is dropped.
 
-**Blocked by:** none. **Status:** todo. **Size:** M.
+**Blocked by:** none. **Status:** done. **Size:** M.
 
 Files: **`src/features/completion.rs`** (~:150-205, ~:829-841 and tests; ticket 08 edits ~:243-252 and ~:901-943), `test/prefix-import.test.mjs`, `test/shacl-sparql-editor.test.mjs` (run only).
 

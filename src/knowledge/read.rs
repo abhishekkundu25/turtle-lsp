@@ -430,6 +430,14 @@ impl Knowledge {
             })
     }
 
+    /// Whether a source other than the one at `uri` mentions the IRI: one
+    /// look, where [`Self::docs_referencing`] sorts them all.
+    pub(crate) fn referenced_outside<K: IriKey + ?Sized>(&self, iri: &K, uri: &str) -> bool {
+        self.entries
+            .get(iri)
+            .is_some_and(|e| e.refs.iter().any(|&id| self.slot(id).analysis.uri != uri))
+    }
+
     // ---- workspace-wide ----
 
     /// Every IRI some source mentions in namespace `ns`, with a local name

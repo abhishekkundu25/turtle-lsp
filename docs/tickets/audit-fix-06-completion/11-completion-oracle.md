@@ -30,7 +30,7 @@ then finds that is not one of the 32 findings is fixed here with a unit
 test on the reduced input, or, when it belongs to another PR's scope,
 reported in the README's Departures.
 
-**Blocked by:** 01-10. **Status:** todo. **Size:** tests only (source 0;
+**Blocked by:** 01-10. **Status:** done. **Size:** tests only (source 0;
 the test file about 300 lines).
 
 Files: `tests/completion_oracle.rs` (new), **`tests/chaos.rs`** (~:838-858 only; PR 08 edits ~:1318-1333).

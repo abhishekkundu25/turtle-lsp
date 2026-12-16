@@ -572,8 +572,8 @@ impl Vocab {
 }
 
 /// `rdf:` names that cannot name a node element; a property element cannot
-/// be `rdf:Description` either.
-pub(super) const RESERVED_ELEMENTS: [&str; 11] = [
+/// be `rdf:Description` either, and can be `rdf:li` ([`names_element`]).
+const RESERVED_ELEMENTS: [&str; 11] = [
     "about",
     "aboutEach",
     "aboutEachPrefix",
@@ -586,6 +586,17 @@ pub(super) const RESERVED_ELEMENTS: [&str; 11] = [
     "RDF",
     "resource",
 ];
+
+/// Whether `rdf:{local}` may name a node element (`node`) or a property
+/// element (RDF 1.1 XML Syntax, 7.2.5: `nodeElementURIs`,
+/// `propertyElementURIs`).
+pub(crate) fn names_element(local: &str, node: bool) -> bool {
+    match local {
+        "li" => !node,
+        "Description" => node,
+        _ => !RESERVED_ELEMENTS.contains(&local),
+    }
+}
 
 impl<'a> Grammar<'a> {
     fn new(text: &'a str, document_base: Option<&str>, rec: Option<Recorder>) -> Grammar<'a> {
@@ -1248,7 +1259,7 @@ impl<'a> Grammar<'a> {
         let name = &tag.name;
         let type_ = if name.is(RDF, "Description") {
             None
-        } else if name.ns() == Some(RDF) && RESERVED_ELEMENTS.contains(&name.local()) {
+        } else if name.ns() == Some(RDF) && !names_element(name.local(), true) {
             self.error(
                 name.span,
                 format!("rdf:{} cannot name a node element", name.local()),
@@ -1363,9 +1374,7 @@ impl<'a> Grammar<'a> {
                 self.record(iri, name.span, || UseKind::Li);
                 (iri, name.span)
             })
-        } else if name.ns() == Some(RDF)
-            && (RESERVED_ELEMENTS.contains(&name.local()) || name.local() == "Description")
-        {
+        } else if name.ns() == Some(RDF) && !names_element(name.local(), false) {
             self.error(
                 name.span,
                 format!("rdf:{} cannot name a property element", name.local()),

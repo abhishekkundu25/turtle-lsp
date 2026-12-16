@@ -18,7 +18,7 @@
   reference; when only white space and one comment follow it on its line,
   after that comment.
 
-**Blocked by:** 01 (same file). **Status:** todo. **Size:** S.
+**Blocked by:** 01 (same file). **Status:** done. **Size:** S.
 
 Files: **`src/owx/expected.rs`** (~:212-234, ~:290-295, ~:670-706 and tests), `src/features/completion/owx.rs` (tests only), `test/owx-completion.test.mjs`.
 
