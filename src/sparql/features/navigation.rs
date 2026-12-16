@@ -104,23 +104,68 @@ fn loc(q: &SparqlAnalysis, enc: Encoding, span: Span) -> Option<Location> {
     })
 }
 
-/// The prefix spans (`ex` of each `ex:a`) of prefix `name`.
-fn prefix_uses<'a>(q: &'a SparqlAnalysis, name: &'a str) -> impl Iterator<Item = Span> + 'a {
+/// The binding of the prefix under the cursor: the `PREFIX` line there,
+/// else the source of the prefixed name's prefix.
+fn source_of(q: &SparqlAnalysis, of: &PrefixOf) -> Option<PrefixSource> {
+    match of {
+        PrefixOf::Line(p) => (q.doc.structure().prefixes.iter())
+            .position(|d| std::ptr::eq(d, *p))
+            .map(|i| PrefixSource::Declared(i as u32)),
+        PrefixOf::Name(r) => r.prefix,
+    }
+}
+
+/// The prefix spans (`ex` of each `ex:a`) of prefix `name` bound by
+/// `source`.
+fn prefix_uses<'a>(
+    q: &'a SparqlAnalysis,
+    name: &'a str,
+    source: Option<PrefixSource>,
+) -> impl Iterator<Item = Span> + 'a {
     q.doc
         .structure()
         .refs
         .iter()
-        .filter(move |r| prefix_of(q, r) == Some(name))
+        .filter(move |r| r.prefix == source && prefix_of(q, r) == Some(name))
         .map(move |r| name_only(r.span.start, name))
 }
 
-fn prefix_decls<'a>(q: &'a SparqlAnalysis, name: &'a str) -> impl Iterator<Item = Span> + 'a {
-    q.doc
-        .structure()
-        .prefixes
-        .iter()
-        .filter(move |p| p.name == name)
-        .map(move |p| name_only(p.name_span.start, name))
+/// The name span of the `PREFIX` line `source` is, if it is one.
+fn prefix_decl(q: &SparqlAnalysis, source: Option<PrefixSource>) -> Option<Span> {
+    let Some(PrefixSource::Declared(i)) = source else {
+        return None;
+    };
+    let p = q.doc.structure().prefixes.get(i as usize)?;
+    Some(name_only(p.name_span.start, &p.name))
+}
+
+/// The name of the prefix at `pos` of `q` when the query takes it from
+/// outside (a prefixes.ttl or the `prefixes` setting).
+pub(crate) fn external_prefix_at(
+    q: &SparqlAnalysis,
+    enc: Encoding,
+    pos: Position,
+) -> Option<String> {
+    match target_at(q, q.offset(enc, pos)?)? {
+        Target::Prefix { name, of, .. } => {
+            (source_of(q, &of) == Some(PrefixSource::External)).then_some(name)
+        }
+        _ => None,
+    }
+}
+
+/// The prefix spans of the uses of prefix `name` that each query of `docs`
+/// takes from outside.
+pub(crate) fn external_prefix_uses(
+    docs: &[Arc<SparqlAnalysis>],
+    name: &str,
+    enc: Encoding,
+) -> Vec<Location> {
+    let external = Some(PrefixSource::External);
+    let uses = |q: &'_ Arc<SparqlAnalysis>| -> Vec<Location> {
+        (prefix_uses(q, name, external).filter_map(|s| loc(q, enc, s))).collect()
+    };
+    docs.iter().flat_map(uses).collect()
 }
 
 pub(crate) fn definition(
@@ -212,12 +257,13 @@ pub(crate) fn references(
             .skip(usize::from(!include_declaration))
             .filter_map(|o| loc(q, enc, o.span))
             .collect(),
-        Some(Target::Prefix { name, .. }) => {
+        Some(Target::Prefix { name, of, .. }) => {
+            let source = source_of(q, &of);
             let mut out: Vec<Location> = Vec::new();
             if include_declaration {
-                out.extend(prefix_decls(q, &name).filter_map(|s| loc(q, enc, s)));
+                out.extend(prefix_decl(q, source).and_then(|s| loc(q, enc, s)));
             }
-            out.extend(prefix_uses(q, &name).filter_map(|s| loc(q, enc, s)));
+            out.extend(prefix_uses(q, &name, source).filter_map(|s| loc(q, enc, s)));
             out
         }
         Some(Target::Term(r)) => {
@@ -253,10 +299,13 @@ pub(crate) fn highlights(
             .iter()
             .map(|o| mk(o.span, o.role.binds()))
             .collect(),
-        Some(Target::Prefix { name, .. }) => prefix_decls(q, &name)
-            .map(|s| mk(s, true))
-            .chain(prefix_uses(q, &name).map(|s| mk(s, false)))
-            .collect(),
+        Some(Target::Prefix { name, of, .. }) => {
+            let source = source_of(q, &of);
+            (prefix_decl(q, source).map(|s| mk(s, true)))
+                .into_iter()
+                .chain(prefix_uses(q, &name, source).map(|s| mk(s, false)))
+                .collect()
+        }
         Some(Target::Term(r)) => match r.iri.as_deref() {
             Some(iri) => q
                 .doc

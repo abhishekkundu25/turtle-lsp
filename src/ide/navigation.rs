@@ -74,8 +74,14 @@ impl Session<'_> {
         include_declaration: bool,
     ) -> Option<Vec<Location>> {
         let enc = self.enc;
-        Some(match self.doc(uri)? {
+        let (u, doc) = self.find(uri)?;
+        Some(match doc {
             Doc::Rdf(a) => {
+                if let Some(offset) = a.offset(enc, pos)
+                    && let Some(locs) = self.prefix_references(&u, &a, offset, include_declaration)
+                {
+                    return Some(locs);
+                }
                 let k = self.ws.knowledge();
                 let mut locs = navigation::references(&a, k, enc, pos, include_declaration);
                 if let Some((_, iri)) = rdf_term_at(&a, enc, pos) {
@@ -84,11 +90,56 @@ impl Session<'_> {
                 locs
             }
             Doc::Sparql(q) => {
+                // A prefix a prefixes.ttl declares: as at that declaration.
+                if let Some(pf) = self.prefix_file_for(&u)
+                    && let Some(name) = sparql_features::external_prefix_at(&q, enc, pos)
+                    && let Some(decl) = crate::features::prefixes::effective(&pf, &name)
+                {
+                    let (pf_uri, at) = (pf.uri.clone(), decl.name_span.start);
+                    return self.prefix_references(&pf_uri, &pf, at, include_declaration);
+                }
                 let others = self.sparql_others(&q, pos);
                 let k = self.ws.knowledge();
                 sparql_features::references(&q, k, enc, pos, include_declaration, &others)
             }
         })
+    }
+
+    /// The references of the prefix at `offset` of RDF document `u` (`a`),
+    /// by its binding there: when a prefixes.ttl declares it, in every
+    /// document and query that takes it from there
+    /// ([`navigation::prefix_references`]). `None` when no prefix is there.
+    fn prefix_references(
+        &mut self,
+        u: &str,
+        a: &Analysis,
+        offset: u32,
+        include_declaration: bool,
+    ) -> Option<Vec<Location>> {
+        navigation::target_at(a, offset)
+            .filter(|(t, _)| matches!(t, navigation::Target::Prefix(_)))?;
+        let enc = self.enc;
+        let file = self.prefix_file_for(u);
+        let mut files = PrefixFiles::new(self.ws.roots());
+        let k = self.ws.knowledge();
+        let (mut locs, source) = navigation::prefix_references(
+            a,
+            k,
+            enc,
+            offset,
+            include_declaration,
+            file.as_deref(),
+            &mut |uri| files.of(uri),
+        );
+        let source = source.and_then(|s| uri_to_path(&s.uri));
+        if let (Some(source), Some((navigation::Target::Prefix(name), _))) =
+            (source, navigation::target_at(a, offset))
+        {
+            let mut docs = self.ws.sparql_documents();
+            docs.retain(|q| files.of(&q.uri).as_ref() == Some(&source));
+            locs.extend(sparql_features::external_prefix_uses(&docs, &name, enc));
+        }
+        Some(locs)
     }
 
     /// Where the workspace uses RDF term `iri`: its references in the RDF
@@ -432,14 +483,8 @@ impl Session<'_> {
             .offset(enc, pos)
             .and_then(|offset| navigation::shared_prefix_at(a, offset, file.as_deref()))
             .map(|(old, source)| (old, uri_to_path(&source.uri)));
-        let roots = self.ws.roots().to_vec();
-        let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
-        let mut file_of = |uri: &str| {
-            let dir = uri_to_path(uri)?.parent()?.to_path_buf();
-            dirs.entry(dir)
-                .or_insert_with_key(|d| find_prefix_file(&roots, d))
-                .clone()
-        };
+        let mut files = PrefixFiles::new(self.ws.roots());
+        let mut file_of = |uri: &str| files.of(uri);
         let scope = navigation::PrefixScope {
             file,
             file_of: &mut file_of,
@@ -499,6 +544,31 @@ impl Session<'_> {
             Arc::new(Default::default()),
             false,
         )))
+    }
+}
+
+/// The prefixes.ttl that supplies the documents of each folder asked for,
+/// under the workspace roots (each folder looked up once).
+struct PrefixFiles {
+    roots: Vec<PathBuf>,
+    dirs: FxHashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl PrefixFiles {
+    fn new(roots: &[PathBuf]) -> Self {
+        PrefixFiles {
+            roots: roots.to_vec(),
+            dirs: FxHashMap::default(),
+        }
+    }
+
+    /// The prefixes.ttl that supplies the document at `uri`, if any.
+    fn of(&mut self, uri: &str) -> Option<PathBuf> {
+        let dir = uri_to_path(uri)?.parent()?.to_path_buf();
+        let roots = &self.roots;
+        let file = self.dirs.entry(dir);
+        file.or_insert_with_key(|d| find_prefix_file(roots, d))
+            .clone()
     }
 }
 

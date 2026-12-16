@@ -294,38 +294,73 @@ pub fn references(
     if let Some(t) = jsonld::term_at(a, offset) {
         return jsonld_references(a, k, enc, t, include_decl);
     }
-    let mut out = Vec::new();
     match target_at(a, offset) {
-        Some((Target::Prefix(name), _)) => {
-            let Some(here) = DocLocs::new(a) else {
-                return out;
-            };
-            if include_decl {
-                out.extend(
-                    a.parsed
-                        .prefixes
-                        .iter()
-                        .filter(|p| p.name == name)
-                        .map(|p| here.at(enc, p.name_span)),
-                );
-            }
-            out.extend(
-                a.parsed
-                    .prefix_uses
-                    .iter()
-                    .filter(|u| u.name == name)
-                    .map(|u| {
-                        here.at(
-                            enc,
-                            Span::new(u.span.start, u.span.start + name.len() as u32),
-                        )
-                    }),
-            );
+        Some((Target::Prefix(_), _)) => {
+            prefix_references(a, k, enc, offset, include_decl, None, &mut |_| None).0
         }
-        Some((Target::Iri(iri), _)) => out = term_references(k, enc, &iri, include_decl),
-        None => {}
+        Some((Target::Iri(iri), _)) => term_references(k, enc, &iri, include_decl),
+        None => Vec::new(),
     }
-    out
+}
+
+/// The references of the prefix at `offset` of `a`, by its binding there
+/// ([`prefix_plan`], with the prefixes.ttl `file` and `file_of` as a
+/// rename has them): the binding's declarations (with `include_decl`) and
+/// the prefix of each use it binds, in each document it reaches. With the
+/// prefixes.ttl that declares it, when that file's declaration binds it.
+pub(crate) fn prefix_references<'a>(
+    a: &'a Analysis,
+    k: &'a Knowledge,
+    enc: Encoding,
+    offset: u32,
+    include_decl: bool,
+    file: Option<&'a Analysis>,
+    file_of: &mut dyn FnMut(&str) -> Option<std::path::PathBuf>,
+) -> (Vec<Location>, Option<&'a Analysis>) {
+    let Some((Target::Prefix(name), _)) = target_at(a, offset) else {
+        return (Vec::new(), None);
+    };
+    let (plan, source) = match prefix_plan(a, k, &name, offset, file, file_of) {
+        Ok((plan, Some(source))) => (plan, Some(source)),
+        // Bound here, by the setting or nowhere: the uses of that binding.
+        _ => {
+            let declared = declared_at(a, &name, offset);
+            (vec![(a, declared, own_uses(a, &name, declared))], None)
+        }
+    };
+    let mut out = Vec::new();
+    for (d, own, uses) in plan {
+        let Some(here) = DocLocs::new(d) else {
+            continue;
+        };
+        if include_decl && own {
+            let decls = d.parsed.prefixes.iter().filter(|p| p.name == name);
+            out.extend(decls.map(|p| here.at(enc, p.name_span)));
+        }
+        let prefix = |u: Span| Span::new(u.start, u.start + name.len() as u32);
+        out.extend(uses.into_iter().map(|u| here.at(enc, prefix(u))));
+    }
+    (out, source)
+}
+
+/// Whether a declaration of `a` binds prefix `name` at `offset`, or is
+/// there.
+fn declared_at(a: &Analysis, name: &str, offset: u32) -> bool {
+    a.parsed
+        .prefixes
+        .iter()
+        .any(|p| p.name_span.contains(offset))
+        || matches!(binding(a, name, offset, None), Some(Binding::Declared(_)))
+}
+
+/// The uses of prefix `name` in `a` that a declaration of `a` binds
+/// (`declared`), or those it takes from outside.
+fn own_uses(a: &Analysis, name: &str, declared: bool) -> Vec<Span> {
+    let mut uses = uses_of(a, name);
+    uses.retain(|u| {
+        matches!(binding(a, name, u.start, None), Some(Binding::Declared(_))) == declared
+    });
+    uses
 }
 
 /// A JSON-LD term's references: its definition's key (with `include_decl`),
@@ -434,25 +469,25 @@ pub fn highlights(a: &Analysis, enc: Encoding, pos: Position) -> Vec<DocumentHig
             .refs_of(&iri)
             .map(|r| mk(r.span, r.role.is_definition()))
             .collect(),
-        Target::Prefix(name) => a
-            .parsed
-            .prefixes
-            .iter()
-            .filter(|p| p.name == name)
-            .map(|p| mk(p.name_span, true))
-            .chain(
-                a.parsed
-                    .prefix_uses
-                    .iter()
-                    .filter(|u| u.name == name)
-                    .map(|u| {
-                        mk(
-                            Span::new(u.span.start, u.span.start + name.len() as u32),
-                            false,
-                        )
-                    }),
-            )
-            .collect(),
+        // The uses of the binding there: the document's declarations, or
+        // the prefix from outside.
+        Target::Prefix(name) => {
+            let declared = declared_at(a, &name, offset);
+            let decls = a
+                .parsed
+                .prefixes
+                .iter()
+                .filter(|p| declared && p.name == name);
+            let prefix = |u: Span| Span::new(u.start, u.start + name.len() as u32);
+            decls
+                .map(|p| mk(p.name_span, true))
+                .chain(
+                    own_uses(a, &name, declared)
+                        .into_iter()
+                        .map(|u| mk(prefix(u), false)),
+                )
+                .collect()
+        }
     }
 }
 
@@ -645,51 +680,15 @@ pub fn rename(
             if !is_pn_prefix(new) {
                 return Err(format!("'{new_name}' is not a valid prefix name"));
             }
-            let source = shared_source(a, &old, offset, scope.file.as_deref())?;
-            // Each document the rename edits: whether it renames its own
-            // declarations of `old` (else it takes `old` from `source`), and
-            // the uses it renames, those its own declarations bind or those
-            // `source` binds. A document `source` serves takes `old` from it
-            // where no declaration of its own binds it, though its analysis
-            // may be older than `source`'s.
-            let mut plan: Vec<(&Analysis, bool, Vec<Span>)> = Vec::new();
-            let bound = |d: &Analysis, by: Option<&Analysis>| -> Vec<Span> {
-                let mut uses = uses_of(d, &old);
-                uses.retain(|u| {
-                    let own = matches!(binding(d, &old, u.start, by), Some(Binding::Declared(_)));
-                    own == by.is_none()
+            // The same name: nothing to write, though it is declared.
+            if new == old {
+                return Ok(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
                 });
-                uses
-            };
-            match source {
-                None => plan.push((a, true, bound(a, None))),
-                Some(source) => {
-                    plan.push((source, true, bound(source, None)));
-                    if !std::ptr::eq(source, a) {
-                        plan.push((a, false, bound(a, Some(source))));
-                    }
-                    let source_path = uri_to_path(&source.uri);
-                    for (_, src, d) in k.docs() {
-                        if src == Source::External
-                            || !super::writes(d.parsed.syntax)
-                            || d.uri == a.uri
-                            || d.uri == source.uri
-                            || is_prefix_file(d)
-                        {
-                            continue;
-                        }
-                        let uses = bound(d, Some(source));
-                        // A file that does not use it is not renamed, so its
-                        // own prefixes cannot clash with the new name.
-                        if !uses.is_empty()
-                            && source_path.is_some()
-                            && (scope.file_of)(&d.uri) == source_path
-                        {
-                            plan.push((d, false, uses));
-                        }
-                    }
-                }
             }
+            let file = scope.file.as_deref();
+            let (plan, _) = prefix_plan(a, k, &old, offset, file, scope.file_of)?;
             // Every document is checked before any is edited.
             for (d, own, uses) in &plan {
                 let taken = uses_of(d, new);
@@ -748,6 +747,56 @@ pub fn rename(
         ..Default::default()
     })
 }
+
+/// The documents where prefix `old`, as bound at `offset` of `a`, is
+/// written, each with whether its own declarations of `old` are that
+/// binding's (else it takes `old` from the prefixes.ttl), and the uses the
+/// binding binds there. A prefix a declaration of `a` binds is `a`'s alone;
+/// one the prefixes.ttl `file` declares ([`shared_source`], also given as
+/// the second value) is that file's and every document's that takes its
+/// prefixes from it (`file_of`), where no declaration of its own binds it.
+/// Each document the file serves is listed, with no use too: a rename
+/// checks the new name in each. A served document's analysis may be older
+/// than the file's. `Err` for a prefix the `prefixes` setting binds.
+fn prefix_plan<'a>(
+    a: &'a Analysis,
+    k: &'a Knowledge,
+    old: &str,
+    offset: u32,
+    file: Option<&'a Analysis>,
+    file_of: &mut dyn FnMut(&str) -> Option<std::path::PathBuf>,
+) -> Result<(PrefixPlan<'a>, Option<&'a Analysis>), String> {
+    let source = shared_source(a, old, offset, file)?;
+    let mut plan: PrefixPlan = Vec::new();
+    match source {
+        None => plan.push((a, true, own_uses(a, old, true))),
+        Some(source) => {
+            plan.push((source, true, own_uses(source, old, true)));
+            if !std::ptr::eq(source, a) {
+                plan.push((a, false, own_uses(a, old, false)));
+            }
+            let source_path = uri_to_path(&source.uri);
+            for (_, src, d) in k.docs() {
+                if src == Source::External
+                    || !super::writes(d.parsed.syntax)
+                    || d.uri == a.uri
+                    || d.uri == source.uri
+                    || is_prefix_file(d)
+                {
+                    continue;
+                }
+                if source_path.is_some() && file_of(&d.uri) == source_path {
+                    plan.push((d, false, own_uses(d, old, false)));
+                }
+            }
+        }
+    }
+    Ok((plan, source))
+}
+
+/// [`prefix_plan`]: each document, whether its own declarations are the
+/// binding's, the uses.
+type PrefixPlan<'a> = Vec<(&'a Analysis, bool, Vec<Span>)>;
 
 /// A document as a rename leaves it, for [`verified`]: its analysis before,
 /// its text after, and the prefixes it then takes from outside (its
@@ -2532,6 +2581,59 @@ mod tests {
             .collect();
         uris.sort();
         assert_eq!(uris, [a_uri, prefixes_uri]);
+    }
+
+    /// A4-06: a shared rename checks the new name in every file the
+    /// prefixes.ttl serves, those that do not use the prefix too: the time
+    /// grows with the files, no faster.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_shared_prefix_rename_scales_with_the_files_that_use_the_name() {
+        let (prefixes_path, prefixes_uri) = in_w("prefixes.ttl");
+        let decl = "@prefix ex: <http://example.org/> .\n";
+        let prefixes = turtle_doc(&prefixes_uri, decl);
+        let external: Arc<PrefixMap> = Arc::new(PrefixMap::from_iter([(
+            "ex".to_string(),
+            "http://example.org/".to_string(),
+        )]));
+        let body: String = (0..200)
+            .map(|i| format!("ex:s{i} ex:p ex:o{i} .\n"))
+            .collect();
+        let workspace = |n: usize| {
+            let mut k = Knowledge::default();
+            k.set(&prefixes_uri, Source::Open, prefixes.clone());
+            for i in 0..n {
+                let uri = in_w(&format!("f{i}.ttl")).1;
+                let d = Analysis::new(uri.clone(), &body, external.clone(), true);
+                k.set(&uri, Source::Disk, Arc::new(d));
+            }
+            (n, k)
+        };
+        let at = prefixes.position(Encoding::Utf8, offset_of(decl, "ex:", 0));
+        let once = |(n, k): &(usize, Knowledge)| {
+            let mut file_of = |_: &str| Some(prefixes_path.clone());
+            let scope = PrefixScope {
+                file: Some(prefixes.clone()),
+                file_of: &mut file_of,
+            };
+            let t = std::time::Instant::now();
+            let edit = rename(&prefixes, k, Encoding::Utf8, at, "eg", scope, RdfXml::Edit);
+            let took = t.elapsed().as_secs_f64();
+            assert_eq!(edit.unwrap().changes.unwrap().len(), n + 1);
+            took
+        };
+        // The two sizes in turn, the best of each: the machine's load
+        // moves both alike.
+        let (n, two_n) = (workspace(200), workspace(400));
+        let (mut small, mut large) = (f64::MAX, f64::MAX);
+        for _ in 0..7 {
+            small = small.min(once(&n));
+            large = large.min(once(&two_n));
+        }
+        assert!(
+            large <= 2.2 * small + 0.002,
+            "200 files took {small:.4} s, 400 took {large:.4} s"
+        );
     }
 
     /// A shared rename renames the prefixed names of a statement that error

@@ -326,6 +326,17 @@ pub(crate) fn shared_prefix_edits(
     let mut renamed: Vec<(&SparqlAnalysis, Vec<(Span, String)>)> = Vec::new();
     for d in docs {
         let st = d.doc.structure();
+        // A use of the new name from outside would read the renamed
+        // prefix, in a query that uses the old one or not.
+        let taken = st.refs.iter().any(|r| {
+            prefix_of(d, r) == Some(new) && !matches!(r.prefix, Some(PrefixSource::Declared(_)))
+        });
+        if taken {
+            return Err(format!(
+                "prefix '{new}:' is already used in {}",
+                shown(&d.uri)
+            ));
+        }
         let reps: Vec<(Span, String)> = st
             .refs
             .iter()
@@ -342,15 +353,6 @@ pub(crate) fn shared_prefix_edits(
         {
             return Err(format!(
                 "prefix '{new}:' is already declared in {}",
-                shown(&d.uri)
-            ));
-        }
-        let taken = st.refs.iter().any(|r| {
-            prefix_of(d, r) == Some(new) && !matches!(r.prefix, Some(PrefixSource::Declared(_)))
-        });
-        if taken {
-            return Err(format!(
-                "prefix '{new}:' is already used in {}",
                 shown(&d.uri)
             ));
         }

@@ -318,3 +318,31 @@ fn a_query_of_a_closed_shapes_file_is_renamed() {
     assert_eq!(outcome.edited("a use in a query"), ["a.ttl", "shapes.ttl"]);
     assert_eq!(w.text("shapes.ttl"), shapes.replace("ex:price", "ex:cost"));
 }
+
+/// A1/A4/A4-06: y.ttl writes `b:` from the settings and no `a:`. Renaming
+/// the shared `a:` of prefixes.ttl to `b` would make y.ttl read
+/// prefixes.ttl's namespace: refused, naming y.ttl, and every graph stays.
+#[test]
+fn a_shared_prefix_is_not_renamed_to_a_name_another_served_file_uses() {
+    let files = [
+        ("prefixes.ttl", "@prefix a: <http://a.example/> .\n"),
+        ("x.ttl", "a:s a:p a:o .\n"),
+        ("y.ttl", "b:s b:p b:o .\n"),
+    ];
+    let settings = serde_json::json!({ "prefixes": { "b": "http://settings.example/" } });
+    let mut w = Workspace::with_settings("served-taken", &files, settings);
+    let before = w.graphs();
+    let message = w
+        .rename("prefixes.ttl", "a:", 1, "b")
+        .refusal("a used name");
+    assert!(
+        message.contains("prefix 'b:' is already used in") && message.contains("y.ttl"),
+        "{message}"
+    );
+    assert_eq!(w.graphs(), before);
+    // The same name back is no change.
+    assert_eq!(
+        w.rename("prefixes.ttl", "a:", 1, "a"),
+        Outcome::Edited(vec![])
+    );
+}

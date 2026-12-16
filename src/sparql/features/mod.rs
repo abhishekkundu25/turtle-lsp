@@ -247,6 +247,7 @@ pub fn rdf_term_rename(
     rename::rdf_term_rename(old, new_iri, docs, enc, edit)
 }
 
+pub(crate) use navigation::{external_prefix_at, external_prefix_uses};
 pub(crate) use rename::{effect as rename_effect, kept_query};
 
 /// For an RDF document's `textDocument/rename` of prefix `old` (to `new`)
