@@ -8,7 +8,7 @@ PR wave B (built at the same time as PRs 04 and 05, after PRs 01 and 02).
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [The test client reads a large response in linear time](01-lsp-client-framer.md) | — (CI gap 1) | todo | — | `test/lsp-client.mjs`, `test/harness.test.mjs` |
+| 01 | [The test client reads a large response in linear time](01-lsp-client-framer.md) | — (CI gap 1) | done | — | `test/lsp-client.mjs`, `test/harness.test.mjs` |
 | 02 | [One line-break rule for the readers](02-line-ends-seam.md) | `A1/S1/S1-2` (+dup `A1/A1/A1-02`), `B2/T4/b2-T4-8`, `A1/A1/A1-09` | todo | — | `src/syntax/lines.rs` (new), `src/syntax/mod.rs`, `src/syntax/parser.rs`, `src/syntax/sniff.rs`, `src/syntax/names.rs`, `src/query/mod.rs`, **`src/analysis.rs`** (`starts_line` deleted), `src/features/refactor.rs`, `src/features/quickfix.rs`, `src/imports/ntriples.rs`, `src/syntax/parser/tests.rs`, `src/query/tests.rs`, **`tests/line_ends.rs`** (new) |
 | 03 | [The formatter and the folds use the same line breaks](03-layout-and-folds.md) | `A1/A1/A1-10`, `A1/S1/S1-3` (+dup `B1/S2/S2b-7`), `A1/S2/S2-4`, `B2/T4/b2-T4-4`, `B2/T4/b2-T4-7` | todo | 02 | `src/layout/doc.rs`, `src/layout/printer.rs`, `src/features/symbols.rs`, `src/sparql/features/outline.rs`, `tests/format.rs`, **`tests/line_ends.rs`** |
 | 04 | [Every ranged change applies, in linear time](04-positions-and-versions.md) | `A1/S9/S9-3`, `B2/T4/b2-T4-1`, `B2/T4/b2-T4-2`, `B2/T6/b2-T6-8` | todo | — | **`src/analysis.rs`** (~:904-980), **`src/workspace.rs`** (`change_doc`), `src/workspace/document.rs`, **`src/server.rs`** (~:1538), **`src/workspace/tests.rs`**, **`test/protocol.test.mjs`** |

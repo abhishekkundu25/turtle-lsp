@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { serverPath, tempDir } from "./lsp-client.mjs"
+import { framer, serverPath, tempDir } from "./lsp-client.mjs"
 import { processesOf } from "./procs.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -80,6 +80,59 @@ test("a server a test never stops fails its file instead of hanging it", () => {
   assert.notEqual(r.status, 0, r.stdout)
   assert.match(r.stdout + r.stderr, /turtle-lsp started .*leaky\.mjs:\d+:\d+\)? was never stopped/)
   assert.deepEqual(processesOf(server), [])
+})
+
+// What `framer` gives for `bytes` fed in chunks of `size`: the frames, the
+// text outside them, the raw responses, and the time it took.
+async function framed(bytes, size) {
+  const [frames, stray, raw] = [[], [], new Map()]
+  const reader = framer(stray, raw)
+  reader.on("data", (d) => frames.push(d))
+  const started = performance.now()
+  for (let at = 0; at < bytes.length; at += size) {
+    if (!reader.write(bytes.subarray(at, at + size))) await new Promise((r) => reader.once("drain", r))
+  }
+  await new Promise((r) => reader.end(r))
+  return { frames, stray: stray.join(""), raw, ms: performance.now() - started }
+}
+
+test("the frame reader takes a response twice as large in about twice the time", async () => {
+  const frame = (message) => {
+    const body = JSON.stringify(message)
+    return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+  }
+  const messages = [
+    { jsonrpc: "2.0", id: 1, result: "é" },
+    { jsonrpc: "2.0", id: "raw-7", result: { ok: true } },
+    { jsonrpc: "2.0", method: "big", params: "y".repeat(200000) },
+    { jsonrpc: "2.0", id: 2, result: null },
+  ]
+  const want = messages.map(frame)
+  // One byte at a time splits every header at every place.
+  for (const size of [1, 7, 65536]) {
+    const got = await framed(Buffer.from("stray text\n" + want.join("")), size)
+    assert.deepEqual(got.frames.map(String), want, `chunks of ${size}`)
+    assert.equal(got.stray, "stray text\n", `chunks of ${size}`)
+    assert.deepEqual([...got.raw], [["raw-7", messages[1]]], `chunks of ${size}`)
+  }
+
+  const best = async (mib) => {
+    const bytes = Buffer.from(frame({ jsonrpc: "2.0", id: 1, result: "x".repeat(mib << 20) }))
+    let ms = Infinity
+    for (let run = 0; run < 3; run++) {
+      const got = await framed(bytes, 65536)
+      assert.equal(got.frames.length, 1)
+      assert.equal(got.frames[0].length, bytes.length)
+      ms = Math.min(ms, got.ms)
+    }
+    return ms
+  }
+  const [small, large] = [await best(16), await best(32)]
+  // A reader that joins its buffer with every chunk takes four times as long
+  // (hundreds of milliseconds more). The 20 ms are for one copy of the frame,
+  // which costs a few milliseconds and more than twice as much past the
+  // processor's cache.
+  assert.ok(large <= 2.2 * small + 20, `16 MiB in ${small.toFixed(1)} ms, 32 MiB in ${large.toFixed(1)} ms: ${(large / small).toFixed(2)} times`)
 })
 
 test("a server stopped in a file-level hook is not a leak", () => {
