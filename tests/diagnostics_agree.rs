@@ -450,6 +450,8 @@ fn closed_files_agree() {
     };
     std::fs::create_dir_all(root.join(".git")).unwrap();
     // (name below the root, text, language id, whether the scan shows it)
+    // Unix adds the linked files below.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut files = vec![
         ("data/in.ttl", rdf, "turtle", true),
         ("queries/in.rq", query, "sparql", true),
