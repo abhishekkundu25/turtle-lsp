@@ -229,6 +229,12 @@ impl Shapes {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Classes [`subclasses`] looked at.
+    pub(crate) static SUBCLASSES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `class` and its subclasses in `g` (`rdfs:subClassOf*`, backwards), in the
 /// order a walk from `class` meets them: the classes whose instances are
 /// SHACL instances of `class`. None when `g` does not name `class`.
@@ -238,6 +244,8 @@ pub(crate) fn subclasses(g: &Graph, class: Iri) -> Vec<Id> {
     let mut classes = Vec::new();
     let mut todo: Vec<Id> = g.iri(class).into_iter().collect();
     while let Some(c) = todo.pop() {
+        #[cfg(test)]
+        SUBCLASSES_WALKED.with(|n| n.set(n.get() + 1));
         if seen.insert(c) {
             classes.push(c);
             todo.extend(g.subjects(sub, c));

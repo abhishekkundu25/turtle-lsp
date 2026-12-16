@@ -2387,6 +2387,9 @@ pub(crate) struct Compiled {
     index: FxHashMap<Id, ShapeIx>,
     failures: Vec<Failure>,
     uses_sparql: bool,
+    /// `sh:NodeShape`, `sh:PropertyShape`, `sh:ConstraintComponent` and
+    /// their subclasses: a node typed with one is a shape or a component.
+    shape_classes: FxHashSet<Id>,
     /// What each shape reads, as runs over datasets found it.
     reach: std::cell::RefCell<scope::Known>,
 }
@@ -2431,6 +2434,11 @@ pub(crate) fn compile(g: &Graph) -> Compiled {
         || shapes
             .iter()
             .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
+    let v = vocab::get();
+    let shape_classes = [v.node_shape, v.property_shape, v.constraint_component]
+        .into_iter()
+        .flat_map(|c| model::subclasses(g, c))
+        .collect();
     Compiled {
         model,
         shapes,
@@ -2438,6 +2446,7 @@ pub(crate) fn compile(g: &Graph) -> Compiled {
         index,
         failures,
         uses_sparql,
+        shape_classes,
         reach: std::cell::RefCell::default(),
     }
 }

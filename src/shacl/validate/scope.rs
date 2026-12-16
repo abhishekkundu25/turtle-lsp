@@ -45,7 +45,6 @@ impl<'r> Added<'r> {
     /// `compiled` has, with `nodes` the nodes they mention.
     pub(super) fn new(g: &Graph, compiled: &Compiled, nodes: &'r [Id]) -> Added<'r> {
         let v = vocab::get();
-        let mut typed: Option<FxHashSet<Id>> = None;
         let (mut shapes, mut subclasses, mut imports) = (false, false, false);
         for (i, t) in g.added() {
             if g.is_repeat(i) {
@@ -58,15 +57,7 @@ impl<'r> Added<'r> {
                 || g.as_iri(t.o).is_some_and(|o| o.starts_with(SH))
                 || compiled.is_shape(t.s)
                 || ((t.p == v.rdf_first || t.p == v.rdf_rest) && g.as_iri(t.s).is_some())
-                || (t.p == v.rdf_type
-                    && typed
-                        .get_or_insert_with(|| {
-                            [v.node_shape, v.property_shape, v.constraint_component]
-                                .into_iter()
-                                .flat_map(|c| model::subclasses(g, c))
-                                .collect()
-                        })
-                        .contains(&t.o));
+                || (t.p == v.rdf_type && compiled.shape_classes.contains(&t.o));
         }
         Added {
             nodes,

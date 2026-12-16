@@ -2476,6 +2476,33 @@ mod tests {
         assert_eq!(out.len(), 200);
     }
 
+    /// Neon review item 9: the subclasses of the shape classes are found
+    /// once for the shared shapes, not again for each dataset that types a
+    /// node (2,000 subclasses of sh:NodeShape, 200 datasets).
+    #[test]
+    fn the_shape_classes_are_walked_once_for_all_datasets() {
+        let mut shared = format!(
+            "{HEAD}ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n"
+        );
+        for k in 0..2000 {
+            shared.push_str(&format!(
+                "ex:K{k} <http://www.w3.org/2000/01/rdf-schema#subClassOf> sh:NodeShape .\n"
+            ));
+        }
+        let mut docs = vec![analysis("file:///w/shared.ttl", &shared)];
+        for d in 0..200 {
+            docs.push(analysis(
+                &format!("file:///w/d{d:03}.trig"),
+                &format!("{HEAD}ex:g{d} {{ ex:d{d} a ex:P . }}\n"),
+            ));
+        }
+        crate::shacl::model::SUBCLASSES_WALKED.with(|c| c.set(0));
+        let out = run(&job(docs, 10_000_000), &|| false).unwrap();
+        assert_eq!(out.len(), 200);
+        let walked = crate::shacl::model::SUBCLASSES_WALKED.with(|c| c.get());
+        assert!(walked <= 4 * 2_001 + 200 * 10, "{walked}");
+    }
+
     /// The best of three runs over `docs`, in seconds.
     fn best_run(docs: &[(Source, Arc<Analysis>)]) -> f64 {
         (0..3)
