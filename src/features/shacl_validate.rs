@@ -260,9 +260,11 @@ where
     let cancelled: Cancel = Arc::new(cancelled.clone());
     let cancelled = &cancelled;
     let mut docs: Vec<&(Source, Arc<Analysis>)> = job.docs.iter().collect();
-    // By URI alone: which datasets fit in `max_triples` does not depend on
-    // which documents are open.
-    docs.sort_by(|a, b| a.1.uri.cmp(&b.1.uri));
+    // The workspace documents by URI, then the imports: which datasets fit
+    // in `max_triples` does not depend on which documents are open.
+    docs.sort_by(|a, b| {
+        (a.0 == Source::External, &a.1.uri).cmp(&(b.0 == Source::External, &b.1.uri))
+    });
     let dataset = |d: &&(Source, Arc<Analysis>)| d.0 != Source::External && is_dataset(&d.1);
     let shared = Shared::new(docs.iter().copied().filter(|d| !dataset(d)).collect());
     let mut out = ByUri::default();
