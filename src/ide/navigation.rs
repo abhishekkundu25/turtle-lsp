@@ -29,7 +29,7 @@ use lsp_types::{
     DocumentHighlight, Location, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
     PrepareRenameResponse, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -410,6 +410,9 @@ impl Session<'_> {
             docs.push((doc, after, spans));
         }
         let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
+        // The documents read again so far, by URI.
+        let mut listed: FxHashSet<String> =
+            docs.iter().map(|(d, ..)| d.uri().to_string()).collect();
         if !rebound.is_empty() {
             let k = self.ws.knowledge();
             let mut served: Vec<Doc> = (k.docs())
@@ -420,7 +423,7 @@ impl Session<'_> {
             for doc in served {
                 let changed = self.rebound_for(doc.uri(), &rebound, &mut dirs);
                 if changed.is_some_and(|c| c.keys().any(|n| doc.names_prefix(n)))
-                    && !docs.iter().any(|(d, ..)| d.uri() == doc.uri())
+                    && listed.insert(doc.uri().to_string())
                 {
                     docs.push((doc, None, Vec::new()));
                 }
@@ -432,9 +435,10 @@ impl Session<'_> {
         for u in users {
             // A view of a file is no part of the workspace's graph.
             if !is_view(&u)
-                && !docs.iter().any(|(d, ..)| d.uri() == u)
+                && !listed.contains(&u)
                 && let Some((_, doc @ Doc::Rdf(_))) = self.find(&u)
             {
+                listed.insert(u);
                 docs.push((doc, None, Vec::new()));
             }
         }
