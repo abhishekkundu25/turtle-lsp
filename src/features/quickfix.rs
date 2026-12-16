@@ -308,11 +308,19 @@ impl<'a> Fixer<'a> {
             }),
             crate::features::lint::CODE => self.replacements[1].get_or_init(|| {
                 let found = crate::features::lint::undescribed_terms(a, k, self.enc);
-                let spans = found.into_iter().filter_map(|diagnostic| {
-                    let span = self.span(diagnostic.range)?;
-                    of(&Found { span, diagnostic })
-                });
-                spans.collect()
+                let mut found: Vec<Found> = found
+                    .into_iter()
+                    .filter_map(|diagnostic| {
+                        let span = self.span(diagnostic.range)?;
+                        Some(Found { span, diagnostic })
+                    })
+                    .collect();
+                // Here, not in the diagnostics: it reads the whole JSON.
+                if a.parsed.syntax.family() == Family::JsonLd {
+                    let found = found.iter_mut().map(|f| (f.span, &mut f.diagnostic));
+                    diagnostics::no_colliding_keys(a, found);
+                }
+                found.iter().filter_map(of).collect()
             }),
             _ => self.replacements[2].get_or_init(|| {
                 let found = curation::whitespace(a, 0..a.parsed.triples.len());

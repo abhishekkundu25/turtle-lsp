@@ -8,7 +8,7 @@
 //! diagnostic is a warning with a replace fix; otherwise information.
 
 use crate::analysis::{Analysis, Encoding};
-use crate::features::diagnostics::{SOURCE, TermUse, jsonld_spelling, no_colliding_keys};
+use crate::features::diagnostics::{SOURCE, TermUse, jsonld_spelling};
 use crate::features::prefixes::Sweep;
 use crate::features::quickfix::FixData;
 use crate::knowledge::{Knowledge, namespace_of};
@@ -159,6 +159,9 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
     let mut ontologies: Option<FxHashSet<u32>> = None;
     let mut prefixes = None;
     let mut scope = None;
+    // JSON-LD spellings, by the context at the use and what is written
+    // there: a file repeats one misspelt key in many objects.
+    let mut spelt = FxHashMap::default();
     let uses = a
         .parsed
         .refs
@@ -223,7 +226,13 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
                 Some(s.to_string())
             } else if jsonld {
                 let bare = a.text.get(u.span.start as usize..u.span.end as usize);
-                jsonld_spelling(a, &TermUse { bare, ..*u }, s)
+                let ctx = a
+                    .source_index
+                    .context_at(u.span.start)
+                    .map(std::ptr::from_ref);
+                let key = (ctx, bare, u.prefix, u.iri);
+                let spell = || jsonld_spelling(a, &TermUse { bare, ..*u }, s);
+                spelt.entry(key).or_insert_with(spell).clone()
             } else {
                 Some(format!("<{s}>"))
             }
@@ -231,15 +240,12 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
     );
     // No fix edits RDF/XML (only a rename and completion do): the
     // suggestion stays in the message, with no fix to apply.
+    // A JSON-LD fix that would write a key its object has is taken when a
+    // fix is asked for (`quickfix`): that check reads the whole JSON.
     if !super::writes(a.parsed.syntax) {
         for d in &mut found {
             d.data = None;
         }
-    } else if jsonld {
-        let span = |r: Range| Some(Span::new(a.offset(enc, r.start)?, a.offset(enc, r.end)?));
-        let spans: Vec<_> = found.iter().map(|d| span(d.range)).collect();
-        let found = spans.into_iter().zip(&mut found);
-        no_colliding_keys(a, found.filter_map(|(s, d)| Some((s?, d))));
     }
     found
 }
@@ -309,7 +315,7 @@ fn undescribed_written<'a, K>(
     mut skip: impl FnMut(Span) -> bool,
     mut namespace: impl FnMut(&str, Span) -> Option<String>,
     range: impl Fn(Span) -> Range,
-    full: impl Fn(&TermUse<'a, K>, &str) -> Option<String>,
+    mut full: impl FnMut(&TermUse<'a, K>, &str) -> Option<String>,
 ) -> Vec<Diagnostic>
 where
     K: std::ops::Deref<Target = str> + IriKey + Copy + Eq + std::hash::Hash,
@@ -582,13 +588,12 @@ mod tests {
         );
     }
 
-    /// The `undescribed-term` fixes of a JSON-LD document pass the checks
-    /// the `unknown-term` ones do: no fix writes a key its object has
-    /// already (the reader keeps one member per key, so a value is lost),
-    /// and each writes a string that reads back as its suggestion in the
-    /// context at the use (a term of the context may take the word).
+    /// A JSON-LD `undescribed-term` fix writes a string that reads back as
+    /// its suggestion in the context at the use (a term of the context may
+    /// take the word). The key check is the fixer's
+    /// (`batch::tests::jsonld_undescribed_fixes_keep_every_key_and_read_back`).
     #[test]
-    fn jsonld_undescribed_fixes_keep_every_key_and_read_back() {
+    fn jsonld_undescribed_fixes_read_back() {
         use crate::knowledge::Source;
         use std::sync::Arc;
         let mut vocab = String::from("@prefix ex: <http://example.org/> .\n");
@@ -615,13 +620,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let vocab_ctx = r#""@context":{"@vocab":"http://example.org/"}"#;
-        assert_eq!(
-            fixes(&format!(
-                r#"{{{vocab_ctx},"@id":"http://example.org/a","nam":"first","name":"second"}}"#
-            )),
-            [None],
-            "a fix writing a key the object has"
-        );
         assert_eq!(
             fixes(
                 r#"{"@context":{"@vocab":"http://example.org/","label":"http://other.org/wrong"},"@id":"http://example.org/b","labl":"hello"}"#

@@ -1398,6 +1398,29 @@ mod tests {
         );
     }
 
+    /// The `undescribed-term` fixes of a JSON-LD document write no key its
+    /// object has already (a value would be lost), and a spelling that
+    /// reads back as the suggestion where the context takes the word.
+    #[test]
+    fn jsonld_undescribed_fixes_keep_every_key_and_read_back() {
+        let mut vocab = String::from("@prefix ex: <http://example.org/> .\n");
+        for t in ["name", "label", "city", "alpha", "beta", "gamma"] {
+            vocab.push_str(&format!("ex:{t} ex:name \"x\" .\n"));
+        }
+        let fixed = |doc: &str| {
+            let files = [file("vocab.ttl", &vocab), file("a.jsonld", doc)];
+            let out = fix_all(&files, &Settings::default(), true);
+            out.files[1].text.clone()
+        };
+        let both = r#"{"@context":{"@vocab":"http://example.org/"},"@id":"http://example.org/a","nam":"first","name":"second"}"#;
+        assert_eq!(fixed(both), both);
+        let taken = r#"{"@context":{"@vocab":"http://example.org/","label":"http://other.org/wrong"},"@id":"http://example.org/b","labl":"hello"}"#;
+        assert_eq!(
+            fixed(taken),
+            taken.replace(r#""labl""#, r#""http://example.org/label""#)
+        );
+    }
+
     /// Fix twice equals fix once where the parser's recovery makes a
     /// finding equal to one fixed appear: the declaration inside the broken
     /// IRI counts as a duplicate once the line after it is gone (chaos,
