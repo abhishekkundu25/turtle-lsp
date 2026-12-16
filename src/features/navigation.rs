@@ -504,7 +504,7 @@ fn written_at(a: &Analysis, offset: u32) -> Result<Option<owl::Use>, String> {
 /// value without its quotes, a name with its prefix, `<…>` with its
 /// brackets), and, where the user would type another form to keep the IRI
 /// (a relative value, an entity, an `rdf:ID`), that form as the
-/// placeholder.
+/// placeholder ([`placeholder`]).
 fn prepare_written(
     a: &Analysis,
     enc: Encoding,
@@ -515,19 +515,32 @@ fn prepare_written(
     }: owl::Use,
 ) -> PrepareRenameResponse {
     let range = a.range(enc, span);
-    let keeps = |name: &str| renamed_iri(&iri, name, &prefixes).as_deref() == Ok(&*iri);
     let written = &a.text[span.start as usize..span.end as usize];
+    match placeholder(&iri, written, &prefixes) {
+        None => PrepareRenameResponse::Range(range),
+        Some(placeholder) => PrepareRenameResponse::RangeWithPlaceholder { range, placeholder },
+    }
+}
+
+/// The name to show for a rename that starts on `written`, which names
+/// `iri` where the prefixes `prefixes` are in scope: one that
+/// [`renamed_iri`] reads back as `iri`, so that the name sent back
+/// unchanged renames nothing. `None` when `written` is such a name; else
+/// the local name of `iri` when that is; else `<iri>`. A relative
+/// reference (`people/A`) is no such name: rename would read it as a local
+/// name.
+pub(crate) fn placeholder(iri: &str, written: &str, prefixes: &PrefixMap) -> Option<String> {
+    let keeps = |name: &str| renamed_iri(iri, name, prefixes).as_deref() == Ok(iri);
     if keeps(written) {
-        return PrepareRenameResponse::Range(range);
+        return None;
     }
     let cut = iri.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     let local = &iri[cut..];
-    let placeholder = if !local.is_empty() && keeps(local) {
+    Some(if !local.is_empty() && keeps(local) {
         local.to_string()
     } else {
         format!("<{iri}>")
-    };
-    PrepareRenameResponse::RangeWithPlaceholder { range, placeholder }
+    })
 }
 
 fn prepare_iri_rename(a: &Analysis, enc: Encoding, offset: u32) -> Option<PrepareRenameResponse> {
@@ -536,8 +549,21 @@ fn prepare_iri_rename(a: &Analysis, enc: Encoding, offset: u32) -> Option<Prepar
     if r.is_some_and(|r| matches!(r.form, Form::A | Form::Anchor)) {
         return None;
     }
-    let (_, span) = target_at(a, offset)?;
-    Some(PrepareRenameResponse::Range(a.range(enc, span)))
+    Some(match target_at(a, offset)? {
+        (Target::Prefix(_), span) => PrepareRenameResponse::Range(a.range(enc, span)),
+        (Target::Iri(iri), span) => {
+            let prefixes = (*Scope::at(a, offset)).clone();
+            prepare_written(
+                a,
+                enc,
+                owl::Use {
+                    span,
+                    iri,
+                    prefixes,
+                },
+            )
+        }
+    })
 }
 
 /// Where the prefixes of a document come from, for renaming one.
@@ -578,7 +604,7 @@ pub fn rename(
         Syntax::RdfXml if rdfxml == RdfXml::Refuse => return Err(not_edited(a)),
         Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => {
             let u = written_at(a, offset)?.ok_or("nothing to rename here")?;
-            let new_iri = renamed_iri(&u.iri, new_name, &u.prefixes)?;
+            let new_iri = renamed_iri_in(&u.iri, new_name, &u.prefixes, Some(k))?;
             let mut changes = HashMap::new();
             rename_term(k, enc, &u.iri, &new_iri, rdfxml, &mut changes)?;
             return Ok(WorkspaceEdit {
@@ -696,7 +722,7 @@ pub fn rename(
             }
         }
         Target::Iri(old) => {
-            let new_iri = renamed_iri_at(a, offset, &old, new_name)?;
+            let new_iri = renamed_iri_at(a, k, offset, &old, new_name)?;
             rename_term(k, enc, &old, &new_iri, rdfxml, &mut changes)?;
         }
     }
@@ -867,12 +893,13 @@ pub(crate) fn shared_prefix_at<'a>(
     Some((name, source))
 }
 
-/// [`renamed_iri`] for a rename started at `offset` of `a`, with the
+/// [`renamed_iri_in`] for a rename started at `offset` of `a`, with the
 /// prefixes in scope there ([`Scope::at`]: in JSON-LD, the prefix terms of
 /// the context there); in RDF/XML, the namespaces in scope (`""` the
 /// default one); in an OWL document, its prefixes ([`written_at`]).
 pub(crate) fn renamed_iri_at(
     a: &Analysis,
+    k: &Knowledge,
     offset: u32,
     old: &str,
     new_name: &str,
@@ -883,10 +910,10 @@ pub(crate) fn renamed_iri_at(
                 Ok(Some(u)) => u.prefixes,
                 Ok(None) | Err(_) => PrefixMap::default(),
             };
-            renamed_iri(old, new_name, &prefixes)
+            renamed_iri_in(old, new_name, &prefixes, Some(k))
         }
         Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            renamed_iri(old, new_name, &Scope::at(a, offset))
+            renamed_iri_in(old, new_name, &Scope::at(a, offset), Some(k))
         }
     }
 }
@@ -895,18 +922,36 @@ pub(crate) fn renamed_iri_at(
 /// read the same from every document: `<full IRI>`; a bare absolute IRI
 /// (one with `://`, or whose scheme is no prefix in `prefixes`);
 /// `prefix:local`; or a local name that replaces `old`'s after its last
-/// `#`, `/` or `:`. `Err` for an empty name, an undeclared prefix that is
-/// no scheme, and a result that is no valid absolute IRI (`foo bar`), which
-/// no document could hold.
+/// `#`, `/` or `:`. `Err` for an empty name, for `prefix:local` whose
+/// prefix is not in `prefixes` and is no scheme, or is the prefix of a
+/// well-known vocabulary (`foaf:name` is no IRI with the scheme `foaf`),
+/// and for a result that no document could hold as written
+/// ([`checked_iri`]).
 pub(crate) fn renamed_iri(
     old: &str,
     new_name: &str,
     prefixes: &PrefixMap,
 ) -> Result<String, String> {
+    renamed_iri_in(old, new_name, prefixes, None)
+}
+
+/// [`renamed_iri`] for a rename over the workspace `k`: a prefix that a
+/// document of the workspace declares, and that is not in `prefixes`, is
+/// no scheme either.
+pub(crate) fn renamed_iri_in(
+    old: &str,
+    new_name: &str,
+    prefixes: &PrefixMap,
+    k: Option<&Knowledge>,
+) -> Result<String, String> {
     let bracketed = new_name.strip_prefix('<').and_then(|s| s.strip_suffix('>'));
     if bracketed.unwrap_or(new_name).trim().is_empty() {
         return Err("the new name is empty".into());
     }
+    // A prefix someone binds: a prefixed name was meant.
+    let bound = |p: &str| {
+        crate::vocab::VOCABS.by_prefix(p).is_some() || k.is_some_and(|k| !k.bindings(p).is_empty())
+    };
     let iri = if let Some(i) = bracketed {
         i.to_string()
     } else if new_name.contains("://") {
@@ -914,7 +959,12 @@ pub(crate) fn renamed_iri(
     } else if let Some((p, l)) = new_name.split_once(':') {
         match prefixes.get(p) {
             Some(ns) => format!("{ns}{l}"),
-            None if is_scheme(p) => new_name.to_string(),
+            None if is_scheme(p) && !bound(p) => new_name.to_string(),
+            None if is_scheme(p) => {
+                return Err(format!(
+                    "prefix '{p}:' is not declared here: declare it, or write <{new_name}> for an IRI with this scheme"
+                ));
+            }
             None => return Err(format!("prefix '{p}:' is not declared")),
         }
     } else {
@@ -932,11 +982,23 @@ fn is_scheme(s: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// `iri` when every document reads it as written: a valid absolute IRI
+/// with no `.` or `..` segment in its path, which a reader that resolves
+/// IRIs removes (`<http://example.org/a/../b>` is `<http://example.org/b>`).
 fn checked_iri(iri: String) -> Result<String, String> {
-    match oxiri::Iri::parse(iri.as_str()) {
-        Ok(_) => Ok(iri),
-        Err(e) => Err(format!("'{iri}' is not a valid IRI: {e}")),
+    if let Err(e) = oxiri::Iri::parse(iri.as_str()) {
+        return Err(format!("'{iri}' is not a valid IRI: {e}"));
     }
+    let path = iri.split(['?', '#']).next().unwrap_or(&iri);
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(format!(
+            "'{iri}' has a '.' or '..' segment, which is removed where the IRI is read: write the IRI it stands for"
+        ));
+    }
+    Ok(iri)
 }
 
 /// Adds to `changes` the edits that rename IRI `old` to `new_iri` in the
@@ -1144,9 +1206,24 @@ mod tests {
             ("urn:ex:x", "urn:ex:x"),
             ("http://example.org/v#Thing", "http://example.org/v#Thing"),
             ("ex://host/x", "ex://host/x"),
+            ("<foaf:name>", "foaf:name"),
         ] {
             assert_eq!(renamed_iri(old, name, &prefixes).as_deref(), Ok(iri));
         }
+        // Unless it is the prefix of a well-known vocabulary, or one that a
+        // document of the workspace declares: a prefixed name was meant.
+        let mut k = Knowledge::default();
+        let other = "@prefix mine: <http://example.org/mine#> .\nmine:a a mine:B .\n";
+        let other = Analysis::new("file:///w/other.ttl".into(), other, Arc::default(), false);
+        k.set("file:///w/other.ttl", Source::Open, Arc::new(other));
+        for (name, k) in [("foaf:name", None), ("mine:x", Some(&k))] {
+            let err = renamed_iri_in(old, name, &prefixes, k).unwrap_err();
+            assert!(err.contains("is not declared"), "{name}: {err}");
+        }
+        assert_eq!(
+            renamed_iri(old, "mine:x", &prefixes).as_deref(),
+            Ok("mine:x")
+        );
         assert!(
             renamed_iri(old, "_x:y", &prefixes)
                 .unwrap_err()
@@ -1161,6 +1238,32 @@ mod tests {
 
     /// A new name is read with the declarations above the cursor, not with
     /// one that comes later in the file.
+    /// A4-07: a document reads `<http://example.org/a/../b>` as
+    /// `<http://example.org/b>`, another term than the one typed.
+    #[test]
+    fn a_new_iri_that_dot_segments_change_is_refused() {
+        let prefixes: PrefixMap =
+            PrefixMap::from_iter([("ex".to_string(), "http://example.org/".to_string())]);
+        let old = "http://example.org/a";
+        for name in [
+            "<http://example.org/a/../b>",
+            "http://example.org/./b",
+            "ex:a/../b",
+            "<http://example.org/a/..>",
+        ] {
+            let err = renamed_iri(old, name, &prefixes).unwrap_err();
+            assert!(err.contains("segment"), "{name}: {err}");
+        }
+        // Dots that are no segment of the path stay.
+        for name in [
+            "<http://example.org/a..b>",
+            "<http://example.org/a?x=../b#../c>",
+            "ex:.b",
+        ] {
+            assert!(renamed_iri(old, name, &prefixes).is_ok(), "{name}");
+        }
+    }
+
     #[test]
     fn a_new_name_reads_with_the_prefixes_in_scope_at_the_cursor() {
         let text = "@prefix p: <http://one/> .\np:s p:l p:old .\n@prefix p: <http://two/> .\n";
@@ -1270,7 +1373,7 @@ mod tests {
         ] {
             let got: Vec<Result<String, String>> = docs
                 .iter()
-                .map(|(a, at)| renamed_iri_at(a, *at, old, name))
+                .map(|(a, at)| renamed_iri_at(a, &Knowledge::default(), *at, old, name))
                 .collect();
             assert!(got.iter().all(|g| *g == got[0]), "{name:?}: {got:?}");
         }

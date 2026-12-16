@@ -146,3 +146,39 @@ fn a_protected_term_rename_never_breaks_the_document() {
     let outcome = w.rename("d.jsonld", "\"name\": \"B\"", 3, "label");
     kept_or_refused(&w, outcome, "d.jsonld", &[("d.jsonld", &graph)]);
 }
+
+/// b2-T1-14: prepareRename showed the relative spelling of an `@id`
+/// (`people/A`), which rename read as a local name after `…/people/`: sent
+/// back unchanged, it doubled the directory in every file. The prepared
+/// name reads back as the same IRI, from each file that writes it.
+#[test]
+fn the_prepared_name_sent_back_is_a_no_op() {
+    let files = [
+        (
+            "one.jsonld",
+            r#"{"@context":{"@base":"http://example.org/"},"@id":"people/A","urn:p":"x"}"#,
+        ),
+        ("two.ttl", "<http://example.org/people/A> <urn:p> 1 .\n"),
+        (
+            "three.ttl",
+            "@base <http://example.org/> .\n<people/A> <urn:p> 2 .\n",
+        ),
+        (
+            "query.rq",
+            "BASE <http://example.org/>\nSELECT * { <people/A> ?p ?o }\n",
+        ),
+    ];
+    let mut w = Workspace::new("prepared-name", &files);
+    let graphs = |w: &Workspace| ["one.jsonld", "two.ttl", "three.ttl"].map(|n| w.graph(n));
+    let before = graphs(&w);
+    assert_eq!(before[0], ["<http://example.org/people/A> <urn:p> \"x\" ."]);
+    for name in ["one.jsonld", "three.ttl", "query.rq"] {
+        let shown = w.prepare(name, "people/A", 7).unwrap().expect(name);
+        let outcome = w.rename(name, "people/A", 7, &shown);
+        outcome.edited(&format!("{name}: the prepared name {shown:?}"));
+        assert_eq!(graphs(&w), before, "{name}: after renaming to {shown:?}");
+        // The query names the IRI still, relative or in full.
+        assert!(w.text("query.rq").contains("people/A>"), "{name}");
+        assert!(!w.text("query.rq").contains("people/people"), "{name}");
+    }
+}

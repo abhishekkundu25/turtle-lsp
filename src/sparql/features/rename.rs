@@ -29,8 +29,20 @@ pub(crate) fn prepare_rename(
         // The name: the sigil stays.
         Target::Var(v) => crate::syntax::Span::new(v.span.start + 1, v.span.end),
         Target::Prefix { span, .. } => span,
-        Target::Term(r) if r.form == Form::A || r.iri.is_none() => return None,
-        Target::Term(r) => r.span,
+        Target::Term(r) if r.form == Form::A => return None,
+        // The name as written when rename reads it back as the same IRI,
+        // else one it does (a relative `<people/A>` is shown as `A`).
+        Target::Term(r) => {
+            let written = &q.text()[r.span.start as usize..r.span.end as usize];
+            let scope = Scope::in_query(q, r.span.start);
+            let range = q.range(enc, r.span);
+            return Some(match rdf::placeholder(r.iri.as_deref()?, written, &scope) {
+                None => PrepareRenameResponse::Range(range),
+                Some(placeholder) => {
+                    PrepareRenameResponse::RangeWithPlaceholder { range, placeholder }
+                }
+            });
+        }
     };
     Some(PrepareRenameResponse::Range(q.range(enc, span)))
 }
@@ -65,7 +77,8 @@ pub(crate) fn rename(
                 .as_deref()
                 .filter(|_| r.form != Form::A)
                 .ok_or("nothing to rename here")?;
-            let new_iri = rdf::renamed_iri(old, new_name, &Scope::in_query(q, r.span.start))?;
+            let scope = Scope::in_query(q, r.span.start);
+            let new_iri = rdf::renamed_iri_in(old, new_name, &scope, Some(k))?;
             rdf::rename_term(k, enc, old, &new_iri, rdfxml, &mut changes)?;
             sparql_term_edits(&with_others(q, others), old, &new_iri, enc, &mut changes)?;
         }

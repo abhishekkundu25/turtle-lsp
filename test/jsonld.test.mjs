@@ -1025,6 +1025,24 @@ test("renaming a term to an invalid name is refused", { timeout: 25_000 }, async
   }
 })
 
+// B2/T1/b2-T1-14: prepareRename showed the relative spelling of an @id, which
+// rename reads as a local name: sent back unchanged it doubled the directory.
+test("prepareRename on a relative @id shows a name that rename reads back as the same IRI", { timeout: 25_000 }, async (t) => {
+  const text = '{"@context":{"@base":"http://example.org/"},"@id":"people/A","urn:p":"x"}'
+  const { uri } = await openScratch(t, text)
+  const at = { line: 0, character: text.indexOf("people/A") + 7 }
+  const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: at })
+  const range = prepared.range ?? prepared
+  assert.deepEqual(range, { start: { line: 0, character: text.indexOf("people/A") }, end: { line: 0, character: text.indexOf("people/A") + 8 } })
+  const shown = prepared.placeholder ?? text.slice(range.start.character, range.end.character)
+  // Sent back unchanged, the document is as before.
+  const same = changesOf(await s.request("textDocument/rename", { textDocument: { uri }, position: at, newName: shown }))
+  assert.equal(F.applyEdits(text, same[uri] ?? []), text, shown)
+  // With its last letter changed, the directory is written once.
+  const renamed = changesOf(await s.request("textDocument/rename", { textDocument: { uri }, position: at, newName: shown.replace(/A(?=>?$)/, "B") }))
+  assert.equal(F.applyEdits(text, renamed[uri] ?? []), text.replace("people/A", "people/B"), shown)
+})
+
 test("renaming a term of a workspace context file renames it there and in the documents using it", { timeout: 25_000 }, async (t) => {
   const { uri } = await openScratch(t, F.USES_CTX_FILE)
   const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: F.inside(F.USES_CTX_FILE_NICKNAME, 1) })

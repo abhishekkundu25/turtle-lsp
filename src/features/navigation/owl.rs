@@ -794,8 +794,12 @@ mod tests {
         assert_eq!(written, ex("A"));
         let read = |name: &str| super::super::renamed_iri(&u.iri, name, &u.prefixes);
         assert_eq!(read("ex:Q").as_deref(), Ok(ex("Q").as_str()));
-        // No standard prefix is bound: `owl:` reads as a scheme.
-        assert_eq!(read("owl:Q").as_deref(), Ok("owl:Q"));
+        // No standard prefix is bound: `owl:` is not declared here.
+        let undeclared = read("owl:Q").unwrap_err();
+        assert!(
+            undeclared.contains("'owl:' is not declared"),
+            "{undeclared}"
+        );
         assert_eq!(span_at("ex:B").0, "ex:B");
         assert_eq!(span_at(&format!("{EX}C")).0, ex("C"));
         let (written, u) = span_at("ex:D");

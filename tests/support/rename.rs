@@ -199,18 +199,38 @@ impl Workspace {
     /// files on disk, and a fresh server is started on the result, with the
     /// same files open. A refusal must leave no edit behind: the files are
     /// compared with their texts before.
+    ///
+    /// Before it, the property every rename has: the name prepareRename
+    /// shows there, sent back unchanged, is refused or changes no graph
+    /// ([`Workspace::prepared_name_is_a_no_op`]).
     pub fn rename(&mut self, name: &str, needle: &str, delta: usize, new_name: &str) -> Outcome {
+        self.prepared_name_is_a_no_op(name, needle, delta);
+        match self.request_rename(name, needle, delta, new_name) {
+            Err(message) => Outcome::Refused(message),
+            Ok(changed) => {
+                self.restart();
+                Outcome::Edited(changed)
+            }
+        }
+    }
+
+    /// Sends the rename and applies an edit to the files on disk: the files
+    /// it changed, sorted, or the message of the refusal, after which no
+    /// file may differ.
+    fn request_rename(
+        &mut self,
+        name: &str,
+        needle: &str,
+        delta: usize,
+        new_name: &str,
+    ) -> Result<Vec<String>, String> {
         self.open(name);
         let before = self.texts();
         let mut params = self.at(name, needle, delta);
         params["newName"] = json!(new_name);
-        let answer = match self.ask("textDocument/rename", params) {
-            Ok(answer) => answer,
-            Err(message) => {
-                assert_eq!(self.texts(), before, "a refused rename changed a file");
-                return Outcome::Refused(message);
-            }
-        };
+        let answer = self.ask("textDocument/rename", params).inspect_err(|_| {
+            assert_eq!(self.texts(), before, "a refused rename changed a file");
+        })?;
         let mut changed = Vec::new();
         for (uri, edits) in edits_by_uri(&answer) {
             let name = self
@@ -227,8 +247,35 @@ impl Workspace {
             }
         }
         changed.sort();
-        self.restart();
-        Outcome::Edited(changed)
+        Ok(changed)
+    }
+
+    /// Fails when a rename to the name prepareRename shows at `delta` into
+    /// the first `needle` of file `name` changes a graph: the user who
+    /// accepts the shown name gets no change. The files are put back as
+    /// they were. Nothing is checked where prepareRename offers no rename.
+    pub fn prepared_name_is_a_no_op(&mut self, name: &str, needle: &str, delta: usize) {
+        let Ok(Some(shown)) = self.prepare(name, needle, delta) else {
+            return;
+        };
+        let (texts, graphs) = (self.texts(), self.graphs());
+        if let Ok(changed) = self.request_rename(name, needle, delta, &shown) {
+            let after = self.graphs();
+            for (name, text) in &texts {
+                std::fs::write(self.root.join(name), text).unwrap();
+            }
+            assert!(
+                after == graphs,
+                "renaming {needle:?} in {name} to the prepared name {shown:?} changed {changed:?}:\n  before: {graphs:?}\n  after: {after:?}"
+            );
+        }
+    }
+
+    /// The graph of every RDF file, by name ([`Workspace::graph`]).
+    pub fn graphs(&self) -> BTreeMap<String, Vec<String>> {
+        let rdf = |n: &&String| !matches!(language_id(n), "sparql" | "json");
+        let graph = |n: &String| (n.clone(), self.graph(n));
+        self.names.iter().filter(rdf).map(graph).collect()
     }
 
     /// A fresh server on the files as they are now, with the same files

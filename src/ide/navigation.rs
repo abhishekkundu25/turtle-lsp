@@ -427,12 +427,6 @@ impl Session<'_> {
         new_name: &str,
     ) -> Result<(WorkspaceEdit, Effect), String> {
         let enc = self.enc;
-        let term = rdf_term_at(a, enc, pos)
-            .filter(|(offset, _)| navigation::jsonld::term_at(a, *offset).is_none())
-            .map(|(offset, old)| {
-                navigation::renamed_iri_at(a, offset, &old, new_name).map(|new| (old, new))
-            })
-            .transpose();
         let file = self.prefix_file_for(u);
         let shared = a
             .offset(enc, pos)
@@ -453,8 +447,14 @@ impl Session<'_> {
         let rdfxml = self.rdfxml();
         let k = self.ws.knowledge();
         let mut edit = navigation::rename(a, k, enc, pos, new_name, scope, rdfxml)?;
+        let term = rdf_term_at(a, enc, pos)
+            .filter(|(offset, _)| navigation::jsonld::term_at(a, *offset).is_none())
+            .map(|(offset, old)| {
+                navigation::renamed_iri_at(a, k, offset, &old, new_name).map(|new| (old, new))
+            })
+            .transpose()?;
         let mut effect = Effect::Same;
-        if let Some((old, new_iri)) = term? {
+        if let Some((old, new_iri)) = term {
             let docs = self.ws.sparql_documents();
             sparql_features::rdf_term_rename(&old, &new_iri, &docs, enc, &mut edit)?;
             effect = Effect::Maps(Iri::intern(&old), Iri::intern(&new_iri));
