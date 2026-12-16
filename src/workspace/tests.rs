@@ -2828,6 +2828,38 @@ fn a_deleted_folder_takes_its_prefix_file_along() {
     assert_eq!(undeclared(&mut ws, &a), 3);
 }
 
+/// A deleted folder takes the answers cached for its directories along,
+/// whatever was read of its prefixes.ttl. Here the file was open, so the
+/// open documents read its buffer and its saved state was never read; the
+/// folder is made again without it, and a file in it reads the
+/// prefixes.ttl above, not the one that is gone.
+#[test]
+fn a_deleted_folder_forgets_which_prefix_file_served_it() {
+    let root = TempDir::new("fx-folder-prefix-cache");
+    let data = "ex:a ex:p ex:b .\n";
+    write(
+        &root.0,
+        "prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    let own = write(
+        &root.0,
+        "sub/prefixes.ttl",
+        "@prefix other: <http://o.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.open_doc(uri(&own), "@prefix other: <http://o.org/> .\n".into(), 1);
+    let unsaved = root.0.join("sub/unsaved.ttl");
+    ws.open_doc(uri(&unsaved), data.into(), 1);
+    assert_eq!(undeclared(&mut ws, &unsaved), 3);
+
+    std::fs::remove_dir_all(root.0.join("sub")).unwrap();
+    ws.files_changed(&[(root.0.join("sub"), Change::Deleted)]);
+    let a = write(&root.0, "sub/a.ttl", data);
+    ws.files_changed(&[(a.clone(), Change::Created)]);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+}
+
 /// One watcher batch that deletes a folder and then creates a file in it
 /// (as `git checkout` can) keeps the new file indexed.
 #[test]

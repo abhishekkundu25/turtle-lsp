@@ -428,6 +428,11 @@ impl Workspace {
         for uri in &gone {
             self.forget_disk(uri);
         }
+        // Which prefixes.ttl serves a directory that went is asked again,
+        // whatever was read of the file (an open one's saved state may never
+        // have been): a folder of that name made later is another folder.
+        self.prefix_dirs
+            .retain(|d, _| !d.ancestors().any(|a| dirs.contains(a)));
         let prefix_files = self.prefix_files_where(below);
         for file in &prefix_files {
             self.prefixes_changed(Some(file));

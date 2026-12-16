@@ -246,14 +246,25 @@ Lane 03b (tickets 06 to 11, 13 and 14):
   run (`REPLAY_SEED=1592591121 REPLAY_ITERS=2000`): the random test fails
   at the sequence named (`REPLAY_ONLY`), and the fixed case of the finding
   fails too.
-  - 07: a folder named as a file, 28; its prefix file, 167; its context
-    file, 280.
+  The numbers are those of the generator after the review of the PR (it
+  publishes diagnostics between events, works in `sub/` in half of the
+  sequences, and asks at the end what a new file in each folder would
+  read).
+  - 07: a folder named as a file, 21; its prefix file, 954; its context
+    file, 81.
   - 08: closed files read the live prefixes, 100; an entry that a lookup
-    read counts as announced, 38; the disk event of an open `prefixes.ttl`
-    is skipped, 15.
-  - 06: the merge does not compare prefixes, 53; nor contexts, 115.
-  - 09: an edit does not mark its context, 31; a user parsed off the main
-    loop is not marked, 74.
+    read counts as announced, 122; the disk event of an open `prefixes.ttl`
+    is skipped, 43.
+  - 06: the merge does not compare prefixes, 158; nor contexts, 231.
+  - 09: an edit does not mark its context, 95; a user parsed off the main
+    loop is not marked, 15.
+  - Review finding 3 (a deleted folder keeps the directory cache of an
+    open `prefixes.ttl` whose saved state was never read): the default run
+    does not reach it. The generator does, about once in 15,000 sequences
+    (`REPLAY_SEED=5 REPLAY_ITERS=20000 REPLAY_ONLY=6653`,
+    `REPLAY_SEED=6 REPLAY_ITERS=20000 REPLAY_ONLY=16783`); the fixed case
+    `a_deleted_folder_forgets_which_prefix_file_served_it` holds it in
+    every run.
   - `A1/A5/A5-2` and `A1/A5/A5-6` are rules that a fresh workspace shares,
     so the random test cannot see them: their fixed cases assert the rule
     itself and fail with the fix disabled.

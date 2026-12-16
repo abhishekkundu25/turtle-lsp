@@ -42,6 +42,8 @@ const CONTEXT: &str = "ctx/c.jsonld";
 const CONTEXT_USERS: &[&str] = &["d.jsonld", "sub/e.jsonld"];
 const QUERIES: &[&str] = &["q.rq", "sub/q.rq"];
 const CATALOG: &str = "maps/catalog-v001.xml";
+/// The files of `sub/`, for a session that works there.
+const SUB: &[&str] = &["sub/prefixes.ttl", "sub/b.ttl", "sub/q.rq", "sub/e.jsonld"];
 const FOLDERS: &[&str] = &["sub", "sub/deep", "x.ttl", "vocab.json", "ctx", "maps"];
 
 const ONE: &str = "@prefix ex: <http://example.org/one#> .\n";
@@ -171,6 +173,9 @@ enum Event {
     Settle,
     /// The client sends other settings prefixes ([`settings_prefixes`]).
     Settings(usize),
+    /// The server publishes diagnostics, as it does when it has read the
+    /// messages that were waiting: every open document is analyzed.
+    Publish,
 }
 
 /// A reparse the workspace asked for (`Effects::reparse`), as the server
@@ -206,6 +211,9 @@ struct World {
     lengths: BTreeMap<&'static str, usize>,
     /// The settings prefixes in effect.
     settings: PrefixMap,
+    /// The session works in `sub/`: a random sequence takes half of its
+    /// files and of its deleted folders there.
+    in_sub: bool,
     /// The events applied, for the failure message.
     log: Vec<String>,
 }
@@ -235,6 +243,7 @@ impl World {
             index: InitialIndex::Expected,
             lengths: BTreeMap::new(),
             settings: PrefixMap::default(),
+            in_sub: false,
             log: Vec::new(),
         }
     }
@@ -400,6 +409,15 @@ impl World {
                 }
             }
             Event::Settle => self.settle(),
+            Event::Publish => {
+                self.ws.knowledge();
+                for (name, ..) in &self.open {
+                    let uri = path_to_uri(&self.root.join(name)).unwrap();
+                    if self.ws.sparql(&uri).is_none() {
+                        self.ws.analysis(&uri);
+                    }
+                }
+            }
             Event::Settings(n) => {
                 // The server waits for the initial index first.
                 self.apply_quietly(Event::MergeIndex);
@@ -447,7 +465,20 @@ impl World {
         self.settle();
         let mut fresh = self.fresh();
         let open: Vec<String> = self.open.iter().map(|(n, ..)| self.uri(n)).collect();
-        same_answers(&mut self.ws, &mut fresh, &open)
+        same_answers(&mut self.ws, &mut fresh, &open)?;
+        // A file made in any folder next, there or not: the prefixes it
+        // would read, which is what the workspace remembers of the folders.
+        for folder in ["."].iter().chain(FOLDERS) {
+            let probe = path_to_uri(&self.root.join(folder).join("probe.ttl")).unwrap();
+            let ours = self.ws.external_prefixes_for(&probe);
+            let theirs = fresh.external_prefixes_for(&probe);
+            if *ours != *theirs {
+                return Err(format!(
+                    "a new file in {folder:?} would read {ours:?}, fresh {theirs:?}"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -559,7 +590,9 @@ fn random_event(world: &mut World, rng: &mut Rng) -> Event {
         .concat()
         .to_vec();
     // The prefixes.ttl files and the context are where the findings were.
+    let in_sub = world.in_sub;
     let weighted = |rng: &mut Rng| match rng.below(10) {
+        _ if in_sub && rng.chance(50) => rng.pick(SUB),
         0..=2 => rng.pick(PREFIXES),
         3..=4 => CONTEXT,
         _ => rng.pick(&all),
@@ -570,11 +603,13 @@ fn random_event(world: &mut World, rng: &mut Rng) -> Event {
         world.padded(name, text)
     };
     match rng.below(100) {
-        0..=27 => {
+        0..=21 => {
             let name = weighted(rng);
             Event::Write(name, text(world, rng, name))
         }
+        22..=27 => Event::Publish,
         28..=33 => Event::Delete(weighted(rng)),
+        34..=38 if in_sub && rng.chance(50) => Event::DeleteFolder("sub"),
         34..=38 => Event::DeleteFolder(rng.pick(FOLDERS)),
         39..=47 => Event::Report,
         48..=53 => Event::ReportOne,
@@ -637,9 +672,16 @@ fn run_sequence(seed: u64, i: usize) -> Result<(), String> {
     if rng.chance(40) {
         world.apply(Event::MergeIndex);
     }
+    world.in_sub = rng.chance(50);
     for _ in 0..rng.below(30) + 1 {
         let event = random_event(&mut world, &mut rng);
+        // An editor's open or edit is most often answered with diagnostics
+        // before the next message comes.
+        let answered = matches!(event, Event::Open(..) | Event::Edit(..)) && rng.chance(60);
         world.apply(event);
+        if answered {
+            world.apply(Event::Publish);
+        }
     }
     world
         .check()
@@ -714,13 +756,16 @@ fn edit(name: &'static str, text: &str) -> Event {
     Event::Edit(name, text.into())
 }
 
-/// A1/S9/S9-5: the prefixes.ttl of a deleted folder goes with it.
+/// A1/S9/S9-5: the prefixes.ttl of a deleted folder goes with it, for the
+/// open document that read it and for a file made there later.
 #[test]
 fn s9_5_a_deleted_folder_takes_its_prefix_file_along() {
     let world = indexed("s9-5", &[("sub/prefixes.ttl", ONE), ("sub/b.ttl", USES_EX)]);
     replay(
         world,
         vec![
+            open("sub/q.rq", QUERY),
+            Event::Publish,
             Event::DeleteFolder("sub"),
             Event::Report,
             write("sub/b.ttl", "ex:s ex:p ex:o2 .\n"),
@@ -966,6 +1011,27 @@ fn a_user_parsed_off_the_main_loop_follows_the_open_context() {
             Event::ReadIndex,
             open(CONTEXT, &context("two")),
             Event::MergeIndex,
+        ],
+    );
+}
+
+/// Review of PR 03, finding 3: a folder is deleted whose prefixes.ttl was
+/// open, so that only its buffer was ever read; the folder is made again
+/// without it, and a closed file in it reads the prefixes.ttl above.
+#[test]
+fn a_deleted_folder_forgets_which_prefix_file_served_it() {
+    let files = [("prefixes.ttl", ONE), ("sub/prefixes.ttl", NO_EX)];
+    let world = indexed("folder-prefix-cache", &files);
+    replay(
+        world,
+        vec![
+            open("sub/prefixes.ttl", NO_EX),
+            open("sub/q.rq", QUERY),
+            Event::Publish,
+            Event::DeleteFolder("sub"),
+            Event::Report,
+            write("sub/b.ttl", USES_EX),
+            Event::Report,
         ],
     );
 }
