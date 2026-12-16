@@ -374,6 +374,30 @@ fn a_typed_literal_under_a_broken_xml_lang_maps() {
     assert_eq!(triples(&p), triples(&theirs)[1..]);
 }
 
+/// Review 11/8: a relative `datatypeIRI` that resolves to
+/// `rdf:PlainLiteral` or `rdf:langString` uses the language as the
+/// absolute one does: under an `xml:lang` in error, its item gives nothing.
+#[test]
+fn a_relative_datatype_that_uses_the_language_is_broken_by_a_bad_one() {
+    for datatype in [
+        format!("{RDF}PlainLiteral"),
+        "#PlainLiteral".to_string(),
+        format!("{RDF}langString"),
+        "#langString".to_string(),
+    ] {
+        let text = format!(
+            "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:lang=\"x y\" xml:base=\"{}\" ontologyIRI=\"http://example.org/o\">\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n{TABLE2}{}\n</Ontology>\n",
+            RDF.trim_end_matches('#'),
+            label(&format!("<Literal datatypeIRI=\"{datatype}\">v</Literal>"))
+        );
+        let p = read(&text, Some(URL));
+        let labels = (p.triples.iter())
+            .filter(|t| t.p.as_str() == format!("{RDFS}label"))
+            .count();
+        assert_eq!(labels, 0, "{datatype}");
+    }
+}
+
 /// The literal of each language in scope on the root (none, a tag, one in
 /// error) and
 /// each datatype (none, `rdf:PlainLiteral`, `rdf:langString`, another):

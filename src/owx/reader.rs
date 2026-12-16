@@ -1131,6 +1131,29 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether the literal datatype `w` (its value `value`) is
+    /// `rdf:PlainLiteral` or `rdf:langString`, which use the language in
+    /// scope. A relative one is resolved only when it ends with one of
+    /// those names.
+    fn uses_lang(&mut self, w: &Written<'a>, value: Value) -> bool {
+        let names = |s: &str| {
+            s.strip_prefix(RDF)
+                .is_some_and(|l| l == "PlainLiteral" || l == "langString")
+        };
+        match value {
+            Value::Based { base, .. }
+                if w.text.ends_with("PlainLiteral") || w.text.ends_with("langString") =>
+            {
+                let Ok(r) = oxiri::IriRef::parse(&*w.text) else {
+                    return false;
+                };
+                let resolved = self.resolved_str(base, &r, w.span);
+                resolved.is_some_and(|s| names(self.terms.str(self.text, s)))
+            }
+            _ => names(&w.text),
+        }
+    }
+
     /// The value of the abbreviated IRI `w`.
     fn abbreviated(&mut self, w: &Written<'a>) -> R<Value> {
         let value: &str = &w.text;
@@ -1543,11 +1566,8 @@ impl<'a> Reader<'a> {
         let mut uses_lang = true;
         if let Some(a) = datatype {
             let w = self.collapsed(&a.value);
-            uses_lang = w
-                .text
-                .strip_prefix(RDF)
-                .is_some_and(|l| l == "PlainLiteral" || l == "langString");
             let value = self.any_uri(&w, self.base())?;
+            uses_lang = self.uses_lang(&w, value);
             self.joins(&w, value, self.joined());
             self.iri_node(&w, value);
         }
