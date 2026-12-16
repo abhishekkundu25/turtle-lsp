@@ -17,6 +17,7 @@ use std::sync::Arc;
 mod display;
 mod edit;
 mod navigation;
+mod plain;
 
 /// The workspace, as one client sees it: the position encoding it
 /// negotiated, its settings, whether it resolves code actions' edits
@@ -31,6 +32,10 @@ pub(crate) struct Session<'w> {
     reasoning: Option<&'w Arc<crate::reasoning::Shared>>,
     /// The client takes change annotations in workspace edits.
     change_annotations: bool,
+    /// The client reads hovers as plain text only.
+    plain_hover: bool,
+    /// The client reads completion documentation as plain text only.
+    plain_documentation: bool,
 }
 
 /// A document, by kind.
@@ -54,6 +59,23 @@ impl<'w> Session<'w> {
             snippets: false,
             reasoning: None,
             change_annotations: false,
+            plain_hover: false,
+            plain_documentation: false,
+        }
+    }
+
+    /// The session for a client that reads hovers (`plain_hover`) and
+    /// completion documentation (`plain_documentation`) as plain text only:
+    /// those answers lose their Markdown marks.
+    pub(crate) fn with_plain_text(
+        self,
+        plain_hover: bool,
+        plain_documentation: bool,
+    ) -> Session<'w> {
+        Session {
+            plain_hover,
+            plain_documentation,
+            ..self
         }
     }
 

@@ -1,12 +1,11 @@
 //! The hover held until its proofs are found.
 //!
-//! A hover on a resource waits a short time for the proofs of its inferred
-//! types (`reasoning::HOVER_WAIT`); past it, the proof search goes on in the
-//! background. Rather than answer then that the proofs are still being
-//! worked out, which an editor shows until the user hovers again, the
-//! server holds the request: a thread waits for the search to end, and the
-//! main loop answers the hover again, now with the proofs, or with what the
-//! search found by its time limit. A hover held behind another term's search
+//! The proofs of a resource's inferred types are searched for in the
+//! background, and the main loop does not wait for them. Rather than answer
+//! that the proofs are still being worked out, which an editor shows until
+//! the user hovers again, the server holds the request: a thread waits for
+//! the search to end, and the main loop answers the hover again, now with
+//! the proofs, or with what the search found by its time limit. A hover held behind another term's search
 //! is held again for its own, until its deadline; past it, it is answered
 //! as it is.
 //!

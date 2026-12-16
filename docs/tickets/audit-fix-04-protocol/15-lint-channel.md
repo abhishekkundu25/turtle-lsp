@@ -26,7 +26,7 @@ says "unchanged".
   its most used namespace changes.
 
 **Blocked by:** 13 (lock: `src/knowledge/update.rs`, the same functions).
-**Status:** todo. **Size:** M (about 140 lines; `B2/T5/b2-T5-1` is about
+**Status:** done (b08c9daa, 24f6c2f8). **Size:** M (about 140 lines; `B2/T5/b2-T5-1` is about
 120 of them, in `facts.rs` and `update.rs`).
 
 Files: `src/knowledge/facts.rs`, `src/knowledge/update.rs` (~:54-148, ~:164-200, ~:443-457, ~:482-558), `src/knowledge/tests.rs`, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs`.

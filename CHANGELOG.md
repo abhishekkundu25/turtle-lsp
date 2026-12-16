@@ -59,6 +59,50 @@
   member list, a node skips the type-scoped contexts when no term has one,
   and the references of a document in the usual layout need no sort. The
   line index of a file in any format is built about 40% faster.
+- **`shacl.maxTriples: 0` and `reasoning.maxTriples: 0` mean no limit**, as
+  the settings' descriptions and the README said. A `0` skipped every
+  validation and every reasoning run. In `turtle-lsp.json` a `0` counts as
+  past the default, like any value that would raise the limit: the default
+  stays, and the warning names the key.
+  <!-- B1/S9/B1-S9-2 -->
+- **The thirteen server settings of the VS Code extension are per window.**
+  VS Code offered `inlayHints.labels`, the `shacl.*`, `reasoning.*` and
+  `lint.*` settings, `imports.unresolved`, `format.lineWidth` and
+  `codeLens.references` per folder, but the server has one set of settings
+  for its session, so a value set for one folder of a multi-root workspace
+  was ignored. Set them in your user or workspace settings.
+  <!-- B2/T8/b2-T8-9 -->
+- **▶ Run query works in VS Code for the Web.** The lens was hidden there,
+  though the server answers the run with the result object that the Query
+  Results panel shows.
+  <!-- B2/T8/b2-T8-1 -->
+- **VS Code for the Web reads `turtle-lsp.json` with the server's own
+  reader**, so the browser has the desktop's limits, merges and warnings.
+  The extension's own copy of the reader is gone. It kept only one of the
+  lint lists when a file had both the nested form and the dotted one
+  (`"lint": {"ignore": […]}` and `"lint.ignore"`), and diagnostics that
+  the file turned off came back.
+  <!-- B2/T8/b2-T8-11 -->
+- **A client that cannot take code actions as literals gets no code
+  actions.** It declares no `codeActionLiteralSupport` and runs commands
+  only, so the actions it got did nothing. The server now offers no
+  code-action provider to it and answers `textDocument/codeAction` with an
+  empty list. VS Code, Neovim and the browser editor take literals and see
+  no change.
+  <!-- B2/T6/b2-T6-4 -->
+- **SHACL results and reasoning findings move with the text.** A run reads
+  the text at its start; when you type before the next run, each result now
+  moves with the text before and after your edit, and a result inside the
+  edited part is left out until the next run. They were published at their
+  old ranges, on another statement's line or past the end of the document.
+  The related-information links and the line numbers in a reasoning
+  message stay where the run put them until the next run.
+  <!-- B1/S10/S10b-5, B1/S7/B1-S7-10 -->
+- **Requests sent beside a hover on a term still being proved are answered
+  at once.** The server waited up to 200 ms for the proofs before it read
+  them; the hover itself still comes when the proofs do.
+- **An edit of a SPARQL query no longer starts a SHACL validation.** A
+  query adds no triples to validate.
 - **A line ends at `\n`, `\r\n` or a lone `\r`, everywhere.** The lexers
   already read a lone CR as a line end; the N-Triples line rule, comments,
   the syntax sniffer, the position of a `query` syntax error, formatting,
@@ -363,6 +407,85 @@
 - **The graph view marks problems on large graphs faster.** It used to
   check every problem in a file for every node in that file.
   <!-- B2/T10/b2-T10-22 -->
+- **A cancelled or replaced query run no longer overwrites the newer
+  result** after the editor has opened it. Each run writes its Markdown to
+  a temporary file of its own, which takes the result document's place
+  only when the server accepts the run; a stale run's file is removed.
+  <!-- A1/A1/A1-14 -->
+- **A query run whose thread cannot start is answered once.** The server
+  answered the error but kept the run, so a cancel or shutdown answered it
+  a second time, and its progress and lens stayed on "running".
+  <!-- A1/A1/A1-17 -->
+- **A `$/cancelRequest` that comes after its request was answered no longer
+  cancels the next request that reuses the ID.** A cancel now reaches only
+  a request that comes before it in the input.
+  <!-- B2/T6/b2-T6-9 -->
+- **`shutdown` answers every running query.** The response of a
+  `turtle.runQuery` that was running at shutdown was dropped; the run now
+  stops and gets its answer before `shutdown` is answered.
+  <!-- B2/T6/b2-T6-10 -->
+- **The newest settings win.** A `workspace/configuration` answer that
+  came late overwrote a `turtle` section the client had pushed after it,
+  so a settings change was undone. A push now discards the request that is
+  still pending.
+  <!-- A1/S10/S10-3, A1/A5/A5-3 -->
+- **A `workspace/configuration` answer of `null` clears the client's
+  settings**, as when you remove the `turtle` section. The server kept the
+  settings of the answer before. The initialization options stay.
+  <!-- B1/S10/S10b-7 -->
+- **Two quick saves of `turtle-lsp.json` in VS Code for the Web keep the
+  newer settings.** The reloads now run one at a time, in order; the older
+  file could be read last. On a start the file goes to the server before
+  the workspace's files, so they are read once, with its settings.
+  <!-- B2/T8/b2-T8-6 -->
+- **A client that takes only flat document symbols gets them.** A client
+  without `hierarchicalDocumentSymbolSupport` got a tree with no locations;
+  it now gets each symbol with its location and its parent's name.
+  <!-- B2/T6/b2-T6-3 -->
+- **Hover and completion documentation come as plain text to a client that
+  cannot show Markdown** (it lists formats, and `markdown` is not one).
+  The emphasis, code and strike-through marks are removed, and a link
+  becomes its text and URL. A client that lists Markdown, or no format,
+  gets Markdown as before.
+  <!-- B2/T6/b2-T6-6 -->
+- **"Shorten all IRIs" works in a client that resolves code-action edits
+  but does not send the action's data back.** Such a client now gets the
+  edit with the action.
+  <!-- B2/T6/b2-T6-5 -->
+- **References and rename find a query file made after the start when the
+  client refused the file watchers.** The server stopped listing the
+  folders for queries as soon as it asked for the watchers; it now lists
+  them until the client confirms the registration, and once more then.
+  <!-- B2/T6/b2-T6-1 -->
+- **Inlay hints and semantic colouring in other open files follow an
+  edit.** A changed label left the label hint of another file stale, and a
+  predicate used for the first or the last time left its colour there.
+  Once you pause typing, the client is asked to refresh hints, colours and
+  lenses, and no other document is diagnosed again for it.
+  <!-- A1/A5/A5-4, B2/T4/b2-T4-K1 -->
+- **Diagnostics of other documents follow an edit of a `sh:path`, a type
+  or a SKOS hierarchy link** (`skos:broader` and the other links), for
+  any subject, a term or not. The shape lint and the SKOS checks of the
+  other open documents kept their old findings, and a pull answered
+  `unchanged`.
+  <!-- B2/T5/b2-T5-1 -->
+- **The other documents are diagnosed again when the namespace most
+  files bind a prefix to changes**, or the number of those files: the
+  prefix diagnostics there follow the new majority.
+  <!-- B2/T5/b2-T5-3 -->
+- **An edit of a query refreshes the reference lenses** ("N references")
+  and their jump targets in other open documents. Opening, editing or
+  closing a query, or a query file changed on disk, now asks once for a
+  lens refresh when you pause typing.
+  <!-- B2/T6/b2-T6-2 -->
+- **Diagnostics of other documents follow a fix in another file while the
+  client sends other requests.** Each request started the pause again, so
+  a client that asks often postponed the refresh for ever.
+  <!-- B2/T6/b2-T6-14 -->
+- **A closed file saved with other errors gets a full report**, not
+  `unchanged`, also when the server missed the file's change on disk. The
+  result ID of a closed file now names the text on disk.
+  <!-- A1/A5/A5-11 -->
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.

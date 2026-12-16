@@ -90,6 +90,8 @@ The settings you are most likely to change:
 - `turtle.server.path`: run another `turtle-lsp` binary. User settings only.
 
 The Settings editor lists every `turtle.` setting with its description.
+The settings apply to the whole window: in a multi-root workspace, set them
+in your user or workspace settings, not per folder.
 
 A project can set the same options in a
 [`turtle-lsp.json`](https://github.com/abhishekkundu25/turtle-lsp#settings-file-turtle-lspjson),
@@ -104,13 +106,12 @@ file against the extension's JSON schema. In an untrusted workspace,
 
 Press `.` on a GitHub repository, or open a folder in vscode.dev, and the
 server runs in the browser tab as WebAssembly. Your files stay in the browser.
-The language features, SHACL validation and the workspace graph work there,
+The language features, SHACL validation, the workspace graph and **▶ Run query** work there,
 with these limits:
 
-- **▶ Run query** is not available, because it writes its results to disk.
 - The extension does not fetch `owl:imports` from the web.
 - It reads at most 2,000 files and 50 MB of RDF, and says how many files it read.
-- It reads `turtle-lsp.json` only at the root of the first folder.
+- It reads `turtle-lsp.json` only at the root of the first folder (with the same limits and warnings as on the desktop).
 - It reads a folder you add after the start only after **Turtle: Restart Language Server**, which also drops the files of a folder you removed.
 - `turtle.server.path` does not apply.
 

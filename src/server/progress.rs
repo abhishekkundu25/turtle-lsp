@@ -46,7 +46,7 @@ struct Pending {
 }
 
 impl Progress {
-    pub(super) fn new(supported: bool) -> Progress {
+    pub(crate) fn new(supported: bool) -> Progress {
         Progress {
             supported,
             shown: Default::default(),

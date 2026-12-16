@@ -27,7 +27,7 @@ the two code-action findings with it.
   request with an empty list (~:1769-1772). Delivering each action as a
   command with `workspace/applyEdit` is a feature; it is a follow-up.
 
-**Blocked by:** none. **Status:** todo. **Size:** S to M (about 80 lines,
+**Blocked by:** none. **Status:** done (f8cd0ffd, 99fa67c7, 39729658). **Size:** S to M (about 80 lines,
 half of them moved).
 
 Files: `src/server/caps.rs` (new), `src/server.rs` (one `mod` line ~:72-85, fields ~:179-190, `configure` ~:239-348 and ~:377-417, `capabilities` ~:576-577, `session` ~:1625-1635, the `CodeActionRequest` arm ~:1769-1772), `src/server/registrations.rs` (~:161-195), `src/server/tests.rs`.

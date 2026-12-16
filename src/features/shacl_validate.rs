@@ -143,6 +143,8 @@ impl Soften {
 pub(crate) struct Outcome {
     pub(crate) generation: u64,
     pub(crate) diagnostics: ByUri,
+    /// The job's sources: the texts the diagnostics are placed on.
+    pub(crate) docs: Vec<(Source, Arc<Analysis>)>,
 }
 
 /// The validation thread. It blocks on its channel while idle and ends
@@ -188,6 +190,7 @@ impl Worker {
                         .send(Outcome {
                             generation,
                             diagnostics,
+                            docs: job.docs,
                         })
                         .is_err()
                     {

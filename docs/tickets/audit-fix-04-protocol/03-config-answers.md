@@ -23,7 +23,7 @@ taken (`src/server/layers.rs`: `set_config` ~:101-111, `request_config` and
 The plan's three-state layer (`Absent | Cleared | Present`) and numbered
 requests are not needed for these two; they are logged as a follow-up.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 15 lines).
+**Blocked by:** none. **Status:** done (5119d944). **Size:** S (about 15 lines).
 
 Files: `src/server/layers.rs` (~:101-144, tests ~:192-309), `src/server.rs` (the `Response` arm ~:1004-1013 only), `tests/server_lifecycle.rs`.
 

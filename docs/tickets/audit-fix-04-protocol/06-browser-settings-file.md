@@ -40,7 +40,7 @@ leaves `handler.ts` and `EmbeddedServer` with one recovery path: the worker
 side of the new call is written against the file as PR 02 leaves it).
 `audit-fix-02/13-worker-host` is optional in PR 02: if it was built, the
 notification is one of the items the VS Code caller keeps beside
-`WorkerHost`; if it was cut, it goes in `handler.ts`'s own loop. **Status:** todo. **Size:** M (about 120 lines added in Rust, the
+`WorkerHost`; if it was cut, it goes in `handler.ts`'s own loop. **Status:** done (e9a5998f, c468c675). **Size:** M (about 120 lines added in Rust, the
 engine and the worker; about 60 lines of TypeScript deleted).
 
 Files: `src/server/layers.rs` (`set_file`), `src/server/embedded.rs`, `src/server.rs` (`reload_settings_file` ~:1328-1335: shared tail only), `src/lib.rs` (the doctest list), `web/engine/src/api.rs`, `editors/vscode/src/web/handler.ts` (one notification), `editors/vscode/src/web/extension.ts` (`settingsFileLayer` ~:85-147), `editors/vscode/src/client.ts` (~:191-257), `editors/vscode/src/activate.ts` (~:24-29, ~:49-59), `editors/vscode/test/configuration.test.mjs`, `web/test/engine.test.mjs`, `tests/server_lifecycle.rs`.

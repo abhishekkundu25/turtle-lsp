@@ -289,15 +289,44 @@ check("turtle/query, as another extension sends it, uses the root's prefixes.ttl
   ok(r.kind === "select" && r.results.bindings.some((b) => b.c.value === "http://example.org/Thing"), `turtle/query: ${JSON.stringify(r)}`)
 })
 
-check("a SPARQL file has no Run query lens", async () => {
-  const doc = await open("q.rq")
-  // A hover answered shows the server has q.rq, so an empty lens list is the
-  // filter at work rather than a server not yet ready.
-  const hover = hoverText(await vscode.commands.executeCommand("vscode.executeHoverProvider", doc.uri, posOf(doc, "ex:Thing", 4)))
-  ok(/Thing/.test(hover), `hover in q.rq: ${JSON.stringify(hover)}`)
+/** The commands of `doc`'s lenses, once the server has it (a hover answered). */
+async function lensCommands(doc, needle) {
+  await until(`a hover in ${doc.uri.path}`, async () => hoverText(await vscode.commands.executeCommand("vscode.executeHoverProvider", doc.uri, posOf(doc, needle, 4))), (h) => h.length > 0, 10_000)
   const lenses = (await vscode.commands.executeCommand("vscode.executeCodeLensProvider", doc.uri, 100)) ?? []
-  const commands = lenses.map((l) => l.command?.command)
-  ok(!commands.some((c) => c === "turtle.runQuery" || c === "turtle.cancelQuery"), `lenses: ${JSON.stringify(commands)}`)
+  return lenses.map((l) => l.command?.command)
+}
+
+check("a SPARQL file has a Run query lens, and running it fills the Query Results panel", async () => {
+  const probe = api.queryResults()
+  const doc = await open("q.rq")
+  try {
+    const isRun = (l) => l.command?.command === "turtle.runQuery"
+    const lenses = await until("a Run query lens", async () => (await vscode.commands.executeCommand("vscode.executeCodeLensProvider", doc.uri, 100)) ?? [], (l) => l.some(isRun), 10_000)
+    const lens = lenses.find(isRun)
+    const answer = await vscode.commands.executeCommand(lens.command.command, ...lens.command.arguments)
+    ok(answer?.answer?.kind === "select", `the answer: ${JSON.stringify(answer)?.slice(0, 300)}`)
+    ok(answer.answer.results.bindings.some((b) => b.thing?.value === "http://example.org/widget"), `the rows: ${JSON.stringify(answer.answer)}`)
+    await until("the panel's header after a draw", () => probe.panel(answer.uri)?.status ?? "", (s) => /^\d[\d,]* rows? · /.test(s), 10_000)
+  } finally {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+  }
+})
+
+// Each command the desktop suite (test/suite.cjs) runs from a lens or the
+// palette is there in the browser too, but for these, each with its reason
+// (command: why). None at present.
+const DESKTOP_ONLY = {}
+check("what the desktop offers, the browser offers, but for its listed exceptions", async () => {
+  const commands = new Set(await vscode.commands.getCommands(true))
+  const offered = {
+    "turtle.runQuery": (await lensCommands(await open("q.rq"), "ex:Thing")).includes("turtle.runQuery"),
+    "turtle.showReferences": (await lensCommands(await open("b.ttl"), "ex:Thing")).includes("turtle.showReferences"),
+    "turtle.showGraph": commands.has("turtle.showGraph"),
+    "turtle.restartServer": commands.has("turtle.restartServer"),
+  }
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+  const missing = Object.keys(offered).filter((c) => !offered[c] && !(c in DESKTOP_ONLY))
+  ok(missing.length === 0, `not offered in the browser: ${missing.join(", ")}`)
 })
 
 export async function run() {

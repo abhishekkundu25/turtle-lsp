@@ -8,7 +8,9 @@
 // - Requests are answered under the client's ids; the host uses its own.
 // - Document notifications and the extension's `turtle/web/files` go through
 //   the disk and editor layers (layers.ts); `turtle/web/files` never reaches
-//   the server.
+//   the server. `turtle/web/settingsFile` hands the engine `turtle-lsp.json`'s
+//   bytes, which the server reads as its file layer; it is handed again to a
+//   new or restarted server.
 // - Every URI is mapped both ways (uris.ts), the `initialize` params' and
 //   error messages' too.
 // - Server requests (refreshes, progress, registrations, configuration) are
@@ -50,6 +52,9 @@ type Item =
 
 /** The custom notification the browser entry sends with the workspace's files. */
 export const FILES = "turtle/web/files"
+
+/** The custom notification the browser entry sends with `turtle-lsp.json`: `{ bytes }`, its bytes as numbers, null when there is none. */
+export const SETTINGS_FILE_TEXT = "turtle/web/settingsFile"
 
 /** `turtle/web/files` params. URIs are the client's. */
 export interface WorkspaceFiles {
@@ -112,6 +117,14 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
   // rejected or has not answered is sent again when the server asks again
   // (after a restart).
   let registered = new Set<string>()
+  // The bytes of `turtle-lsp.json` last sent (null: there is none), until
+  // the extension sends them.
+  let settingsBytes: unknown[] | null | undefined
+
+  // The server reads `settingsBytes` as its settings file.
+  const settingsFile = (to: EmbeddedServer | null) => {
+    if (settingsBytes !== undefined) to?.run("lsp_settings_file", { bytes: settingsBytes })
+  }
 
   const respond = (id: number | string, answer: { result: unknown } | { error: { code: number; message: string } }) => post({ jsonrpc: "2.0", id, ...answer })
   const fail = (id: number | string, code: number, message: string) => respond(id, { error: { code, message } })
@@ -138,6 +151,9 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
       return null
     },
     crash(e) {
+      // The restarted server has no settings file yet: hand it over once this
+      // call ends (not to one left off, so a file that crashes it stops).
+      if (e.state !== "off") queueMicrotask(() => settingsFile(server))
       const files = e.dropped.map((u) => uris.toClient(u)).join(", ")
       const message =
         e.state === "off"
@@ -179,6 +195,9 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
     switch (method) {
       case FILES:
         return files(params)
+      case SETTINGS_FILE_TEXT:
+        settingsBytes = isObject(params) && Array.isArray(params.bytes) ? params.bytes : null
+        return settingsFile(server)
       case "textDocument/didOpen":
         if (doc && typeof doc.text === "string") send(layers.didOpen({ uri: doc.uri, languageId: String(doc.languageId ?? ""), version: Number(doc.version), text: doc.text }))
         return
@@ -216,6 +235,7 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
       const fresh = new EmbeddedServer(e, events)
       const result = await fresh.initialize(uris.toServer(withoutWatchers(p)))
       server = fresh
+      settingsFile(fresh)
       fresh.batch(() => send(layers.replay()))
       respond(id, { result: uris.toClient(result ?? null) })
     } catch (err) {

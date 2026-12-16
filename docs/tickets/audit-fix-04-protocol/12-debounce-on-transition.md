@@ -10,7 +10,7 @@ document that another file just fixed never refresh. `Refresh`
 timer was armed for; `check_described` arms it only when the generation is
 not that one. Edits that move the generation still debounce.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 10 lines).
+**Blocked by:** none. **Status:** done (a639827e, bc515d6b). **Size:** S (about 10 lines).
 
 Files: `src/server/refresh.rs` (~:26-27, ~:79-92), `src/server.rs` (`check_described` ~:917-924), `tests/server_lifecycle.rs`.
 

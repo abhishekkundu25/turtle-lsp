@@ -21,7 +21,7 @@
   query thread.
 
 **Blocked by:** 01 (lock only: `src/extensions/run_query.rs`). **Status:**
-todo. **Size:** S (about 40 lines; one set and two copied builders go).
+done (ac311884). **Size:** S (about 40 lines; one set and two copied builders go).
 
 Files: `src/server.rs` (`cancelled` ~:607-613, `step` ~:826-884, `shutdown` ~:936-947), `src/extensions/run_query.rs` (`cancel_all` ~:278-283, ~:539-545), `src/server/tests.rs`, `test/query-lsp.test.mjs`.
 

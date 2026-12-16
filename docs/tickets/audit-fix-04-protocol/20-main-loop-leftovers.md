@@ -23,7 +23,7 @@ and the open half of P6). Both are small and in separate places.
   ~:358). The timer is set only for a document that feeds the data
   (`feeds_reasoning`, ~:2102).
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 15 lines).
+**Blocked by:** none. **Status:** done (07e02a0b). **Size:** S (about 15 lines).
 
 Files: `src/features/hover.rs` (~:29, ~:124), `src/ide/display.rs` (`hover_or_wait` ~:32-50: the wait it passes), `src/server.rs` (~:768, ~:1057-1060, the hover arm ~:1658-1684), `src/server/tests.rs`, `test/reasoning-hover.test.mjs`.
 

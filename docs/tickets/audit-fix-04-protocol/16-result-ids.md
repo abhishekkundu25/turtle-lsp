@@ -17,7 +17,7 @@ below, ~:1543). This ticket does not give it one.
 
 **Blocked by:** none. The same statement is edited by `audit-fix-03`
 (ticket 04 there replaces the open document's version with its revision,
-~:1538-1539; this ticket edits the `disk` arm, ~:1540). **Status:** todo.
+~:1538-1539; this ticket edits the `disk` arm, ~:1540). **Status:** done (c20201f8).
 **Size:** S (2 lines).
 
 Files: `src/server.rs` (~:1540 only), `src/server/tests.rs`.

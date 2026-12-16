@@ -6,7 +6,7 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { startServer, uriOf, fixtures } from "./lsp-client.mjs"
+import { startServer, uriOf, fixtures, tempDir } from "./lsp-client.mjs"
 
 const dir = path.join(fixtures, "shacl")
 const H = `@prefix ex: <http://example.com/shop/> .
@@ -77,6 +77,45 @@ test("shacl-missing-path: inline property shape without sh:path", async () => {
 test("shacl-missing-path: typed sh:PropertyShape without sh:path", async () => {
   await expectOne('ex:P2 a sh:PropertyShape ;\n    sh:name "p2" .\n', "shacl-missing-path", ERROR, "ex:P2")
 })
+
+// What the shape lint reads of another document: whether it gives a
+// property shape its path, and whether it makes an IRI a class. Each is a
+// change of that document alone, to a subject it describes already.
+for (const [what, code, here, before, edited] of [
+  ["a path added in another file clears shacl-missing-path here", "shacl-missing-path", "ex:S a sh:PropertyShape .", "ex:S ex:p ex:o .", "ex:S sh:path ex:o ."],
+  ["an instance typed in another file clears shacl-unknown-class here", "shacl-unknown-class", "ex:S sh:targetClass ex:C . ex:X a ex:Y .", "ex:i ex:type ex:C .", "ex:i a ex:C ."],
+  ["a subclass stated in another file clears shacl-unknown-class here", "shacl-unknown-class", "ex:S sh:targetClass ex:C . ex:X a ex:Y .", "ex:D a rdfs:Class .", "ex:D a rdfs:Class ; rdfs:subClassOf ex:C ."],
+]) {
+  test(what, async () => {
+    const ws = tempDir("turtle-shacl-lint-")
+    const srv = await startServer({
+      cwd: ws,
+      capabilities: { textDocument: { diagnostic: {} }, workspace: { diagnostics: { refreshSupport: true } } },
+      initializationOptions: { shacl: { enabled: false }, reasoning: { rules: "off" } },
+    })
+    try {
+      const [a, b] = ["a.ttl", "b.ttl"].map((f) => uriOf(path.join(ws, f)))
+      const pull = (previousResultId) => srv.request("textDocument/diagnostic", { textDocument: { uri: a }, previousResultId })
+      const codes = (report) => report.items.map((d) => d.code).filter((c) => c.startsWith("shacl-"))
+      srv.open(a, H + here)
+      srv.open(b, H + before)
+      // Until the refreshes of the opens went out.
+      await new Promise((r) => setTimeout(r, 700))
+      const first = await pull()
+      assert.deepEqual(codes(first), [code])
+      const from = srv.serverRequests.length
+      srv.change(b, H + edited)
+      for (let i = 0; i < 80 && srv.serverRequests.length === from; i++) await new Promise((r) => setTimeout(r, 25))
+      assert.deepEqual(srv.serverRequests.slice(from).map((r) => r.method), ["workspace/diagnostic/refresh"])
+      const again = await pull(first.resultId)
+      assert.equal(again.kind, "full")
+      assert.deepEqual(codes(again), [])
+    } finally {
+      await srv.stop()
+      fs.rmSync(ws, { recursive: true, force: true })
+    }
+  })
+}
 
 test("shacl-unknown-class: sh:targetClass naming no known class", async () => {
   const body = "ex:S3 a sh:NodeShape ;\n    sh:targetClass ex:Prodcut .\n"

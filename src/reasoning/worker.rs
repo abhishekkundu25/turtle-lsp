@@ -70,6 +70,8 @@ impl Cancel {
 pub(crate) struct Outcome {
     pub(crate) generation: u64,
     pub(crate) diagnostics: ByUri,
+    /// The job's sources: the texts the diagnostics are placed on.
+    pub(crate) docs: Vec<(Source, Arc<Analysis>)>,
     /// Why the run stopped before it finished, with no diagnostics; `None`
     /// when it finished, was skipped or crashed.
     pub(crate) stopped: Option<Stopped>,
@@ -142,6 +144,7 @@ pub(crate) fn run_inline(shared: &Shared, job: &Job) -> Outcome {
     Outcome {
         generation: job.generation,
         diagnostics,
+        docs: job.docs.clone(),
         stopped,
     }
 }

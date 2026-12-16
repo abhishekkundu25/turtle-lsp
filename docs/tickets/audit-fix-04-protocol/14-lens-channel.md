@@ -15,7 +15,7 @@ it is debounced with the timer of ticket 12 and sends only
 **Blocked by:** 13 (the split of `Refresh`), 17 (lock only: the
 `DidChange` arm of `src/server.rs`). `watched_files_changed` is
 also edited by `audit-fix-03` (a deleted folder retries imports; another
-line of the same function). **Status:** todo. **Size:** S (about 30 lines).
+line of the same function). **Status:** done (361142dd). **Size:** S (about 30 lines).
 
 Files: `src/server/refresh.rs`, `src/server.rs` (~:1021-1091 three call sites, ~:1184-1210 one), `test/lens.test.mjs`.
 

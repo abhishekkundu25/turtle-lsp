@@ -28,7 +28,7 @@ result ID. `Refresh` (~:28-32, ~:94-108) keeps "display stale" apart from
 "diagnostics stale".
 
 **Blocked by:** 12 (lock: `check_described`, `refresh.rs`). **Status:**
-todo. **Size:** M (about 80 lines).
+done (86250ae1, 1f6aa3bb). **Size:** M (about 80 lines).
 
 Files: `src/knowledge.rs` (one field, one accessor), `src/knowledge/update.rs` (~:86-134, ~:337-370, ~:401-406), `src/server/refresh.rs` (~:28-32, ~:61-67, ~:94-108), `src/server.rs` (`check_described`/`described_settled` ~:910-932), `src/knowledge/tests.rs`, `test/display.test.mjs`.
 

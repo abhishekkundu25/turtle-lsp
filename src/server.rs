@@ -53,7 +53,8 @@ use crate::features::{diagnostics, navigation, shacl_validate};
 use crate::ide;
 use crate::settings::{SETTINGS_FILE, Settings};
 use crate::workspace::{
-    Change, Dirty, DocKind, Effects, Workspace, is_import_source, normalize_uri, uri_to_path,
+    Change, Dirty, DocKind, Effects, Workspace, is_import_source, is_sparql_path, normalize_uri,
+    uri_to_path,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::unbounded;
@@ -69,6 +70,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod caps;
 pub(crate) mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod client_process;
@@ -80,12 +82,14 @@ pub(crate) mod progress;
 mod reasoning;
 mod refresh;
 mod registrations;
+mod results;
 mod shacl;
 mod timers;
 pub(crate) mod wire;
 use crate::worker;
 mod workspace_diagnostics;
 
+use caps::ClientCaps;
 use client::Client;
 pub use embedded::Embedded;
 use index::Index;
@@ -180,18 +184,11 @@ pub(crate) struct Server {
     /// under the client's spelling.
     spelling: FxHashMap<String, String>,
     index: Index,
-    watch_dynamic: bool,
     /// The features registered dynamically, for the documents the server
     /// writes: none unless the client opted in (`registrations`).
     dynamic: registrations::Dynamic,
-    /// The client resolves a code action's edit lazily (`codeAction/resolve`).
-    resolve_edits: bool,
-    /// The client takes snippets in completion items (`snippetSupport`).
-    snippets: bool,
-    /// The client takes change annotations in workspace edits
-    /// (`workspace.workspaceEdit.changeAnnotationSupport`, with
-    /// `documentChanges`): a rename asks to confirm its RDF/XML edits.
-    change_annotations: bool,
+    /// What the client accepts in the answers.
+    caps: ClientCaps,
     layers: Layers,
     refresh: Refresh,
     /// What waits for a time to come: acting on a described-set change (see
@@ -246,6 +243,7 @@ impl Server {
         spawn: Spawn,
     ) -> Result<(Server, String, Vec<PathBuf>), Box<dyn std::error::Error + Send + Sync>> {
         let params: InitializeParams = serde_json::from_value(raw.clone())?;
+        let caps = ClientCaps::of(&params, &raw);
         let utf8 = params
             .capabilities
             .general
@@ -258,13 +256,6 @@ impl Server {
             Encoding::Utf16
         };
         let dynamic = registrations::Dynamic::of(&raw);
-        let watch_dynamic = params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.did_change_watched_files.as_ref())
-            .and_then(|d| d.dynamic_registration)
-            .unwrap_or(false);
         // The spec names this `workspace.diagnostics`; lsp-types reads `diagnostic`.
         let refresh_support = ["diagnostics", "diagnostic"].iter().any(|k| {
             raw.pointer(&format!("/capabilities/workspace/{k}/refreshSupport"))
@@ -305,10 +296,6 @@ impl Server {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let flag = |pointer: &str| raw.pointer(pointer).and_then(Value::as_bool) == Some(true);
-        let change_annotations = flag("/capabilities/workspace/workspaceEdit/documentChanges")
-            && raw
-                .pointer("/capabilities/workspace/workspaceEdit/changeAnnotationSupport")
-                .is_some_and(Value::is_object);
         // JSON Pointer writes the `/` of `turtle/queryResults` as `~1`.
         let results_pointer = format!(
             "/capabilities/experimental/{}",
@@ -334,21 +321,6 @@ impl Server {
             .workspace
             .as_ref()
             .and_then(|w| w.configuration)
-            .unwrap_or(false);
-        let resolve_edits = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|t| t.code_action.as_ref())
-            .and_then(|c| c.resolve_support.as_ref())
-            .is_some_and(|r| r.properties.iter().any(|p| p == "edit"));
-        let snippets = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|t| t.completion.as_ref())
-            .and_then(|c| c.completion_item.as_ref())
-            .and_then(|i| i.snippet_support)
             .unwrap_or(false);
 
         #[allow(deprecated)]
@@ -385,13 +357,20 @@ impl Server {
             settings.diagnostics_workspace && spawn == Spawn::Thread,
         );
         let mut ws = Workspace::new(roots.clone(), settings.prefixes.clone());
-        // Without watchers (see `register_watchers`), nothing reports new files.
-        ws.set_rescan_sparql(!watch_dynamic);
+        // Until the client confirms its watchers (see `register_watchers`),
+        // nothing reports new files.
+        ws.set_rescan_sparql(true);
         ws.set_incremental(incremental(settings, spawn));
         ws.set_check_incremental(std::env::var(CHECK_INCREMENTAL).is_ok_and(|v| v == "1"));
         let contexts = use_network(&mut ws, settings.imports_network, spawn);
 
-        let result = wire::encode(&Initialized::new(capabilities(enc, pull, dynamic)))?;
+        let code_actions = caps.code_action_literals;
+        let result = wire::encode(&Initialized::new(capabilities(
+            enc,
+            pull,
+            dynamic,
+            code_actions,
+        )))?;
 
         let server = Server {
             client: Client::new(sender),
@@ -403,11 +382,8 @@ impl Server {
             dirty: FxHashSet::default(),
             spelling: FxHashMap::default(),
             index: Index::new(),
-            watch_dynamic,
             dynamic,
-            resolve_edits,
-            snippets,
-            change_annotations,
+            caps,
             // Before `layers` moves: `settings` borrows it.
             reasoning: crate::reasoning::Shared::when_on(settings, spawn),
             layers,
@@ -536,7 +512,14 @@ where
 /// The capabilities announced in the `initialize` result: those the server
 /// registers dynamically (`dynamic`, only for a client that opts in) are
 /// left out, and registered later for the documents the server writes.
-fn capabilities(enc: Encoding, pull: bool, dynamic: registrations::Dynamic) -> ServerCapabilities {
+/// A client without code-action literals (`code_actions` false) is offered
+/// none.
+fn capabilities(
+    enc: Encoding,
+    pull: bool,
+    dynamic: registrations::Dynamic,
+    code_actions: bool,
+) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding: Some(match enc {
             Encoding::Utf8 => PositionEncodingKind::UTF8,
@@ -584,7 +567,7 @@ fn capabilities(enc: Encoding, pull: bool, dynamic: registrations::Dynamic) -> S
         code_lens_provider: Some(CodeLensOptions {
             resolve_provider: Some(true),
         }),
-        code_action_provider: (!dynamic.code_action)
+        code_action_provider: (code_actions && !dynamic.code_action)
             .then(|| CodeActionProviderCapability::Options(registrations::code_action())),
         execute_command_provider: Some(ExecuteCommandOptions {
             commands: crate::commands::COMMANDS
@@ -613,9 +596,8 @@ fn internal_error_diagnostic(msg: &str) -> Diagnostic {
     }
 }
 
-/// `result` as JSON text, for the answer to a request.
 /// The answer to a request the client cancelled.
-fn cancelled(id: RequestId) -> Response {
+pub(crate) fn cancelled(id: RequestId) -> Response {
     Response::new_err(
         id,
         ErrorCode::RequestCanceled as i32,
@@ -782,7 +764,8 @@ impl Server {
         // As for a request: it sees the current text.
         self.publish_dirty();
         self.ensure_indexed();
-        let (hover, wait) = self.session().hover_or_wait(&held.uri, held.pos);
+        let patience = self.hover_patience();
+        let (hover, wait) = self.session().hover_or_wait(&held.uri, held.pos, patience);
         if let Some(ended) = wait
             && self.hovers.hold(id.clone(), held, ended)
         {
@@ -794,6 +777,15 @@ impl Server {
                 .client
                 .send(Response::new_err(id, code as i32, message)),
         };
+    }
+
+    /// How long a hover waits here for its proofs: on threads not at all,
+    /// it is held at once ([`hovers`]) and the main loop goes on.
+    fn hover_patience(&self) -> std::time::Duration {
+        match self.spawn {
+            Spawn::Thread => std::time::Duration::ZERO,
+            Spawn::Inline => crate::reasoning::HOVER_WAIT,
+        }
     }
 
     /// The initial index arrived, or its thread ended without one.
@@ -846,18 +838,13 @@ impl Server {
     ) -> Result<Option<Ended>, Box<dyn std::error::Error + Send + Sync>> {
         // Take everything queued, so cancellations are known before any
         // answer is computed and a burst of edits costs one analysis.
-        let mut batch: Vec<Message> = first.into_iter().collect();
-        batch.extend(self.inbox.try_iter());
-        let mut cancelled: FxHashSet<RequestId> = batch.iter().filter_map(cancel_id).collect();
-        let mut rest: std::collections::VecDeque<Message> = batch.into();
+        let mut rest: std::collections::VecDeque<Message> = first.into_iter().collect();
+        rest.extend(self.inbox.try_iter());
         while let Some(msg) = rest.pop_front() {
             // A cancel can arrive while earlier messages of the batch are
             // handled: look again just before computing an answer.
             if matches!(msg, Message::Request(_)) {
-                for m in self.inbox.try_iter() {
-                    cancelled.extend(cancel_id(&m));
-                    rest.push_back(m);
-                }
+                rest.extend(self.inbox.try_iter());
             }
             match msg {
                 Message::Request(req) if req.method == lsp_types::request::Shutdown::METHOD => {
@@ -871,13 +858,12 @@ impl Server {
                 Message::Notification(n) if n.method == lsp_types::notification::Exit::METHOD => {
                     return Ok(Some(Ended::ExitWithoutShutdown));
                 }
-                Message::Request(req) if cancelled.contains(&req.id) => {
-                    let resp = Response::new_err(
-                        req.id,
-                        ErrorCode::RequestCanceled as i32,
-                        "request cancelled".into(),
-                    );
-                    self.client.send(resp)?;
+                // Only a cancel after it, in the order the client sent them:
+                // one before it was for an earlier use of the id.
+                Message::Request(req)
+                    if rest.iter().any(|m| cancel_id(m).as_ref() == Some(&req.id)) =>
+                {
+                    self.client.send(cancelled(req.id))?;
                 }
                 msg => self.handle(msg)?,
             }
@@ -933,17 +919,18 @@ impl Server {
     /// itself is re-diagnosed right away as usual.
     fn check_described(&mut self) {
         // Analyzes the documents edited in this batch (diagnostics would anyway).
-        let g = self.ws.knowledge().described_generation();
-        if self.refresh.described_moved(g) {
+        let k = self.ws.knowledge();
+        if (self.refresh).moved([k.described_generation(), k.display_generation()]) {
             self.timers
                 .set(Timer::Described, Instant::now() + DESCRIBED_DEBOUNCE);
         }
     }
 
-    /// The pause after a described-set change has passed.
+    /// The pause after a change of the described set, or of what other
+    /// documents display, has passed.
     fn described_settled(&mut self) {
-        let g = self.ws.knowledge().described_generation();
-        if self.refresh.described_settled(g) {
+        let k = self.ws.knowledge();
+        if (self.refresh).settled([k.described_generation(), k.display_generation()]) {
             self.knowledge_changed();
         }
     }
@@ -951,12 +938,13 @@ impl Server {
     /// Answer `shutdown`, then wait up to `exit_wait` for `exit`; other
     /// requests are refused.
     fn shutdown(
-        &self,
+        &mut self,
         req: Request,
         rest: impl Iterator<Item = Message>,
         exit_wait: Duration,
     ) -> Result<Ended, Box<dyn std::error::Error + Send + Sync>> {
-        self.queries.cancel_all();
+        self.queries
+            .cancel_all(&mut self.client, &mut self.progress);
         self.extension_runs.cancel_all();
         if let Some(id) = self.hovers.held_id() {
             self.client.send(cancelled(id.clone()))?;
@@ -1019,13 +1007,16 @@ impl Server {
                 let _ = guard(&method, || self.notification(n));
             }
             Message::Response(r) => {
-                self.progress
-                    .accepted(&self.client, &r.id, r.response_result.is_ok());
-                if self.layers.config_answered(&r.id) {
-                    // One item per requested section: [turtle].
-                    if let Some(section) = r.response_result.ok().and_then(|v| v.get(0).cloned()) {
-                        let _ = guard("workspace/configuration", || self.set_config(section));
-                    }
+                let ok = r.response_result.is_ok();
+                self.progress.accepted(&self.client, &r.id, ok);
+                if self.caps.watchers_confirmed(&r.id, ok) {
+                    // The client reports file changes now.
+                    self.ws.stop_rescanning_sparql();
+                }
+                // One item per requested section: [turtle].
+                let item = (r.response_result.ok()).and_then(|mut v| v.get_mut(0).map(Value::take));
+                if self.layers.answered(&r.id, item) {
+                    let _ = guard("workspace/configuration", || self.relayer_settings());
                 }
             }
         }
@@ -1052,6 +1043,7 @@ impl Server {
                     );
                     self.wsdiag_opened(&uri);
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let data = self.opened_or_closed(&mut fx, rdf);
                     self.after_edit(fx);
                     if !data {
@@ -1063,6 +1055,7 @@ impl Server {
                 if let Some(p) = parse::<DidChangeTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let fx = self.ws.change_doc(
                         &uri,
                         p.text_document.version,
@@ -1070,13 +1063,13 @@ impl Server {
                         self.enc,
                     );
                     self.after_edit(fx);
-                    // SHACL results stay until typing pauses (or the next save).
-                    if self.layers.settings().shacl_on_type {
+                    // SHACL results stay until typing pauses (or the next save);
+                    // a SPARQL document adds no triples to validate.
+                    if rdf && self.layers.settings().shacl_on_type {
                         self.timers
                             .set(Timer::ShaclTyping, Instant::now() + SHACL_TYPING_DEBOUNCE);
                     }
-                    // So do the reasoning findings; a SPARQL document adds no
-                    // triples to reason over.
+                    // So do the reasoning findings.
                     if rdf {
                         self.reason_after_typing();
                     }
@@ -1091,6 +1084,7 @@ impl Server {
                 if let Some(p) = parse::<DidCloseTextDocumentParams>(n.params) {
                     let uri = normalize_uri(p.text_document.uri.as_str());
                     let rdf = feeds_reasoning(self.ws.doc_kind(&uri));
+                    self.query_changed(!rdf);
                     let mut fx = self.ws.close_doc(&uri);
                     let data = self.opened_or_closed(&mut fx, rdf);
                     self.dirty.remove(&uri);
@@ -1182,6 +1176,15 @@ impl Server {
         }
     }
 
+    /// A query (`sparql`) was opened, edited or closed, or changed on disk:
+    /// the reference lenses of the other documents count its uses, and no
+    /// index says so ([`Refresh::query_changed`]).
+    fn query_changed(&mut self, sparql: bool) {
+        if sparql {
+            self.refresh.query_changed();
+        }
+    }
+
     /// Reason again once typing pauses, with reasoning on. The run going on
     /// reads the text before the change: its outcome is dropped.
     fn reason_after_typing(&mut self) {
@@ -1215,6 +1218,7 @@ impl Server {
                 // below). A deleted path may be a folder that held one.
                 self.imports.retry();
             }
+            self.query_changed(is_sparql_path(&path));
             let change = match ch.typ {
                 FileChangeType::CREATED => Change::Created,
                 FileChangeType::DELETED => Change::Deleted,
@@ -1340,7 +1344,14 @@ impl Server {
     /// `turtle-lsp.json` changed on disk: read it again. An invalid file
     /// warns and counts as absent.
     fn reload_settings_file(&mut self) {
-        if let Some(e) = self.layers.reload_file(self.ws.roots().first()) {
+        let warning = self.layers.reload_file(self.ws.roots().first());
+        self.settings_file_read(warning);
+    }
+
+    /// The settings file was read again, with `warning` about it: show it,
+    /// and act on the new settings.
+    fn settings_file_read(&mut self, warning: Option<String>) {
+        if let Some(e) = warning {
             self.client.warn(e);
         }
         self.relayer_settings();
@@ -1492,6 +1503,14 @@ impl Server {
     fn diagnostics_for(&mut self, uri: &str) -> Result<Option<Vec<Diagnostic>>, String> {
         let cached_import = !self.ws.is_diagnosed(uri);
         guard("diagnostics", || {
+            // The results of the last runs, moved to the text as it is now.
+            let (shacl, reasoning) = (&mut self.shacl.results, &mut self.reasoning_runs.results);
+            if (shacl.places(uri) || reasoning.places(uri))
+                && let Some(now) = self.ws.analysis(uri)
+            {
+                shacl.follow(uri, &now, self.enc);
+                reasoning.follow(uri, &now, self.enc);
+            }
             let status = |iri: &str| self.imports.statuses().get(iri);
             let imported = |uri: &str| crate::imports::imports_file(self.imports.files(), uri);
             let inputs = DiagnosticInputs {
@@ -1509,7 +1528,8 @@ impl Server {
             };
             // Not `self.session()`: `inputs` borrows other fields of `self`.
             let settings = self.layers.settings();
-            let mut s = ide::Session::new(&mut self.ws, self.enc, settings, self.resolve_edits);
+            let mut s =
+                ide::Session::new(&mut self.ws, self.enc, settings, self.caps.resolve_edits);
             s.diagnostics(uri, &inputs)
         })
         // A cached copy of an import is read-only: nothing to fix there.
@@ -1563,7 +1583,9 @@ impl Server {
         let uri = normalize_uri(p.text_document.uri.as_str());
         let version = match (self.ws.opened(&uri), self.ws.revision(&uri)) {
             (Some(open), Some(v)) => format!("{open}.{v}"),
-            _ => "disk".to_string(),
+            // The index's change counter names the text on disk: it moves
+            // when the file is indexed again, as at the close of a saved one.
+            _ => format!("disk.{}", self.ws.knowledge().generation()),
         };
         let described = self.ws.knowledge().described_generation();
         let mut result_id = Some(self.refresh.report_id(&version, described));
@@ -1609,7 +1631,7 @@ impl Server {
     }
 
     fn register_watchers(&mut self) {
-        if !self.watch_dynamic {
+        if !self.caps.watch_dynamic {
             return;
         }
         let opts = DidChangeWatchedFilesRegistrationOptions {
@@ -1633,8 +1655,10 @@ impl Server {
                 register_options: serde_json::to_value(opts).ok(),
             }],
         };
-        self.client
+        let id = self
+            .client
             .request(lsp_types::request::RegisterCapability::METHOD, params);
+        self.caps.watchers_asked(id);
     }
 
     /// Register the features registered dynamically (`registrations`; none
@@ -1657,11 +1681,12 @@ impl Server {
             &mut self.ws,
             self.enc,
             self.layers.settings(),
-            self.resolve_edits,
+            self.caps.resolve_edits,
         )
         .with_reasoning(self.reasoning.as_ref())
-        .with_snippets(self.snippets)
-        .with_change_annotations(self.change_annotations)
+        .with_snippets(self.caps.snippets)
+        .with_change_annotations(self.caps.change_annotations)
+        .with_plain_text(self.caps.plain_hover, self.caps.plain_documentation)
     }
 
     /// The answer to `req`, its result as JSON text: None when it is
@@ -1699,7 +1724,8 @@ impl Server {
                     .as_ref()
                     .filter(|_| self.spawn == Spawn::Thread)
                     .map(|r| hovers::Hovers::deadline(r.hover_limit()));
-                let (hover, wait) = self.session().hover_or_wait(uri, at.position);
+                let patience = self.hover_patience();
+                let (hover, wait) = self.session().hover_or_wait(uri, at.position, patience);
                 if let (Some(ended), Some(deadline)) = (wait, deadline) {
                     let held = hovers::Held {
                         uri: uri.to_string(),
@@ -1783,10 +1809,14 @@ impl Server {
             }
             DocumentSymbolRequest::METHOD => {
                 let p = params!(DocumentSymbolParams);
-                let syms = self
-                    .session()
-                    .document_symbols(p.text_document.uri.as_str());
-                json(&syms.map(DocumentSymbolResponse::Nested))
+                let uri = p.text_document.uri;
+                if self.caps.hierarchical_symbols {
+                    let syms = self.session().document_symbols(uri.as_str());
+                    json(&syms.map(DocumentSymbolResponse::Nested))
+                } else {
+                    let syms = self.session().flat_document_symbols(&uri);
+                    json(&syms.map(DocumentSymbolResponse::Flat))
+                }
             }
             WorkspaceSymbolRequest::METHOD => {
                 self.settle_cross_file();
@@ -1805,6 +1835,9 @@ impl Server {
             }
             CodeActionRequest::METHOD => {
                 let p = params!(CodeActionParams);
+                if !self.caps.code_action_literals {
+                    return json(&Value::Array(Vec::new())).map(Some);
+                }
                 json(&self.session().code_actions(&p))
             }
             ExecuteCommand::METHOD => {
@@ -1901,7 +1934,7 @@ impl Server {
                     &mut self.ws,
                     self.enc,
                     self.layers.settings(),
-                    self.resolve_edits,
+                    self.caps.resolve_edits,
                 );
                 return extensions::request(req, runs, roots, self.spawn, out, &mut session);
             }
@@ -1934,13 +1967,13 @@ impl Server {
             self.timers.clear(Timer::ShaclProgress);
             self.progress
                 .end(&self.client, Work::Shacl, "Validation off".into());
-            if self.shacl.clear() {
+            if self.shacl.results.clear() {
                 self.knowledge_changed();
             }
             return;
         };
         if self.spawn == Spawn::Inline {
-            let outcome = shacl::run_inline(&job);
+            let outcome = shacl::run_inline(job);
             self.shacl_outcome(outcome);
             return;
         }
@@ -1969,7 +2002,7 @@ impl Server {
             let summary = shacl::violation_summary(&o.diagnostics, shacl_validate::SKIPPED_CODE);
             self.progress.end(&self.client, Work::Shacl, summary);
         }
-        if self.shacl.set_results(o.diagnostics) {
+        if self.shacl.results.set(o.diagnostics, &o.docs, self.enc) {
             self.knowledge_changed();
         }
     }
@@ -2086,7 +2119,7 @@ impl Server {
             let summary = reasoning::summary(&o.diagnostics);
             self.progress.end(&self.client, Work::Reasoning, summary);
         }
-        if self.reasoning_runs.set_results(o.diagnostics) {
+        if (self.reasoning_runs).set_results(o.diagnostics, &o.docs, self.enc) {
             self.knowledge_changed();
         }
     }

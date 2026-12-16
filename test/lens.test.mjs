@@ -134,6 +134,65 @@ test("SPARQL documents get no reference lenses, only Run query", async () => {
   assert.deepEqual(ls.map((l) => l.command?.command), ["turtle.runQuery"])
 })
 
+// A reference lens counts the uses in queries too, and a query is in no
+// index whose changes the server hears of: its open, edit and close, and a
+// query file's change on disk, ask for the lenses again, and for nothing else.
+test("a query that starts to use a term refreshes that term's lens", async () => {
+  const dir = tempDir("turtle-lens-query-")
+  const refresh = { refreshSupport: true }
+  const srv = await startServer({
+    cwd: dir,
+    capabilities: { workspace: { codeLens: refresh, inlayHint: refresh, semanticTokens: refresh, didChangeWatchedFiles: { dynamicRegistration: true } } },
+  })
+  try {
+    const [data, query, onDisk] = ["a.ttl", "b.rq", "c.rq"].map((f) => uriOf(path.join(dir, f)))
+    const uses = "ASK { <http://example.org/a> ?p ?o }"
+    srv.open(data, "<http://example.org/a> <http://example.org/p> 1 .")
+    srv.open(query, "ASK { ?s ?p ?o }", "sparql")
+    const [lens] = await srv.request("textDocument/codeLens", { textDocument: { uri: data } })
+    const title = async () => (await srv.request("codeLens/resolve", lens)).command.title
+    // The server requests since `from`, once they stopped coming.
+    const requests = async (from) => {
+      for (let n = -1; n !== srv.serverRequests.length; ) {
+        n = srv.serverRequests.length
+        await new Promise((r) => setTimeout(r, 600))
+      }
+      return srv.serverRequests.slice(from).map((r) => r.method)
+    }
+    await requests(0)
+    assert.equal(await title(), "0 references")
+
+    let from = srv.serverRequests.length
+    const publications = srv.publications.length
+    srv.change(query, uses)
+    assert.deepEqual(await requests(from), ["workspace/codeLens/refresh"], "an edit of the query")
+    assert.equal(await title(), "1 reference")
+    assert.deepEqual(srv.publications.slice(publications).filter((p) => p.uri === data), [], "no diagnostics for the other document")
+
+    // Ten edits while typing: one refresh, once it pauses.
+    from = srv.serverRequests.length
+    for (let i = 0; i < 10; i++) {
+      srv.change(query, `${uses} # ${i}`)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.deepEqual(await requests(from), ["workspace/codeLens/refresh"])
+
+    from = srv.serverRequests.length
+    srv.close(query)
+    assert.deepEqual(await requests(from), ["workspace/codeLens/refresh"], "the query closed")
+    assert.equal(await title(), "0 references")
+
+    from = srv.serverRequests.length
+    fs.writeFileSync(path.join(dir, "c.rq"), uses)
+    srv.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: onDisk, type: 1 }] })
+    assert.deepEqual(await requests(from), ["workspace/codeLens/refresh"], "a query file on disk")
+    assert.equal(await title(), "1 reference")
+  } finally {
+    await srv.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // A file name with `[`, `]`, `^` or `|`: its URI escapes them, as VS Code's
 // does. Unescaped, the URI is not one, and every lens whose term the file
 // uses failed with "valid uri: ParseError".

@@ -51,12 +51,17 @@ struct Client {
 
 impl Client {
     fn start(root: Option<&Path>, options: Value) -> Client {
+        Client::with(root, options, json!({}))
+    }
+
+    /// A client that declares `capabilities`.
+    fn with(root: Option<&Path>, options: Value, capabilities: Value) -> Client {
         let folders = root.map_or(json!([]), |r| json!([{"uri": uri(r), "name": "w"}]));
         let params = json!({
             "processId": null,
             "rootUri": root.map(uri),
             "workspaceFolders": folders,
-            "capabilities": {},
+            "capabilities": capabilities,
             "initializationOptions": options,
         });
         let (server, sent) = Embedded::start(params).unwrap();
@@ -334,6 +339,147 @@ fn settings_layer_in_order_and_the_client_section_has_the_last_word() {
     assert_eq!(lines(&mut client), unset);
 }
 
+/// A client that answers `workspace/configuration`, and how it asks to be
+/// asked: a `didChangeConfiguration` without the section.
+fn pulling(dir: &Dir, options: Value) -> Client {
+    Client::with(
+        Some(&dir.0),
+        options,
+        json!({"workspace": {"configuration": true}}),
+    )
+}
+
+impl Client {
+    /// Signal that the settings changed: the id of the
+    /// `workspace/configuration` request the server sends.
+    fn signal(&mut self) -> lsp_server::RequestId {
+        let sent = self.notify("workspace/didChangeConfiguration", json!({"settings": {}}));
+        sent.into_iter()
+            .find_map(|m| match m {
+                Message::Request(r) if r.method == "workspace/configuration" => Some(r.id),
+                _ => None,
+            })
+            .expect("a workspace/configuration request")
+    }
+
+    /// Answer request `id` with `items`.
+    fn answer(&mut self, id: lsp_server::RequestId, items: Value) {
+        self.handle(vec![Message::Response(lsp_server::Response::new_ok(
+            id, items,
+        ))]);
+    }
+
+    /// The lines of `path`'s text formatted.
+    fn formatted_lines(&mut self, path: &Path) -> usize {
+        let r = self.ask(
+            "textDocument/formatting",
+            json!({"textDocument": {"uri": uri(path)}, "options": {"tabSize": 2, "insertSpaces": true}}),
+        );
+        r[0]["newText"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .lines()
+            .count()
+    }
+}
+
+/// The answer to a `workspace/configuration` request sent before the client
+/// pushed a newer section is late: the pushed section stays in force.
+#[test]
+fn a_late_configuration_answer_does_not_undo_a_newer_push() {
+    let dir = Dir::new("late-answer");
+    let file = dir.write("a.ttl", "");
+    let long = "@prefix ex: <http://e.org/> .\nex:s ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7, ex:o8 .\n";
+    let mut client = pulling(&dir, Value::Null);
+    client.open(&file, long);
+    let wide = client.formatted_lines(&file);
+    let asked = client.signal();
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"format": {"lineWidth": 400}}}}),
+    );
+    client.answer(asked, json!([{"format": {"lineWidth": 30}}]));
+    assert_eq!(client.formatted_lines(&file), wide, "the pushed width");
+}
+
+/// A client asked for its section that answers `null` has none any more:
+/// what it set before is gone.
+#[test]
+fn a_null_configuration_answer_clears_the_section() {
+    let dir = Dir::new("null-answer");
+    let file = dir.write("a.ttl", "");
+    let mut client = pulling(&dir, Value::Null);
+    let codes = |sent: &[Message]| -> Vec<String> {
+        let diagnostics = sent
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                    Some(n.params["diagnostics"].clone())
+                }
+                _ => None,
+            })
+            .expect("diagnostics published");
+        diagnostics
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = client.open(&file, "@prefix un: <http://example.org/unused#> .\n");
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+    let asked = client.signal();
+    client.answer(asked, json!([{"lint": {"ignore": ["unused-prefix"]}}]));
+    assert_eq!(codes(&client.sent), Vec::<String>::new());
+    let asked = client.signal();
+    client.answer(asked, json!([null]));
+    assert_eq!(codes(&client.sent), ["unused-prefix"]);
+}
+
+/// The browser's `turtle-lsp.json`, handed to the embedded server, is the
+/// layer under the client's settings, as the file on disk is: the client's
+/// section goes over it, its lint lists add up with the client's, and
+/// without it the defaults are back.
+#[test]
+fn an_embedded_server_layers_a_settings_file_under_the_client_section() {
+    let dir = Dir::new("embedded-file");
+    let file = dir.write("a.ttl", "");
+    let text = "@prefix un: <http://example.org/unused#> .\n@prefix ex: <http://e.org/> .\nex:s ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7, ex:o8 .\n";
+    let mut client = Client::start(None, Value::Null);
+    let codes = |sent: &[Message]| -> Vec<String> {
+        let last = sent.iter().rev().find_map(|m| match m {
+            Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => {
+                Some(n.params["diagnostics"].clone())
+            }
+            _ => None,
+        });
+        last.expect("diagnostics published")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let sent = client.open(&file, text);
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+    let wide = client.formatted_lines(&file);
+    let sent = client.server.set_settings_file(Some(
+        br#"{"lint": {"ignore": ["unused-prefix"]}, "format.lineWidth": 30}"#.to_vec(),
+    ));
+    assert_eq!(codes(&sent), Vec::<String>::new());
+    let narrow = client.formatted_lines(&file);
+    assert!(narrow > wide, "{narrow} lines at 30 columns, {wide} at 100");
+    // The client's section goes over the file; the lists add up.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"format": {"lineWidth": 100}, "lint.ignore": ["syntax"]}}}),
+    );
+    assert_eq!(client.formatted_lines(&file), wide);
+    let sent = client.server.set_settings_file(None);
+    assert_eq!(codes(&sent), ["unused-prefix"]);
+}
+
 #[test]
 fn errors_in_a_request_do_not_stop_the_server_and_it_keeps_answering() {
     let dir = Dir::new("errors");
@@ -393,5 +539,76 @@ fn the_timers_are_keyed_the_host_asks_when_the_next_is_due_and_firing_clears_it(
         client.server.due_in_ms().is_none(),
         "{:?}",
         client.server.due_in_ms()
+    );
+}
+
+/// The codes last published for `path` in `sent`.
+fn published(sent: &[Message], path: &Path) -> Option<Vec<String>> {
+    let uri = uri(path);
+    sent.iter().rev().find_map(|m| match m {
+        Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == *uri =>
+        {
+            let codes = n.params["diagnostics"].as_array().unwrap().iter();
+            Some(codes.map(|d| d["code"].as_str().unwrap().into()).collect())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn requests_that_change_nothing_do_not_move_the_refresh_deadline() {
+    let dir = Dir::new("debounce");
+    let (a, b) = (dir.write("a.ttl", ""), dir.write("b.ttl", ""));
+    let prefix = "@prefix ex: <http://e.org/> .\n";
+    let b_text = |more: &str| format!("{prefix}ex:b ex:p 1 . ex:c ex:p 1 . ex:p ex:p 1 .\n{more}");
+    let change_b = |client: &mut Client, version: i32, more: &str| {
+        client.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri(&b), "version": version},
+                   "contentChanges": [{"text": b_text(more)}]}),
+        );
+    };
+    let mut client = Client::start(Some(&dir.0), Value::Null);
+    client.open(&a, &format!("{prefix}ex:a ex:p ex:missing .\n"));
+    client.open(&b, &b_text(""));
+    // Let every timer of the two opens run out.
+    let mut ticked = Vec::new();
+    while let Some(due) = client.server.due_in_ms() {
+        std::thread::sleep(std::time::Duration::from_millis(due as u64 + 5));
+        ticked.extend(client.server.tick());
+    }
+    assert_eq!(
+        published(&ticked, &a).unwrap(),
+        ["undescribed-term"],
+        "a.ttl uses a term nothing describes"
+    );
+
+    // b.ttl describes the term: a.ttl follows once typing pauses (300 ms).
+    change_b(&mut client, 2, "ex:missing ex:p 2 .\n");
+    let first = client.server.due_in_ms().expect("a refresh is due");
+    assert!(first <= 300.0, "{first}");
+    // The control: a second edit that moves the described set inside the
+    // pause does move the deadline.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    change_b(&mut client, 3, "ex:missing ex:p 2 . ex:more ex:p 3 .\n");
+    let armed = client.server.due_in_ms().unwrap();
+    assert!(armed > 225.0, "an edit debounces: {armed}");
+    // Requests that change nothing do not: the deadline comes nearer by
+    // the time that passed, whatever the client asks meanwhile.
+    for i in 1..=16 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        client.ask("workspace/symbol", json!({"query": "missing"}));
+        let due = client.server.due_in_ms().unwrap();
+        let most = (armed - 20.0 * f64::from(i)).max(0.0);
+        assert!(
+            due <= most,
+            "request {i} moved the deadline: {due} > {most}"
+        );
+    }
+    assert_eq!(
+        published(&client.server.tick(), &a),
+        Some(vec![]),
+        "a.ttl is clean once the pause has passed"
     );
 }

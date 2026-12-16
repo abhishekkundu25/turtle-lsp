@@ -77,7 +77,7 @@ test("lint.ignore and lint.enable are lists of codes, empty by default, sent as 
     assert.equal(settings[key].type, "array", key)
     assert.equal(settings[key].items.type, "string", key)
     assert.deepEqual(settings[key].default, [], key)
-    assert.equal(settings[key].scope, "resource", key)
+    assert.equal(settings[key].scope, "window", key)
   }
   // Every off-by-default code (features::curation::OPT_IN) is named in lint.enable's description.
   const curation = fs.readFileSync(new URL("../../../src/features/curation.rs", import.meta.url), "utf8")
@@ -202,7 +202,7 @@ test("the server's registered selector, in the client's schemes, leaves .owl, .r
   // settings in initialize only, and pass the narrowing to the client.
   assert.equal(rust.match(/OPT_IN: &str = "([^"]*)"/)[1], OPT_IN)
   const activate = fs.readFileSync(new URL("../src/activate.ts", import.meta.url), "utf8")
-  assert.match(activate, /initializationOptions: \{ \.\.\.settingsFor\(context, setup\), \[OPT_IN\]: true \}/)
+  assert.match(activate, /initializationOptions: \{ \.\.\.settingsFor\(context\), \[OPT_IN\]: true \}/)
   assert.equal(activate.match(/OPT_IN/g).length, 2, "OPT_IN is sent in initialize only (the import and initializationOptions)")
   assert.match(activate, /handleRegisterCapability: .*\n.*registrationsInSchemes\(params, selector\)/)
 })
@@ -211,7 +211,8 @@ test("the browser entry runs in a virtual workspace, with what is off described"
   assert.equal(pkg.browser, "./out/web/extension.js")
   const cap = pkg.capabilities.virtualWorkspaces
   assert.equal(cap.supported, "limited")
-  assert.match(cap.description, /Run query/)
+  // Run query works there: its results come to the Query Results panel.
+  assert.doesNotMatch(cap.description, /Run query/)
   assert.match(cap.description, /2,000 files/)
   // Built by "npm run build" (npm test builds first).
   for (const out of [pkg.browser, "./out/web/worker.js"]) {
@@ -240,6 +241,21 @@ test("the manifest declares exactly the settings the server applies", () => {
     .filter((k) => !k.startsWith("server.") && !k.startsWith("trace."))
     .sort()
   assert.deepEqual(declared, serverKeys)
+})
+
+// The server holds one set of settings per session, and the extension reads
+// them for no folder: a value set for one folder of a multi-root workspace
+// would be ignored, so no server setting is offered per folder.
+test("every setting the server reads once per session is offered per window, not per folder", () => {
+  // Each scope other than "window" (VS Code's default), with its reason.
+  const other = {
+    // The user's machine decides; a workspace may turn it off, never on.
+    "imports.network": "machine-overridable",
+  }
+  for (const key of serverKeys) {
+    const scope = settings[`turtle.${key}`]?.scope ?? "window"
+    assert.equal(scope, other[key] ?? "window", key)
+  }
 })
 
 test("settings the server limits or fetches with are restricted in untrusted workspaces", () => {

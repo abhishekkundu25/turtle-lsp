@@ -16,6 +16,7 @@
 //! With reasoning off the server holds no state and never calls this
 //! group: no thread, no job.
 
+use super::results::Stored;
 #[cfg(not(target_arch = "wasm32"))]
 use super::worker::Fed;
 use super::worker::Feed;
@@ -42,7 +43,7 @@ pub(super) struct Runs {
     /// A run has stopped at its time limit since a run last finished.
     stopped: bool,
     /// The latest findings per document.
-    diagnostics: ByUri,
+    pub(super) results: Stored,
     /// The client shows related information (see [`Job::related`]).
     related: bool,
 }
@@ -58,7 +59,7 @@ impl Runs {
 
     /// The latest findings per document.
     pub(super) fn diagnostics(&self) -> &ByUri {
-        &self.diagnostics
+        self.results.by_uri()
     }
 
     /// The thread's outcomes, for the main loop to select on.
@@ -143,15 +144,16 @@ impl Runs {
         o.generation == self.generation
     }
 
-    /// Show `diagnostics`, a finished run's, as the latest findings:
-    /// whether they differ from those shown.
-    pub(super) fn set_results(&mut self, diagnostics: ByUri) -> bool {
+    /// Show `diagnostics`, a finished run's over `docs`, as the latest
+    /// findings: whether they differ from those shown ([`Stored::set`]).
+    pub(super) fn set_results(
+        &mut self,
+        diagnostics: ByUri,
+        docs: &[(Source, Arc<Analysis>)],
+        enc: Encoding,
+    ) -> bool {
         self.stopped = false;
-        if diagnostics == self.diagnostics {
-            return false;
-        }
-        self.diagnostics = diagnostics;
-        true
+        self.results.set(diagnostics, docs, enc)
     }
 
     /// Reasoning was turned off: the thread ends once its run is done, its
@@ -161,9 +163,7 @@ impl Runs {
         self.invalidate();
         self.gone();
         self.feed.close();
-        let shown = !self.diagnostics.is_empty();
-        self.diagnostics.clear();
-        shown
+        self.results.clear()
     }
 
     /// The reasoning thread is gone, or could not start; the next job
@@ -231,7 +231,7 @@ mod tests {
         assert!(o.diagnostics["file:///w/a.ttl"].iter().any(|d| {
             d.code == Some(lsp_types::NumberOrString::String("turbowl/cax-dw".into()))
         }));
-        assert!(runs.set_results(o.diagnostics));
+        assert!(runs.set_results(o.diagnostics, &o.docs, Encoding::Utf16));
         assert!(!runs.diagnostics().is_empty());
         // Off: the findings go, and the thread with them.
         assert!(runs.stop());

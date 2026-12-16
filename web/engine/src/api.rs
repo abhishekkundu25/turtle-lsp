@@ -42,6 +42,8 @@ pub fn handle(request: &str) -> String {
         "lsp_start" => lsp_start(req["params"].clone()),
         "lsp" => lsp(&req["messages"]),
         "lsp_tick" => lsp_tick(),
+        "lsp_settings_file" => settings_file_bytes(&req["bytes"])
+            .and_then(|bytes| with_server(|s| s.set_settings_file(bytes))),
         op => Err(format!("unknown operation '{op}'")),
     };
     match answer {
@@ -88,6 +90,20 @@ fn with_server(f: impl FnOnce(&mut Embedded) -> Vec<Message>) -> Result<Value, S
 
 pub fn error(message: &str) -> String {
     json!({ "error": message }).to_string()
+}
+
+/// The bytes of `turtle-lsp.json` (an array of numbers 0-255), None when
+/// there is none (null): the server reads them as it reads the file on disk.
+fn settings_file_bytes(v: &Value) -> Result<Option<Vec<u8>>, String> {
+    let Some(bytes) = v.as_array() else {
+        return Ok(None);
+    };
+    let byte = |b: &Value| b.as_u64().and_then(|b| u8::try_from(b).ok());
+    bytes
+        .iter()
+        .map(|b| byte(b).ok_or("bytes are numbers from 0 to 255".to_string()))
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// The user's settings: `req.settings`, an object read as the language server

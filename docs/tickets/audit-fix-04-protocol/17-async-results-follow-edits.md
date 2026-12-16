@@ -28,7 +28,7 @@ for an edited document".
 **Blocked by:** 20 (lock only: the `DidChange` arm of `src/server.rs`).
 `audit-fix-03` edits `change_doc` and
 `src/workspace/document.rs` (the revision count); this ticket reads the
-composed edit there and adds one accessor. **Status:** todo. **Size:** M
+composed edit there and adds one accessor. **Status:** done (5b3a1303). **Size:** M
 (about 150 lines). The reason: the mapping needs the old line index, the
 composed edit and the new line index; no part of it exists per URI today
 (the workspace drops its edit at the next analysis, `document.rs` ~:240).

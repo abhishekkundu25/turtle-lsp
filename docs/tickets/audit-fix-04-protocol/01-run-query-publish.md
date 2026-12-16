@@ -19,7 +19,7 @@ of `src/extensions/run_query.rs`.
   (~:455-465) and drop its `Running` before the error is returned, as
   `extensions::on_thread` does (`src/extensions/mod.rs` ~:128-136).
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 40 lines).
+**Blocked by:** none. **Status:** done (c443caba). **Size:** S (about 40 lines).
 
 Files: `src/extensions/run_query.rs` (`Job` ~:208-221, `start` ~:383-436, `on_done` ~:441-451, `execute` ~:617-687, tests ~:849-), `src/server/tests.rs`.
 

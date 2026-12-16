@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createEngine } from "../../../web/app/engine.js"
-import { createHandler } from "../src/web/handler.ts"
+import { createHandler, SETTINGS_FILE_TEXT } from "../src/web/handler.ts"
 import { OPT_IN } from "../src/client.ts"
 
 const WASM = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "web", "app", "engine.wasm")
@@ -74,7 +74,9 @@ test("initialize answers under the client's id, with the server's capabilities",
 })
 
 const dynamic = { dynamicRegistration: true }
-const DYNAMIC = { textDocument: { formatting: dynamic, rename: dynamic, completion: dynamic, codeAction: dynamic } }
+// As VS Code declares them: code actions as literals.
+const literals = { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "source"] } } }
+const DYNAMIC = { textDocument: { formatting: dynamic, rename: dynamic, completion: dynamic, codeAction: { ...dynamic, ...literals } } }
 
 test("a client that can register features but does not opt in gets them in the initialize answer, and no registration", { skip }, async () => {
   const c = await client()
@@ -232,6 +234,51 @@ test("an opened document gets its diagnostics, under the client's URI", { skip }
   const list = c.diagnostics(A)
   assert.ok(list?.some((d) => /nope/.test(d.message)), JSON.stringify(list))
   assert.ok(!c.posted.some((m) => JSON.stringify(m).includes("file:///workspace")), "no server URI reaches the client")
+})
+
+// turtle-lsp.json's bytes, as the extension sends them.
+const fileBytes = (text) => ({ bytes: [...new TextEncoder().encode(text)] })
+
+test("turtle-lsp.json's bytes are the settings file of the server, and of the next one", { skip }, async () => {
+  const c = await client()
+  await initialize(c)
+  const text = `${PREFIX}@prefix un: <http://example.org/unused#> .\nex:x a ex:Thing .\n`
+  const codes = () => [...new Set((c.diagnostics(A) ?? []).map((d) => d.code))].sort()
+  c.open(A, text)
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"])
+  c.notify(SETTINGS_FILE_TEXT, fileBytes('{"lint": {"ignore": ["unused-prefix"]}, "turtle.lint.ignore": ["undescribed-term"]}'))
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  // A new session (the client's restart) reads the same file.
+  await c.request("shutdown")
+  c.notify("exit")
+  await initialize(c)
+  c.open(A, text)
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  c.notify(SETTINGS_FILE_TEXT, { bytes: null })
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"])
+})
+
+test("turtle-lsp.json that is not UTF-8 is ignored with the warning of the server on the desktop", { skip }, async () => {
+  const c = await client()
+  await initialize(c)
+  const text = `${PREFIX}@prefix un: <http://example.org/unused#> .\nex:x a ex:Thing .\n`
+  const codes = () => [...new Set((c.diagnostics(A) ?? []).map((d) => d.code))].sort()
+  c.open(A, text)
+  c.notify(SETTINGS_FILE_TEXT, fileBytes('{"lint": {"ignore": ["unused-prefix"]}}'))
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  // The same file with a byte no UTF-8 text holds, in a string.
+  const invalid = fileBytes('{"lint": {"ignore": ["unused-prefix"]}, "x": "?"}')
+  invalid.bytes[invalid.bytes.lastIndexOf(0x3f)] = 0xff
+  c.notify(SETTINGS_FILE_TEXT, invalid)
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"], "the file layer is cleared")
+  const warnings = c.posted.filter((m) => m.method === "window/showMessage").map((m) => m.params.message)
+  assert.deepEqual(warnings, ["turtle-lsp: turtle-lsp.json: not valid UTF-8; its settings are ignored"])
 })
 
 test("hover", { skip }, async () => {
