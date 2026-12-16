@@ -378,6 +378,108 @@ fn a_client_without_code_action_literals_is_offered_no_code_actions() {
     assert_eq!(actions, json!([]));
 }
 
+/// Documents with symbols nested in others, one per syntax that has some.
+const NESTED: [(&str, &str, &str); 4] = [
+    (
+        "file:///w/n.ttl",
+        "turtle",
+        "@prefix ex: <http://e.org/> .\nex:A a ex:B ;\n  ex:p [ ex:q 1 ] .\n",
+    ),
+    (
+        "file:///w/n.trig",
+        "trig",
+        "@prefix ex: <http://e.org/> .\nex:g { ex:A ex:p 1 . }\n",
+    ),
+    (
+        "file:///w/n.rq",
+        "sparql",
+        "PREFIX ex: <http://e.org/>\nSELECT ?s WHERE { ?s ex:p ?o . OPTIONAL { ?o ex:q 1 } }\n",
+    ),
+    (
+        "file:///w/n.rdf",
+        "xml",
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://e.org/\">\n  <rdf:Description rdf:about=\"http://e.org/A\"><ex:p><rdf:Description rdf:about=\"http://e.org/B\"><ex:q>1</ex:q></rdf:Description></ex:p></rdf:Description>\n</rdf:RDF>\n",
+    ),
+];
+
+/// The symbols of `uri`, depth first: (name, kind, range, parent's name).
+fn walked(
+    symbols: &Value,
+    parent: Option<&str>,
+    out: &mut Vec<(Value, Value, Value, Option<String>)>,
+) {
+    for s in symbols.as_array().unwrap() {
+        out.push((
+            s["name"].clone(),
+            s["kind"].clone(),
+            s["range"].clone(),
+            parent.map(str::to_owned),
+        ));
+        if let Some(children) = s.get("children") {
+            walked(children, s["name"].as_str(), out);
+        }
+    }
+}
+
+/// A client that does not declare hierarchical document symbols gets them
+/// flat, each with its location and its parent's name: the same symbols in
+/// the order of a depth-first walk of the tree another client gets.
+#[test]
+fn a_client_without_hierarchical_symbols_gets_flat_ones_with_locations() {
+    let mut flat = embedded();
+    let mut nested = embedded_with(
+        json!({"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}}),
+    );
+    for (uri, language, text) in NESTED {
+        let open = notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": language, "version": 1, "text": text}}),
+        );
+        flat.handle(vec![open.clone()]);
+        nested.handle(vec![open]);
+        let params = json!({"textDocument": {"uri": uri}});
+        let tree = ask(
+            &mut nested,
+            2,
+            "textDocument/documentSymbol",
+            params.clone(),
+        );
+        let list = ask(&mut flat, 2, "textDocument/documentSymbol", params);
+        let mut expected = Vec::new();
+        walked(&tree, None, &mut expected);
+        // RDF/XML has no nested symbols; the others do.
+        assert_eq!(
+            expected.iter().any(|e| e.3.is_some()),
+            language != "xml",
+            "{uri}: {tree}"
+        );
+        let items = list.as_array().unwrap();
+        let with_location = items
+            .iter()
+            .filter(|s| s["location"]["uri"] == uri && s["location"]["range"].is_object())
+            .count();
+        assert_eq!(
+            with_location,
+            items.len(),
+            "{uri}: with location {with_location} of {list}"
+        );
+        assert!(items.iter().all(|s| s.get("children").is_none()), "{list}");
+        let got: Vec<_> = items
+            .iter()
+            .map(|s| {
+                let container = s["containerName"].as_str().map(str::to_owned);
+                (
+                    s["name"].clone(),
+                    s["kind"].clone(),
+                    s["location"]["range"].clone(),
+                    container,
+                )
+            })
+            .collect();
+        assert_eq!(got, expected, "{uri}");
+    }
+}
+
 /// The capability matrix: for each set of capabilities a client declares,
 /// each answer uses only the shapes the client said it accepts. Each row
 /// names the capabilities; each check is written by hand for its request.
@@ -407,6 +509,10 @@ fn every_answer_fits_what_the_client_said_it_accepts() {
         (
             "plaintext hover",
             json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}),
+        ),
+        (
+            "hierarchicalDocumentSymbolSupport",
+            json!({"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}}),
         ),
         (
             "plaintext documentation",
@@ -449,6 +555,19 @@ fn every_answer_fits_what_the_client_said_it_accepts() {
             kind(has("plaintext documentation")),
             "{row:?}"
         );
+        // Document symbol: a tree only for a client that shows one, else
+        // located items.
+        let symbols = ask(
+            &mut e,
+            5,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        for s in symbols.as_array().unwrap() {
+            let tree = has("hierarchicalDocumentSymbolSupport");
+            assert_eq!(s.get("selectionRange").is_some(), tree, "{row:?}: {s}");
+            assert_eq!(s.get("location").is_some(), !tree, "{row:?}: {s}");
+        }
     }
 }
 
@@ -2111,7 +2230,9 @@ fn an_answer_is_the_text_of_its_result_as_a_value() {
             "textDocument/documentSymbol",
             doc.clone(),
             value(serde_json::to_value(
-                s.document_symbols(uri).map(DocumentSymbolResponse::Nested),
+                // Flat: the client does not take a tree.
+                s.flat_document_symbols(&uri.parse().unwrap())
+                    .map(DocumentSymbolResponse::Flat),
             )),
         ),
         (

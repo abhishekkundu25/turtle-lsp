@@ -28,6 +28,9 @@ pub(super) struct ClientCaps {
     /// (`codeActionLiteralSupport`); without, it runs commands only and is
     /// offered no code actions.
     pub(super) code_action_literals: bool,
+    /// The client shows document symbols as a tree
+    /// (`hierarchicalDocumentSymbolSupport`); else it gets them flat.
+    pub(super) hierarchical_symbols: bool,
     /// The client can register file watchers dynamically.
     pub(super) watch_dynamic: bool,
     /// The registration of the file watchers, asked and not yet answered.
@@ -81,7 +84,12 @@ impl ClientCaps {
             == Some(true);
         let code_action_literals =
             code_action.is_some_and(|c| c.code_action_literal_support.is_some());
+        let hierarchical_symbols = text_document
+            .and_then(|t| t.document_symbol.as_ref())
+            .and_then(|d| d.hierarchical_document_symbol_support)
+            == Some(true);
         ClientCaps {
+            hierarchical_symbols,
             code_action_literals,
             watch_dynamic,
             watchers: None,

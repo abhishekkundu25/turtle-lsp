@@ -1795,10 +1795,14 @@ impl Server {
             }
             DocumentSymbolRequest::METHOD => {
                 let p = params!(DocumentSymbolParams);
-                let syms = self
-                    .session()
-                    .document_symbols(p.text_document.uri.as_str());
-                json(&syms.map(DocumentSymbolResponse::Nested))
+                let uri = p.text_document.uri;
+                if self.caps.hierarchical_symbols {
+                    let syms = self.session().document_symbols(uri.as_str());
+                    json(&syms.map(DocumentSymbolResponse::Nested))
+                } else {
+                    let syms = self.session().flat_document_symbols(&uri);
+                    json(&syms.map(DocumentSymbolResponse::Flat))
+                }
             }
             WorkspaceSymbolRequest::METHOD => {
                 let p = params!(WorkspaceSymbolParams);
