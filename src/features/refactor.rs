@@ -3,7 +3,7 @@
 
 use super::prefixes::{Scope, Sweep, declaration_edit, declaration_point, used_names};
 use crate::analysis::{Analysis, Encoding};
-use crate::syntax::lexer::{Kind, Token};
+use crate::syntax::lexer::Token;
 use crate::syntax::lines::line_start;
 use crate::syntax::names::{
     declarable_namespace, is_pn_local, is_pn_prefix, newline, shorten, turtle_token_edits,
@@ -201,7 +201,7 @@ fn each_shortenable(a: &Analysis, mut f: impl FnMut(&Ref, String) -> bool) {
     let mut scope = Sweep::new(a);
     for r in a.parsed.refs.iter().filter(|r| r.form == Form::Iri) {
         if written_absolute(a, r)
-            && let Some(pname) = shorten(&r.iri, scope.at(r.span.start))
+            && let Some(pname) = scope.at(r.span.start).shorten(&r.iri)
             && !f(r, pname)
         {
             return;
@@ -570,48 +570,12 @@ pub(crate) fn organise_block(
 }
 
 /// The prefix directives before the first statement, if they form one run
-/// (no `@base` or `@version` between them) and all parsed cleanly.
-fn leading_block(a: &Analysis) -> Option<Vec<&PrefixDecl>> {
-    let toks = a.tokens();
-    let decls = &a.parsed.prefixes;
-    let mut block: Vec<&PrefixDecl> = Vec::new();
-    let mut barrier_after_block = false;
-    let mut i = 0;
-    while let Some(t) = toks.get(i) {
-        match t.kind {
-            Kind::Comment => i += 1,
-            Kind::PrefixDirective | Kind::SparqlPrefix => {
-                if barrier_after_block && !block.is_empty() {
-                    return None;
-                }
-                let d = decls.iter().find(|d| d.span.start == t.start)?;
-                block.push(d);
-                while toks.get(i).is_some_and(|t| t.start < d.span.end) {
-                    i += 1;
-                }
-            }
-            Kind::BaseDirective
-            | Kind::SparqlBase
-            | Kind::VersionDirective
-            | Kind::SparqlVersion => {
-                if !block.is_empty() {
-                    barrier_after_block = true;
-                }
-                i += 1;
-                if toks
-                    .get(i)
-                    .is_some_and(|t| matches!(t.kind, Kind::Iri | Kind::String))
-                {
-                    i += 1;
-                }
-                if toks.get(i).is_some_and(|t| t.kind == Kind::Dot) {
-                    i += 1;
-                }
-            }
-            _ => break,
-        }
-    }
-    (!block.is_empty()).then_some(block)
+/// (no `@base` or `@version` between them).
+fn leading_block(a: &Analysis) -> Option<&[PrefixDecl]> {
+    super::prefixes::directive_runs(a)
+        .next()
+        .filter(|run| run.leading && !run.mixed)
+        .map(|run| run.decls)
 }
 
 /// End of the line's content ([`lines::line_end`]).
@@ -989,6 +953,49 @@ mod tests {
             format!(
                 "@prefix a: <http://a/> .\n@prefix b: <http://b/> . # bee\nPREFIX c: <http://c/>\n{use_all}"
             )
+        );
+    }
+
+    /// B2/T3/b2-T3-9: a comment between `@base` and its IRI does not end
+    /// the leading run of directives.
+    #[test]
+    fn a_comment_inside_base_does_not_hide_organise() {
+        let text = "@base # why\n <http://example.org/> .\n@prefix b: <http://b/> .\n@prefix a: <http://a/> .\na:x b:y a:z .\n";
+        assert_eq!(
+            run(text, "a:x", "Organise prefixes", false).unwrap(),
+            "@base # why\n <http://example.org/> .\n@prefix a: <http://a/> .\n@prefix b: <http://b/> .\na:x b:y a:z .\n"
+        );
+    }
+
+    /// B2/T3/b2-T3-11: Organise prefixes is offered over N and 2N
+    /// declarations (N = 4,000, all used, unsorted) in about twice the
+    /// time, not four times: the leading run is found in one pass. The
+    /// best of five runs each, at most 2.2 times plus a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_organise_with_many_declarations_is_linear() {
+        let time = |n: usize| {
+            let mut text: String = (0..n)
+                .rev()
+                .map(|i| format!("@prefix p{i}: <http://example.org/p{i}/> .\n"))
+                .collect();
+            for i in 0..n {
+                text.push_str(&format!("p{i}:s p{i}:p 1 .\n"));
+            }
+            let a = analysis("file:///t/doc.ttl", &text);
+            let run = || {
+                let start = std::time::Instant::now();
+                let edit = organise(&a, Encoding::Utf16);
+                (start.elapsed(), edit.is_some())
+            };
+            let (took, offered) = (0..5).map(|_| run()).min().unwrap();
+            assert!(offered);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(4_000), time(8_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "4,000 declarations {small:.2} ms, 8,000 {large:.2} ms"
         );
     }
 

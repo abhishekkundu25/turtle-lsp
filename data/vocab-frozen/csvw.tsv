@@ -25,7 +25,7 @@ term	groupChar	P		group character	A string whose value is used to group digits w
 term	header	P		header	A boolean atomic property that, if `true`, sets the header row count flag to `1`, and if `false` to `0`, unless headerRowCount is provided, in which case the value provided for the header property is ignored.		Dialect	xsd:boolean
 term	headerRowCount	P		header row count	An numeric atomic property that sets the header row count flag to the single provided value, which must be a non-negative integer.		Dialect	xsd:nonNegativeInteger
 term	inherit	I		inherit	For `textDirection`, indicates that the direction is inherited from the `tableDirection` annotation of the `table`.
-term	JSON	C		JSON	A literal containing JSON.	xsd:string
+term	JSON	D		JSON	A literal containing JSON.	xsd:string
 term	lang	P		language	An atomic property giving a single string language code as defined by [[BCP47]].			xsd:string
 term	length	P		length	The exact length of the value of the cell.		Datatype	xsd:nonNegativeInteger
 term	lineTerminators	P		line terminators	An atomic property that sets the line terminators flag to either an array containing the single provided string value, or the provided array.		Dialect	xsd:string
@@ -77,7 +77,7 @@ term	title	P		title	For a Transformation A natural language property that descri
 term	Transformation	C		Transformation Definition	A Transformation Definition is a definition of how tabular data can be transformed into another format.
 term	transformations	P		transformations	An array property of transformation definitions that provide mechanisms to transform the tabular data into other formats.			Transformation
 term	trim	P		trim	An atomic property that, if the boolean `true`, sets the trim flag to `true` and if the boolean `false` to `false`. If the value provided is a string, sets the trim flag to the provided value, which must be one of "true", "false", "start" or "end".		Dialect	xsd:boolean
-term	uriTemplate	C		uri template		xsd:string
+term	uriTemplate	D		uri template		xsd:string
 term	url	P		url	For a Table: This link property gives the single URL of the CSV file that the table is held in, relative to the location of the metadata document. For a Transformation: A link property giving the single URL of the file that the script or template is held in, relative to the location of the metadata document.			xsd:anyURI
 term	valueUrl	P		valueUrl	An URI template property that is used to map the values of cells into URLs.			uriTemplate
 term	virtual	P		virtual	A boolean atomic property taking a single value which indicates whether the column is a virtual column not present in the original source		Column	xsd:boolean

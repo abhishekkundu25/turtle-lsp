@@ -107,8 +107,12 @@ pub(crate) fn to_rdf<'e>(items: &'e [Item<'e>], out: &mut Parsed, dropped: &mut 
     }
 }
 
-/// Put statements in text order, renumbering the triples' references.
+/// Put statements in text order, renumbering the triples' references and
+/// the graphs' ranges; put the graphs in text order.
 fn sort_statements(out: &mut Parsed) {
+    if !out.graphs.is_sorted_by_key(|g| g.span.start) {
+        out.graphs.sort_by_key(|g| g.span.start);
+    }
     if out.statements.is_sorted_by_key(|s| s.span.start) {
         return;
     }
@@ -128,6 +132,21 @@ fn sort_statements(out: &mut Parsed) {
         .collect();
     for t in &mut out.triples {
         t.statement = new_index[t.statement as usize];
+    }
+    // A graph's statements were pushed together, from its `@graph` items,
+    // which are together in the text: they stay together. An empty graph
+    // sits where its text does.
+    for g in &mut out.graphs {
+        let moved = new_index[g.statements.start as usize..g.statements.end as usize].iter();
+        g.statements = match (moved.clone().min(), moved.max()) {
+            (Some(&from), Some(&to)) => from..to + 1,
+            _ => {
+                let at = out
+                    .statements
+                    .partition_point(|s| s.span.start < g.span.start);
+                at as u32..at as u32
+            }
+        };
     }
 }
 

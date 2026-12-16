@@ -12,7 +12,7 @@ calls for one token; `ranking::superclasses`
 `superclasses` and `ranking::types` (~:457-464) apply `MAX_CLASSES` to the
 direct types too, not only while adding inherited ones.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/knowledge/read.rs`** (~:294-320, ~:520-537; ticket 06 edits ~:435-449), `src/features/completion/ranking.rs` (~:457-464, ~:513-529 and tests), `src/knowledge/tests.rs`, `src/features/semantic.rs` (tests only).
 

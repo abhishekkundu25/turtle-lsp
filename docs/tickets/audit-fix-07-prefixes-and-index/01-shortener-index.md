@@ -12,7 +12,7 @@ there, kept in a short list by length) and takes the first whose rest
 (`features::completion::described_candidates`, ~:531-585, and the others)
 do not change.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 60 lines).
+**Blocked by:** none. **Status:** done. **Size:** S (about 60 lines).
 
 Files: **`src/syntax/names.rs`** (~:105-138 and tests).
 

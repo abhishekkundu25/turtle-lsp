@@ -7,10 +7,10 @@
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::{Options, SOURCE, TermUse, own_deprecations, vocabulary_terms};
 use crate::features::lint;
-use crate::features::prefixes::Scope;
+use crate::features::prefixes::Sweep;
 use crate::features::quickfix::{PrefixCandidate, add_prefix_note, prefix_candidates};
 use crate::knowledge::Knowledge;
-use crate::sparql::{Form, Level};
+use crate::sparql::{Form, Level, TermRole};
 use crate::syntax::Span;
 use lsp_types::*;
 use rustc_hash::FxHashMap;
@@ -68,8 +68,13 @@ pub(crate) fn diagnostics(
     }
 
     let refs = &q.doc.structure().refs;
-    let uses = || {
-        refs.iter().filter_map(|r| {
+    // The uses of terms; with `graphs`, the names of graphs and services
+    // too.
+    let uses = |graphs: bool| {
+        let refs = refs
+            .iter()
+            .filter(move |r| graphs || r.role != TermRole::Graph);
+        refs.filter_map(|r| {
             let iri = r.iri.as_deref()?;
             let prefix = match r.form {
                 Form::A => return None,
@@ -88,30 +93,32 @@ pub(crate) fn diagnostics(
     };
     // A query only uses terms: none of its refs describes one.
     let mut own = Vec::new();
-    let warned = own_deprecations(uses(), text, k, &mk, &mut own);
-    vocabulary_terms(uses(), text, k, &warned, &mk, &mut out);
+    let warned = own_deprecations(uses(true), text, k, &mk, &mut own);
+    vocabulary_terms(uses(true), text, k, &warned, &mk, &mut out);
     out.append(&mut own);
 
     if opts.lint_undescribed_terms {
         // The uses between two `PREFIX` lines share their scope (an update
         // has a prologue per operation): each run of them is checked with
-        // the prefixes in scope there.
+        // the prefixes in scope there, in one walk in text order.
         let prefixes = &q.doc.structure().prefixes;
         let run = |s: Span| prefixes.partition_point(|p| p.span.end <= s.start);
-        let mut runs: Vec<(usize, u32)> =
-            refs.iter().map(|r| (run(r.span), r.span.start)).collect();
-        runs.sort_unstable();
-        runs.dedup_by_key(|(i, _)| *i);
-        for (i, at) in runs {
-            let scope = Scope::in_query(q, at);
+        let mut sweep = Sweep::query(q);
+        // A graph name, a SERVICE endpoint or a LOAD source is no term.
+        let mut uses = uses(false).peekable();
+        while let Some(at) = uses.peek().map(|u| u.span) {
+            let i = run(at);
+            let scope = sweep.at(at.start);
             out.extend(lint::undescribed(
-                uses().filter(|u| run(u.span) == i),
+                std::iter::from_fn(|| uses.next_if(|u| run(u.span) == i)),
                 text,
                 k,
                 |_| false,
                 |name| scope.get(name).cloned(),
                 |span| q.range(enc, span),
             ));
+            // The run's uses are behind, also those the lint did not read.
+            while uses.next_if(|u| run(u.span) == i).is_some() {}
         }
     }
     out
@@ -150,6 +157,74 @@ mod tests {
             "{}",
             got[0].message
         );
+    }
+
+    /// A1/S2/S2-1: an update with its own `PREFIX` line before each
+    /// operation is checked in one walk: N and 2N operations (N = 1,000)
+    /// take about twice the time. Short runs, the best of seven each; at
+    /// most 2.2 times plus 5 ms, as the other scaling tests.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_an_update_with_a_prologue_per_operation_is_linear() {
+        let time = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| {
+                    format!("PREFIX ex: <http://example.org/>\nINSERT DATA {{ ex:a ex:b {i} }} ;\n")
+                })
+                .collect();
+            let q = SparqlAnalysis::new("file:///w/u.ru".into(), &text, Arc::default());
+            let k = Knowledge::default();
+            let run = || {
+                let t = std::time::Instant::now();
+                let got = diagnostics(&q, &k, Encoding::Utf8, &Options::default());
+                (t.elapsed(), got.len())
+            };
+            let (took, found) = (0..7).map(|_| run()).min().unwrap();
+            assert_eq!(
+                found,
+                n - 1,
+                "a duplicate-prefix hint per line but the first"
+            );
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_000), time(2_000));
+        assert!(
+            large <= 2.2 * small + 5.0,
+            "1,000 operations {small:.2} ms, 2,000 {large:.2} ms"
+        );
+    }
+
+    /// B1/S2/S2b-6: a graph name, a SERVICE endpoint and a LOAD source
+    /// name a graph or a service, not a term: no `undescribed-term` for
+    /// them, in the project's own namespace; a term in a triple pattern
+    /// still gets one.
+    #[test]
+    fn a_graph_name_is_no_undescribed_term() {
+        let v = Analysis::new(
+            "file:///w/vocab.ttl".into(),
+            "@prefix ex: <http://example.org/> .\nex:a ex:a \"x\" .\nex:b ex:a \"x\" .\nex:c ex:a \"x\" .\n",
+            Arc::default(),
+            false,
+        );
+        let mut k = Knowledge::default();
+        k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+        let undescribed = |text: &str| -> Vec<String> {
+            let q = SparqlAnalysis::new("file:///w/q.ru".into(), text, Arc::default());
+            diagnostics(&q, &k, Encoding::Utf8, &Options::default())
+                .into_iter()
+                .filter(|d| d.code == Some(NumberOrString::String("undescribed-term".into())))
+                .map(|d| {
+                    let (s, e) = (d.range.start.character, d.range.end.character);
+                    let line = text.lines().nth(d.range.start.line as usize).unwrap();
+                    line[s as usize..e as usize].to_string()
+                })
+                .collect()
+        };
+        let text = "PREFIX ex: <http://example.org/>\nSELECT * { GRAPH ex:g { ?s ex:q ?o } SERVICE <http://example.org/sparql> { } }\n";
+        assert_eq!(undescribed(text), ["ex:q"]);
+        let text =
+            "PREFIX ex: <http://example.org/>\nLOAD <http://example.org/x> INTO GRAPH ex:g2\n";
+        assert_eq!(undescribed(text), Vec::<String>::new());
     }
 
     #[test]

@@ -1,6 +1,11 @@
 # Audit fix 07: prefix scopes and the knowledge index
 
-Status: planned. Tickets:
+Status: tickets 01-16 and the close-out (17) done on
+`fix/audit-07-prefixes-and-index`; 32 of the 33 findings are closed.
+`B1/S5/S5b-5` (decision D7c, part of ticket 06) moved to PR 06: it needs
+PR 06's completion seam, and its code and tests are written. The
+departures from this plan, the follow-ups, the checks and the benchmark
+against `main` are in the tickets README:
 [../tickets/audit-fix-07-prefixes-and-index/](../tickets/audit-fix-07-prefixes-and-index/README.md).
 PR 07 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundations F7
@@ -197,7 +202,9 @@ answers (2 high, 18 medium, 13 low; one more row is a duplicate).
   (`src/features/completion.rs` ~:366-450) is extracted into a function
   that takes the terms, and the existing function calls it with
   `k.terms_in(ns)`.
-- **Decision D7(c):** recommended, `completion/ofn.rs::complete` (~:63)
+- **Decision D7(c):** (moved to PR 06 in the close-out: a `.ofn`
+  document's `a.external` is empty in the server, so the project's
+  prefixes must come through PR 06's completion seam.) Recommended, `completion/ofn.rs::complete` (~:63)
   passes the project's prefixes (`a.external`) to `prefix_candidates`,
   `prefixed_terms` and `local_name_candidates` (~:129-138) as importable,
   as the well-known ones are; accepting an item adds the `Prefix(…)` line.

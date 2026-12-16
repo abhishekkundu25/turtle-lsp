@@ -17,8 +17,8 @@ use crate::features::hover::short;
 use crate::knowledge::{Knowledge, namespace_of};
 use crate::rdf::Graph;
 use crate::shacl::{Shape, ShapeKind, Shapes, model, vocab};
-use crate::syntax::{Iri, Node, PrefixMap, RDF, Span, Triple, XSD};
-use crate::vocab::{TermKind, VOCABS};
+use crate::syntax::{Iri, Node, PrefixMap, Span, Triple, XSD};
+use crate::vocab::VOCABS;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
@@ -41,13 +41,6 @@ pub(crate) struct Finding {
     pub(crate) code: &'static str,
     pub(crate) message: String,
 }
-
-const RDF_DATATYPES: [&str; 5] = ["langString", "HTML", "XMLLiteral", "JSON", "dirLangString"];
-/// Well-known classes that are often mistaken for datatypes.
-const NOT_DATATYPES: [&str; 2] = [
-    "http://www.w3.org/2000/01/rdf-schema#Literal",
-    "http://www.w3.org/2000/01/rdf-schema#Resource",
-];
 
 /// Whether "described nowhere" means something for `iri`: its namespace is
 /// one the workspace describes (see [`Knowledge::is_project_namespace`]), not
@@ -344,18 +337,9 @@ fn is_datatype(k: &Knowledge, iri: Iri) -> bool {
     if iri.starts_with(XSD) {
         return true;
     }
-    if let Some(local) = iri.strip_prefix(RDF) {
-        // Unknown rdf: terms are already reported as unknown-term.
-        return RDF_DATATYPES.contains(&local)
-            || VOCABS
-                .lookup(&iri)
-                .is_some_and(|(v, l)| v.term(l).is_none());
-    }
     if let Some((voc, local)) = VOCABS.lookup(&iri) {
-        return match voc.term(local) {
-            None => true,
-            Some(t) => t.kind == TermKind::Class && !NOT_DATATYPES.contains(&&*iri),
-        };
+        // An unknown term is reported as unknown-term already.
+        return voc.term(local).is_none_or(|t| t.datatype);
     }
     !judged(k, &iri) || k.types(&iri).contains(&vocab::get().rdfs_datatype)
 }

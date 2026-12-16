@@ -21,7 +21,7 @@ Findings: none of its own (it keeps the 33 closed).
    `prefix:local` it gives reads back as the IRI under the scope, or under
    the vocabulary's own prefix when the scope has none of that name.
 
-**Blocked by:** 05, 07, 08, 11. **Status:** todo. **Size:** tests only.
+**Blocked by:** 05, 07, 08, 11. **Status:** done. **Size:** tests only.
 
 Files: `test/term-kind.test.mjs` (new), `src/features/hover.rs` (tests only).
 

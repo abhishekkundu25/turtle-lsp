@@ -153,6 +153,20 @@ test("outline groups statements under their graph", async () => {
   }
 })
 
+test("outline lists a subject once in its graph, however it is spelt", async () => {
+  const text = '<urn:a> <urn:p> "1" <urn:g> .\n<urn:\\u0061> <urn:q> "2" <urn:g> .\n'
+  const { uri } = await openAs(scratch("__spelling.nq"), text, "nquads")
+  try {
+    const syms = await s.request("textDocument/documentSymbol", { textDocument: { uri } })
+    assert.deepEqual(
+      syms.map((g) => [g.name, g.children.map((c) => [c.name, c.range.end.line])]),
+      [["<urn:g>", [["<urn:a>", 1]]]],
+    )
+  } finally {
+    close(uri)
+  }
+})
+
 test("hover on an IRI in a .nq file shows its label and comment from the ontology", async () => {
   const { uri, text } = await openData()
   try {

@@ -12,7 +12,6 @@ use crate::features::prefixes::Scope;
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, PrefixSource, VarOcc};
 use crate::syntax::Span;
-use crate::syntax::names::shorten;
 use crate::syntax::names::{is_pn_chars_u, is_pn_prefix};
 use lsp_types::*;
 use std::collections::HashMap;
@@ -304,6 +303,7 @@ fn sparql_term_edits(
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
     for d in docs {
+        let mut sweep = crate::features::prefixes::Sweep::query(d);
         let reps: Vec<(Span, String)> = d
             .doc
             .structure()
@@ -312,7 +312,7 @@ fn sparql_term_edits(
             .filter(|r| r.form != Form::A && r.iri.as_deref() == Some(old))
             .map(|r| {
                 let short = match r.form {
-                    Form::PName { .. } => shorten(new_iri, &Scope::in_query(d, r.span.start)),
+                    Form::PName { .. } => sweep.at(r.span.start).shorten(new_iri),
                     _ => None,
                 };
                 (r.span, short.unwrap_or_else(|| format!("<{new_iri}>")))
@@ -358,6 +358,51 @@ mod tests {
         assert_eq!(
             renamed("http://example.org/a-b"),
             text.replacen("ex:a", "ex:a-b", 1)
+        );
+    }
+
+    /// B2/T1/b2-T1-7: N prefix lines, then N uses of one term, renamed:
+    /// time in proportion to N, not N times the prefixes. N = 1,000 and
+    /// 2,000; short runs, the best of five each; at most 2.2 times plus a
+    /// millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_term_rename_under_many_prefixes_is_linear() {
+        let time = |n: usize| {
+            let mut text: String = (0..n)
+                .map(|i| format!("PREFIX p{i}: <http://example.org/p{i}/>\n"))
+                .collect();
+            text.push_str("SELECT * {\n");
+            text.push_str(&"?s p0:p ?o .\n".repeat(n));
+            text.push_str("}\n");
+            let q = Arc::new(SparqlAnalysis::new(
+                "file:///q.rq".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+            ));
+            let run = || {
+                let mut edit = WorkspaceEdit::default();
+                let t = std::time::Instant::now();
+                rdf_term_rename(
+                    "http://example.org/p0/p",
+                    "http://example.org/p0/q",
+                    std::slice::from_ref(&q),
+                    Encoding::Utf16,
+                    &mut edit,
+                )
+                .unwrap();
+                let took = t.elapsed();
+                let edits = edit.changes.unwrap().into_values().flatten().count();
+                (took, edits)
+            };
+            let (took, edits) = (0..5).map(|_| run()).min().unwrap();
+            assert_eq!(edits, n);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_000), time(2_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "1,000 uses {small:.2} ms, 2,000 {large:.2} ms"
         );
     }
 

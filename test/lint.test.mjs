@@ -113,6 +113,24 @@ describe("push", () => {
     s.close(uri)
   })
 
+  // B1/S2/S2b-6: in a query, a graph name, a SERVICE endpoint and a LOAD
+  // source name a graph or a service, not a term.
+  test("a query's graph names, SERVICE endpoints and LOAD sources are not flagged; its terms are", async () => {
+    const uri = file("data/__graphs.ru")
+    const text = [
+      "INSERT { GRAPH sd:someGraph { ?s sd:fillsPositon ?o } } WHERE { SERVICE sd:someService { ?s ?p ?o } } ;",
+      "LOAD sd:someSource INTO GRAPH sd:otherGraph",
+      "",
+    ].join("\n")
+    s.open(uri, text)
+    const diags = lint(await s.diagnosticsFor(uri))
+    assert.deepEqual(
+      diags.map((d) => text.split("\n")[d.range.start.line].slice(d.range.start.character, d.range.end.character)),
+      ["sd:fillsPositon"],
+    )
+    s.close(uri)
+  })
+
   test("turning lint.undescribedTerms off removes the diagnostics, on brings them back", async () => {
     const uri = file("data/__toggle.ttl")
     s.open(uri, "obj:m4 sd:fillsPositon obj:pos-mc2 .\n")
