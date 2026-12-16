@@ -267,6 +267,10 @@ pub(crate) fn completion_at(
             }
         }
     }
+    // Only a name character joins a SPARQL word (`?price-1` subtracts).
+    if text[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        rdf::spaced(&mut items, replace, text, end);
+    }
     Some(CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
         items,
@@ -819,6 +823,28 @@ mod tests {
             Some(CompletionResponse::Array(a)) => a,
             None => vec![],
         }
+    }
+
+    /// Neon review: an item written where a token starts at the cursor is
+    /// spaced from it, not joined to it (`STR2020`), as in Turtle.
+    #[test]
+    fn an_item_is_not_joined_to_the_token_at_the_cursor() {
+        let new_text = |text: &str, label: &str| {
+            let items = items(text);
+            let item = items.iter().find(|i| i.label == label);
+            match item.and_then(|i| i.text_edit.clone()) {
+                Some(CompletionTextEdit::Edit(e)) => e.new_text,
+                other => panic!("{text}: {label}: {other:?}"),
+            }
+        };
+        let with = "PREFIX ex: <http://e/>\nSELECT * WHERE {";
+        assert_eq!(new_text(&format!("{with} FILTER(|2020) }}"), "STR"), "STR ");
+        // A prefix is half a name; before a delimiter, no space.
+        assert_eq!(
+            new_text(&format!("{with} ?s ?p ( |2020 ) }}"), "ex:"),
+            "ex:"
+        );
+        assert_eq!(new_text(&format!("{with} FILTER(|) }}"), "STR"), "STR");
     }
 
     /// Oracle finding S1: in a `PREFIX` line after its label, and after
