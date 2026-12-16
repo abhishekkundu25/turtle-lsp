@@ -90,7 +90,10 @@ impl Stored {
             else {
                 return false;
             };
-            if span != was {
+            // Before the difference, the lines and columns are those of
+            // the old text; from it on, even bytes that did not move may
+            // be on another line or column.
+            if was.end as usize >= difference.start {
                 d.range = now.range(enc, span);
             }
             spans.push(span);
@@ -183,17 +186,19 @@ impl<'a> Difference<'a> {
 mod tests {
     use super::*;
 
+    /// `text` without the `[` and `]` that mark one span in it, and the span.
+    fn marked(text: &str) -> (String, Option<Span>) {
+        let plain = text.replace(['[', ']'], "");
+        let span = text
+            .find('[')
+            .map(|s| Span::new(s as u32, text.find(']').unwrap() as u32 - 1));
+        (plain, span)
+    }
+
     /// `old` and `new` each mark one span with `[` and `]` (`new` none when
     /// the result is left out): the span of `old` moves to that of `new`.
     #[test]
     fn a_result_moves_with_the_text_or_is_left_out_when_the_edit_touches_it() {
-        fn marked(text: &str) -> (String, Option<Span>) {
-            let plain = text.replace(['[', ']'], "");
-            let span = text
-                .find('[')
-                .map(|s| Span::new(s as u32, text.find(']').unwrap() as u32 - 1));
-            (plain, span)
-        }
         for (old, new) in [
             // Before the difference, and after it.
             (
@@ -245,6 +250,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Whatever one character of the text becomes (another of the same
+    /// length in bytes too: a line break a space, `é` two letters, which
+    /// moves no byte but changes the lines or the columns after it), a
+    /// result kept has the range of its bytes in the new text.
+    #[test]
+    fn a_kept_result_has_the_range_of_its_bytes_in_the_new_text() {
+        use crate::analysis::Encoding::{Utf8, Utf16};
+        let text = "# 1\n# 2\nex:a \"é\" [ex:p] 1 .\nex:b ex:p 2 .\n";
+        let (open, close) = (text.find('[').unwrap(), text.find(']').unwrap());
+        let analysis =
+            |text: &str| Arc::new(Analysis::new("u".into(), text, Arc::default(), false));
+        let (mut kept, mut same_length) = (0, 0);
+        for (at, c) in text
+            .char_indices()
+            .filter(|&(at, _)| at != open && at != close)
+        {
+            let others = match c {
+                '\n' => &[" ", "", "\n\n", "x\n"][..],
+                ' ' => &["\n", "", "  "],
+                'é' => &["ab", "e", "éé"],
+                _ => &["x", "", "\nx"],
+            };
+            for other in others {
+                let edited = format!("{}{other}{}", &text[..at], &text[at + c.len_utf8()..]);
+                let (old, span) = marked(text);
+                let (new, expected) = marked(&edited);
+                let (old, new) = (analysis(&old), analysis(&new));
+                for enc in [Utf8, Utf16] {
+                    let mut stored = Stored::default();
+                    let d = lsp_types::Diagnostic {
+                        range: old.range(enc, span.unwrap()),
+                        ..Default::default()
+                    };
+                    let by_uri = FxHashMap::from_iter([("u".to_string(), vec![d])]);
+                    stored.set(by_uri, &[(Source::Open, old.clone())], enc);
+                    stored.follow("u", &new, enc);
+                    let Some(d) = stored.by_uri()["u"].first() else {
+                        continue;
+                    };
+                    let want = new.range(enc, expected.unwrap());
+                    assert_eq!(d.range, want, "{edited:?} ({enc:?})");
+                    kept += 1;
+                    same_length += usize::from(other.len() == c.len_utf8());
+                }
+            }
+        }
+        assert!(
+            kept > 100 && same_length > 30,
+            "{kept} kept, {same_length} same length"
+        );
     }
 
     #[test]

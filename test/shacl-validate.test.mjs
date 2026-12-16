@@ -494,6 +494,10 @@ test("whatever is typed, every published SHACL result is where a fresh run puts 
         () => (touched.add(id), written[1] ? at(inside, "y") : at(valueEnd, "@en")),
         // The whole statement, while more than two are left.
         () => (left.length > 2 ? [{ start: lineStart(first), end: lineStart(flagged + 1) }, ""] : at(lineStart(0), "\n")),
+        // A line break above it becomes a space, and a space a line break:
+        // no byte moves, the lines after do.
+        () => (first >= 2 ? [{ start: { line: first - 2, character: lines[first - 2].length }, end: lineStart(first - 1) }, " "] : at(lineStart(0), "\n")),
+        () => (lines[labelled].startsWith(" ") ? [{ start: lineStart(labelled), end: { line: labelled, character: 1 } }, "\n"] : at(lineStart(labelled), "\n")),
       ]
       const kind = random(kinds.length)
       const [range, insert] = kinds[kind]()
