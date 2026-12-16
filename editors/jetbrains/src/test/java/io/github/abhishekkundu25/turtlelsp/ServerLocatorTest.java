@@ -8,7 +8,9 @@ import static org.junit.Assert.assertTrue;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -21,22 +23,38 @@ public class ServerLocatorTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    /** An executable file named turtle-lsp in {@code dir}. */
+    /** The binary's name here, and PATH's separator: as the plugin passes them. */
+    private static final String EXE = ServerLocator.exe(System.getProperty("os.name"));
+    private static final String SEP = File.pathSeparator;
+
+    /**
+     * Whether a file can lack the right to run. On Windows every file can run,
+     * as far as Java sees it: there a file "that cannot run" is one without
+     * the binary's name ({@code turtle-lsp}, no {@code .exe}), which PATH
+     * lookup skips and a configured path takes as it is.
+     */
+    private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+
+    /** An executable file with the binary's name in {@code dir}. */
     private Path exe(String dir) throws IOException {
-        Path f = plain(dir);
+        Path f = file(dir, EXE);
         assertTrue(f.toFile().setExecutable(true));
         return f;
     }
 
     /** A file named turtle-lsp in {@code dir} that cannot run. */
     private Path plain(String dir) throws IOException {
+        return file(dir, "turtle-lsp");
+    }
+
+    private Path file(String dir, String name) throws IOException {
         Path d = tmp.getRoot().toPath().resolve(dir);
         Files.createDirectories(d);
-        return Files.createFile(d.resolve("turtle-lsp"));
+        return Files.createFile(d.resolve(name));
     }
 
     private static ServerLocator.Found find(String configured, Path bundled, String path) {
-        return ServerLocator.find(configured, bundled, path, "turtle-lsp", ":");
+        return ServerLocator.find(configured, bundled, path, EXE, SEP);
     }
 
     @Test
@@ -60,7 +78,7 @@ public class ServerLocatorTest {
     public void aMalformedPathEntryIsSkippedAndAMalformedConfiguredPathIsAnError() throws IOException {
         Path onPath = exe("path");
         // A NUL is malformed on every system (a quote is too, on Windows).
-        assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH), find(null, null, "/bad\0dir:" + onPath.getParent()));
+        assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH), find(null, null, "/bad\0dir" + SEP + onPath.getParent()));
         var e = find("/bad\0dir/turtle-lsp", null, onPath.getParent().toString());
         assertTrue(String.valueOf(e), e instanceof ServerLocator.Error err && err.message().contains("/bad"));
     }
@@ -89,7 +107,7 @@ public class ServerLocatorTest {
                 "good", "CONFIGURED " + good,
                 "missing", "error: does not exist",
                 "relative", "error: must be absolute",
-                "not executable", "error: is not executable",
+                "not executable", POSIX ? "error: is not executable" : "CONFIGURED " + notExe,
                 "malformed", "error: is not a valid path");
         Map<String, String> paths = new java.util.LinkedHashMap<>();
         paths.put("empty", "");
@@ -114,7 +132,7 @@ public class ServerLocatorTest {
                             ? unset.get((present ? "present " : "absent ") + p.getKey())
                             : ownAnswer.get(c.getKey());
                     // A PATH entry in the middle, between a malformed one and the end.
-                    String path = root + "/bad\0first:" + p.getValue();
+                    String path = root + "/bad\0first" + SEP + p.getValue();
                     var found = find(c.getValue(), present ? bundled : root.resolve("plugin/none/turtle-lsp"), path);
                     String got = switch (found) {
                         case ServerLocator.Command cmd -> cmd.source() + " " + cmd.path();
@@ -124,6 +142,7 @@ public class ServerLocatorTest {
                             ? got.startsWith("error: ") && got.contains(want.substring(7)) : got.equals(want));
                     if (found instanceof ServerLocator.Command cmd) TurtleLanguageServerFactory.runnable(cmd);
                     assertTrue(row, Files.isExecutable(good) && Files.isExecutable(pathGood));
+                    if (!POSIX) continue;
                     assertFalse(row, Files.isExecutable(notExe) || Files.isExecutable(pathPlain));
                     if (!bundled.toFile().setExecutable(false)) throw new IOException("chmod " + bundled);
                 }
@@ -156,16 +175,21 @@ public class ServerLocatorTest {
     public void aFileOnThePathThatCannotRunIsSkippedAndNeverMadeExecutable() throws IOException {
         Path broken = plain("first");
         Path good = exe("second");
-        var found = find(null, null, broken.getParent() + ":" + good.getParent());
+        var found = find(null, null, broken.getParent() + SEP + good.getParent());
         assertEquals(new ServerLocator.Command(good, ServerLocator.Source.PATH), found);
         TurtleLanguageServerFactory.runnable((ServerLocator.Command) found);
-        assertFalse("the PATH file was made executable", Files.isExecutable(broken));
+        assertFalse("the PATH file was made executable", POSIX && Files.isExecutable(broken));
     }
 
+    /** On Windows the configured path is taken as it is: the start reports a file that does not run. */
     @Test
     public void aConfiguredPathThatCannotRunIsAnError() throws IOException {
         Path set = plain("set");
         var e = find(set.toString(), exe("bundled"), null);
+        if (!POSIX) {
+            assertEquals(new ServerLocator.Command(set, ServerLocator.Source.CONFIGURED), e);
+            return;
+        }
         assertTrue(String.valueOf(e), e instanceof ServerLocator.Error err
                 && err.message().contains("not executable") && err.message().contains(set.toString()));
         assertFalse(Files.isExecutable(set));
@@ -174,9 +198,9 @@ public class ServerLocatorTest {
     @Test
     public void onlyAbsolutePathEntriesCount() throws IOException {
         Path onPath = exe("path");
-        String path = ":" + "relative/dir" + ":" + onPath.getParent();
+        String path = SEP + "relative/dir" + SEP + onPath.getParent();
         assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH), find(null, tmp.getRoot().toPath().resolve("none"), path));
-        assertTrue(find(null, null, ":relative") instanceof ServerLocator.Error);
+        assertTrue(find(null, null, SEP + "relative") instanceof ServerLocator.Error);
     }
 
     /**
