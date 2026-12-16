@@ -613,9 +613,15 @@ impl Doc {
 }
 
 /// The offset and IRI of the term at `pos` in an RDF document, if the
-/// cursor is on one.
+/// cursor is on one. A JSON-LD term, used or on its definition's key
+/// (which is no reference), is the IRI its definition gives it; an alias
+/// of a keyword is no IRI.
 fn rdf_term_at(a: &Analysis, enc: Encoding, pos: Position) -> Option<(u32, String)> {
     let offset = a.offset(enc, pos)?;
+    if let Some(t) = navigation::jsonld::term_at(a, offset) {
+        let iri = a.source_index.definition(t.definition).iri.as_deref()?;
+        return (!iri.starts_with('@')).then(|| (offset, iri.to_string()));
+    }
     match navigation::target_at(a, offset)? {
         (navigation::Target::Iri(iri), _) => Some((offset, iri.to_string())),
         _ => None,

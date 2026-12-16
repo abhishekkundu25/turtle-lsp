@@ -956,6 +956,35 @@ test("references on a key list its @context entry, its uses and the IRI's uses e
   )
 })
 
+// B2/T1/b2-T1-3: a definition's key has no parsed reference under the cursor;
+// the term's IRI is its definition's.
+test("references on a term definition list the SPARQL files that use its IRI", { timeout: 25_000 }, async (t) => {
+  const data = '{"@context":{"p":"urn:p"},"@id":"urn:s","p":"hi"}'
+  const query = "SELECT * WHERE { ?s <urn:p> ?o }"
+  const dir = workspace(t, { "d.jsonld": data, "q.rq": query }, { remove: false })
+  const server = await startServer({ cwd: dir })
+  t.after(async () => {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  await server.request("workspace/symbol", { query: "" })
+  const uri = uriOf(path.join(dir, "d.jsonld"))
+  server.open(uri, data, "jsonld")
+  await server.diagnosticsFor(uri)
+  const references = async (character) => {
+    const res = await server.request("textDocument/references", {
+      textDocument: { uri },
+      position: { line: 0, character },
+      context: { includeDeclaration: true },
+    })
+    return locations(res).map((l) => `${path.basename(l.uri)}@${F.rangeKey(l.range)}`).sort()
+  }
+  // The key in the @context, the key in the node, and <urn:p> in the query.
+  const want = ["d.jsonld@0:14-0:15", "d.jsonld@0:41-0:42", "q.rq@0:20-0:27"]
+  assert.deepEqual(await references(41), want, "on the use")
+  assert.deepEqual(await references(14), want, "on the definition")
+})
+
 test("highlights on a key mark its @context entry as written and its uses as read", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
   const res = await s.request("textDocument/documentHighlight", { textDocument: { uri }, position: F.inside(F.EDIT_BOB_NAME, 1) })
