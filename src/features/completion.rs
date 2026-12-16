@@ -266,7 +266,8 @@ pub(crate) fn complete_in(
         }
     }
 
-    incomplete |= finish(&mut cands, ranked, slot, typed, k, &prefixes);
+    let at = typed_term(a, k, offset as u32);
+    incomplete |= finish(&mut cands, ranked, slot, typed, k, &prefixes, at);
     let items = items(cands, replace, &prefixes, "@prefix", |p, ns| {
         declaration_edit(a, enc, p, ns, start as u32)
     });
@@ -637,8 +638,25 @@ pub(crate) fn local_name_candidates(
     }
 }
 
-/// Applies the ranking, sorts and caps the candidates. Returns whether some
-/// were left out (by the cap or by the ranking).
+/// The IRI of the reference that holds `offset` when nothing else names it:
+/// the parse reads what is being typed as a term of the document, and to
+/// offer it would only repeat it. Another reference in this or another
+/// source, or a bundled vocabulary's term, keeps it a candidate.
+pub(crate) fn typed_term(a: &Analysis, k: &Knowledge, offset: u32) -> Option<Iri> {
+    let r = a.ref_at(offset)?;
+    let elsewhere = a
+        .refs_of(&r.iri)
+        .any(|o| o.span != r.span && !a.is_end_tag(o))
+        || k.docs_referencing(&r.iri).any(|(_, _, d)| d.uri != a.uri)
+        || VOCABS
+            .lookup(&r.iri)
+            .is_some_and(|(v, l)| v.term(l).is_some());
+    (!elsewhere).then_some(r.iri)
+}
+
+/// Applies the ranking, drops the `typed` term ([`typed_term`]), sorts and
+/// caps the candidates. Returns whether some were left out (by the cap or
+/// by the ranking).
 pub(crate) fn finish(
     cands: &mut Vec<Candidate>,
     ranked: ranking::Ranking,
@@ -646,8 +664,16 @@ pub(crate) fn finish(
     typed: &str,
     k: &Knowledge,
     prefixes: &PrefixMap,
+    typed_term: Option<Iri>,
 ) -> bool {
     let mut incomplete = apply_ranking(cands, ranked, slot, typed, k, prefixes);
+    if let Some(t) = typed_term {
+        let before = cands.len();
+        cands.retain(|c| c.iri.as_deref() != Some(t.as_str()));
+        // A list cut to one more than it shows ([`Best`]) may now hold just
+        // as many as it shows.
+        incomplete |= cands.len() < before;
+    }
     let lower = typed.rsplit(':').next().unwrap_or("").to_lowercase();
     // Each candidate's sort key once, not at every comparison; ties keep the
     // order the candidates were found in.
@@ -1429,6 +1455,7 @@ pub(crate) mod tests {
                     typed,
                     &k,
                     &prefixes,
+                    None,
                 );
                 let got: Vec<String> = got
                     .into_iter()
@@ -1525,7 +1552,7 @@ pub(crate) mod tests {
                 let show = |best: Option<Best>| {
                     let mut cands =
                         prefixed_terms(&k, pfx, local, slot, &prefixes, best, &any).unwrap();
-                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
+                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes, None);
                     let items: Vec<String> = cands
                         .into_iter()
                         .map(|c| format!("{}|{}|{}|{}", c.label, c.detail, c.tier, c.rank))
@@ -1556,7 +1583,7 @@ pub(crate) mod tests {
                         best,
                         &any,
                     );
-                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
+                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes, None);
                     let items: Vec<String> = cands.into_iter().map(|c| c.label).collect();
                     (items, incomplete)
                 };
@@ -1573,7 +1600,7 @@ pub(crate) mod tests {
                 let show = |best: Option<Best>| {
                     let mut cands = Vec::new();
                     described_candidates(&mut cands, typed, slot, &k, &prefixes, best);
-                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes);
+                    let incomplete = finish(&mut cands, ranked(), slot, typed, &k, &prefixes, None);
                     let items: Vec<String> = cands
                         .into_iter()
                         .map(|c| format!("{}|{}|{}", c.label, c.detail, c.tier))
@@ -1672,5 +1699,26 @@ pub(crate) mod tests {
             assert!(labels <= LIMIT + 1, "{typed}: {labels} labels");
             assert_eq!(items, LIMIT, "{typed}");
         }
+    }
+
+    /// Story 19: the parse reads the name being typed as a term of the
+    /// document; it is no candidate unless something else names it.
+    #[test]
+    fn the_name_being_typed_is_not_offered() {
+        let head = "@prefix ex: <http://example.org/> .\nex:Purchase a ex:Class .\n";
+        let labels = |text: &str| -> Vec<String> {
+            items_at(text, "ex:p ex:Purch")
+                .into_iter()
+                .map(|i| i.label)
+                .collect()
+        };
+        let got = labels(&format!("{head}ex:s ex:p ex:Purch .\n"));
+        assert!(got.contains(&"ex:Purchase".to_string()), "{got:?}");
+        assert!(!got.contains(&"ex:Purch".to_string()), "{got:?}");
+        // Named by another statement too: still a term.
+        let got = labels(&format!(
+            "{head}ex:Purch a ex:Class .\nex:s ex:p ex:Purch .\n"
+        ));
+        assert!(got.contains(&"ex:Purch".to_string()), "{got:?}");
     }
 }

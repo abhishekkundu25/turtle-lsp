@@ -140,8 +140,8 @@ test("a long list is cut to the 200 first, in the order of the full list", async
   assert.equal(got.length, 200)
   assert.ok(res.isIncomplete)
   // Names that start with p (any case) come first: by length, then by name.
-  // (The word being typed is a term of the document being edited too.)
-  const starts = [...names, "p"].filter((x) => x.toLowerCase().startsWith("p")).map((x) => `long:${x}`)
+  // The word being typed, `long:p`, is no term of its own.
+  const starts = names.filter((x) => x.toLowerCase().startsWith("p")).map((x) => `long:${x}`)
   const expected = starts.sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)).slice(0, 200)
   assert.deepEqual(got, expected)
 })

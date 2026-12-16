@@ -125,11 +125,12 @@ pub(super) fn complete(
         }
         _ => {}
     }
+    let at = super::typed_term(a, k, offset as u32);
     let (cands, incomplete) = match &e.slot {
-        expected::Slot::NodeElement => elements(k, typed, &e, None, &prefixes),
-        expected::Slot::PropertyElement(node) => elements(k, typed, &e, Some(node), &prefixes),
+        expected::Slot::NodeElement => elements(k, typed, &e, None, &prefixes, at),
+        expected::Slot::PropertyElement(node) => elements(k, typed, &e, Some(node), &prefixes, at),
         expected::Slot::Value { of, quote, entity } => {
-            values(k, typed, of, *quote, *entity, &prefixes)
+            values(k, typed, of, *quote, *entity, &prefixes, at)
         }
         expected::Slot::EndTag { .. } | expected::Slot::Attribute(_) => unreachable!(),
     };
@@ -317,6 +318,7 @@ fn elements(
     e: &Expected<'_>,
     node: Option<&Node>,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
     let default = e.prefixes.get("").map(|ns| &**ns);
     let (slot, ranked) = match node {
@@ -453,15 +455,31 @@ fn elements(
     }
     let mut seen: FxHashSet<String> = extras.iter().filter_map(|c| c.iri.clone()).collect();
     cands.retain(|c| c.iri.as_ref().is_none_or(|i| seen.insert(i.clone())));
-    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
-    incomplete |= finish(&mut extras, Ranking::default(), slot, typed, k, prefixes);
+    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes, at);
+    incomplete |= finish(
+        &mut extras,
+        Ranking::default(),
+        slot,
+        typed,
+        k,
+        prefixes,
+        at,
+    );
     let room = LIMIT.saturating_sub(extras.len());
     if cands.len() > room {
         cands.truncate(room);
         incomplete = true;
     }
     cands.append(&mut extras);
-    finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
+    finish(
+        &mut cands,
+        Ranking::default(),
+        slot,
+        typed,
+        k,
+        prefixes,
+        None,
+    );
     (cands, incomplete)
 }
 
@@ -473,6 +491,7 @@ fn values(
     quote: u8,
     entity: Option<(&str, &str)>,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
     // What the value reads as: the entity's replacement text first.
     let iri_typed = match entity {
@@ -562,7 +581,7 @@ fn values(
         &wanted,
         &write,
     );
-    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
+    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes, at);
     (cands, incomplete)
 }
 
@@ -1220,6 +1239,60 @@ mod tests {
         }
     }
 
+    /// Story 19: the IRI the half-typed value names is read as a term of
+    /// the document; it is no candidate unless something else names it.
+    #[test]
+    fn the_value_being_typed_is_not_offered() {
+        let described = "  <owl:Class rdf:about=\"http://example.org/Purchase\"/>\n";
+        let node = "  <ex:Pump rdf:about=\"http://example.org/p1\">\n    <ex:feeds rdf:resource=\"";
+        let doctype = "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [ <!ENTITY ex \"http://example.org/\"> ]>\n";
+        let entity = |body: &str| onto(body).replace("<?xml version=\"1.0\"?>\n", doctype);
+        for (marked, typed, want) in [
+            (
+                onto(&format!(
+                    "{described}  <owl:Class rdf:about=\"http://example.org/Purch|\"/>\n"
+                )),
+                "http://example.org/Purch",
+                "http://example.org/Purchase",
+            ),
+            (
+                onto(&format!(
+                    "{described}{node}http://example.org/Purch|\"/>\n  </ex:Pump>\n"
+                )),
+                "http://example.org/Purch",
+                "http://example.org/Purchase",
+            ),
+            (
+                entity(&format!("{described}{node}&ex;Purch|\"/>\n  </ex:Pump>\n")),
+                "&ex;Purch",
+                "&ex;Purchase",
+            ),
+        ] {
+            let labels = at(&marked).labels();
+            assert!(has(&labels, want), "{typed}: {labels:?}");
+            assert!(!has(&labels, typed), "{typed}: {labels:?}");
+            // Named by another statement too: still a term.
+            let named = marked.replace(
+                described,
+                &format!("{described}  <owl:Class rdf:about=\"http://example.org/Purch\"/>\n"),
+            );
+            let labels = at(&named).labels();
+            assert!(has(&labels, typed), "{typed}, named: {labels:?}");
+        }
+    }
+
+    /// Story 20: an empty `rdf:about` reads as the document's own IRI.
+    #[test]
+    fn an_empty_about_does_not_offer_the_document() {
+        let labels = at(&onto("  <owl:Class rdf:about=\"|\"/>\n")).labels();
+        assert!(has(&labels, "http://example.org/Pump"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l.starts_with("file:")), "{labels:?}");
+        // Nor the element name being typed.
+        let labels = at(&onto("  <rdf:Bag rdf:about=\"#bag\"><rdf:l|</rdf:Bag>\n")).labels();
+        assert!(has(&labels, "rdf:language"), "{labels:?}");
+        assert!(!has(&labels, "rdf:l"), "{labels:?}");
+    }
+
     /// Story 25: `rdf:resource` by the property: classes for `rdf:type` and
     /// `rdfs:subClassOf`, properties for `rdfs:subPropertyOf`, instances of
     /// the range first for the others.
@@ -1306,13 +1379,9 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [\n  <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#\">\n  <!ENTITY ex \"http://example.org/\">\n]>\n",
         );
         let at = at(&marked);
-        // The document's own `&xsd;str` is a term it uses, as in Turtle.
-        assert_eq!(
-            at.labels()[..2],
-            ["&xsd;str", "&xsd;string"],
-            "{:?}",
-            at.labels()
-        );
+        // The document's own `&xsd;str` is only what is typed.
+        assert_eq!(at.labels()[0], "&xsd;string", "{:?}", at.labels());
+        assert!(!at.labels().iter().any(|l| l == "&xsd;str"));
         assert_eq!(at.replaced("&xsd;string"), "&xsd;str");
         let at = super::tests::at(&marked.replace("&xsd;str|", "&ex;Pu|"));
         assert!(has(&at.labels(), "&ex;Pump"), "{:?}", at.labels());

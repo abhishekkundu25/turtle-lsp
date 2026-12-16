@@ -196,7 +196,7 @@ pub(crate) fn completion_at(
         }
     }
 
-    incomplete |= rdf::finish(&mut cands, ranked, slot, typed, k, &prefixes);
+    incomplete |= rdf::finish(&mut cands, ranked, slot, typed, k, &prefixes, None);
     let nl = crate::syntax::names::newline(q.text());
     let tails = Tails::default();
     let items = rdf::items(cands, replace, &prefixes, "PREFIX", |p, ns| {

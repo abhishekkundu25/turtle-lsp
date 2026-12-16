@@ -112,6 +112,7 @@ fn named(
         typed,
         k,
         &none,
+        None,
     );
     let replace = a.range(enc, name);
     let mut items = items(cands, replace, &none, DIRECTIVE, |_, _| None::<TextEdit>);
@@ -274,11 +275,12 @@ fn iri(
     let text: &str = &a.text;
     let typed = &text[span.start as usize..offset];
     let declared = declared(&a.parsed);
+    let at = super::typed_term(a, k, offset as u32);
     let (cands, incomplete, filters) = match form {
         Form::Abbreviated { root } => {
             let mut extras = Vec::new();
             let cands = terms(k, typed, iris, &declared, &mut extras)?;
-            let (mut cands, cut) = listed(cands, extras, typed, iris, k, &declared);
+            let (mut cands, cut) = listed(cands, extras, typed, iris, k, &declared, at);
             // A term whose `<Prefix>` cannot be added is not offered.
             let added = |c: &Candidate| {
                 c.import
@@ -298,7 +300,7 @@ fn iri(
             (cands, cut || !typed.contains(':'), None)
         }
         Form::Full => {
-            let (cands, filters) = full(k, typed, iris, &declared);
+            let (cands, filters) = full(k, typed, iris, &declared, at);
             (cands, true, filters)
         }
     };
@@ -349,6 +351,7 @@ fn full(
     typed: &str,
     iris: &Iris,
     declared: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, Option<Vec<String>>) {
     let slot = slot_of(iris);
     let fits = |iri: &str, vocab: Option<TermKind>| {
@@ -402,7 +405,7 @@ fn full(
     }
     let mut seen = FxHashSet::default();
     cands.retain(|c| c.iri.as_ref().is_some_and(|i| seen.insert(i.clone())));
-    let (mut cands, _) = listed(cands, Vec::new(), local, iris, k, declared);
+    let (mut cands, _) = listed(cands, Vec::new(), local, iris, k, declared, at);
     let filters = (!typed.contains(':')).then(|| {
         cands
             .iter()
@@ -826,6 +829,27 @@ mod tests {
         let at = at(&bare("|"), &[("file:///w/q.ttl", turtle)]);
         let item = at.item("http://example.org/q?a=1&b=2#C");
         assert_eq!(text_of(&item), "http://example.org/q?a=1&amp;b=2#C");
+    }
+
+    /// Story 19: the reader reads the value being typed as a term of the
+    /// document; it is no candidate unless something else names it.
+    #[test]
+    fn the_value_being_typed_is_not_offered() {
+        let doc = |more: &str| {
+            onto(&format!(
+                "<Declaration><Class IRI=\"http://example.org/Purchase\"/></Declaration>\n{more}<SubClassOf><Class IRI=\"http://example.org/Purch|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>"
+            ))
+        };
+        let labels = at_doc(&doc("")).labels();
+        has(
+            &labels,
+            &["http://example.org/Purchase"],
+            &["http://example.org/Purch"],
+            "typed",
+        );
+        let named = "<Declaration><Class IRI=\"http://example.org/Purch\"/></Declaration>\n";
+        let labels = at_doc(&doc(named)).labels();
+        has(&labels, &["http://example.org/Purch"], &[], "named");
     }
 
     /// Stories 11, 12 and 13: `prefix:local` over the prefixes the document

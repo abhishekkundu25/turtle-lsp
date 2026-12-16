@@ -80,7 +80,8 @@ pub(super) fn complete(
     let Some(cands) = terms(k, typed, &e.iris, &prefixes, &mut extras) else {
         return CompletionResponse::Array(vec![]);
     };
-    let (cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes);
+    let at = super::typed_term(a, k, offset as u32);
+    let (cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes, at);
     let incomplete = incomplete || cut;
     let header = std::cell::OnceCell::new();
     let mut items = items(cands, replace, &prefixes, DIRECTIVE, |p, ns| {
@@ -153,7 +154,8 @@ pub(super) fn terms(
 }
 
 /// The terms `cands` and the other candidates `extras` (keywords,
-/// prefixes) ranked where `iris` are expected, the terms cut so that the
+/// prefixes) ranked where `iris` are expected, without the term `at`
+/// being typed ([`super::typed_term`]), the terms cut so that the
 /// others keep their places under the cap, merged in that order; and
 /// whether some were left out.
 pub(super) fn listed(
@@ -163,11 +165,12 @@ pub(super) fn listed(
     iris: &Iris,
     k: &Knowledge,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
     let slot = slot_of(iris);
     let ranked = ranking::Ranking::default;
-    let mut incomplete = finish(&mut cands, ranked(), slot, typed, k, prefixes);
-    incomplete |= finish(&mut extras, ranked(), slot, typed, k, prefixes);
+    let mut incomplete = finish(&mut cands, ranked(), slot, typed, k, prefixes, at);
+    incomplete |= finish(&mut extras, ranked(), slot, typed, k, prefixes, at);
     let room = LIMIT.saturating_sub(extras.len());
     if cands.len() > room {
         cands.truncate(room);
