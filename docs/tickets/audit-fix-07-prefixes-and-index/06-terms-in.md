@@ -37,7 +37,8 @@ updated. If the maintainer says no: no code for S5b-5; the README says that
 a `.ofn` file completes only its own and the well-known prefixes, and the
 row closes as documented.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 70 lines; no
+**Blocked by:** none. **Status:** done for `A1/A3/A3-10` and
+`A1/A3/A3-13`; `B1/S5/S5b-5` moved to PR 06 (see the README). **Size:** S (about 70 lines; no
 index change).
 
 Files: **`src/knowledge/read.rs`** (~:435-449 and one new function after it; ticket 09 edits ~:294-320 and ~:520-537), **`src/features/completion.rs`** (`namespace_terms_where` ~:366-412, an extraction; ticket 07 edits `guess_kind`; PR 06 edits other functions), **`src/features/completion/ofn.rs`** (~:16-19, ~:63, ~:115-158; ticket 07 edits ~:264-290; PR 06 edits ~:97-102 and ~:222-232), `test/ofn-completion.test.mjs` is NOT edited (PR 06 owns it): the protocol case goes in `test/project.test.mjs` (project prefixes).

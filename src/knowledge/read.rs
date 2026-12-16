@@ -11,7 +11,7 @@ use super::{
 use crate::analysis::Analysis;
 use crate::syntax::{Iri, IriKey, Span};
 use crate::vocab::{TermKind, VOCABS};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// One source's description of an IRI.
 pub(crate) struct Description<'a> {
@@ -20,6 +20,12 @@ pub(crate) struct Description<'a> {
     pub(crate) analysis: &'a Analysis,
     /// Top-level statements with the IRI as subject, in text order.
     pub(crate) spans: &'a [Span],
+}
+
+/// Whether a namespace is empty or ends at a delimiter (`#`, `/`, `:`),
+/// as the index's namespaces do.
+fn delimited(ns: &str) -> bool {
+    ns.is_empty() || ns.ends_with(['#', '/', ':'])
 }
 
 impl Knowledge {
@@ -302,17 +308,12 @@ impl Knowledge {
             .into_iter()
             .filter_map(|id| {
                 let f = &self.slot(id).facts;
-                let mut v: Vec<Iri> = Vec::new();
-                for s in f
-                    .instances
-                    .get(key)
-                    .into_iter()
+                let (mut v, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
+                for s in (f.instances.get(key).into_iter())
                     .chain(f.subs.get(key))
                     .flatten()
                 {
-                    if !v.contains(s) {
-                        v.push(*s);
-                    }
+                    push_once(&mut v, &mut seen, *s);
                 }
                 (!v.is_empty()).then_some((id, v))
             })
@@ -353,9 +354,10 @@ impl Knowledge {
     }
 
     /// What sort of term the workspace makes `iri`, as [`TERM_CLASS`](super::TERM_CLASS),
-    /// [`TERM_PROPERTY`](super::TERM_PROPERTY) and [`TERM_CONCEPT`](super::TERM_CONCEPT) bits: from the types and the
-    /// `rdfs:subClassOf` and `rdfs:subPropertyOf` statements of workspace
-    /// sources (external ones say nothing).
+    /// [`TERM_PROPERTY`](super::TERM_PROPERTY) and [`TERM_CONCEPT`](super::TERM_CONCEPT) bits: from the types
+    /// ([`type_kind`](super::type_kind)) and the `rdfs:subClassOf` and
+    /// `rdfs:subPropertyOf` statements of workspace sources (external ones
+    /// say nothing).
     pub(crate) fn term_kind<K: IriKey + ?Sized>(&self, iri: &K) -> u8 {
         let Some(key) = iri.iri_key() else {
             return 0;
@@ -438,21 +440,102 @@ impl Knowledge {
 
     // ---- workspace-wide ----
 
-    /// Every IRI some source mentions in namespace `ns`. For a namespace that
+    /// Every IRI some source mentions in namespace `ns`, with a local name
+    /// that holds no `#` or `/` (a `:` it may hold). For a namespace that
     /// does not end in `#`, `/` or `:`, every IRI starting with it.
     pub(crate) fn terms_in(&self, ns: &str) -> Vec<Iri> {
-        if ns.is_empty() || ns.ends_with(['#', '/', ':']) {
-            return Iri::get(ns)
-                .and_then(|k| self.namespaces.get(&k))
-                .map(|n| n.terms.iter().copied().collect())
-                .unwrap_or_default();
+        if !delimited(ns) {
+            return self.terms_by_namespace(&[ns]).pop().unwrap_or_default();
         }
-        self.namespaces
-            .iter()
-            .filter(|(k, _)| k.starts_with(ns) || ns.starts_with(k.as_str()))
-            .flat_map(|(_, n)| n.terms.iter().copied())
-            .filter(|t| t.len() > ns.len() && t.starts_with(ns))
-            .collect()
+        let mut terms = Vec::new();
+        self.delimited_terms(ns, &mut terms);
+        terms
+    }
+
+    /// Adds to `to` the terms of `ns`, which ends at a delimiter, and of
+    /// the namespaces that extend it by a tail ending in `:`
+    /// ([`Knowledge::colon_namespaces`]).
+    fn delimited_terms(&self, ns: &str, to: &mut Vec<Iri>) {
+        let mut add = |key: &str| {
+            if let Some(n) = Iri::get(key).and_then(|k| self.namespaces.get(&k)) {
+                to.extend(n.terms.iter().copied());
+            }
+        };
+        add(ns);
+        if ns.is_empty() || self.colon_namespaces.is_empty() {
+            return;
+        }
+        let root = if ns.ends_with(':') {
+            super::colon_root(ns)
+        } else {
+            ns
+        };
+        for key in self.colon_namespaces.get(root).into_iter().flatten() {
+            if key.len() > ns.len() && key.starts_with(ns) {
+                add(key);
+            }
+        }
+    }
+
+    /// [`Knowledge::terms_in`] of each of `nss`. A namespace that ends at a
+    /// delimiter is looked up, with those that extend it by a tail ending
+    /// in `:` ([`Knowledge::colon_namespaces`]). Those that end elsewhere
+    /// (OBO `…/GO_`) take one pass over the index's namespaces together,
+    /// in which the terms of a namespace they cut inside (`…/obo/`) are
+    /// read once, each finding them by looking up its heads.
+    pub(crate) fn terms_by_namespace(&self, nss: &[&str]) -> Vec<Vec<Iri>> {
+        let mut out = vec![Vec::new(); nss.len()];
+        let mut inner: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (i, &ns) in nss.iter().enumerate() {
+            if delimited(ns) {
+                self.delimited_terms(ns, &mut out[i]);
+            } else {
+                inner.entry(ns).or_default().push(i);
+            }
+        }
+        if inner.is_empty() {
+            return out;
+        }
+        let longest_first = |mut v: Vec<usize>| {
+            v.sort_unstable_by(|a, b| b.cmp(a));
+            v.dedup();
+            v
+        };
+        let lengths = longest_first(inner.keys().map(|ns| ns.len()).collect());
+        // The heads of each that the index may hold: up to a `#`, `/` or
+        // `:`, or empty.
+        let parents: FxHashSet<&str> = inner
+            .keys()
+            .flat_map(|ns| {
+                let cuts = ns.match_indices(['#', '/', ':']).map(|(i, _)| &ns[..=i]);
+                std::iter::once("").chain(cuts)
+            })
+            .collect();
+        for (key, n) in &self.namespaces {
+            let k = key.as_str();
+            // Every term of a namespace that extends one of them.
+            for &l in lengths.iter().filter(|&&l| l <= k.len()) {
+                if let Some(to) = k.get(..l).and_then(|ns| inner.get(ns)) {
+                    for &i in to {
+                        out[i].extend(n.terms.iter().copied());
+                    }
+                }
+            }
+            if !parents.contains(k) {
+                continue;
+            }
+            // Heads no longer than the key were matched above.
+            for &t in &n.terms {
+                for &l in lengths.iter().filter(|&&l| k.len() < l && l < t.len()) {
+                    if let Some(to) = t.get(..l).and_then(|head| inner.get(head)) {
+                        for &i in to {
+                            out[i].push(t);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Every IRI described by some source.
@@ -533,12 +616,10 @@ impl Knowledge {
         let Some(key) = iri.iri_key() else {
             return vec![];
         };
-        let mut out: Vec<Iri> = Vec::new();
+        let (mut out, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
         for id in self.subject_docs(&key) {
             for i in get(self.slot(id), key).into_iter().flatten() {
-                if !out.contains(i) {
-                    out.push(*i);
-                }
+                push_once(&mut out, &mut seen, *i);
             }
         }
         out
@@ -657,6 +738,24 @@ fn vocab_term<K: IriKey + ?Sized>(iri: &K) -> Option<&'static crate::vocab::Term
     let key = iri.iri_key()?;
     let (v, local) = VOCABS.lookup(&key)?;
     v.term(local)
+}
+
+/// Push `i` to `out` unless it is there: found by a scan while `out` is
+/// short (most lists of types are), else in `seen`, the set beside it.
+fn push_once(out: &mut Vec<Iri>, seen: &mut rustc_hash::FxHashSet<Iri>, i: Iri) {
+    if out.len() < 16 {
+        if out.contains(&i) {
+            return;
+        }
+    } else {
+        if seen.is_empty() {
+            seen.extend(out.iter().copied());
+        }
+        if !seen.insert(i) {
+            return;
+        }
+    }
+    out.push(i);
 }
 
 fn with_vocab<K: IriKey + ?Sized>(

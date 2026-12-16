@@ -18,7 +18,7 @@
   `classify_iri` returns and colours every `UseRole::Type` as a class. It
   uses `c.ty` when known, so the `@type` of a value object is a datatype.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (the `Role` change
+**Blocked by:** none. **Status:** done. **Size:** M (the `Role` change
 reaches every `match` on it; the compiler lists them).
 
 Files: `src/syntax/parser.rs` (~:1343-1350, ~:1384-1395, ~:1507-1511), `src/syntax/mod.rs` (`Role`), `src/features/semantic.rs` (~:106-246, ~:348-353 and tests), other files only where a `match` on `Role` must name the new form, `test/lsp.test.mjs` (the semantic-token cases).

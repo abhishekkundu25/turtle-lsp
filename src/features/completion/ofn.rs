@@ -32,13 +32,14 @@
 
 use super::{
     Best, Candidate, LIMIT, Slot, finish, fuzzy, items, local_name_candidates, local_of,
-    namespace_terms, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
+    namespace_terms_of, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
 use crate::ofn::expected::{self, Header, Iris};
 use crate::ofn::signature::Entity;
 use crate::ofn::tree::Keyword;
+use crate::syntax::names::is_pn_local;
 use crate::syntax::{Iri, PrefixMap};
 use crate::vocab::TermKind;
 use lsp_types::*;
@@ -145,13 +146,28 @@ pub(super) fn terms(
     if *iris != Iris::None {
         // The well-known prefixes once something is typed, as in Turtle.
         prefix_candidates(extras, typed, prefixes, DIRECTIVE, false);
+        // The terms of the declared namespaces, read in one pass.
         let mut seen = FxHashSet::default();
-        for (p, ns) in prefixes.iter() {
-            if seen.insert(ns.as_str()) {
-                let label = |l: &str| format!("{p}:{l}");
-                let terms = namespace_terms(k, ns, typed, slot, &label, None, Some(best), &fits);
-                cands.extend(terms);
-            }
+        let named: Vec<(&str, &str)> = prefixes
+            .iter()
+            .map(|(p, ns)| (p.as_str(), ns.as_str()))
+            .filter(|(_, ns)| seen.insert(*ns))
+            .collect();
+        let nss: Vec<&str> = named.iter().map(|(_, ns)| *ns).collect();
+        for ((p, ns), terms) in named.iter().zip(k.terms_by_namespace(&nss)) {
+            let label = |l: &str| format!("{p}:{l}");
+            cands.extend(namespace_terms_of(
+                k,
+                ns,
+                terms,
+                typed,
+                slot,
+                &label,
+                None,
+                Some(best),
+                &fits,
+                &is_pn_local,
+            ));
         }
         local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
         // A term of a namespace in scope is found twice: keep the first.
@@ -271,22 +287,34 @@ pub(super) fn fits(k: &Knowledge, iris: &Iris, iri: &str, vocab: Option<TermKind
     }
 }
 
-/// The kinds of entity `iri` may name: see the module doc.
+/// The kinds of entity `iri` may name: see the module doc; a term with no
+/// type is a class or a property by its super-class or super-property
+/// statements, as [`Knowledge::term_kind`] says. A type that
+/// gives several kinds (`owl:FunctionalProperty`: an object or a data
+/// property) adds them only when no type that gives one kind names one of
+/// them (`owl:DatatypeProperty`).
 fn kinds(k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> Vec<Entity> {
     if let Some(r) = Entity::reserved(iri, vocab == Some(TermKind::Class)) {
         return r.to_vec();
     }
     let types = k.types(iri);
     if !types.is_empty() {
-        let mut out = Vec::new();
-        for t in &types {
-            let of = Entity::typed_by(t).unwrap_or(&[Entity::NamedIndividual]);
-            out.extend(
-                of.iter()
-                    .filter(|e| !out.contains(*e))
-                    .copied()
-                    .collect::<Vec<_>>(),
-            );
+        let of = |t: &Iri| Entity::typed_by(t).unwrap_or(&[Entity::NamedIndividual]);
+        let mut out: Vec<Entity> = Vec::new();
+        for one in types.iter().map(of).filter(|of| of.len() == 1) {
+            if !out.contains(&one[0]) {
+                out.push(one[0]);
+            }
+        }
+        let decided = out.len();
+        for of in types.iter().map(of).filter(|of| of.len() > 1) {
+            if !of.iter().any(|e| out[..decided].contains(e)) {
+                for e in of {
+                    if !out.contains(e) {
+                        out.push(*e);
+                    }
+                }
+            }
         }
         return out;
     }
@@ -295,6 +323,14 @@ fn kinds(k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> Vec<Entity> {
         Entity::DataProperty,
         Entity::AnnotationProperty,
     ];
+    // The subject of `rdfs:subClassOf` or `rdfs:subPropertyOf`, untyped.
+    use crate::knowledge::{TERM_CLASS, TERM_PROPERTY};
+    match k.term_kind(iri) & (TERM_CLASS | TERM_PROPERTY) {
+        0 => {}
+        TERM_CLASS => return vec![Entity::Class],
+        TERM_PROPERTY => return properties,
+        _ => return [&[Entity::Class][..], &properties].concat(),
+    }
     match vocab {
         Some(TermKind::Class) => vec![Entity::Class],
         Some(TermKind::Property) => properties,
@@ -666,6 +702,69 @@ mod tests {
         assert_eq!(labels, [":Pump"]);
     }
 
+    /// A term with no type that a `SubClassOf` axiom names as the sub
+    /// class is a class, as the other features say (`Knowledge::term_kind`).
+    #[test]
+    fn a_sub_class_with_no_type_is_a_class() {
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    SubClassOf(:Puppy :Dog)\n\
+                    Declaration(ObjectProperty(:feeds))\n\
+                    ObjectPropertyAssertion(|\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":feeds"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == ":Puppy"), "{labels:?}");
+        let text = text.replace("ObjectPropertyAssertion(|", "SubClassOf(:Dog |");
+        let labels = at(&text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":Puppy"), "{labels:?}");
+    }
+
+    /// A term with no type that is a sub class and a sub property is a
+    /// class and a property, and no individual.
+    #[test]
+    fn a_sub_class_and_sub_property_with_no_type_is_both() {
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    SubClassOf(:Both :Dog)\n\
+                    SubObjectPropertyOf(:Both :feeds)\n\
+                    Declaration(ObjectProperty(:feeds))\n\
+                    Declaration(NamedIndividual(:rex))\n\
+                    ClassAssertion(:Dog |)\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":rex"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == ":Both"), "{labels:?}");
+        for slot in ["SubClassOf(:Dog |", "ObjectPropertyAssertion(|"] {
+            let text = text.replace("ClassAssertion(:Dog |", slot);
+            let labels = at(&text, &[]).labels();
+            assert!(labels.iter().any(|l| l == ":Both"), "{slot}: {labels:?}");
+        }
+    }
+
+    /// A3-4: `owl:FunctionalProperty` types data and object properties
+    /// alike, so beside `owl:DatatypeProperty` it adds no object property.
+    #[test]
+    fn a_functional_data_property_is_no_object_property() {
+        let labels = |axiom: &str| {
+            at(
+                &onto(&format!("FunctionalDataProperty(:power)\n{axiom}")),
+                &[],
+            )
+            .labels()
+        };
+        let data = labels("DataPropertyAssertion(|");
+        assert!(data.iter().any(|l| l == ":power"), "{data:?}");
+        let object = labels("ObjectPropertyAssertion(|");
+        assert!(object.iter().any(|l| l == ":feeds"), "{object:?}");
+        assert!(!object.iter().any(|l| l == ":power"), "{object:?}");
+        // Typed only `owl:FunctionalProperty`, it may be either.
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    FunctionalObjectProperty(:f)\n\
+                    ObjectPropertyAssertion(|\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":f"), "{labels:?}");
+    }
+
     #[test]
     fn the_keywords_follow_the_grammar() {
         // Before the ontology, its header; inside it, its items: after the
@@ -969,6 +1068,50 @@ mod tests {
         let labels = super::tests::at(&onto("ClassAssertion(:Pump |)"), &others).labels();
         assert!(labels.iter().any(|l| l == ":t1"), "{labels:?}");
         assert!(!labels.iter().any(|l| l == ":Valve"), "{labels:?}");
+    }
+
+    /// A1/A3/A3-10: with P OBO-style prefixes (`…/obo/P{i}_`) over N terms
+    /// of `…/obo/`, a bare slot reads the terms once, not once per
+    /// prefix: P and N doubled (P = 150, N = 6,000) take about twice the
+    /// time. The best of seven runs each, at most 2.2 times plus a
+    /// millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_completion_with_many_obo_prefixes_is_linear() {
+        let time = |p: usize, n: usize| {
+            let mut text = String::new();
+            for i in 0..p {
+                text.push_str(&format!(
+                    "Prefix(p{i}:=<http://purl.obolibrary.org/obo/P{i}_>)\n"
+                ));
+            }
+            text.push_str("Ontology(<http://example.org/o>\n");
+            for j in 0..n {
+                text.push_str(&format!("Declaration(Class(p{}:{j}))\n", j % p));
+            }
+            text.push_str("SubClassOf(p0:0 zz)\n)\n");
+            let cursor = text.find(" zz)").unwrap() + 3;
+            let a = Arc::new(Analysis::new(URI.into(), &text, Arc::default(), true));
+            let mut k = Knowledge::default();
+            k.set(URI, Source::Open, a.clone());
+            let at = At {
+                pos: a.position(Encoding::Utf16, cursor as u32),
+                a,
+                k,
+            };
+            let run = || {
+                let start = std::time::Instant::now();
+                let list = at.list(false);
+                (start.elapsed(), list.items.len())
+            };
+            let (took, _) = (0..7).map(|_| run()).min().unwrap();
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(150, 6_000), time(300, 12_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "150 prefixes, 6,000 terms {small:.2} ms; 300 and 12,000 {large:.2} ms"
+        );
     }
 
     /// A Functional document of about `bytes` bytes in the shape OWL API

@@ -526,6 +526,37 @@ pub(crate) fn namespace_terms_where(
     fits: Fits,
     valid_local: &dyn Fn(&str) -> bool,
 ) -> Vec<Candidate> {
+    let terms = k.terms_in(ns);
+    namespace_terms_of(
+        k,
+        ns,
+        terms,
+        local,
+        slot,
+        label,
+        import,
+        best,
+        fits,
+        valid_local,
+    )
+}
+
+/// [`namespace_terms_where`] with `terms`, the workspace's terms of `ns`
+/// ([`Knowledge::terms_in`]), asked for before: with those of other
+/// namespaces ([`Knowledge::terms_by_namespace`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn namespace_terms_of(
+    k: &Knowledge,
+    ns: &str,
+    terms: Vec<Iri>,
+    local: &str,
+    slot: Slot,
+    label: &dyn Fn(&str) -> String,
+    import: Option<(String, String)>,
+    best: Option<Best>,
+    fits: Fits,
+    valid_local: &dyn Fn(&str) -> bool,
+) -> Vec<Candidate> {
     let mut cands = Vec::new();
     let mut seen: FxHashSet<String> = FxHashSet::default();
     if let Some(v) = VOCABS.by_namespace(ns) {
@@ -561,7 +592,7 @@ pub(crate) fn namespace_terms_where(
     let best = best.filter(|_| label("zz") == format!("{affix}zz"));
     let lower = best.map(|b| lower_typed(b.typed)).unwrap_or_default();
     let mut rows = Vec::new();
-    for iri in k.terms_in(ns) {
+    for iri in terms {
         let Some(l) = iri.as_str().strip_prefix(ns) else {
             continue;
         };
@@ -1099,14 +1130,16 @@ fn rank(slot: Slot, kind: TermKind) -> u8 {
     }
 }
 
+/// A class or a property by its types or its `rdfs:subClassOf` and
+/// `rdfs:subPropertyOf` statements, a property where it is a predicate,
+/// else an individual. A node shape is offered as a class.
 fn guess_kind(k: &Knowledge, iri: &crate::syntax::Iri) -> TermKind {
+    use crate::knowledge::{TERM_CLASS, TERM_PROPERTY, types_kind};
     let types = k.types(iri);
-    if types
-        .iter()
-        .any(|t| t.ends_with("Class") || t.ends_with("NodeShape"))
-    {
+    let bits = types_kind(&types) | k.term_kind(iri);
+    if bits & TERM_CLASS != 0 || types.contains(&crate::shacl::vocab::get().node_shape) {
         TermKind::Class
-    } else if types.iter().any(|t| t.ends_with("Property")) || k.used_as_predicate(iri) {
+    } else if bits & TERM_PROPERTY != 0 || k.used_as_predicate(iri) {
         TermKind::Property
     } else {
         TermKind::Individual
@@ -2198,6 +2231,40 @@ pub(crate) mod tests {
             .map(|i| i.label)
             .collect();
         assert!(!labels.contains(&"\"red\"".to_string()), "{labels:?}");
+    }
+
+    /// B6: a workspace term's kind comes from its meta-class, or from
+    /// `rdfs:subClassOf`, never from how its type's name ends; a node
+    /// shape is offered as a class.
+    #[test]
+    fn a_term_kind_comes_from_its_meta_class() {
+        let text = "@prefix ex: <http://example.org/> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                    ex:a a ex:BusinessClass .\n\
+                    ex:b a ex:RentalProperty .\n\
+                    ex:Puppy rdfs:subClassOf ex:Dog .\n\
+                    ex:S a sh:NodeShape .\n\
+                    ex:z ex:q ex:";
+        let a = Arc::new(Analysis::new(
+            "file:///w/kinds.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/kinds.ttl", Source::Open, a.clone());
+        let pos = a.position(Encoding::Utf16, text.len() as u32);
+        let items = match complete(&a, &k, Encoding::Utf16, pos) {
+            CompletionResponse::Array(items) => items,
+            CompletionResponse::List(l) => l.items,
+        };
+        let kind = |label: &str| items.iter().find(|i| i.label == label).and_then(|i| i.kind);
+        let individual = kind("ex:a");
+        assert!(individual.is_some(), "{items:?}");
+        assert_eq!(kind("ex:b"), individual);
+        assert_eq!(kind("ex:Puppy"), Some(CompletionItemKind::CLASS));
+        assert_eq!(kind("ex:S"), Some(CompletionItemKind::CLASS));
     }
 
     /// A deterministic spread of numbers.

@@ -12,9 +12,9 @@
 //! ([`super::embedded`]).
 
 use crate::analysis::{Analysis, Encoding, SemanticFacts};
-use crate::knowledge::{Knowledge, namespace_of};
+use crate::knowledge::{Knowledge, TERM_PROPERTY, namespace_of, type_kind};
 use crate::syntax::lexer::Kind;
-use crate::syntax::{Form, Iri, IriMap, Node, RDF, RDF_TYPE, Role, Syntax, XSD};
+use crate::syntax::{Form, Iri, IriMap, Node, Part, RDF, RDF_TYPE, Ref, Role, Syntax, XSD};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
@@ -166,7 +166,13 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
     let mut classes: IriMap<Class> = IriMap::default();
     let refs = &p.refs;
     let first = refs.partition_point(|r| r.span.end <= from);
+    // The `rdf:type` of a quoted triple: its object is a class, as the
+    // object of an outer `rdf:type` is ([`SemanticFacts::type_objects`]).
+    let rdf_type = Iri::get(RDF_TYPE);
+    let quoted_type = |r: &Ref| r.role == Role::Quoted(Part::Predicate) && Some(r.iri) == rdf_type;
+    let mut after_type = first > 0 && quoted_type(&refs[first - 1]);
     for r in refs[first..].iter().take_while(|r| r.span.start <= to) {
+        let typed = std::mem::replace(&mut after_type, quoted_type(r));
         let (start, end) = (r.span.start, r.span.end);
         let local_start = match r.form {
             Form::A => {
@@ -188,9 +194,10 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
         let ty =
             c.ty.or_else(|| implied.get(&r.iri).copied())
                 .unwrap_or(match r.role {
-                    Role::Predicate => PROPERTY,
-                    Role::Datatype => DATATYPE,
+                    Role::Predicate | Role::Quoted(Part::Predicate) => PROPERTY,
+                    Role::Datatype | Role::Quoted(Part::Datatype) => DATATYPE,
                     _ if type_objects.binary_search(&start).is_ok() => CLASS,
+                    Role::Quoted(Part::Object) if typed => CLASS,
                     _ => INDIVIDUAL,
                 });
         let decl = if r.role == Role::Subject {
@@ -208,7 +215,8 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
 
 /// JSON-LD tokens from the source index: keywords and aliases are keywords,
 /// keys that expand to an IRI are properties, `@type` values are classes,
-/// and term definitions in this document are declarations.
+/// or in a value object datatypes, and term definitions in this document
+/// are declarations.
 fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
     use crate::jsonld::source::{Origin, UseKind, UseRole};
     let idx = &a.source_index;
@@ -230,6 +238,15 @@ fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
             });
         }
     };
+    // The datatypes of value objects, which the parse records.
+    let refs = &a.parsed.refs;
+    let datatype_at = |start: u32| {
+        let i = refs.partition_point(|r| r.span.start < start);
+        refs[i..]
+            .iter()
+            .take_while(|r| r.span.start == start)
+            .any(|r| r.role == Role::Datatype)
+    };
     let first = idx.uses.partition_point(|u| u.span.end <= from);
     for u in idx.uses[first..].iter().take_while(|u| u.span.start <= to) {
         let (start, end) = (u.span.start, u.span.end);
@@ -239,6 +256,11 @@ fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
                 let Some(iri) = &u.iri else { continue };
                 let c = classify_iri(iri);
                 match u.role {
+                    // A value object's `@type` is a datatype, as its IRI is
+                    // known; a node's is a class.
+                    UseRole::Type if datatype_at(start) => {
+                        push(start, end, c.ty.unwrap_or(DATATYPE), c.mods)
+                    }
                     UseRole::Type => push(start, end, CLASS, c.mods),
                     UseRole::Key => push(start, end, PROPERTY, c.mods),
                     UseRole::Id => {}
@@ -377,12 +399,12 @@ const SH_NODE_SHAPE: &str = "http://www.w3.org/ns/shacl#NodeShape";
 
 /// The type an `rdf:type` value gives its subject, for the types that say
 /// what kind of term it is.
-fn meta_type(t: &str) -> Option<u32> {
+fn meta_type(t: Iri) -> Option<u32> {
     if let Some(local) = t.strip_prefix(OWL) {
         return match local {
             "Class" | "Restriction" => Some(CLASS),
             "NamedIndividual" => Some(INDIVIDUAL),
-            _ if local.ends_with("Property") => Some(PROPERTY),
+            _ if type_kind(t) & TERM_PROPERTY != 0 => Some(PROPERTY),
             _ => None,
         };
     }
@@ -429,10 +451,11 @@ pub(crate) fn classify(k: &Knowledge, iri: &str) -> Class {
     let ty = k
         .types(iri)
         .iter()
-        .find_map(|t| meta_type(t))
+        .find_map(|t| meta_type(*t))
         .or_else(|| is_datatype(iri).then_some(DATATYPE))
         .or_else(|| {
             vocab_term.map(|t| match t.kind {
+                TermKind::Class if t.datatype => DATATYPE,
                 TermKind::Class => CLASS,
                 TermKind::Property => PROPERTY,
                 TermKind::Individual => INDIVIDUAL,
@@ -510,6 +533,45 @@ mod tests {
             ),
             enc,
         )
+    }
+
+    /// B2/T4/b2-T4-5: the tokens of a one-token range on a subject with N
+    /// direct types take time linear in N: twice the types, at most 2.2
+    /// times the time plus 5 ms, best of three.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_one_token_range_is_linear_in_the_subjects_types() {
+        let time = |n: usize| {
+            let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+            let text = format!(
+                "@prefix ex: <http://example.org/> .\nex:s a {} .\n",
+                types.join(", ")
+            );
+            let a = Arc::new(Analysis::new(
+                "file:///t.ttl".into(),
+                &text,
+                Arc::default(),
+                true,
+            ));
+            let mut k = Knowledge::default();
+            k.set("file:///t.ttl", Source::Open, a.clone());
+            let token = Range::new(
+                lsp_types::Position::new(1, 0),
+                lsp_types::Position::new(1, 4),
+            );
+            let run = || {
+                let start = std::time::Instant::now();
+                let tokens = range(&a, &k, Encoding::Utf16, token);
+                assert!(!tokens.data.is_empty());
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (time(20_000), time(40_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "20,000 types: {small:.4}s, 40,000: {big:.4}s"
+        );
     }
 
     /// No token is made at a reference whose text is not at its span
@@ -609,6 +671,78 @@ mod tests {
         assert_eq!(
             find("<http://www.w3.org/2001/XMLSchema#int>"),
             [(DATATYPE, DEFAULT_LIBRARY)]
+        );
+    }
+
+    /// b2-T4-9: a term inside `<< >>` or `<<( )>>` is coloured by its place
+    /// in the quoted triple, as outside it.
+    #[test]
+    fn terms_in_a_quoted_triple_keep_their_colour() {
+        let text = "@prefix ex: <http://example.com/ns#> .\n\
+                    << ex:s ex:qp \"1\"^^ex:dt >> ex:q ex:o .\n\
+                    ex:t ex:holds <<( ex:s2 ex:qp2 \"2\"^^ex:dt2 )>> .\n\
+                    ex:u ex:holds <<( ex:s3 a ex:K )>> .\n";
+        let t = tokens(text, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        for (local, want) in [
+            ("qp", PROPERTY),
+            ("dt", DATATYPE),
+            ("qp2", PROPERTY),
+            ("dt2", DATATYPE),
+            ("K", CLASS),
+            ("s", INDIVIDUAL),
+            ("s3", INDIVIDUAL),
+        ] {
+            assert_eq!(ty(local), Some(want), "{local}");
+        }
+    }
+
+    /// b1-S1-2: the `@type` of a JSON-LD value object is a datatype.
+    #[test]
+    fn the_type_of_a_jsonld_value_object_is_a_datatype() {
+        let text = r#"{"@context": {"ex": "http://example.com/ns#", "xsd": "http://www.w3.org/2001/XMLSchema#"},
+"@id": "ex:s", "@type": "ex:Thing", "ex:p": {"@value": "1", "@type": "xsd:integer"}}"#;
+        let a = Analysis::with_syntax(
+            "file:///t.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let t = tokens_of(a, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        assert_eq!(ty("xsd:integer"), Some(DATATYPE), "{t:?}");
+        assert_eq!(ty("ex:Thing"), Some(CLASS), "{t:?}");
+    }
+
+    /// A vocabulary datatype that is a class (`geo:wktLiteral`) and an
+    /// unknown IRI are datatypes in a value object's `@type`; a node's
+    /// `@type` is a class even when its IRI is a predicate too. In Turtle
+    /// the vocabulary datatype is a datatype too.
+    #[test]
+    fn a_jsonld_type_is_a_datatype_in_a_value_and_a_class_in_a_node() {
+        let text = r#"{"@context": {"ex": "http://example.com/ns#", "geo": "http://www.opengis.net/ont/geosparql#"},
+"@id": "ex:s", "@type": "ex:p", "ex:p": [{"@value": "POINT(1 2)", "@type": "geo:wktLiteral"}, {"@value": "1", "@type": "ex:myType"}]}"#;
+        let a = Analysis::with_syntax(
+            "file:///t.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let t = tokens_of(a, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        assert_eq!(ty("geo:wktLiteral"), Some(DATATYPE), "{t:?}");
+        assert_eq!(ty("ex:myType"), Some(DATATYPE), "{t:?}");
+        let node_type = t.iter().filter(|x| x.0 == "ex:p").map(|x| x.1);
+        assert_eq!(node_type.collect::<Vec<_>>(), [CLASS, PROPERTY], "{t:?}");
+        let turtle = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                      <urn:s> <urn:p> \"POINT(1 2)\"^^geo:wktLiteral .\n";
+        let t = tokens(turtle, Encoding::Utf16);
+        assert_eq!(
+            t.iter().find(|x| x.0 == "wktLiteral").map(|x| x.1),
+            Some(DATATYPE),
+            "{t:?}"
         );
     }
 

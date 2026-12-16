@@ -164,6 +164,54 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **A term's kind comes from the meta-classes of its types, not from how a
+  type's name ends.** An instance of `ex:BusinessClass` or of
+  `ex:RentalProperty` was shown as a class or a property in the outline,
+  workspace symbols, the type hierarchy, completion and the graph view. A
+  term's kind now comes only from the RDF, RDFS, OWL, SKOS and SHACL
+  meta-classes among its types and from its `rdfs:subClassOf` and
+  `rdfs:subPropertyOf` statements; an instance of any other class is an
+  individual. A term with no type that is the subject of `rdfs:subClassOf`
+  is a class, also in OWL Functional and OWL/XML completion.
+  <!-- B1/S8/B6, A1/S10/S10-6 -->
+- **`sh:datatype` accepts a vocabulary term only when its vocabulary types
+  it `rdfs:Datatype`.** `sh:datatype foaf:Person` was accepted, as was every
+  vocabulary class; it is now flagged. `geo:wktLiteral` and
+  `rdf:PlainLiteral` are accepted. The schema.org list has no datatypes, so
+  `sh:datatype schema:Date` is flagged too.
+  <!-- A1/S7/S7-15 -->
+- **The outline of a subject with many types stays small.** A subject's
+  detail is its label, or else its first three types and `, … (+N)` for the
+  others. Every statement of the subject repeated the whole type list: the
+  outline of a 24 KB file that gives one subject 1,000 types, one per
+  statement, was 11 MB of JSON, and is now 248 KB.
+  <!-- A1/A4/A4-20 -->
+- **Completion writes IRIs with many prefixes faster.** The shortener
+  looks a namespace up, where it tried every prefix for every IRI. A word
+  completed as an object with 40 more prefixes declared takes 9 ms where
+  it took 23 to 30 ms (the median of ten benchmark runs each).
+  <!-- B2/T2/T2-14 -->
+- **`check --fix` and `check --format json` take linear time on many uses of
+  an undeclared prefix** after an `@prefix` declaration. The keyword of the
+  fix was searched for in all tokens, once per fix. On 40,000 uses,
+  `check --format json` took about 6 s and now takes about 1 s.
+  <!-- A1/S1/S1-5 -->
+- **SPARQL diagnostics, the rewrite code actions and the SPARQL part of a
+  term rename take linear time.** They built the prefix scope again from
+  every earlier `PREFIX` line for each reference, so an update with a
+  prologue before each of many operations, or a query with many prefixes
+  and IRIs, took seconds.
+  <!-- A1/S2/S2-1, A1/A1/A1-11, B2/T1/b2-T1-7 -->
+- **More requests take linear time in their input**: Organise prefixes on
+  thousands of declarations; OWL Functional completion with hundreds of
+  OBO-style (`…/GO_`) prefixes, which now reads each namespace's terms once;
+  Go to Implementation on a class with many instances; predicate completion
+  and the semantic tokens of one token on a subject with thousands of
+  types (the class limit of completion now applies to the direct types
+  too); a CONSTRUCT result with many predicates on one subject; and a
+  `turtle/query` over thousands of files, which is now accepted at once,
+  so that a cancel can run.
+  <!-- B2/T3/b2-T3-11, A1/A3/A3-10, A1/A5/A5-8, B2/T2/T2-15, B2/T4/b2-T4-5, A1/A1/A1-15, B2/T6/b2-T6-15 -->
 
 ### Fixed
 
@@ -619,6 +667,66 @@
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.
+- **A functional data property is offered where a data property goes** in
+  OWL Functional and OWL/XML completion. `owl:FunctionalProperty` names
+  both property kinds, and it made the term an object property too. A type
+  that names one kind now decides.
+  <!-- A1/A3/A3-4 -->
+- **Two different IRIs are never shown as one name.** Query results, SPARQL
+  hover, the type hierarchy and the graph wrote an IRI with a well-known
+  vocabulary's prefix also where the query bound that prefix to another
+  namespace, so `foaf:name` could stand for two IRIs. Such an IRI is now
+  written in full.
+  <!-- A1/A1/A1-07 -->
+- **The imports fold and the `prefixes` outline symbol cover the prefix
+  declarations only.** With declarations in two places, they covered the
+  statements between them, and the fold hid them. Each run of declarations
+  now folds alone, and the symbol covers the first run.
+  <!-- A1/S8/S8-6, A1/A4/A4-15 -->
+- **Organise prefixes is offered when a comment sits inside `@base`**
+  (`@base # why` with the IRI on the next line).
+  <!-- B2/T3/b2-T3-9 -->
+- **The `undeclared-prefix` message suggests the keyword the file uses.**
+  In a file that declares its prefixes with `PREFIX`, it suggested an
+  `@prefix` line.
+  <!-- A1/S8/S8-10 -->
+- **OWL Functional completion offers local names that hold a colon**, such
+  as `ex:Part:1` under `Prefix(ex:=<http://example.org/>)`.
+  <!-- A1/A3/A3-13 -->
+- **A triple with an undeclared prefix describes nothing.** With `ex:`
+  undeclared, `ex:x rdfs:label "L"` gave a label to the IRI `ex:x`, its
+  spelling read as an IRI, and hover showed it there. Such a triple now
+  gives no label, type or super class.
+  <!-- A1/A1/A1-16 -->
+- **JSON-LD outline nodes are under the graph they are written in.** A
+  node written after a `@graph` member was listed inside that graph.
+  <!-- A1/S3/S3-02 -->
+- **An N-Quads subject is listed once in the outline**, however it is
+  spelled.
+  <!-- A1/A4/A4-16 -->
+- **A JSON-LD label hint comes after the closing quote**, not inside the
+  string.
+  <!-- A1/S8/S8-9 -->
+- **Inlay hints come only inside the range the editor asks for.** The
+  range was compared with the term, not with the place of its hint.
+  <!-- A1/A4/A4-14 -->
+- **Terms inside a quoted triple `<< … >>` keep their colours**: the
+  predicate as a property, the datatype as a datatype and the object of
+  `rdf:type` as a class. A quoted triple still asserts nothing.
+  <!-- B2/T4/b2-T4-9 -->
+- **The `@type` of a JSON-LD value object is coloured as a datatype.**
+  <!-- B1/S1/b1-S1-2 -->
+- **No `undescribed-term` on a SPARQL graph name**, a `SERVICE` endpoint or
+  a `LOAD` source.
+  <!-- B1/S2/S2b-6 -->
+- **`missing-label` and `missing-definition` give the same answer wherever
+  the label or definition is written.** In the document itself they did
+  not count `sh:name` or `dcterms:description`; in other documents they
+  did.
+  <!-- A1/S8/S8-7 -->
+- **`skos-label-overlap` checks blank-node concepts.** The message names
+  such a concept "A blank node".
+  <!-- A1/A4/A4-17 -->
 - **"Organise prefixes" in Turtle keeps the file header.** A comment such
   as a licence directly above the first prefix moved with it or was
   deleted when the prefix was unused.
