@@ -212,9 +212,13 @@ edited by this PR.
 
 ## Follow-ups
 
-- `knowledge::DocFacts` still reads a triple the parser marked unresolved,
-  for its instances and curated facts (ticket 13 removed it from the label,
-  comment, type and super-class indexes only).
+- From the re-review of the review fixes (not regressions, left as they are):
+  a JSON-LD value object that expansion drops (`"@value": null`) has no
+  datatype reference, so its `@type` is still coloured as a class; and the
+  inlay-hint look-back stops at the first reference with no hint, so with
+  an `@container: "@type"` map key a range that starts right after the
+  key's closing quote can miss the key's hint.
+
 - Ticket 16 saw a closed document's empty diagnostics publish answer the
   next open of the same URI in a test. The test uses one file for each lint
   case; the order of the two publishes is not checked here.
