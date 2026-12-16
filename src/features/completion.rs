@@ -797,13 +797,12 @@ pub(crate) fn local_name_candidates(
 /// source, or a bundled vocabulary's term, keeps it a candidate.
 pub(crate) fn typed_term(a: &Analysis, k: &Knowledge, offset: u32) -> Option<Iri> {
     let r = a.ref_at(offset)?;
-    let elsewhere = a
-        .refs_of(&r.iri)
-        .any(|o| o.span != r.span && !a.is_end_tag(o))
-        || k.docs_referencing(&r.iri).any(|(_, _, d)| d.uri != a.uri)
-        || VOCABS
-            .lookup(&r.iri)
-            .is_some_and(|(v, l)| v.term(l).is_some());
+    let elsewhere = VOCABS
+        .lookup(&r.iri)
+        .is_some_and(|(v, l)| v.term(l).is_some())
+        || a.refs_of(&r.iri)
+            .any(|o| o.span != r.span && !a.is_end_tag(o))
+        || k.docs_referencing(&r.iri).any(|(_, _, d)| d.uri != a.uri);
     (!elsewhere).then_some(r.iri)
 }
 
