@@ -389,13 +389,36 @@ check("the Run query lens opens one Query Results panel per query beside it, and
     }
     assert.equal(probe.panel(uri2).answers, 2, "the second query's rerun reached the first panel")
 
-    await probe.panel(uri).receive({ type: "copy" })
+    await probe.panel(uri).receive({ type: "copy", view: probe.panel(uri).view })
     assert.match(await vscode.env.clipboard.readText(), /^\?person\t\?name\t\?org\n/)
   } finally {
     await vscode.commands.executeCommand("workbench.action.closeAllEditors")
     fs.rmSync(second, { force: true })
   }
   await until("the panels to be disposed", () => probe.count() === 0, 2000)
+})
+
+check("Copy acts on the view on screen: a Copy that names an earlier view copies nothing", async () => {
+  const probe = (await graphApi()).queryResults()
+  try {
+    const doc = await open(path.join(query, "people.rq"))
+    const uri = await runLens(doc)
+    await until("the panel's header after a draw", () => header.test(probe.panel(uri)?.status ?? ""))
+    const panel = probe.panel(uri)
+    const first = panel.view
+    await panel.receive({ type: "rerun", reasoning: "off" })
+    await until("the header after the rerun", () => header.test(probe.panel(uri)?.status ?? ""))
+    assert.notEqual(panel.view, first)
+    // A click queued on the first view, handled after the rerun landed.
+    await vscode.env.clipboard.writeText("unchanged")
+    await panel.receive({ type: "copy", view: first })
+    assert.equal(await vscode.env.clipboard.readText(), "unchanged", "copied a view that is not on screen")
+    await panel.receive({ type: "copy", view: panel.view })
+    assert.match(await vscode.env.clipboard.readText(), /^\?person\t\?name\t\?org\n/)
+  } finally {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+  }
+  await until("the panel to be disposed", () => probe.count() === 0, 2000)
 })
 
 check("Run query with the query's URI spelled another way still fills that query's one panel", async () => {

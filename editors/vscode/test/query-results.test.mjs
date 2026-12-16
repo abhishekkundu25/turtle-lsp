@@ -197,15 +197,22 @@ test("the inferred note says what the server says", () => {
 test("the webview's messages are read at the edge", () => {
   assert.deepEqual(parseMessage({ type: "rerun", reasoning: "complete" }), { type: "rerun", reasoning: "complete" })
   assert.equal(parseMessage({ type: "rerun", reasoning: "all" }), undefined)
-  assert.deepEqual(parseMessage({ type: "copy", order: [1, 0] }), { type: "copy", order: [1, 0] })
-  assert.deepEqual(parseMessage({ type: "copy" }), { type: "copy", order: undefined })
-  assert.equal(parseMessage({ type: "copy", order: [1, -1] }), undefined)
-  assert.deepEqual(parseMessage({ type: "export", format: "csv" }), { type: "export", format: "csv", order: undefined })
-  assert.equal(parseMessage({ type: "export", format: "xml" }), undefined)
+  assert.deepEqual(parseMessage({ type: "copy", view: 2, order: [1, 0] }), { type: "copy", view: 2, order: [1, 0] })
+  assert.deepEqual(parseMessage({ type: "copy", view: 2 }), { type: "copy", view: 2, order: undefined })
+  assert.equal(parseMessage({ type: "copy", view: 2, order: [1, -1] }), undefined)
+  assert.deepEqual(parseMessage({ type: "export", view: 2, format: "csv" }), { type: "export", view: 2, format: "csv", order: undefined })
+  assert.equal(parseMessage({ type: "export", view: 2, format: "xml" }), undefined)
   assert.deepEqual(parseMessage({ type: "ready" }), { type: "ready" })
   assert.deepEqual(parseMessage({ type: "drawn", status: "3 rows" }), { type: "drawn", status: "3 rows" })
   assert.equal(parseMessage(null), undefined)
   assert.equal(parseMessage({ type: "rm -rf" }), undefined)
+})
+
+test("a Copy or Export message without a whole-number view number is refused", () => {
+  for (const view of [undefined, -1, 1.5, "2", null]) {
+    assert.equal(parseMessage({ type: "copy", view }), undefined, `copy, view ${view}`)
+    assert.equal(parseMessage({ type: "export", view, format: "csv" }), undefined, `export, view ${view}`)
+  }
 })
 
 test("the page: header, note, controls with names, an escaped sortable table", () => {
