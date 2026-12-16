@@ -427,14 +427,15 @@ fn a_prefix_rename_leaves_another_contexts_terms() {
 #[test]
 fn an_unused_definition_follows_an_iri_rename() {
     let onto = "@prefix ex: <http://example.org/> .\nex:name a ex:Property .\n";
-    let context = r#"{"@context": {"ex": "http://example.org/", "name": "ex:name"}}"#;
-    let data = r#"{"@context": ["context.jsonld", {"title": "ex:name", "fullName": {"@id": "http://example.org/name"}}], "@id": "ex:a", "name": "A"}"#;
+    let context = r#"{"@context": {"ex": "http://example.org/", "name": "ex:name", "fullName": {"@id": "http://example.org/name"}}}"#;
+    let data =
+        r#"{"@context": ["context.jsonld", {"title": "ex:name"}], "@id": "ex:a", "name": "A"}"#;
     let renamed = |text: &str| {
         text.replace("ex:name", "ex:label")
             .replace("example.org/name", "example.org/label")
     };
-    // The document uses one of three terms of the IRI, the one of the
-    // context file: the two of its own context follow.
+    // A document that uses one of three terms of the IRI: the other two,
+    // one in the context file and one in the document, follow.
     let mut w = Workspace::new(
         "unused-def",
         &[
@@ -458,6 +459,17 @@ fn an_unused_definition_follows_an_iri_rename() {
     );
     assert_eq!(w.text("context.jsonld"), renamed(context));
     assert_eq!(w.text("data.jsonld"), renamed(data));
+    // No document uses the context file: its definitions follow too.
+    let mut w = Workspace::new(
+        "unused-ctx",
+        &[("onto.ttl", onto), ("context.jsonld", context)],
+    );
+    let outcome = w.rename("onto.ttl", "ex:name", 4, "ex:label");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["context.jsonld".into(), "onto.ttl".into()])
+    );
+    assert_eq!(w.text("context.jsonld"), renamed(context));
 }
 
 /// B1/S3/S3-N1: the two equal copies of a protected term's definition are
@@ -550,4 +562,33 @@ fn a_namespace_rename_leaves_terms_that_only_share_its_text() {
         .rename("a.jsonld", "\"@id\": \"http://a/\"", 9, "http://b/")
         .refusal("a namespace that a context file's string uses as a prefix");
     assert!(message.contains("prefix of compact IRIs"), "{message}");
+}
+
+/// A1/A2/A2-06: the `@index` value of a definition in a context file names
+/// the property of each node of the map. No map of the context file uses
+/// it, and the document with the map writes no IRI: the context file is
+/// visited, and its `@index` value renamed.
+#[test]
+fn an_index_property_of_a_context_file_is_renamed_there() {
+    let ctx = r#"{"@context": {"by": {"@id": "http://example.org/by", "@container": "@index", "@index": "http://example.org/role"}}}"#;
+    let doc = r#"{"@context": "ctx.jsonld", "@id": "http://example.org/a", "by": {"chair": {"@id": "http://example.org/b"}}}"#;
+    let v = "<http://example.org/role> a <http://example.org/P> .\n";
+    let mut w = Workspace::new(
+        "index-in-context-file",
+        &[("ctx.jsonld", ctx), ("a.jsonld", doc), ("v.ttl", v)],
+    );
+    let graph = |p: &str| {
+        [
+            "<http://example.org/a> <http://example.org/by> <http://example.org/b> .".to_string(),
+            format!("<http://example.org/b> <http://example.org/{p}> \"chair\" ."),
+        ]
+    };
+    w.assert_graph("a.jsonld", &graph("role").each_ref().map(String::as_str));
+    let outcome = w.rename("v.ttl", "example.org/role", 12, "http://example.org/part");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["ctx.jsonld".into(), "v.ttl".into()])
+    );
+    assert_eq!(w.text("ctx.jsonld"), ctx.replace("/role", "/part"));
+    w.assert_graph("a.jsonld", &graph("part").each_ref().map(String::as_str));
 }

@@ -30,7 +30,9 @@
 
 use super::context::{ActiveContext, TermDefinition, expand_iri};
 use super::json::{self, Json, Value};
-use super::source::{ContextString, DefId, Definition, Origin, SourceIndex, Use, UseKind, UseRole};
+use super::source::{
+    ContextRole, ContextString, DefId, Definition, Origin, SourceIndex, Use, UseKind, UseRole,
+};
 use crate::syntax::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -154,6 +156,18 @@ pub(crate) fn iri_edits(
     for id in through.into_iter().chain(unused) {
         definition_edits(&tree, ix, id, new, context_text, &mut edits)?;
     }
+    for (span, ctx) in unused_index_values(text, ix, old) {
+        let gives = |c: &str| expand_iri(ctx, c, false, true).as_deref() == Some(new);
+        let forms = definition_forms(ctx, &value_at(text, span), new);
+        let Some(iri) = pick(ctx, new, forms, gives) else {
+            return Err(format!("<{new}> can't be written as an @index here"));
+        };
+        edits.push(Edit {
+            origin: Origin::Document,
+            span,
+            text: json::escape(&iri),
+        });
+    }
     let here: Vec<(Span, &str)> = edits
         .iter()
         .filter(|e| e.origin == Origin::Document)
@@ -163,6 +177,25 @@ pub(crate) fn iri_edits(
         check_duplicate_keys(root, &here)?;
     }
     Ok(edits)
+}
+
+/// The `@index` values of the definitions of `ix`'s text that give the
+/// property `old` and that no map of the text uses (a map records its use
+/// there): those of a context file read as its own document. Each with the
+/// context it is read in.
+pub(crate) fn unused_index_values<'i>(
+    text: &str,
+    ix: &'i SourceIndex,
+    old: &str,
+) -> Vec<(Span, &'i ActiveContext)> {
+    let index = |c: &&ContextString| c.role == ContextRole::Index;
+    (ix.context_strings.iter().filter(index))
+        .filter(|c| ix.use_at(c.span.start).is_none())
+        .filter_map(|c| Some((c.span, ix.context_at(c.span.start)?)))
+        .filter(|(s, ctx)| {
+            expand_iri(ctx, &value_at(text, *s), false, true).as_deref() == Some(old)
+        })
+        .collect()
 }
 
 /// `Err` when `edits` (each the inside of a JSON string, escaped) would

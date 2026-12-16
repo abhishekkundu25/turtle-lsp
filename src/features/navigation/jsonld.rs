@@ -244,6 +244,15 @@ impl Changes {
     }
 }
 
+/// Whether a term definition written in `a` has the IRI `old`, or an
+/// `@index` value no map uses gives it: a context file read as its own
+/// document has no data, so no reference to them.
+pub(crate) fn names(a: &Analysis, old: &str) -> bool {
+    let ix = &a.source_index;
+    (ix.definitions.iter()).any(|d| d.origin == Origin::Document && d.iri.as_deref() == Some(old))
+        || !rename::unused_index_values(&a.text, ix, old).is_empty()
+}
+
 /// Adds the edits renaming IRI `old` to `new` in JSON-LD document `a` (and
 /// in the workspace context files whose definitions it uses). `Err`, naming
 /// the document, when a use there cannot be rewritten.

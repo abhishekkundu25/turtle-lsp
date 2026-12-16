@@ -1267,7 +1267,8 @@ struct Visited<'k> {
 /// recorded. These are an RDF/XML document whose triples name it
 /// ([`rdfxml_names`]) or whose broken text may spell it, every OWL
 /// document, a JSON-LD document with a literal of datatype `old` (which a
-/// term's `@type` gives without a reference), a Turtle-family document
+/// term's `@type` gives without a reference) or a term definition of it
+/// ([`jsonld::names`]), a Turtle-family document
 /// whose skipped statements name it ([`recovered_uses`]) or with a literal
 /// whose datatype `old` is implied ([`textless`]), and a Turtle or TriG
 /// document whose shapes hold queries ([`embedded::term_rename`]).
@@ -1301,7 +1302,7 @@ fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
                 }
             }
             Syntax::JsonLd => {
-                if referenced || typed(d) {
+                if referenced || typed(d) || jsonld::names(d, old) {
                     v.jsonld.push(d);
                 }
             }
