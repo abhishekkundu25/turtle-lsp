@@ -217,15 +217,16 @@ export async function activate(context: vscode.ExtensionContext, setup: ClientSe
       if (wantedServer) await vscode.commands.executeCommand("turtle.restartServer")
     }),
   )
-  if (await wanted(served)) {
+  // Listening before the search, so a document opened during it counts.
+  const waiting = vscode.workspace.onDidOpenTextDocument(async (doc) => {
+    if (wantedServer || !served(doc)) return
+    waiting.dispose()
     await start()
-  } else {
-    const waiting = vscode.workspace.onDidOpenTextDocument(async (doc) => {
-      if (wantedServer || !served(doc)) return
-      waiting.dispose()
-      await start()
-    })
-    context.subscriptions.push(waiting)
+  })
+  context.subscriptions.push(waiting)
+  if (await wanted(served)) {
+    waiting.dispose()
+    await start()
   }
   return { client: () => handle.client(), idle: () => handle.idle(), graph: graphProbe, queryResults: () => results.probe }
 }
