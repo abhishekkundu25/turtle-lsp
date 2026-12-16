@@ -792,3 +792,56 @@ fn a_term_rename_scales_with_the_files_it_edits() {
         "beside 100 files {small:.4} s, beside 200 {large:.4} s"
     );
 }
+
+/// Review finding 1: a document that says an IRI with no text for it (a
+/// JSON-LD `@type`, a native number, a SPARQL `a`, a Turtle collection or
+/// reified triple) cannot follow a rename of that IRI: the rename is
+/// refused, naming that document, and no file changes.
+#[test]
+fn a_document_that_says_the_iri_with_no_text_refuses_the_rename() {
+    let head = "@prefix ex: <http://example.org/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+    let cases: [(&str, &str, &str, &str); 6] = [
+        (
+            "ex:s ex:n \"1\"^^xsd:integer .",
+            "xsd:integer",
+            "q.rq",
+            "SELECT * WHERE { ?s ?p 42 }\n",
+        ),
+        (
+            "ex:s ex:n \"1\"^^xsd:integer .",
+            "xsd:integer",
+            "d.jsonld",
+            r#"{"@id":"http://example.org/d","http://example.org/n":42}"#,
+        ),
+        (
+            "ex:s rdf:type ex:C .",
+            "rdf:type",
+            "d.jsonld",
+            r#"{"@id":"http://example.org/d","@type":"http://example.org/C"}"#,
+        ),
+        (
+            "ex:s rdf:type ex:C .",
+            "rdf:type",
+            "q.rq",
+            "SELECT * WHERE { ?s a <http://example.org/C> }\n",
+        ),
+        (
+            "ex:s rdf:first ex:o .",
+            "rdf:first",
+            "b.ttl",
+            "@prefix ex: <http://example.org/> .\nex:t ex:p ( ex:o ) .\n",
+        ),
+        (
+            "ex:x rdf:reifies <<( ex:s ex:p ex:o )>> .",
+            "rdf:reifies",
+            "b.ttl",
+            "@prefix ex: <http://example.org/> .\n<< ex:s ex:p ex:o >> ex:q ex:r .\n",
+        ),
+    ];
+    for (i, (written, needle, other, text)) in cases.into_iter().enumerate() {
+        let a = format!("{head}{written}\n");
+        let mut w = Workspace::new(&format!("textless-{i}"), &[("a.ttl", &a), (other, text)]);
+        let message = w.rename("a.ttl", needle, 5, "ex:renamed").refusal(needle);
+        assert!(message.contains(other), "{needle} in {other}: {message}");
+    }
+}

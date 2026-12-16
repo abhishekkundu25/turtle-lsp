@@ -1407,6 +1407,12 @@ pub(crate) fn rename_term(
             planned_changes.push((edited_uri(&d.uri)?, edits));
         }
     }
+    // A document that says `old` with no text for it refuses the rename.
+    for other in turtle.iter().chain(&jsonld) {
+        if let Some(r) = textless(other, old) {
+            return Err(refused(&other.uri, r));
+        }
+    }
     let mut jsonld_changes = jsonld::Changes {
         by_uri: std::mem::take(changes),
     };
@@ -1416,9 +1422,6 @@ pub(crate) fn rename_term(
     *changes = jsonld_changes.by_uri;
     refused_here?;
     for other in turtle {
-        if let Some(r) = textless(other, old) {
-            return Err(refused(&other.uri, r));
-        }
         let mut uses: Vec<(Span, Form)> = other
             .refs_of(old)
             .filter(|r| r.form != Form::Anchor)
@@ -1519,9 +1522,10 @@ struct Visited<'k> {
 /// document, a JSON-LD document with a literal of datatype `old` (which a
 /// term's `@type` gives without a reference) or a term definition of it
 /// ([`jsonld::names`]), a Turtle-family document
-/// whose skipped statements name it ([`recovered_uses`]) or with a literal
-/// whose datatype `old` is implied ([`textless`]), and a Turtle or TriG
-/// document whose shapes hold queries ([`embedded::term_rename`]).
+/// whose skipped statements name it ([`recovered_uses`]), a Turtle-family
+/// or JSON-LD document that says it with no text ([`textless`]), and a
+/// Turtle or TriG document whose shapes hold queries
+/// ([`embedded::term_rename`]).
 fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
     let iri = Iri::get(old);
     let referencing: FxHashSet<&str> = k
@@ -1544,7 +1548,7 @@ fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
         match d.parsed.syntax {
             Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
                 if referenced
-                    || (implied_datatype(old) && typed(d))
+                    || (said_without_text(old) && iri.is_some_and(|i| triples_name(d, i)))
                     || !recovered_uses(d, old).is_empty()
                     || embedded::has_queries(d)
                 {
@@ -1552,7 +1556,8 @@ fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
                 }
             }
             Syntax::JsonLd => {
-                if referenced || typed(d) || jsonld::names(d, old) {
+                let said = said_without_text(old) && iri.is_some_and(|i| triples_name(d, i));
+                if referenced || typed(d) || said || jsonld::names(d, old) {
                     v.jsonld.push(d);
                 }
             }
@@ -1577,51 +1582,49 @@ fn has_datatype(a: &Analysis, iri: Iri) -> bool {
     a.parsed.triples.iter().any(|t| typed(&t.o))
 }
 
-/// Whether a Turtle-family text can give a literal datatype `iri` without
-/// writing it: a plain string, a language-tagged one, a number or a
-/// boolean.
-fn implied_datatype(iri: &str) -> bool {
-    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+/// Whether a syntax can say `iri` with no text for it: RDF's and XSD's
+/// vocabulary (`a`, a collection, a reified triple, the implied datatype
+/// of a literal, JSON-LD's `@type` and native values).
+pub(crate) fn said_without_text(iri: &str) -> bool {
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-    match (iri.strip_prefix(XSD), iri.strip_prefix(RDF)) {
-        (Some(local), _) => ["string", "integer", "decimal", "double", "boolean"].contains(&local),
-        (_, Some(local)) => ["langString", "dirLangString"].contains(&local),
-        _ => false,
-    }
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    iri.starts_with(RDF) || iri.starts_with(XSD)
 }
 
-/// Why a rename cannot edit Turtle-family document `a`, which names `old`
-/// with no text a rename could change: the keyword `a` for `rdf:type`, or
-/// a literal whose datatype `old` is implied, not written. The first such
-/// place.
+/// Why a rename of `old` cannot edit RDF document `a` (Turtle family or
+/// JSON-LD): a triple of it says `old` with no text a rename could change,
+/// no IRI or prefixed name of it written in the predicate or in the object
+/// ([`said_without_text`]). The first such place.
 fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
-    let keyword = a.refs_of(old).filter(|r| r.form == Form::A);
-    let keyword = keyword.map(|r| r.span.start).min().map(|at| {
-        (
-            at,
-            format!("`a` here means <{old}>, with no text a rename could change"),
-        )
-    });
-    let literal = Iri::get(old).filter(|_| implied_datatype(old)).and_then(|iri| {
-        let written: Vec<u32> = a.refs_of(old).map(|r| r.span.start).collect();
-        let implied = |t: &&crate::syntax::Triple| {
-            matches!(&t.o, Node::Literal { datatype, .. } if *datatype == iri)
-                && !written.iter().any(|w| t.o_span.contains(*w))
-        };
-        let at = a.parsed.triples.iter().filter(implied).map(|t| t.o_span.start).min()?;
-        Some((
-            at,
-            format!("the literal here has the datatype <{old}> without writing it, so a rename cannot change it"),
-        ))
-    });
-    let (at, reason) = match (keyword, literal) {
-        (Some(x), Some(y)) => x.min(y),
-        (x, y) => x.or(y)?,
+    let iri = Iri::get(old).filter(|_| said_without_text(old))?;
+    let written = a
+        .refs_of(old)
+        .filter(|r| matches!(r.form, Form::Iri | Form::PName { .. }));
+    let mut written: Vec<u32> = written.map(|r| r.span.start).collect();
+    written.sort_unstable();
+    let within = |s: Span| {
+        let k = written.partition_point(|&w| w < s.start);
+        written.get(k).is_some_and(|&w| w < s.end)
     };
+    fn names(n: &Node, iri: Iri) -> bool {
+        match n {
+            Node::Iri(i) => *i == iri,
+            Node::Literal { datatype, .. } => *datatype == iri,
+            Node::Triple(t) => names(&t.0, iri) || t.1 == iri || names(&t.2, iri),
+            Node::Blank(_) => false,
+        }
+    }
+    let at = (a.parsed.triples.iter())
+        .filter_map(|t| match () {
+            _ if t.p == iri && !within(t.p_span) => Some(t.p_span.start),
+            _ if names(&t.o, iri) && !within(t.o_span) => Some(t.o_span.start),
+            _ => None,
+        })
+        .min()?;
     Some(rdfxml_rename::Refusal {
         line: rdfxml_rename::line(&a.text, at),
         column: None,
-        reason,
+        reason: format!("<{old}> is said here with no text a rename could change"),
     })
 }
 

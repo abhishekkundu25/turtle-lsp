@@ -384,6 +384,49 @@ pub(crate) fn shared_prefix_edits(
     Ok(())
 }
 
+/// Where query `q` says IRI `old` with no text for it, for RDF's and XSD's
+/// vocabulary ([`rdf::said_without_text`]): `a` for `rdf:type`, or a
+/// literal whose datatype `old` is (a plain string, a language-tagged
+/// one, a number, a boolean, with no `^^`).
+fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
+    use crate::sparql::lexer::{TokenKind, tokenize};
+    if !rdf::said_without_text(old) {
+        return None;
+    }
+    let refs = q.doc.structure().refs.iter();
+    let keyword = refs.filter(|r| r.form == Form::A && r.iri.as_deref() == Some(old));
+    if let Some(r) = keyword.map(|r| r.span.start).min() {
+        return Some(r);
+    }
+    let text = q.text();
+    let tokens = tokenize(text);
+    let xsd = |l: &str| format!("http://www.w3.org/2001/XMLSchema#{l}");
+    let rdf = |l: &str| format!("http://www.w3.org/1999/02/22-rdf-syntax-ns#{l}");
+    let implied = |i: usize| -> Option<String> {
+        let t = &tokens[i];
+        let written = &text[t.span.start as usize..t.span.end as usize];
+        let next = tokens
+            .get(i + 1)
+            .map(|n| &text[n.span.start as usize..n.span.end as usize]);
+        Some(match t.kind {
+            TokenKind::Number if written.contains(['e', 'E']) => xsd("double"),
+            TokenKind::Number if written.contains('.') => xsd("decimal"),
+            TokenKind::Number => xsd("integer"),
+            TokenKind::Boolean => xsd("boolean"),
+            TokenKind::String if next == Some("^^") => return None,
+            TokenKind::String => match next.filter(|n| n.starts_with('@')) {
+                Some(tag) if tag.contains("--") => rdf("dirLangString"),
+                Some(_) => rdf("langString"),
+                None => xsd("string"),
+            },
+            _ => return None,
+        })
+    };
+    (0..tokens.len())
+        .find(|&i| implied(i).as_deref() == Some(old))
+        .map(|i| tokens[i].span.start)
+}
+
 /// Adds the edits renaming IRI `old` to `new_iri` in SPARQL documents
 /// `docs`: a full IRI stays one; a prefixed name takes the prefixes in
 /// effect there when they shorten the new IRI, else becomes a full IRI.
@@ -396,6 +439,13 @@ fn sparql_term_edits(
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
     for d in docs {
+        if let Some(at) = said_without_text(d, old) {
+            return Err(format!(
+                "can't rename in {}: line {}: <{old}> is said here with no text a rename could change",
+                shown(&d.uri),
+                line(d.text(), at)
+            ));
+        }
         let reps: Vec<(Span, String)> = d
             .doc
             .structure()
