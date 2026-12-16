@@ -204,22 +204,29 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   is resolved once. Same lookups, no new field.
 
 - **02, the carrier** is one field of `SourceIndex`, `context_failed`,
-  set through `Builder::context_failed` by the expander when a context
-  error is `LoadingRemoteContextFailed` (`Expander::context_error` in
-  `src/jsonld/expand.rs`, a file this ticket did not list: two lines).
-  `finish` is not edited.
-- **02, the fix that keeps its diagnostic is a real one,** not a test-only
-  source: a context that does not load because it is invalid
-  (`{"foaf": 5}`, `"@vocab": 5`, `"@version": 2`) gets the
-  `jsonld-undefined-prefix` fix, a member the failed context never reads.
-  Before, each run added 20 duplicate members. Now one is added and
-  `left` counts the fix; `a_fix_whose_diagnostic_stays_is_applied_once`
-  pins it. Offering no fix there (any context error, not only a load
-  failure) is left to PR 11 ticket 03, which changes what one bad term
-  definition does to its context (#215).
+  set through `Builder::context_failed` by the expander on every context
+  error (`Expander::context_error` in `src/jsonld/expand.rs`, a file this
+  ticket did not list: two lines). `finish` is not edited.
+- **02, any context that is not applied,** not only one that did not
+  load. A context that is invalid (`{"foaf": 5}`, `"@vocab": 5`,
+  `"@version": 2`) is dropped whole too, and the fix added a member to it
+  that it never read: one per run, so a second `check --fix` was never a
+  no-op. PR 11 ticket 03 keeps the good definitions of a context with one
+  bad one; then this flag should be set only where a context is dropped.
+- **02, the progress rule counts.** A set of the fixes taken, by (file,
+  code, message, text replaced), skipped an equal fix that had waited a
+  round: the second `rdfs:labl` of a Turtle text in a `.owl` file (one
+  fix a round edits its start, ticket 06), or the third of three equal
+  `@prefix` lines. The rule compares counts instead: a kind of fix
+  offered more often than the round before, less the ones taken, did not
+  remove its diagnostic. `equal_fixes_that_wait_are_applied_in_later_rounds`.
+- **02, the fix that keeps its diagnostic is a test-only source:** no real
+  fix has that shape after the context change. `#[cfg(test)]
+  tests::with_test_fixes` (called in `Input::fixes`) gives
+  `invalid-literal` a fix that inserts a comment;
+  `a_fix_whose_diagnostic_stays_is_applied_once` takes it.
 - **02, `left`** counts the fixes not applied again as well as those the
   round cap leaves; the CLI line from 01 is unchanged.
-
 - **03, `test/jsonld.test.mjs`** (PR 09 adds tests there; this PR was to
   run it only): "check --fix adds each missing prefix to the @context"
   asserted that the fix is safe. Under D3(b) it is not, so the test now

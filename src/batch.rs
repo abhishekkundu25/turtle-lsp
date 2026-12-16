@@ -31,6 +31,7 @@ use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticSeverity, Position, Range, TextEdit, Uri,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -471,21 +472,23 @@ fn fix_all_in(
     let mut files = files.to_vec();
     let (mut applied, mut left) = (0, 0);
     let mut loaded = None;
-    // The fixes taken so far, by (file, code, message, the texts their
-    // edits replace): one offered again did not remove its diagnostic.
-    let mut done = rustc_hash::FxHashSet::default();
+    // Per kind of fix, (file, code, message, the texts its edits replace):
+    // how often the next round offers it if each one taken removes its
+    // diagnostic. A kind offered more often did not, and is not taken again.
+    let mut expected: FxHashMap<FixKind, usize> = FxHashMap::default();
+    let mut stuck_kinds: FxHashSet<FixKind> = FxHashSet::default();
     // One round past the cap only counts what the last one left.
     for round in 0..=MAX_FIX_ROUNDS {
         let mut input = Input::new(&files, settings, enc, disk, loaded.take(), true);
         loaded = input.imports.clone();
         let mut round_edits = EditTransaction::new(&files);
         let (mut taken, mut waiting, mut stuck) = (0, 0, 0);
-        let mut taken_now = Vec::new();
         let lines = LineIndexes::new(&files);
         // No fix writes RDF/XML (only an editor's rename does), OWL
         // Functional syntax or OWL/XML (nothing does): such a file is neither
         // fixed nor edited by another file's fix.
         let read_only: Vec<bool> = files.iter().map(|f| input.is_read_only(&f.uri)).collect();
+        let mut offered: Vec<(FixKind, _)> = Vec::new();
         for (n, f) in files.iter().enumerate() {
             if f.context || read_only[n] {
                 continue;
@@ -512,31 +515,45 @@ fn fix_all_in(
                     Some(lsp_types::NumberOrString::String(c)) => c.clone(),
                     _ => String::new(),
                 };
-                let replaced: Vec<_> = edits
+                let replaced = edits
                     .iter()
-                    .map(|(i, s, e, _)| {
-                        (
-                            *i,
-                            files[*i].text.get(*s..*e).unwrap_or_default().to_string(),
-                        )
-                    })
+                    .map(|&(i, s, e, _)| (i, files[i].text.get(s..e).unwrap_or_default().into()))
                     .collect();
-                let key = (n, code, d.message.clone(), replaced);
-                if done.contains(&key) {
-                    stuck += 1;
-                    continue;
-                }
-                match round_edits.add(edits) {
-                    Added::Taken => {
-                        taken += 1;
-                        taken_now.push(key);
-                    }
-                    Added::Waits => waiting += 1,
-                    Added::Nothing => {}
-                }
+                offered.push(((n, code, d.message.clone(), replaced), edits));
             }
         }
-        done.extend(taken_now);
+        let mut count: FxHashMap<&FixKind, usize> = FxHashMap::default();
+        for (kind, _) in &offered {
+            *count.entry(kind).or_default() += 1;
+        }
+        for (kind, n) in count {
+            if expected.get(kind).is_some_and(|e| n > *e) {
+                stuck_kinds.insert(kind.clone());
+            }
+        }
+        // Per kind: offered and taken this round.
+        let mut now: FxHashMap<FixKind, (usize, usize)> = FxHashMap::default();
+        for (kind, edits) in offered {
+            if stuck_kinds.contains(&kind) {
+                stuck += 1;
+                continue;
+            }
+            let seen = now.entry(kind).or_default();
+            seen.0 += 1;
+            match round_edits.add(edits) {
+                Added::Taken => {
+                    taken += 1;
+                    seen.1 += 1;
+                }
+                Added::Waits => waiting += 1,
+                Added::Nothing => {}
+            }
+        }
+        expected = now
+            .into_iter()
+            .filter(|(_, (_, t))| *t > 0)
+            .map(|(kind, (o, t))| (kind, o - t))
+            .collect();
         left = stuck;
         if round == MAX_FIX_ROUNDS {
             left += taken + waiting;
@@ -559,6 +576,11 @@ fn fix_all_in(
         left,
     }
 }
+
+/// A kind of fix in [`fix_all`]: the index of the file it is offered in,
+/// its diagnostic's code and message, and the texts its edits replace (by
+/// file index).
+type FixKind = (usize, String, String, Vec<(usize, String)>);
 
 /// What [`EditTransaction::add`] did with a fix.
 enum Added {
@@ -675,7 +697,7 @@ struct Unresolved {
     iris: Vec<String>,
     status: HashMap<String, imports::Status>,
     /// See [`imports::Resolved::files`].
-    files: rustc_hash::FxHashSet<std::path::PathBuf>,
+    files: FxHashSet<std::path::PathBuf>,
 }
 
 /// The input as an editor workspace.
@@ -870,6 +892,8 @@ impl<'a> Input<'a> {
             let fixer = Fixer::new(&a, self.ws.knowledge(), enc, &doc_uri);
             diags.iter().map(|d| fixer.for_diagnostic(d)).collect()
         };
+        #[cfg(test)]
+        let fixes = tests::with_test_fixes(&doc_uri, diags, fixes);
         let as_fixes = |(d, actions)| self.as_fixes(d, actions);
         diags.iter().zip(fixes).map(as_fixes).collect()
     }
@@ -1275,20 +1299,69 @@ mod tests {
         );
     }
 
+    thread_local! {
+        /// Set by a test: `invalid-literal` gets a fix that inserts a
+        /// comment, which leaves the literal and its diagnostic.
+        static NOTE_FIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The fix source of [`a_fix_whose_diagnostic_stays_is_applied_once`]:
+    /// no real fix leaves its diagnostic.
+    pub(super) fn with_test_fixes(
+        uri: &Uri,
+        diags: &[Diagnostic],
+        mut fixes: Vec<Vec<CodeAction>>,
+    ) -> Vec<Vec<CodeAction>> {
+        if NOTE_FIX.get() {
+            for (d, actions) in diags.iter().zip(&mut fixes) {
+                if d.code == Some(lsp_types::NumberOrString::String("invalid-literal".into())) {
+                    let at = Range::new(Position::new(0, 0), Position::new(0, 0));
+                    let edit = TextEdit::new(at, "# note\n".into());
+                    actions.push(CodeAction {
+                        title: "Add a note".into(),
+                        kind: Some(CodeActionKind::QUICKFIX),
+                        edit: Some(lsp_types::WorkspaceEdit::new(
+                            [(uri.clone(), vec![edit])].into_iter().collect(),
+                        )),
+                        is_preferred: Some(true),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        fixes
+    }
+
     /// B1/S10/S10b-1: a fix that leaves its diagnostic is applied once, and
-    /// counted as left. A context with an invalid term definition is not
-    /// read, so the member the fix adds to it defines nothing: each run
-    /// added 20 `"foaf"` members.
+    /// counted as left.
     #[test]
     fn a_fix_whose_diagnostic_stays_is_applied_once() {
-        let text = "{\"@context\": {\"foaf\": 5}, \"foaf:name\": \"x\"}\n";
-        let files = [file("a.jsonld", text)];
-        let out = fix_all_in(&files, &Settings::default(), true, None, &|_| true);
+        let text =
+            "<http://x/a> <http://x/p> \"x\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n";
+        let files = [file("a.ttl", text)];
+        NOTE_FIX.set(true);
+        let out = fix_all_in(&files, &Settings::default(), false, None, &|_| true);
+        NOTE_FIX.set(false);
         assert_eq!((out.applied, out.left), (1, 1));
-        assert_eq!(
-            out.files[0].text,
-            "{\"@context\": {\"foaf\": \"http://xmlns.com/foaf/0.1/\", \"foaf\": 5}, \"foaf:name\": \"x\"}\n"
-        );
+        assert_eq!(out.files[0].text, format!("# note\n{text}"));
+    }
+
+    /// A fix that waits a round is not taken for one that stays: the
+    /// second of two equal fixes (the same message, the same text replaced)
+    /// is applied in the next round. Duplicate declarations on adjacent
+    /// lines touch; in a `.owl` file one fix a round edits its start.
+    #[test]
+    fn equal_fixes_that_wait_are_applied_in_later_rounds() {
+        let dup = "@prefix ex: <http://x/> .\n";
+        let text = format!("{dup}{dup}{dup}ex:a ex:b ex:c .\n");
+        let out = fix_all(&[file("a.ttl", &text)], &Settings::default(), false);
+        assert_eq!((out.applied, out.left), (2, 0));
+        assert_eq!(out.files[0].text, format!("{dup}ex:a ex:b ex:c .\n"));
+        let typos =
+            format!("{RDFS}<http://x/a> rdfs:labl \"a\" .\n<http://x/b> rdfs:labl \"b\" .\n");
+        let out = fix_all(&[file("a.owl", &typos)], &Settings::default(), true);
+        assert_eq!((out.applied, out.left), (2, 0));
+        assert_eq!(out.files[0].text, typos.replace("labl", "label"));
     }
 
     #[test]

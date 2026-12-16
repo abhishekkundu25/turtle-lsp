@@ -124,8 +124,8 @@ fn scheme_word(s: &str) -> Option<&str> {
 /// ([`SourceIndex::context_strings`]: a term's IRI, `@id`, `@reverse`,
 /// `@type`, `@vocab`, a term key with no IRI of its own), where the
 /// contexts before the string define no `word`. Whether `word` is a known
-/// prefix is the caller's check. None when a context did not load: it may
-/// define any word.
+/// prefix is the caller's check. None when a context is not applied (it
+/// did not load, or it is invalid): it may define any word.
 pub(crate) fn undefined_prefixes<'t>(text: &'t str, index: &SourceIndex) -> Vec<(Span, &'t str)> {
     if index.context_failed {
         return Vec::new();
@@ -441,6 +441,15 @@ mod tests {
             .map(|(s, w)| (at(text, s), w))
             .collect();
         assert_eq!(found, [("rdfs:label", "rdfs")]);
+        // Nor under one that is invalid: it is not applied either. The fix
+        // added a member to it that it never read, once per run.
+        for invalid in [
+            r#"{"@context": {"foaf": 5}, "foaf:name": "x"}"#,
+            r#"{"@context": {"@vocab": 5}, "foaf:name": "x"}"#,
+            r#"{"@context": {"@version": 2}, "foaf:name": "x"}"#,
+        ] {
+            assert_eq!(undefined(invalid), [], "{invalid}");
+        }
     }
 
     #[test]
