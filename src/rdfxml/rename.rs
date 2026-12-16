@@ -178,28 +178,29 @@ pub(crate) fn names(text: &str, old: &str) -> bool {
 
 /// Whether `t` contains a quoted prefix `"{old[..i]}"` or `'{old[..i]}'`
 /// for some character boundary `cut < i < old.len()` with `old[i..]` standing
-/// alone in `t`. Scans `t` once without allocating a string per split point.
+/// alone in `t`. Whether a rest of `old` stands alone is asked once for each
+/// split point, however many times `t` quotes the prefix before it.
 fn quoted_prefix_and_alone(t: &str, old: &str, cut: usize) -> bool {
     let head = &old[..cut];
     let tail = &old[cut..];
     let tb = t.as_bytes();
     let tail_b = tail.as_bytes();
-    let check_from = |q: u8, after_head: usize| -> bool {
+    // By split point `k` of the tail: whether `tail[k..]` stands alone.
+    let mut asked: Vec<Option<bool>> = vec![None; tail_b.len()];
+    let mut rest_alone = |k: usize| {
+        old.is_char_boundary(cut + k) && *asked[k].get_or_insert_with(|| alone(t, &old[cut + k..]))
+    };
+    let mut check_from = |q: u8, after_head: usize| -> bool {
         let rest_tb = &tb[after_head..];
         let max = rest_tb.len().min(tail_b.len());
         let mut k = 0;
         while k < max && rest_tb[k] == tail_b[k] {
-            if k > 0 && tail_b[k] == q && old.is_char_boundary(cut + k) && alone(t, &old[cut + k..])
-            {
+            if k > 0 && tail_b[k] == q && rest_alone(k) {
                 return true;
             }
             k += 1;
         }
-        k > 0
-            && k < tail_b.len()
-            && rest_tb.get(k) == Some(&q)
-            && old.is_char_boundary(cut + k)
-            && alone(t, &old[cut + k..])
+        k > 0 && k < tail_b.len() && rest_tb.get(k) == Some(&q) && rest_alone(k)
     };
     if head.is_empty() {
         return t
@@ -298,17 +299,23 @@ pub(crate) fn plan(
     if let Some(r) = unedited(text, &fresh) {
         return Err(r);
     }
-    // (kind, line, column, reason). What refuses every new name comes
-    // first, as [`at`] gives it: a use no edit can change (0), then an IRI
-    // a production implies (1); then what refuses this one (2).
-    let mut refused: Vec<(u8, u32, Option<u32>, String)> = Vec::new();
+    // The first use that refuses, as (kind, offset, reason). What refuses
+    // every new name comes first, as [`at`] gives it: a use no edit can
+    // change (0), then an IRI a production implies (1); then what refuses
+    // this one (2). Its line is counted once, when it is reported.
+    let mut refused: Option<(u8, u32, String)> = None;
     let mut edits = Vec::new();
     for u in &uses {
         match edit(text, u, new) {
             Ok(e) => edits.extend(e),
             Err(reason) => {
                 let kind = if fixed(text, u).is_some() { 0 } else { 2 };
-                refused.push((kind, line(text, u.span.start), None, reason));
+                if refused
+                    .as_ref()
+                    .is_none_or(|r| (kind, u.span.start) < (r.0, r.1))
+                {
+                    refused = Some((kind, u.span.start, reason));
+                }
             }
         }
     }
@@ -317,17 +324,16 @@ pub(crate) fn plan(
     let after = apply(text, &edits);
     let reparsed = grammar::parse(&after, base);
     // Only a text that still names the old IRI may imply it.
-    if reparsed.triples.iter().any(|t| naming(t, old).is_some())
-        && let Some(r) = implied(text, base, &uses, old)
-    {
-        refused.push((1, r.line, r.column, r.reason));
-    }
-    if let Some((_, line, column, reason)) = refused.into_iter().min_by_key(|r| (r.0, r.1)) {
-        return Err(Refusal {
-            line,
-            column,
-            reason,
-        });
+    let still_named = reparsed.triples.iter().any(|t| naming(t, old).is_some());
+    let implied = still_named
+        .then(|| implied(text, base, &uses, old))
+        .flatten();
+    match (refused, implied) {
+        (Some((0, at, reason)), _) | (Some((_, at, reason)), None) => {
+            return Err(Refusal::at(text, at, reason));
+        }
+        (_, Some(r)) => return Err(r),
+        (None, None) => {}
     }
     if let Some(e) = reparsed.errors.first() {
         return Err(Refusal::at(
@@ -1989,5 +1995,76 @@ mod tests {
         let long = format!("http://example.org/{}", "a".repeat(20_000));
         let text = "<rdf:RDF xmlns:ex=\"http://example.org/\"><ex:Other/></rdf:RDF>";
         assert!(!names(text, &long));
+    }
+
+    /// The seconds `f` takes, the best of three runs; one run when it takes
+    /// over a second, which no budget here allows.
+    #[cfg(not(debug_assertions))]
+    fn seconds(mut f: impl FnMut()) -> f64 {
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            f();
+            best = best.min(start.elapsed().as_secs_f64());
+            if best > 1.0 {
+                break;
+            }
+        }
+        best
+    }
+
+    /// S4-1: a broken document that quotes `http://example.org/Pump` many
+    /// times, and a rename of `…/PumpStation`, which it does not name. Each
+    /// quoted `…/Pump` asked for a scan of the whole text for `Station`: 22
+    /// seconds for 40,000 of them. The word is looked for once.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_broken_file_that_quotes_a_shorter_iri_is_checked_in_linear_time() {
+        let old = "http://example.org/PumpStation";
+        let blocked_seconds = |n: usize| {
+            let uses: String = (0..n)
+                .map(|i| format!("<rdf:Description rdf:about=\"http://example.org/i{i}\"><ex:kind rdf:resource=\"http://example.org/Pump\"/></rdf:Description>\n"))
+                .collect();
+            // The last element is not closed.
+            let text = rooted(&format!(
+                "{uses}<rdf:Description rdf:about=\"http://example.org/last\">"
+            ));
+            let parsed = grammar::parse(&text, Some(URI));
+            assert!(!parsed.errors.is_empty());
+            seconds(|| assert_eq!(blocked(&text, &parsed, old), None))
+        };
+        let (small, large) = (blocked_seconds(20_000), blocked_seconds(40_000));
+        assert!(small < 0.2, "20,000 quoted IRIs took {small:.4} s");
+        assert!(
+            large <= 2.2 * small + 0.005,
+            "20,000 quoted IRIs took {small:.4} s, 40,000 took {large:.4} s"
+        );
+    }
+
+    /// A2-18: a rename that every use refuses (no prefix in scope for the
+    /// new namespace) counted the lines from the start of the text for each
+    /// use, to report one line. The line is counted for the refusal that is
+    /// reported.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_refused_rename_counts_lines_once() {
+        let refusal_seconds = |n: usize| {
+            let text = format!(
+                "<ex:A xmlns:ex=\"http://example.org/\">\n{}</ex:A>",
+                "<ex:p>1</ex:p>\n".repeat(n)
+            );
+            let parsed = grammar::parse(&text, Some(URI));
+            let old = Iri::intern("http://example.org/p");
+            seconds(|| {
+                let r = plan(&text, &parsed, old, "http://other.org/q").unwrap_err();
+                assert_eq!(r.line, 2);
+                assert!(r.reason.contains("no prefix in scope"), "{r:?}");
+            })
+        };
+        let (small, large) = (refusal_seconds(20_000), refusal_seconds(40_000));
+        assert!(
+            large <= 2.2 * small + 0.005,
+            "20,000 refused uses took {small:.4} s, 40,000 took {large:.4} s"
+        );
     }
 }
