@@ -672,7 +672,7 @@ pub(crate) fn finish(
         cands.retain(|c| c.iri.as_deref() != Some(t.as_str()));
         // A list cut to one more than it shows ([`Best`]) may now hold just
         // as many as it shows.
-        incomplete |= cands.len() < before;
+        incomplete |= before > LIMIT && cands.len() < before;
     }
     let lower = typed.rsplit(':').next().unwrap_or("").to_lowercase();
     // Each candidate's sort key once, not at every comparison; ties keep the
@@ -1712,9 +1712,25 @@ pub(crate) mod tests {
                 .map(|i| i.label)
                 .collect()
         };
-        let got = labels(&format!("{head}ex:s ex:p ex:Purch .\n"));
+        let text = format!("{head}ex:s ex:p ex:Purch .\n");
+        let got = labels(&text);
         assert!(got.contains(&"ex:Purchase".to_string()), "{got:?}");
         assert!(!got.contains(&"ex:Purch".to_string()), "{got:?}");
+        // The short list is still whole: the client filters it.
+        let a = Arc::new(Analysis::new(
+            "file:///w/doc.ttl".into(),
+            &text,
+            Arc::default(),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/doc.ttl", Source::Open, a.clone());
+        let at = text.find("ex:p ex:Purch").unwrap() + "ex:p ex:Purch".len();
+        let pos = a.position(Encoding::Utf16, at as u32);
+        let CompletionResponse::List(list) = complete(&a, &k, Encoding::Utf16, pos) else {
+            panic!("a list")
+        };
+        assert!(!list.is_incomplete);
         // Named by another statement too: still a term.
         let got = labels(&format!(
             "{head}ex:Purch a ex:Class .\nex:s ex:p ex:Purch .\n"
