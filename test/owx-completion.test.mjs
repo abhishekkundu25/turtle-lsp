@@ -168,6 +168,36 @@ describe("completion in an OWL/XML document", () => {
     assert.deepEqual(labels(res), [])
   })
 
+  // Audit A1/S6/S6-1: with white space after the cursor and none before it,
+  // the item was written against the closing quote.
+  test("an attribute accepted right after a closing quote keeps the tag well formed", async () => {
+    const errors = async (text) => {
+      s.change(uri, text)
+      return (await s.diagnosticsFor(uri, 10000)).filter((d) => d.severity === 1).map((d) => `${d.code}: ${d.message}`)
+    }
+    const root = '<Ontology xmlns="http://www.w3.org/2002/07/owl#"'
+    const lit = '<Declaration><Class IRI="http://example.org/o#A"/></Declaration><DataHasValue><DataProperty IRI="http://example.org/o#p"/><Literal datatypeIRI="http://www.w3.org/2001/XMLSchema#string"'
+    const cases = [
+      // The root's attributes one per line, as Protégé writes them.
+      [completeAll, ONTO.replace(`${root} `, `${root}|\n     `)],
+      [completeAll, ONTO.replace(`${root} `, `${root}| `)],
+      [complete, `${lit}| >a</Literal></DataHasValue>`],
+      [complete, '<Declaration><Class IRI="#A"|/></Declaration>'],
+    ]
+    for (const [how, typed] of cases) {
+      const { res, text } = await how(typed)
+      const before = await errors(text)
+      for (const item of res?.items ?? []) {
+        const edit = { ...item.textEdit, newText: item.textEdit.newText.replace("$0", "x") }
+        const accepted = applyEdits(text, [edit, ...(item.additionalTextEdits ?? [])])
+        assert.deepEqual(await errors(accepted), before, `${item.label}: ${accepted.split("\n").find((l) => l.includes(edit.newText))}`)
+      }
+    }
+    // With a space before the cursor the attributes are offered.
+    const spaced = await completeAll(ONTO.replace(`${root} `, `${root} | `))
+    assert.deepEqual(labels(spaced.res), ["versionIRI", "xml:base", "xml:lang"])
+  })
+
   test("closing tag and attribute names", async () => {
     const end = await complete('<SubClassOf><Class abbreviatedIRI=":Pump"/></|')
     assert.deepEqual(labels(end.res), ["SubClassOf"])

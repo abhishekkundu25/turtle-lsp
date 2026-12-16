@@ -380,8 +380,8 @@ fn ontology(
 /// The earliest phase of an in-order top-level child of `root` after byte
 /// `from` (one whose phase is at least `min`, since any earlier child is
 /// already misplaced). `Phase::Axioms` when none follows.
-fn next_phase(
-    text: &str,
+fn next_phase<'t>(
+    text: &'t str,
     from: usize,
     root: &str,
     min: Phase,
@@ -390,7 +390,8 @@ fn next_phase(
     if min == Phase::Axioms {
         return Phase::Axioms;
     }
-    let b = text.as_bytes();
+    // A tag's name as the scanner reads it: to a byte that ends a name.
+    let name = |s: &'t str| &s[..s.bytes().position(xml::ends_name).unwrap_or(s.len())];
     let mut i = from;
     let mut stack: Vec<&str> = Vec::new();
     let mut skip = 0usize;
@@ -406,12 +407,11 @@ fn next_phase(
             continue;
         }
         if let Some(after) = rest.strip_prefix("</") {
-            let len = after.find(|c| !xml::is_name_char(c)).unwrap_or(after.len());
-            let end = &after[..len];
-            let tail = &after[len..];
+            let end = name(after);
+            let tail = &after[end.len()..];
             i = at
                 + 2
-                + len
+                + end.len()
                 + tail.find(['<', '>']).map_or(tail.len(), |p| {
                     if tail.as_bytes()[p] == b'>' { p + 1 } else { p }
                 });
@@ -429,78 +429,44 @@ fn next_phase(
             i = at + 1;
             continue;
         }
-        let name_len = after.find(|c| !xml::is_name_char(c)).unwrap_or(after.len());
-        let qname = &after[..name_len];
-        let attrs_start = at + 1 + name_len;
-        let mut j = attrs_start;
-        let mut quote = None;
-        let mut prev = 0u8;
-        let mut empty = false;
-        while j < b.len() {
-            match (quote, b[j]) {
-                (_, b'<') => break,
-                (Some(q), c) if c == q => quote = None,
-                (Some(_), _) => {}
-                (None, c @ (b'"' | b'\'')) => quote = Some(c),
-                (None, b'>') => {
-                    empty = prev == b'/';
-                    j += 1;
-                    break;
-                }
-                _ => {}
-            }
-            prev = b[j];
-            j += 1;
-        }
-        let attrs_end = if j > attrs_start && b[j - 1] == b'>' {
-            j - 1 - usize::from(empty)
-        } else {
-            j
+        let qname = name(after);
+        let (pfx, local) = qname.split_once(':').unwrap_or(("", qname));
+        // The namespace the tag itself declares for its prefix, as written:
+        // the last such declaration, as the scanner applies them.
+        let declares = |attr: &str| match attr.strip_prefix("xmlns") {
+            Some("") => pfx.is_empty(),
+            Some(p) => !pfx.is_empty() && p.strip_prefix(':') == Some(pfx),
+            None => false,
         };
-        if stack.is_empty() && skip == 0 {
-            let attrs = &text[attrs_start..attrs_end];
-            if let Some(local) = owl_local(qname, attrs, prefixes)
-                && let Some(p) = element(local).and_then(Phase::of)
-                && p >= min
+        let mut own = None;
+        let tag = xml::raw_attrs(text, at + 1 + qname.len(), |a| {
+            if let Some(v) = a.value
+                && declares(&text[a.name.start as usize..a.name.end as usize])
             {
-                return p;
+                own = Some(&text[v.start as usize..v.end as usize]);
             }
+        });
+        if stack.is_empty()
+            && skip == 0
+            && own.map_or_else(
+                || prefixes.get(pfx).is_some_and(|ns| ns == OWL),
+                |ns| ns == OWL,
+            )
+            && let Some(p) = element(local).and_then(Phase::of)
+            && p >= min
+        {
+            return p;
         }
-        if !empty {
+        if tag.how != xml::TagEnd::Empty {
             if stack.len() < xml::MAX_DEPTH {
                 stack.push(qname);
             } else {
                 skip += 1;
             }
         }
-        i = j;
+        i = tag.pos;
     }
     Phase::Axioms
-}
-
-/// The local name of start tag `qname` (with raw attributes `attrs`) if it is
-/// in OWL's namespace, using its own `xmlns` declarations and `prefixes`.
-fn owl_local<'a>(
-    qname: &'a str,
-    attrs: &str,
-    prefixes: &BTreeMap<&str, Cow<'_, str>>,
-) -> Option<&'a str> {
-    let (pfx, local) = qname.split_once(':').unwrap_or(("", qname));
-    let own = attrs
-        .contains("xmlns")
-        .then(|| {
-            if pfx.is_empty() {
-                attribute(attrs, "xmlns")
-            } else {
-                attribute(attrs, &format!("xmlns:{pfx}"))
-            }
-        })
-        .flatten();
-    let is_owl = match own {
-        Some(ns) => ns == OWL,
-        None => prefixes.get(pfx).is_some_and(|ns| ns == OWL),
-    };
-    is_owl.then_some(local)
 }
 
 /// The elements that may come next in the open element `e`; `None` in an
@@ -774,40 +740,6 @@ fn all_declared(text: &str, parsed: &Parsed, root: Span) -> bool {
             .binary_search_by_key(&(lt as u32), |p| p.span.start)
             .is_ok()
     })
-}
-
-/// The value of attribute `name` in `attrs`, the text of a start tag after
-/// its name, as written: after white space, or after the quote that ends
-/// the value before it, which the reader takes with an error. A `name`
-/// inside another attribute's value is not one.
-fn attribute<'t>(attrs: &'t str, name: &str) -> Option<&'t str> {
-    let mut quote = None;
-    for (i, c) in attrs.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None => {
-                let head = &attrs[..i];
-                if !attrs[i..].starts_with(name)
-                    || !head.ends_with(WHITE) && !head.ends_with(['"', '\''])
-                {
-                    continue;
-                }
-                let rest = attrs[i + name.len()..].trim_start_matches(WHITE);
-                let Some(rest) = rest.strip_prefix('=') else {
-                    continue;
-                };
-                let rest = rest.trim_start_matches(WHITE);
-                let Some(q) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else {
-                    continue;
-                };
-                let value = &rest[1..];
-                return value.find(q).map(|end| &value[..end]);
-            }
-        }
-    }
-    None
 }
 
 /// `s` as XML text or an attribute value between either quote.
@@ -1354,6 +1286,71 @@ mod tests {
             )),
             None
         );
+    }
+
+    /// The tags after the cursor are read as the scanner reads them
+    /// ([`xml::raw_attrs`]): the first child of the ontology after it that
+    /// the scanner reads in OWL's namespace caps what is offered. Each of
+    /// these was read otherwise by the scan this module had.
+    #[test]
+    fn the_tags_after_the_cursor_are_read_as_the_scanner_reads_them() {
+        let bare = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n";
+        // The phase of the first child of the root with one, as scanned.
+        let scanned = |text: &str| {
+            let prolog = xml::Prolog::read(text);
+            let mut s = xml::Scanner::new(text, &prolog);
+            let mut depth = 0;
+            loop {
+                match s.next() {
+                    xml::Event::Start(tag) => {
+                        depth += 1;
+                        if let Some(p) = owl(&tag.name).and_then(Phase::of).filter(|_| depth == 2) {
+                            return p;
+                        }
+                    }
+                    xml::Event::End(_) => depth -= 1,
+                    xml::Event::Eof => return Phase::Axioms,
+                    _ => {}
+                }
+            }
+        };
+        for (after, want) in [
+            // A value not quoted takes the `/` of `/>`: `x` is not empty, and
+            // the import is inside it.
+            (
+                "<x a=b/>\n  <Import>http://example.org/i</Import>",
+                Phase::Axioms,
+            ),
+            // Of two declarations of the tag's own prefix, the last applies.
+            (
+                "<Import xmlns=\"urn:x\" xmlns=\"http://www.w3.org/2002/07/owl#\">http://example.org/i</Import>",
+                Phase::Imports,
+            ),
+            // A declaration with no closing quote is one, to the `<` that
+            // cuts it.
+            ("<Import xmlns=\"urn:x<Declaration/>", Phase::Axioms),
+            // A name runs to a byte that ends one: `</x!y>` closes no `x`.
+            (
+                "<x>\n</x!y>\n  <Import>http://example.org/i</Import>",
+                Phase::Axioms,
+            ),
+            // Control: read alike before and now.
+            ("<Import>http://example.org/i</Import>", Phase::Imports),
+        ] {
+            let tail = format!("{after}\n</Ontology>\n");
+            assert_eq!(scanned(&format!("{bare}{tail}")), want, "{after}");
+            let Some(Expected::Elements(Names { elements, .. })) =
+                at_text(&format!("{bare}  <|\n  {tail}"))
+            else {
+                panic!("{after}")
+            };
+            let offered: Vec<Element> = std::iter::once(K::Prefix)
+                .chain(items())
+                .map(Element::Keyword)
+                .filter(|&el| Phase::of(el).is_some_and(|p| p <= want))
+                .collect();
+            assert_eq!(elements, offered, "{after}");
+        }
     }
 
     #[test]

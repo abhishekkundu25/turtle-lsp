@@ -232,8 +232,8 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
             // offered as anywhere; and no offer declares a prefix.
             if in_triple {
                 declarable = false;
-                let (next, _) = scan_tag(text, span.end as usize);
-                if !typed.is_empty() && text[..next].ends_with('>') {
+                let end = xml::raw_attrs(text, span.end as usize, |_| {});
+                if !typed.is_empty() && end.how != xml::TagEnd::Cut {
                     let node = matches!(content, Content::Nodes | Content::TripleNode);
                     if !makes_a_triple(typed, &c.prefixes, node) {
                         return None;
@@ -567,65 +567,6 @@ fn iri(name: &xml::Name<'_>) -> Option<String> {
     name.ns().map(|ns| format!("{ns}{}", name.local()))
 }
 
-/// Scan past the attributes of a start tag from byte `from` (after its name)
-/// as [`super::xml`] does: returns `(next_pos, empty)` where `empty` is true
-/// only when the tag ends with `/>` in attribute position (not inside a
-/// quoted attribute value or an unquoted attribute word).
-fn scan_tag(text: &str, from: usize) -> (usize, bool) {
-    let b = text.as_bytes();
-    let mut i = from;
-    let skip_space = |i: &mut usize| {
-        while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\r' | b'\n') {
-            *i += 1;
-        }
-    };
-    let ends_name = |c: u8| {
-        matches!(
-            c,
-            b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/' | b'<' | b'=' | b'"' | b'\'' | b'?'
-        )
-    };
-    loop {
-        skip_space(&mut i);
-        match b.get(i) {
-            None | Some(b'<') => return (i, false),
-            Some(b'>') => return (i + 1, false),
-            Some(b'/') if b.get(i + 1) == Some(&b'>') => return (i + 2, true),
-            _ => {}
-        }
-        let name_len = b[i..]
-            .iter()
-            .position(|&c| ends_name(c))
-            .unwrap_or(b.len() - i);
-        if name_len == 0 {
-            i += text[i..].chars().next().map_or(1, char::len_utf8);
-            continue;
-        }
-        i += name_len;
-        skip_space(&mut i);
-        if b.get(i) != Some(&b'=') {
-            continue;
-        }
-        i += 1;
-        skip_space(&mut i);
-        let Some(&q) = b.get(i).filter(|c| matches!(c, b'"' | b'\'')) else {
-            // Unquoted attribute word: `xml.rs` skips up to space, `<` or `>`,
-            // including a `/` before `>`, so `/>` after it reads as `>`.
-            while i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'<') {
-                i += 1;
-            }
-            continue;
-        };
-        i += 1;
-        while i < b.len() && b[i] != q && b[i] != b'<' {
-            i += 1;
-        }
-        if b.get(i) == Some(&q) {
-            i += 1;
-        }
-    }
-}
-
 /// The names of the end tags after the start tag whose name ends at byte
 /// `from` that no element opened after it takes, up to the first that
 /// names one of `open` (the elements open there, outermost first, that one
@@ -637,10 +578,11 @@ fn scan_tag(text: &str, from: usize) -> (usize, bool) {
 /// DOCTYPE, unknown markup) before that end tag: the scanner reads past
 /// quoted text there that may hold tags, which this does not follow.
 fn end_tags<'t>(text: &'t str, from: usize, open: &[&str]) -> Option<Vec<&'t str>> {
-    let (mut i, empty) = scan_tag(text, from);
-    if empty {
+    let end = xml::raw_attrs(text, from, |_| {});
+    if end.how == xml::TagEnd::Empty {
         return Some(Vec::new());
     }
+    let mut i = end.pos;
     // A tag's name as the scanner reads it: to the first byte that ends a
     // name (`</a&x;>` names `a&x;`, which closes no `a`).
     let name = |s: &'t str| &s[..s.bytes().position(xml::ends_name).unwrap_or(s.len())];
@@ -681,15 +623,15 @@ fn end_tags<'t>(text: &'t str, from: usize, open: &[&str]) -> Option<Vec<&'t str
             return None;
         } else if rest[1..].starts_with(xml::is_name_start_char) {
             let n = name(&rest[1..]);
-            let (next, empty) = scan_tag(text, at + 1 + n.len());
-            if !empty {
+            let end = xml::raw_attrs(text, at + 1 + n.len(), |_| {});
+            if end.how != xml::TagEnd::Empty {
                 if inner.len() < xml::MAX_DEPTH {
                     inner.push(n);
                 } else {
                     skip += 1;
                 }
             }
-            i = next;
+            i = end.pos;
         } else {
             i = at + 1;
         }
@@ -1244,5 +1186,13 @@ mod tests {
         let doc = Document::read(&text);
         let e = at(&text, &doc, offset).unwrap();
         assert!(!e.allow_description);
+        // A tag the scanner does not close is a name being typed, also when
+        // its text ends in the `>` of a value with no closing quote.
+        let marked = format!("{open}<|ex:Person rdf:about=\"{EX}a>");
+        let offset = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let doc = Document::read(&text);
+        let e = at(&text, &doc, offset).unwrap();
+        assert!(e.allow_description);
     }
 }

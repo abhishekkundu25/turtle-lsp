@@ -226,7 +226,7 @@ impl<'t> Document<'t> {
                         }
                         content(&cursor.open, text, offset)
                     } else {
-                        attr_name_at(text, tag, end, offset)
+                        attr_name_at(text, tag, offset)
                     }
                 }
                 // A text run; right after a `<` that starts no tag, an element
@@ -257,82 +257,31 @@ impl<'t> Document<'t> {
     }
 }
 
-/// Whether `offset` inside a start tag `tag` (whose raw text ends at `end`)
-/// sits at a new or incomplete attribute name (spaced from what precedes it
-/// and not already followed by `=`).
-fn attr_name_at<'a>(text: &'a str, tag: Tag<'a>, end: usize, offset: usize) -> At<'a> {
-    let b = text.as_bytes();
-    let mut i = tag.name.span.end as usize;
+/// Where `offset` is inside the start tag `tag`, outside its name and its
+/// values: at a new attribute name when white space stands before it and
+/// no name starts there, in an incomplete one when the name it is in is
+/// spaced from what precedes it and no `=` follows it.
+fn attr_name_at<'a>(text: &'a str, tag: Tag<'a>, offset: usize) -> At<'a> {
     let o = offset as u32;
-    loop {
-        let ws_start = i;
-        while i < end && super::is_space(b[i]) {
-            i += 1;
+    // The first name that ends at or after the offset.
+    let mut next = None;
+    let end = super::raw_attrs(text, tag.name.span.end as usize, |a| {
+        if next.is_none() && o <= a.name.end {
+            next = Some(a);
         }
-        let spaced = i > ws_start;
-        let at_end = i >= end
-            || b[i] == b'>'
-            || b[i] == b'<'
-            || (b[i] == b'/' && b.get(i + 1) == Some(&b'>'));
-        if offset >= ws_start && offset <= i {
-            if !spaced {
-                return At::Elsewhere;
-            }
-            if offset < i || at_end {
-                return At::AttrName(Box::new(AttrName {
-                    tag,
-                    span: Span::new(o, o),
-                }));
-            }
-        }
-        if at_end {
-            return At::Elsewhere;
-        }
-        let name_start = i;
-        while i < end && !super::ends_name(b[i]) {
-            i += 1;
-        }
-        let name_end = i;
-        if name_end == name_start {
-            i += text[i..end].chars().next().map_or(1, char::len_utf8);
-            continue;
-        }
-        let mut after_name = i;
-        while after_name < end && super::is_space(b[after_name]) {
-            after_name += 1;
-        }
-        let has_eq = after_name < end && b[after_name] == b'=';
-        if offset >= name_start && offset <= name_end {
-            if spaced && !has_eq {
-                return At::AttrName(Box::new(AttrName {
-                    tag,
-                    span: Span::new(name_start as u32, name_end as u32),
-                }));
-            }
-            return At::Elsewhere;
-        }
-        i = after_name;
-        if !has_eq {
-            continue;
-        }
-        i += 1;
-        while i < end && super::is_space(b[i]) {
-            i += 1;
-        }
-        if i < end && matches!(b[i], b'"' | b'\'') {
-            let q = b[i];
-            i += 1;
-            while i < end && b[i] != q && b[i] != b'<' {
-                i += 1;
-            }
-            if i < end && b[i] == q {
-                i += 1;
-            }
-        } else {
-            while i < end && !super::is_space(b[i]) && b[i] != b'>' && b[i] != b'<' {
-                i += 1;
-            }
-        }
+    });
+    let new = |space: u32| (space < o).then_some(Span::new(o, o));
+    let span = match next {
+        // In the white space before a name, or in the name.
+        Some(a) if o < a.name.start => new(a.space),
+        Some(a) => (a.space < a.name.start && a.name.start < a.name.end && !a.eq).then_some(a.name),
+        // In the white space before the end of the tag.
+        None if o <= end.space.end => new(end.space.start),
+        None => None,
+    };
+    match span {
+        Some(span) => At::AttrName(Box::new(AttrName { tag, span })),
+        None => At::Elsewhere,
     }
 }
 
@@ -434,70 +383,20 @@ pub(crate) fn is_already_closed<'t>(
             i = at + open_d.len() + body.find(close_d).map_or(body.len(), |e| e + close_d.len());
         } else if rest[1..].starts_with(super::is_name_start_char) {
             let n = name(&rest[1..]);
-            let (next, empty) = scan_start_tag(text, at + 1 + n.len());
-            if !empty {
+            let end = super::raw_attrs(text, at + 1 + n.len(), |_| {});
+            if end.how != super::TagEnd::Empty {
                 if inner.len() < super::MAX_DEPTH {
                     inner.push(n);
                 } else {
                     skip += 1;
                 }
             }
-            i = next;
+            i = end.pos;
         } else {
             i = at + 1;
         }
     }
     false
-}
-
-/// Scan past the attributes of a start tag from `from` (after its name),
-/// matching `xml.rs`: returns `(next_pos, empty)`.
-fn scan_start_tag(text: &str, from: usize) -> (usize, bool) {
-    let b = text.as_bytes();
-    let mut i = from;
-    loop {
-        while i < b.len() && super::is_space(b[i]) {
-            i += 1;
-        }
-        match b.get(i) {
-            None | Some(b'<') => return (i, false),
-            Some(b'>') => return (i + 1, false),
-            Some(b'/') if b.get(i + 1) == Some(&b'>') => return (i + 2, true),
-            _ => {}
-        }
-        let name_len = b[i..]
-            .iter()
-            .position(|&c| super::ends_name(c))
-            .unwrap_or(b.len() - i);
-        if name_len == 0 {
-            i += text[i..].chars().next().map_or(1, char::len_utf8);
-            continue;
-        }
-        i += name_len;
-        while i < b.len() && super::is_space(b[i]) {
-            i += 1;
-        }
-        if b.get(i) != Some(&b'=') {
-            continue;
-        }
-        i += 1;
-        while i < b.len() && super::is_space(b[i]) {
-            i += 1;
-        }
-        let Some(&q) = b.get(i).filter(|c| matches!(c, b'"' | b'\'')) else {
-            while i < b.len() && !super::is_space(b[i]) && b[i] != b'>' && b[i] != b'<' {
-                i += 1;
-            }
-            continue;
-        };
-        i += 1;
-        while i < b.len() && b[i] != q && b[i] != b'<' {
-            i += 1;
-        }
-        if b.get(i) == Some(&q) {
-            i += 1;
-        }
-    }
 }
 
 /// One event read before the offset: an element opens, closes as a child
@@ -898,6 +797,46 @@ mod tests {
                 assert!(c.open[0].children[0].is(OWL, "Class"));
             },
         );
+    }
+
+    /// Audit A1/S6/S6-1 and A1/A2/A2-08: a new attribute name needs white
+    /// space before the offset. At the start of a white-space run (after a
+    /// closing quote, an unquoted word, a stray character) an item written
+    /// there would stand against what precedes it.
+    #[test]
+    fn the_start_of_a_white_space_run_is_no_new_attribute_name() {
+        for marked in [
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\"| />\n</rdf:RDF>"),
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\"|\n    rdfs:label=\"y\"/>\n</rdf:RDF>"),
+            format!("{RDF_HEAD}  <owl:Class rdf:about='x'|\t>"),
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\"| "),
+            format!("{RDF_HEAD}  <owl:Class rdf:about=x| />"),
+            format!("{RDF_HEAD}  <owl:Class \"| />"),
+            // No white space at all: as before.
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\"|>"),
+        ] {
+            elsewhere(&marked);
+        }
+        // After the element's name, the name is what is typed.
+        check(&format!("{RDF_HEAD}  <owl:Class| />"), |text, _, c| {
+            let At::Name(span) = c.at else {
+                panic!("{:?}", c.at)
+            };
+            assert_eq!(slice(text, span), "owl:Class");
+        });
+        // One white-space character before the offset is enough.
+        for marked in [
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\" | />"),
+            format!("{RDF_HEAD}  <owl:Class rdf:about=\"x\"\n|\n/>"),
+        ] {
+            check(&marked, |_, offset, c| {
+                let At::AttrName(a) = c.at else {
+                    panic!("{marked:?}: {:?}", c.at);
+                };
+                let o = offset as u32;
+                assert_eq!(a.span, Span::new(o, o), "{marked}");
+            });
+        }
     }
 
     #[test]

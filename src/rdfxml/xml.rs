@@ -460,6 +460,114 @@ pub(crate) fn ends_name(c: u8) -> bool {
     is_space(c) || matches!(c, b'>' | b'/' | b'<' | b'=' | b'"' | b'\'' | b'?')
 }
 
+/// How a start tag ends: [`RawEnd`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagEnd {
+    /// `>`.
+    Open,
+    /// `/>`: an empty element.
+    Empty,
+    /// No `>`: a `<` (in a value too) or the end of the text cut the tag.
+    Cut,
+}
+
+/// A name in a start tag as written, with what follows it: [`raw_attrs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RawAttr {
+    /// Where the white space before the name starts: at the name when
+    /// there is none.
+    pub(crate) space: u32,
+    /// Empty for a character that starts no name (a quote, `=`, `/` or `?`
+    /// out of place), which the scanner reports and steps over.
+    pub(crate) name: Span,
+    /// Whether `=` follows the name.
+    pub(crate) eq: bool,
+    /// A quoted value, inside its quotes; one with no closing quote, to
+    /// the `<` or the end of the text that cuts it and its tag. `None` for
+    /// a name with no `=` and for a value not quoted.
+    pub(crate) value: Option<Span>,
+}
+
+/// Where a start tag ends, and how: [`raw_attrs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RawEnd {
+    /// After the tag: after its `>`, or where it is cut.
+    pub(crate) pos: usize,
+    /// The white space before what ends the tag.
+    pub(crate) space: Span,
+    pub(crate) how: TagEnd,
+}
+
+/// Reads the start tag whose name ends at byte `from` of `text`, as
+/// written: gives `each` of its attributes in order, and returns where
+/// the tag ends. The one reading of a start tag outside [`Scanner`], for
+/// code that looks at a tag where it is typed or passes over the tags
+/// after an offset: it ends the tag where the scanner ends it and reads
+/// names and values where the scanner reads them, without resolving or
+/// decoding any (the tests hold the two together).
+#[inline]
+pub(crate) fn raw_attrs(text: &str, from: usize, mut each: impl FnMut(RawAttr)) -> RawEnd {
+    let b = text.as_bytes();
+    let spaces = |mut i: usize| {
+        while b.get(i).copied().is_some_and(is_space) {
+            i += 1;
+        }
+        i
+    };
+    let mut pos = from;
+    loop {
+        let at = spaces(pos);
+        let (len, how) = match b.get(at) {
+            None | Some(b'<') => (0, TagEnd::Cut),
+            Some(b'>') => (1, TagEnd::Open),
+            Some(b'/') if b.get(at + 1) == Some(&b'>') => (2, TagEnd::Empty),
+            Some(_) => {
+                let name_end = b[at..]
+                    .iter()
+                    .position(|&c| ends_name(c))
+                    .map_or(b.len(), |n| at + n);
+                let mut attr = RawAttr {
+                    space: pos as u32,
+                    name: Span::new(at as u32, name_end as u32),
+                    eq: false,
+                    value: None,
+                };
+                pos = spaces(name_end);
+                if name_end == at {
+                    pos = at + text[at..].chars().next().map_or(1, char::len_utf8);
+                } else if b.get(pos) == Some(&b'=') {
+                    attr.eq = true;
+                    pos = spaces(pos + 1);
+                    if let Some(&q) = b.get(pos).filter(|c| matches!(c, b'"' | b'\'')) {
+                        let mut to = pos + 1;
+                        while b.get(to).is_some_and(|&c| c != q && c != b'<') {
+                            to += 1;
+                        }
+                        attr.value = Some(Span::new(pos as u32 + 1, to as u32));
+                        pos = to + usize::from(b.get(to) == Some(&q));
+                    } else {
+                        // The word not quoted: to white space or the end
+                        // of the tag.
+                        while b
+                            .get(pos)
+                            .is_some_and(|&c| !is_space(c) && c != b'>' && c != b'<')
+                        {
+                            pos += 1;
+                        }
+                    }
+                }
+                each(attr);
+                continue;
+            }
+        };
+        return RawEnd {
+            pos: at + len,
+            space: Span::new(pos as u32, at as u32),
+            how,
+        };
+    }
+}
+
 pub(crate) fn is_name_start_char(c: char) -> bool {
     matches!(c,
         ':' | 'A'..='Z' | '_' | 'a'..='z'
@@ -2685,5 +2793,98 @@ mod tests {
         );
         let at: Vec<u32> = errors.iter().map(|e| e.span.start).collect();
         assert_eq!(at, [24, 30, 33]);
+    }
+
+    /// The names of a start tag with what follows each, the white space
+    /// before each, and how the tag ends.
+    #[test]
+    fn raw_attrs_reads_a_start_tag_as_written() {
+        let text = "<a b=\"c\"\n  d='e>' f g=h i = \"j\" \"k/>";
+        let cut = |s: Span| &text[s.start as usize..s.end as usize];
+        let mut read = Vec::new();
+        let end = raw_attrs(text, 2, |a| {
+            let space = Span::new(a.space, a.name.start);
+            read.push((cut(a.name), a.eq, a.value.map(cut), cut(space)));
+        });
+        assert_eq!(
+            read,
+            [
+                ("b", true, Some("c"), " "),
+                ("d", true, Some("e>"), "\n  "),
+                ("f", false, None, " "),
+                // The white space after a name with no `=` is read with it.
+                ("g", true, None, ""),
+                ("i", true, Some("j"), " "),
+                // A quote that starts no value, and the name after it.
+                ("", false, None, " "),
+                ("k", false, None, ""),
+            ]
+        );
+        assert_eq!((end.pos, end.how), (text.len(), TagEnd::Empty));
+        // Where a tag ends, how, and the white space before its end.
+        for (text, pos, how, space) in [
+            ("<a >x", 4, TagEnd::Open, (2, 3)),
+            ("<a\t/>x", 5, TagEnd::Empty, (2, 3)),
+            ("<a b='c'  <d>", 10, TagEnd::Cut, (8, 10)),
+            ("<a b='c' ", 9, TagEnd::Cut, (8, 9)),
+            // A `<` in a value ends the value and the tag; so does the end
+            // of the text.
+            ("<a b='c<d'>", 7, TagEnd::Cut, (7, 7)),
+            ("<a b='c>", 8, TagEnd::Cut, (8, 8)),
+            // A value not quoted takes the `/` before `>`: no empty element.
+            ("<a b=c/>x", 8, TagEnd::Open, (7, 7)),
+            // A `/` that no `>` follows is stepped over.
+            ("<a / >x", 6, TagEnd::Open, (4, 5)),
+        ] {
+            let space = Span::new(space.0, space.1);
+            let want = RawEnd { pos, space, how };
+            assert_eq!(raw_attrs(text, 2, |_| {}), want, "{text:?}");
+        }
+    }
+
+    /// `raw_attrs` and the scanner read every start tag alike: where it
+    /// ends, whether it is empty, and the name and value of each attribute
+    /// the scanner keeps (one with a quoted value). Every tag of up to
+    /// five pieces of what a tag is written with, and what follows it.
+    #[test]
+    fn raw_attrs_reads_what_the_scanner_reads() {
+        const PIECES: [&str; 14] = [
+            " ", "\n", "a", "p:b", "=", "\"", "'", "/", ">", "<", "?", "é", "&amp;", "x=\"1\"",
+        ];
+        let mut tags = 0;
+        let mut body = String::new();
+        for n in 0..PIECES.len().pow(5) {
+            body.clear();
+            let mut k = n;
+            // A shorter tag is one that ends in the first piece.
+            for _ in 0..5 {
+                body.push_str(PIECES[k % PIECES.len()]);
+                k /= PIECES.len();
+            }
+            let text = format!("<r><t{body} y='2'/></r>");
+            let prolog = Prolog::read(&text);
+            let mut s = Scanner::new(&text, &prolog);
+            loop {
+                let tag = match s.next() {
+                    Event::Eof => break,
+                    Event::Start(tag) => tag,
+                    _ => continue,
+                };
+                tags += 1;
+                let mut quoted = Vec::new();
+                let end = raw_attrs(&text, tag.name.span.end as usize, |a| {
+                    quoted.extend(a.value.map(|v| (a.name, v)));
+                });
+                let scanned: Vec<(Span, Span)> = tag
+                    .attrs
+                    .iter()
+                    .map(|a| (a.name.span, a.value.span))
+                    .collect();
+                assert_eq!(quoted, scanned, "{text:?}");
+                assert_eq!(end.pos, tag.span.end as usize, "{text:?}");
+                assert_eq!(end.how == TagEnd::Empty, tag.empty, "{text:?}");
+            }
+        }
+        assert!(tags > PIECES.len().pow(5), "{tags}");
     }
 }

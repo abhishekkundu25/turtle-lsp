@@ -20,7 +20,7 @@ class test the ticket or the oracle ticket names.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [One start-tag scan for the XML cursor](01-xml-tag-scan.md) | `A1/S6/S6-1`, `A1/A2/A2-08` | todo | — | **`src/rdfxml/xml.rs`** (one new function), **`src/rdfxml/xml/cursor.rs`** (~:263-300, ~:455-503), **`src/rdfxml/expected.rs`** (~:574-700), **`src/owx/expected.rs`** (~:718-812), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs` |
+| 01 | [One start-tag scan for the XML cursor](01-xml-tag-scan.md) | `A1/S6/S6-1`, `A1/A2/A2-08` | done | — | **`src/rdfxml/xml.rs`** (one new function), **`src/rdfxml/xml/cursor.rs`** (~:263-300, ~:455-503), **`src/rdfxml/expected.rs`** (~:574-700), **`src/owx/expected.rs`** (~:718-812), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs` |
 | 02 | [XML IRI values are matched as the reader reads them](02-xml-typed-value.md) | `A1/S4/S4-6`, `B1/S6/S6-K1`, `A1/S6/S6-2`, `B1/S4/S4b-3` | todo | 01, 06 | **`src/features/completion/rdfxml.rs`** (~:461-692), **`src/features/completion/owx.rs`** (~:265-380), **`src/rdfxml/expected.rs`** (~:40-62, value arm of `at`), **`src/owx/expected.rs`** (~:61-88, value arms of `at`), the two Node files |
 | 03 | [OWL/XML offers what the reader accepts](03-owx-offers.md) | `A1/A3/A3-1`, `A1/S6/S6-3`, `B1/S6/S6-K2`, `B2/T2/T2-05`, `B2/T2/T2-16`, `A1/A3/A3-11`, `B1/S6/S6-N4` | todo | 01 | **`src/owx/expected.rs`** (~:212-234, ~:290-295, ~:670-706), `src/features/completion/owx.rs` (tests), `test/owx-completion.test.mjs` |
 | 04 | [RDF/XML offers only what the grammar accepts](04-rdfxml-offers.md) | `A1/A2/A2-07`, `A1/A2/A2-09`, `B2/T2/T2-04`, `B1/S4/S4b-5` | todo | 01 | **`src/rdfxml/expected.rs`** (~:233-243, ~:313-318, ~:442-545), **`src/features/completion/rdfxml.rs`** (~:314-455, ~:796-818), `src/rdfxml/grammar.rs` (one visibility), `test/rdfxml-completion.test.mjs` |
@@ -139,3 +139,28 @@ scratchpad, the script goes with the PR description).
 The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
 `python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
 and the files shared between PRs are in [the map](../audit-fix/README.md).
+
+## Departures
+
+Ticket 01. The one start-tag scan is `rdfxml::xml::raw_attrs`; the test
+`raw_attrs_reads_what_the_scanner_reads` holds it to `Scanner`. The copies
+in `cursor.rs` (`scan_start_tag`, the loop of `attr_name_at`) and in
+`rdfxml/expected.rs` (`scan_tag`) read every tag as the scanner does, so
+moving them changes one reading only, the first below. In
+`owx/expected.rs`, `attribute` had one caller left, `owl_local`, under
+`next_phase` (`declarable` and `all_declared` read the scanner since #221);
+`next_phase` had a start-tag scan of its own, which went with them. Its
+readings that differed from the scanner's, each now the scanner's:
+
+| Input | Read before | Read now, as the scanner | Test |
+|---|---|---|---|
+| RDF/XML, inside `rdf:parseType="Triple"`: `<ex:C rdf:about="x>` at the end of the text | a complete start tag, because the text ends in `>`: the name is offered as a rename (no `rdf:Description`) | a tag not closed: a name being typed | `existing_rdf_description_in_parse_type_triple_is_not_retyped` |
+| OWL/XML, after the cursor: `<x a=b/>` | an empty element | the value `b/` and `>`: `x` stays open, and what follows is inside it | `the_tags_after_the_cursor_are_read_as_the_scanner_reads_them` |
+| OWL/XML: `<Import xmlns="urn:x" xmlns="…owl#">` | the first declaration | the last one | the same |
+| OWL/XML: `<Import xmlns="urn:x<…` (no closing quote) | no declaration: the namespace in scope | a declaration, to the `<` | the same |
+| OWL/XML: `<x>…</x!y>` | a name ends at the first character no name holds: `</x!y>` closes `x` | a name ends at a byte that ends one (`ends_name`): `</x!y>` closes nothing | the same |
+
+The red tests of ticket 01 use the audit's triggers (white space after the
+cursor: `rdf:about="x"| />`, `…owl#"|⏎`). The ticket's own examples
+(`<ex:C rdf:about="x"|>`, `<Class IRI="#A"|/>`) offer nothing on the base
+and are kept in the tests as controls.
