@@ -22,7 +22,7 @@ class test the ticket or the oracle ticket names.
 |---|---|---|---|---|---|
 | 01 | [One fix round applies every fix that does not conflict](01-fix-round.md) | `A1/S10/S10-2`, `B2/T3/b2-T3-12` | done | — | **`src/batch.rs`** (~:42, ~:235-240, ~:447-512), `src/cli/check.rs` (~:90-98), `test/cli.test.mjs` |
 | 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | done | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
-| 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | todo | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
+| 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | done | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
 | 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | done | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
 | 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | done | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
 | 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | done | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
@@ -219,6 +219,20 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   definition does to its context (#215).
 - **02, `left`** counts the fixes not applied again as well as those the
   round cap leaves; the CLI line from 01 is unchanged.
+
+- **03, `test/jsonld.test.mjs`** (PR 09 adds tests there; this PR was to
+  run it only): "check --fix adds each missing prefix to the @context"
+  asserted that the fix is safe. Under D3(b) it is not, so the test now
+  asserts `safe: false` and runs `--fix --unsafe-fixes --select
+  jsonld-undefined-prefix` (the `--select` keeps the unknown-term rename
+  out, as plain `--fix` did). Three lines in one existing test.
+- **03, the class table** lists the codes with a fix by hand (nine cases,
+  Turtle, JSON-LD and SPARQL): `test/cli-codes.test.mjs` has no list of
+  fixable codes to read. Each case fails on the base.
+- **03, one predicate** (`shown` in `cli::check::run`) is used by the fixer
+  and the report; the report keeps a `shacl-skipped` note whatever
+  `--min-severity` says, as before. `code` and `severity` there now take a
+  `Diagnostic`.
 
 ## Coverage
 

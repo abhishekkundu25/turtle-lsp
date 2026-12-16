@@ -48,6 +48,11 @@ const RENAME_CODES: [&str; 2] = ["unknown-term", lint::CODE];
 /// Diagnostic codes whose fixes rewrite a literal's value, so are unsafe too.
 const VALUE_CODES: [&str; 1] = [curation::LABEL_WHITESPACE];
 
+/// Diagnostic codes whose fixes give a name already written another IRI: a
+/// prefix added to a JSON-LD context turns a compact IRI of a valid
+/// document, an IRI with the prefix as its scheme, into another IRI.
+const REBIND_CODES: [&str; 1] = [crate::jsonld::lint::UNDEFINED_PREFIX];
+
 /// Why a file in a syntax no formatter writes ([`features::writes`]) is
 /// not formatted: the syntax's name. Only a rename and completion write
 /// RDF/XML, and only completion OWL Functional syntax or OWL/XML.
@@ -203,9 +208,10 @@ pub struct Problem {
 pub struct Fix {
     pub title: String,
     pub preferred: bool,
-    /// Preferred and neither a term rename ([`RENAME_CODES`]) nor a new
-    /// literal value ([`VALUE_CODES`]): applying it does not change what the
-    /// data means.
+    /// Preferred and neither a term rename ([`RENAME_CODES`]), a new
+    /// literal value ([`VALUE_CODES`]) nor a new prefix for names already
+    /// written ([`REBIND_CODES`]): applying it does not change what the data
+    /// means.
     pub(crate) safe: bool,
     /// The edits per file, in input order of the files: the file's index in
     /// the input, its name, and its edits. Files are told apart by index; two
@@ -436,19 +442,21 @@ fn query_in(
 /// they are left out of the outcome. RDF/XML files are not fixed either,
 /// in the same way, and come back as they were given.
 pub fn fix_all(files: &[BatchFile], settings: &Settings, include_unsafe: bool) -> FixOutcome {
-    fix_all_in(files, settings, include_unsafe, None)
+    fix_all_in(files, settings, include_unsafe, None, &|_| true)
 }
 
-/// [`fix_all`] for files on disk, as [`analyse_on_disk`] sees them. Imports
-/// are loaded once, before the first round.
+/// [`fix_all`] for files on disk, as [`analyse_on_disk`] sees them, for
+/// the diagnostics `wanted` keeps: the others' fixes are not applied.
+/// Imports are loaded once, before the first round.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn fix_all_on_disk(
     files: &[BatchFile],
     settings: &Settings,
     include_unsafe: bool,
     disk: &Disk,
+    wanted: &dyn Fn(&Diagnostic) -> bool,
 ) -> FixOutcome {
-    fix_all_in(files, settings, include_unsafe, Some(disk))
+    fix_all_in(files, settings, include_unsafe, Some(disk), wanted)
 }
 
 fn fix_all_in(
@@ -456,6 +464,7 @@ fn fix_all_in(
     settings: &Settings,
     include_unsafe: bool,
     disk: Option<&Disk>,
+    wanted: &dyn Fn(&Diagnostic) -> bool,
 ) -> FixOutcome {
     // Any encoding works here; edits are mapped back to byte offsets.
     let enc = Encoding::Utf16;
@@ -481,7 +490,8 @@ fn fix_all_in(
             if f.context || read_only[n] {
                 continue;
             }
-            let diags = input.diagnostics(&f.uri, &[]);
+            let mut diags = input.diagnostics(&f.uri, &[]);
+            diags.retain(|d| wanted(d));
             for (d, fixes) in diags.iter().zip(input.fixes(&f.uri, &diags)) {
                 let Some(fix) = fixes
                     .into_iter()
@@ -870,7 +880,7 @@ impl<'a> Input<'a> {
         let changes_data = matches!(
             &d.code,
             Some(lsp_types::NumberOrString::String(c))
-                if RENAME_CODES.contains(&c.as_str()) || VALUE_CODES.contains(&c.as_str())
+                if RENAME_CODES.iter().chain(&VALUE_CODES).chain(&REBIND_CODES).any(|x| x == c)
         );
         let mut out: Vec<Fix> = Vec::new();
         for c in actions {
@@ -1250,6 +1260,19 @@ mod tests {
         let all = fix_all(&files, &settings, true);
         assert!(all.applied > safe.applied);
         assert!(all.files[0].text.contains("rdfs:label \"a\""));
+        // B1/S10/S10b-8: a prefix added to a JSON-LD context gives the
+        // compact IRIs of a valid document other IRIs.
+        let doc = "{\"@context\": {\"ex\": \"http://ex.org/\"}, \"rdfs:label\": \"x\"}\n";
+        let files = [file("a.jsonld", doc)];
+        let safe = fix_all(&files, &settings, false);
+        assert_eq!((safe.applied, safe.files[0].text.as_str()), (0, doc));
+        let all = fix_all(&files, &settings, true);
+        assert_eq!(all.applied, 1);
+        assert!(
+            all.files[0]
+                .text
+                .contains("\"rdfs\": \"http://www.w3.org/2000/01/rdf-schema#\"")
+        );
     }
 
     /// B1/S10/S10b-1: a fix that leaves its diagnostic is applied once, and
@@ -1260,7 +1283,7 @@ mod tests {
     fn a_fix_whose_diagnostic_stays_is_applied_once() {
         let text = "{\"@context\": {\"foaf\": 5}, \"foaf:name\": \"x\"}\n";
         let files = [file("a.jsonld", text)];
-        let out = fix_all_in(&files, &Settings::default(), true, None);
+        let out = fix_all_in(&files, &Settings::default(), true, None, &|_| true);
         assert_eq!((out.applied, out.left), (1, 1));
         assert_eq!(
             out.files[0].text,

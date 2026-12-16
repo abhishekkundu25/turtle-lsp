@@ -339,6 +339,82 @@ test("check: --select, --ignore and --no-shacl", (t) => {
   assert.deepEqual(codes(run(ws, ["check", "--no-shacl"])), ["undeclared-prefix", "unknown-term"])
 })
 
+// The fixes of a code the run leaves out of its report are not applied
+// either (S10b-2).
+test("check --fix: --ignore, --select and --min-severity limit the fixes", (t) => {
+  const text = "@prefix keep: <http://keep/> .\n<http://example.org/s> rdfs:label \"a\" .\n"
+  const declared = `@prefix keep: <http://keep/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n<http://example.org/s> rdfs:label "a" .\n`
+  for (const flags of [["--ignore", "unused-prefix"], ["--select", "undeclared-prefix"], ["--min-severity", "warning"]]) {
+    const ws = workspace(t, { "a.ttl": text })
+    const r = run(ws, ["check", "--fix", ...flags])
+    assert.match(r.err, /Applied 1 fix in 1 file/, flags.join(" "))
+    assert.equal(read(ws, "a.ttl"), declared, flags.join(" "))
+  }
+  const term = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<http://example.org/a> foaf:nam \"x\" .\n"
+  const ws = workspace(t, { "a.ttl": term })
+  const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--ignore", "unknown-term"])
+  assert.doesNotMatch(r.err, /Applied/)
+  assert.equal(read(ws, "a.ttl"), term)
+})
+
+// Decision D3(b): a new prefix in a JSON-LD context changes what a compact
+// IRI of a valid document means, so its fix is unsafe (S10b-8).
+test("check --fix: a JSON-LD prefix is added only with --unsafe-fixes", (t) => {
+  const doc = `{"@context": {"ex": "http://example.org/"}, "@id": "ex:a", "rdfs:label": "x"}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  const safe = run(ws, ["check", "--fix"])
+  assert.doesNotMatch(safe.err, /Applied/)
+  assert.match(safe.out, /warning\[jsonld-undefined-prefix\]/)
+  assert.equal(read(ws, "a.jsonld"), doc)
+  const all = run(ws, ["check", "--fix", "--unsafe-fixes"])
+  assert.match(all.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(ws, "a.jsonld"), `{"@context": {"rdfs": "http://www.w3.org/2000/01/rdf-schema#", "ex": "http://example.org/"}, "@id": "ex:a", "rdfs:label": "x"}\n`)
+})
+
+// The findings of `code` in `name` as (message, the text under the range),
+// in report order: `--format json` columns count code points.
+function findings(ws, name, code) {
+  const chars = Array.from(read(ws, name))
+  const starts = [0]
+  chars.forEach((c, i) => c === "\n" && starts.push(i + 1))
+  const at = (p) => starts[p.line - 1] + p.column - 1
+  const report = JSON.parse(run(ws, ["check", "--select", code, "--format", "json"]).out)
+  return report.files
+    .filter((f) => f.path === name)
+    .flatMap((f) => f.diagnostics)
+    .map((d) => [d.message, chars.slice(at(d.range.start), at(d.range.end)).join("")])
+}
+
+// For each code with a fix: `--fix --unsafe-fixes --ignore <code>` applies
+// the other fixes of the file and leaves that code's findings and the text
+// under them.
+test("check --fix: an ignored code keeps its findings and their text, for every code with a fix", (t) => {
+  const keep = "@prefix keep: <http://keep/> .\n"
+  const cases = [
+    ["undeclared-prefix", { "a.ttl": `${keep}<http://example.org/s> foaf:name "a" .\n` }],
+    ["unused-prefix", { "a.ttl": `${keep}<http://example.org/s> foaf:name "a" .\n` }],
+    ["duplicate-prefix", { "a.ttl": "@prefix ex: <http://example.org/> .\n@prefix ex: <http://example.org/> .\nex:s ex:p foaf:x .\n" }],
+    ["unknown-term", { "a.ttl": `@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n${keep}<http://example.org/a> foaf:nam "x" .\n` }],
+    ["undescribed-term", {
+      "vocab.ttl": `${PREFIXES}ex:Person a rdfs:Class .\nex:Place a rdfs:Class .\nex:name a rdf:Property .\n`,
+      "a.ttl": `@prefix ex: <http://example.org/> .\n${keep}ex:bob a ex:Persn .\n`,
+    }],
+    ["label-whitespace", { "a.ttl": `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n${keep}<http://example.org/a> rdfs:label " a " .\n` }],
+    ["jsonld-undefined-prefix", { "a.jsonld": `{"@context": {"label": "http://www.w3.org/2000/01/rdf-schema#label"}, "@id": "http://example.org/a", "label": " x ", "foaf:name": "y"}\n` }],
+    ["undeclared-prefix", { "a.rq": "PREFIX keep: <http://keep/>\nSELECT * WHERE { ?s foaf:name ?o }\n" }],
+    ["unused-prefix", { "a.rq": "PREFIX keep: <http://keep/>\nSELECT * WHERE { ?s foaf:name ?o }\n" }],
+  ]
+  for (const [code, files] of cases) {
+    const name = Object.keys(files).at(-1)
+    const ws = workspace(t, files)
+    const before = findings(ws, name, code)
+    assert.ok(before.length > 0, `${code} in ${name}`)
+    const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--ignore", code])
+    assert.match(r.err, /Applied \d+ fix/, `${code} in ${name}: the other fixes are applied`)
+    assert.deepEqual(findings(ws, name, code), before, `${code} in ${name}`)
+  }
+})
+
 test("check: --max-diagnostics, --statistics and --format json", (t) => {
   const ws = workspace(t, { "a.ttl": "<http://x/a> foaf:a 1 .\n<http://x/b> foaf:b 2 .\n<http://x/c> foaf:c 3 .\n" })
   const capped = run(ws, ["check", "--max-diagnostics", "1"])

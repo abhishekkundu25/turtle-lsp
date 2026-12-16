@@ -12,8 +12,8 @@ use std::io::Write;
 /// without validation unnoticed.
 const SHACL_SKIPPED: &str = "shacl-skipped";
 
-fn code(p: &Problem) -> &str {
-    match &p.diagnostic.code {
+fn code(d: &Diagnostic) -> &str {
+    match &d.code {
         Some(NumberOrString::String(s)) => s,
         _ => "",
     }
@@ -49,8 +49,14 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
     // Something kept the run from covering what it was asked to: exit 2.
     let mut failed_run = ws.incomplete || !ws.unread.is_empty();
 
+    // The codes and severities the report shows: `--fix` fixes only those.
+    let keep = |c: &str| {
+        (a.select.is_empty() || a.select.iter().any(|s| s == c)) && !a.ignore.iter().any(|s| s == c)
+    };
+    let shown = |d: &Diagnostic| keep(code(d)) && severity(d) <= a.min_severity;
+
     if a.fix {
-        let outcome = batch::fix_all_on_disk(&batch, &settings, a.unsafe_fixes, &disk);
+        let outcome = batch::fix_all_on_disk(&batch, &settings, a.unsafe_fixes, &disk, &shown);
         // The outcome holds the files that are not context, in input order.
         let fixed_indices: Vec<usize> = batch
             .iter()
@@ -118,9 +124,6 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
     };
     let report = batch::analyse_on_disk(&batch, &settings, &opts, &disk);
 
-    let keep = |c: &str| {
-        (a.select.is_empty() || a.select.iter().any(|s| s == c)) && !a.ignore.iter().any(|s| s == c)
-    };
     // Every reported file and every context file with a skipped SHACL run,
     // and the reported files that could not be read.
     let mut checked: Vec<Checked> = Vec::new();
@@ -128,23 +131,27 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
         let mut problems: Vec<Problem> = fr
             .problems
             .into_iter()
-            .filter(|p| file.reported || code(p) == SHACL_SKIPPED)
-            .filter(|p| keep(code(p)))
+            .filter(|p| file.reported || code(&p.diagnostic) == SHACL_SKIPPED)
+            // A skipped SHACL run says the check is incomplete: hidden only
+            // by its code.
+            .filter(|p| {
+                let skipped = code(&p.diagnostic) == SHACL_SKIPPED;
+                shown(&p.diagnostic) || (skipped && keep(SHACL_SKIPPED))
+            })
             .map(|mut p| {
-                if code(&p) == SHACL_SKIPPED {
+                if code(&p.diagnostic) == SHACL_SKIPPED {
                     p.diagnostic.severity = Some(DiagnosticSeverity::WARNING);
                 }
                 p
             })
-            // A skipped SHACL run says the check is incomplete: never hidden.
-            .filter(|p| severity(p) <= a.min_severity || code(p) == SHACL_SKIPPED)
             .collect();
         if !file.reported && problems.is_empty() {
             continue;
         }
         problems.sort_by(|x, y| {
             let (r, s) = (x.diagnostic.range.start, y.diagnostic.range.start);
-            (r.line, r.character, code(x)).cmp(&(s.line, s.character, code(y)))
+            let (cx, cy) = (code(&x.diagnostic), code(&y.diagnostic));
+            (r.line, r.character, cx).cmp(&(s.line, s.character, cy))
         });
         checked.push(Checked {
             shown: &file.shown,
@@ -266,9 +273,9 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
 }
 
 /// A problem's severity as `--min-severity` names it; none is an error.
-fn severity(p: &Problem) -> super::args::Severity {
+fn severity(d: &Diagnostic) -> super::args::Severity {
     use super::args::Severity;
-    match p.diagnostic.severity {
+    match d.severity {
         Some(DiagnosticSeverity::WARNING) => Severity::Warning,
         Some(DiagnosticSeverity::INFORMATION) => Severity::Info,
         Some(DiagnosticSeverity::HINT) => Severity::Hint,
@@ -304,7 +311,7 @@ fn budget(
             .problems
             .iter()
             .enumerate()
-            .map(|(i, p)| (severity(p), f, i))
+            .map(|(i, p)| (severity(&p.diagnostic), f, i))
             .collect();
         ranked.sort_unstable();
         if let Some(n) = per_file
@@ -329,7 +336,7 @@ fn budget(
     }
     for c in checked {
         for p in &c.problems {
-            not_shown.by_severity[severity(p) as usize] += 1;
+            not_shown.by_severity[severity(&p.diagnostic) as usize] += 1;
         }
     }
     for &(s, _, _) in &pool {
