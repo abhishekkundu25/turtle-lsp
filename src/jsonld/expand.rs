@@ -1450,18 +1450,15 @@ impl<'a> Expander<'a, '_, '_, '_> {
         if vocab {
             self.term_use(ctx, s, span);
         }
-        let iri = match self.expand_use(ctx, s, span, UseRole::Id, true, vocab) {
+        match self.expand_use(ctx, s, span, UseRole::Id, true, vocab) {
             IriOr::Iri(iri, form) => return IriUse { iri, span, form },
-            IriOr::Null => {
-                self.drop(span, null_reason(s));
-                Arc::from(s)
-            }
-            // What is written may be an IRI: the node gets none, so it
-            // converts to nothing.
-            IriOr::Refused => Arc::from(""),
-        };
+            IriOr::Null => self.drop(span, null_reason(s)),
+            IriOr::Refused => {}
+        }
+        // What is written may be an IRI: the node gets a keyword, which
+        // converts to nothing, as a keyword-like `@id` does.
         IriUse {
-            iri,
+            iri: Arc::from("@null"),
             span,
             form: Form::Iri,
         }

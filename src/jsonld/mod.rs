@@ -850,6 +850,38 @@ mod tests {
         assert_eq!(p.triples.len(), 23_984);
     }
 
+    /// An `@id` that expands to nothing gives no node, and its one drop:
+    /// a term mapped to `null` (also one written as an absolute IRI, or
+    /// one that is no IRI at all), and an IRI over the parse's budget.
+    #[test]
+    fn an_id_that_expands_to_nothing_is_no_node() {
+        use DropReason::*;
+        for (text, want) in [
+            (
+                r#"{"@context": {"urn:gone": null, "p": {"@id": "urn:p", "@type": "@vocab"}}, "@id": "urn:s", "p": "urn:gone"}"#,
+                [("urn:gone", NullTerm)],
+            ),
+            (
+                r#"{"@context": {"urn:go ne": null, "p": {"@id": "urn:p", "@type": "@vocab"}}, "@id": "urn:s", "p": "urn:go ne"}"#,
+                [("urn:go ne", NullTerm)],
+            ),
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            let got: Vec<_> = d
+                .dropped
+                .iter()
+                .map(|x| (at(text, x.span), x.reason))
+                .collect();
+            assert_eq!(got, want, "{text}");
+            assert_eq!(d.parsed.triples.len(), 0, "{text}");
+        }
+        // Past the budget, the refused ids are one error, and no drop.
+        let (text, _) = long_namespace(2_000, "refused-id");
+        let d = parse_document(&text, None, &NoNetwork::default());
+        assert_eq!(d.parsed.errors.len(), 1);
+        assert_eq!(d.dropped, []);
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{
