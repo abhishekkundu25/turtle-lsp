@@ -25,6 +25,7 @@ import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.testFramework.PsiTestUtil;
 import com.intellij.testFramework.UsefulTestCase;
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture;
+import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl;
 import com.intellij.testFramework.fixtures.IdeaProjectTestFixture;
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory;
 import com.intellij.testFramework.fixtures.TestFixtureBuilder;
@@ -92,8 +93,9 @@ public class IdeFeaturesTest extends UsefulTestCase {
         // and that refresh restarts the daemon. When the refresh lands while
         // the test highlights, the platform throws "changes are not allowed
         // during highlighting". The restart is LSP4IJ's, and the platform's
-        // own switch for it is this one.
-        fixture.canChangeDocumentDuringHighlighting(true);
+        // own switch for it is this one (on the fixture's implementation,
+        // which createCodeInsightFixture returns).
+        ((CodeInsightTestFixtureImpl) fixture).canChangeDocumentDuringHighlighting(true);
         String server = System.getProperty("turtle.lsp.test.server");
         assertTrue("build the server first (cargo build --release): " + server, Files.isRegularFile(Path.of(server)));
         TurtleLspSettings.getInstance().getState().serverPath = server;
