@@ -590,7 +590,8 @@ impl DocFacts {
                 into.push(Keyed {
                     key: text_key(value, lang.as_ref().map(|l| l.as_str())),
                     subject: s,
-                    exact: exact(value),
+                    // No other document shows a comment as it is written.
+                    exact: if t.p == c.comment { 0 } else { exact(value) },
                     statement: t.statement,
                     offset,
                 });
