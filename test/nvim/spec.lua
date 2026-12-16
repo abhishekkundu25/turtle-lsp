@@ -1238,10 +1238,15 @@ check("a buffer saved into another project gets that project's client", function
         return c.root_dir
       end, cs)))
       assert(cs[1].id == cb.id, ext .. ": not the client of b/")
-      -- Every file in b/ (each holds the IRI), none in a/.
-      local files, want = renamed(b, "<http://example.org/"), vim.fn.glob(base .. "/b/*", false, true)
+      -- Every file in b/ (each holds the IRI), none in a/. glob writes
+      -- backslashes on Windows ('shellslash' is off): normalized as `files` are.
+      local files = renamed(b, "<http://example.org/")
+      local want = vim.tbl_map(vim.fs.normalize, vim.fn.glob(base .. "/b/*", false, true))
       table.sort(want)
-      assert(vim.deep_equal(files, want), ext .. ": rename edits " .. table.concat(files, ", "))
+      assert(
+        vim.deep_equal(files, want),
+        ext .. ": rename edits " .. table.concat(files, ", ") .. "; expected " .. table.concat(want, ", ")
+      )
     end
   end)
   wipe_under(base)
