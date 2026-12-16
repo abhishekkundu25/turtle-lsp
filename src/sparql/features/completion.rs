@@ -174,6 +174,22 @@ pub(crate) fn completion_at(
     if iri && !sigil {
         return empty();
     }
+    // After `AS` only a variable goes; `IN` and `NOT IN` follow an operand.
+    if !sigil && prev.is_some_and(|p| keyword_of(q, p) == Some("AS")) {
+        return empty();
+    }
+    let operand = prev.is_some_and(|p| {
+        is_punct(q, p, ")")
+            || matches!(
+                p.kind,
+                TokenKind::Var
+                    | TokenKind::Iri
+                    | TokenKind::PName
+                    | TokenKind::String
+                    | TokenKind::Number
+                    | TokenKind::Boolean
+            )
+    });
 
     if sigil {
         variables(&mut cands, st, typed, Span::new(start as u32, end as u32));
@@ -202,7 +218,9 @@ pub(crate) fn completion_at(
             Context::Top(words) => keywords(&mut cands, &words, typed),
             Context::Expression { aggregates } => {
                 functions(&mut cands, typed, aggregates);
-                keywords(&mut cands, EXPRESSION, typed);
+                let fit = |w: &&str| operand || !w.ends_with("IN");
+                let words: Vec<_> = EXPRESSION.iter().copied().filter(fit).collect();
+                keywords(&mut cands, &words, typed);
                 if aggregates {
                     keywords(&mut cands, &["AS"], typed);
                 }
@@ -824,6 +842,32 @@ mod tests {
             &["NAMED"],
             &["WHERE"],
         );
+    }
+
+    /// Oracle findings S4 and S6: after `AS` only a variable goes; `IN`
+    /// and `NOT IN` follow an operand.
+    #[test]
+    fn an_expression_takes_what_the_token_before_allows() {
+        assert_eq!(
+            offered("SELECT (COUNT(?o) AS |?n) WHERE { ?s ?p ?o }"),
+            Vec::<String>::new()
+        );
+        for text in [
+            "SELECT * WHERE { ?s ?p ?o FILTER(|?o) }",
+            "SELECT * WHERE { ?s ?p ?o FILTER NOT| EXISTS { ?s ?p ?o } }",
+            "SELECT * WHERE { ?s ?p ?o } GROUP BY |?s",
+            "SELECT * WHERE { ?s ?p ?o } ORDER BY DESC(|?s)",
+        ] {
+            let o = offered(text);
+            assert!(
+                !o.iter().any(|l| l == "IN" || l == "NOT IN"),
+                "{text}: {o:?}"
+            );
+        }
+        let o = offered("SELECT * WHERE { ?s ?p ?o FILTER(?o |) }");
+        assert!(o.iter().any(|l| l == "NOT IN"), "{o:?}");
+        let o = offered("SELECT * WHERE { ?s ?p ?o FILTER NOT| EXISTS { ?s ?p ?o } }");
+        assert!(o.iter().any(|l| l == "NOT EXISTS"), "{o:?}");
     }
 
     #[test]
