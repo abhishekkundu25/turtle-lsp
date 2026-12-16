@@ -903,3 +903,17 @@ fn a_relative_iri_reads_with_the_base_in_force_there() {
         .edited("a relative new name");
     assert_eq!(w.text("a.ttl"), text);
 }
+
+/// Re-check 2: each BASE of a query reads against the one before it, as
+/// the evaluator reads them: under `BASE <sub/>` after
+/// `BASE <http://example.org/>`, `<A>` is `http://example.org/sub/A`, and
+/// renamed it stays relative.
+#[test]
+fn a_query_base_reads_against_the_base_before_it() {
+    let a = "<http://example.org/sub/A> <urn:p> 1 .\n";
+    let u = "BASE <http://example.org/>\nBASE <sub/>\nINSERT DATA { <A> <urn:p> 1 }\n";
+    let mut w = Workspace::new("query-bases", &[("a.ttl", a), ("u.ru", u)]);
+    w.rename("a.ttl", "sub/A>", 4, "B")
+        .edited("a relative IRI under two bases");
+    assert_eq!(w.text("u.ru"), u.replace("<A>", "<B>"));
+}

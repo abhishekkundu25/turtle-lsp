@@ -467,16 +467,17 @@ fn written_as(
     }
     let st = q.doc.structure();
     let document = oxiri::Iri::parse(q.uri.clone()).ok();
-    let declared = st.bases.iter().rfind(|b| b.span.end <= r.span.start);
-    let base = match declared {
-        Some(b) => oxiri::IriRef::parse(b.iri.as_str())
-            .ok()
-            .and_then(|i| match &document {
-                Some(doc) => doc.resolve(&i).ok(),
-                None => oxiri::Iri::parse(b.iri.clone()).ok(),
-            }),
-        None => document,
-    };
+    // Each BASE before the use, read against the one before it (the first
+    // against the file's URL), as the evaluator reads them.
+    let before = st.bases.iter().take_while(|b| b.span.end <= r.span.start);
+    let base = before.fold(document, |outer, b| {
+        let read = oxiri::IriRef::parse(b.iri.as_str()).ok();
+        let read = read.and_then(|i| match &outer {
+            Some(o) => o.resolve(&i).ok(),
+            None => oxiri::Iri::parse(b.iri.clone()).ok(),
+        });
+        read.or(outer)
+    });
     match base.and_then(|b| rdf::relative(&b, raw, new_iri)) {
         Some(relative) => Ok(format!("<{relative}>")),
         None => Err(format!(
