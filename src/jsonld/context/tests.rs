@@ -1039,6 +1039,86 @@ fn timing_doubling_nested_contexts_overflow_quickly() {
     run_shared(&cache, &loader, &many).unwrap();
 }
 
+/// A context of `n` terms that each have a scoped context.
+fn scoped_terms(n: usize) -> String {
+    let terms: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#""t{i}": {{"@id": "http://example.org/t{i}", "@context": {{"x": "http://example.org/x"}}}}"#
+            )
+        })
+        .collect();
+    format!(r#"{{"@context": {{{}}}}}"#, terms.join(", "))
+}
+
+/// Terms that each have a scoped context are processed in linear time:
+/// each scoped context is validated over the terms defined so far, and
+/// the validation must not copy them. Twice the terms take at most 2.2
+/// times as long: the best of 40 rounds that take the two sizes in turn,
+/// so that a run on a slower core, or beside another test, does not
+/// decide. A run is short (1 to 3 ms) for that reason: under load, few
+/// runs of 20 ms are undisturbed. The counted test below does not depend
+/// on the clock at all.
+#[test]
+fn timing_many_terms_with_scoped_contexts_process_in_linear_time() {
+    const N: usize = 2_000;
+    let docs = [N, 2 * N].map(|n| (n, root(&scoped_terms(n))));
+    let time = |(n, doc): &(usize, Json)| {
+        let cache = ContextCache::new();
+        let loader = NoNetwork::default();
+        let start = std::time::Instant::now();
+        let c = Processor::with_cache(&loader, &cache)
+            .process(
+                &ActiveContext::new(Some(BASE)),
+                context_of(doc),
+                Some(BASE),
+                Options::default(),
+            )
+            .unwrap();
+        let took = start.elapsed();
+        assert_eq!(c.terms().count(), *n);
+        took
+    };
+    let mut best = [std::time::Duration::MAX; 2];
+    for _ in 0..40 {
+        for (best, doc) in best.iter_mut().zip(&docs) {
+            *best = (*best).min(time(doc));
+        }
+    }
+    let [small, big] = best;
+    eprintln!(
+        "terms with scoped contexts: {N} in {small:?}, {} in {big:?}",
+        2 * N
+    );
+    assert!(
+        big.as_secs_f64() <= small.as_secs_f64() * 2.2,
+        "{N} terms: {small:?}, {} terms: {big:?}",
+        2 * N
+    );
+}
+
+/// The same by what the processing allocates, which no machine's load
+/// changes: twice the terms, at most 2.2 times the bytes.
+#[test]
+fn many_terms_with_scoped_contexts_allocate_in_proportion() {
+    use crate::owx::timing::work::{counted, doubles};
+    doubles("terms with scoped contexts", 2_000, |n| {
+        let text = scoped_terms(n);
+        let doc = root(&text);
+        let (cache, loader) = (ContextCache::new(), NoNetwork::default());
+        let (c, work) = counted(|| {
+            Processor::with_cache(&loader, &cache).process(
+                &ActiveContext::new(Some(BASE)),
+                context_of(&doc),
+                Some(BASE),
+                Options::default(),
+            )
+        });
+        assert_eq!(c.unwrap().terms().count(), n);
+        work
+    });
+}
+
 #[test]
 fn a_compact_iri_splits_at_its_first_colon() {
     for (s, want) in [

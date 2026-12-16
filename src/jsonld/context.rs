@@ -672,9 +672,14 @@ impl Terms {
         overlay.chain(base)
     }
 
-    /// Fold the overlay into the base once it is a sizeable part of it.
+    /// Fold the overlay into the base where that costs no more than the
+    /// overlay does: the base is not shared (only the overlay moves), or
+    /// the overlay is a sizeable part of it (a copy of the base is paid
+    /// for). So the clone of a context that grows term by term starts with
+    /// a small overlay, and copies that alone when it changes a term.
     fn compact(&mut self) {
-        if self.overlay.is_empty() || self.overlay.len() * 4 <= self.base.len() {
+        let shared = Arc::get_mut(&mut self.base).is_none();
+        if self.overlay.is_empty() || shared && self.overlay.len() * 4 <= self.base.len() {
             return;
         }
         let overlay = std::mem::take(&mut self.overlay);
@@ -2303,8 +2308,10 @@ impl<'l> Processor<'l> {
         // 21
         if let Some(m) = member(obj, "@context") {
             // `result` is half built, and keeps changing after this: the
-            // check must not share an id with what it is later.
+            // check must not share an id with what it is later. The check
+            // works on a clone: it must not copy the terms made so far.
             result.id = in_progress_id();
+            result.terms.compact();
             let isolate = std::mem::replace(&mut self.isolate, false);
             let checked = self.process_items(
                 result,
