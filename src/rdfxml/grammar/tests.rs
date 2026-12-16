@@ -1657,6 +1657,28 @@ fn the_first_declaration_of_an_entity_binds_external_or_not() {
     );
 }
 
+/// Review 11/9: a triple term left empty is an error again once the one
+/// past the depth limit is closed.
+#[test]
+fn an_empty_triple_term_after_one_too_deep_is_an_error() {
+    let open = r#"<ex:p rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s">"#;
+    let close = "</rdf:Description></ex:p>";
+    let text = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/s">{}<ex:p rdf:resource="http://example.org/o"/>{}<ex:q rdf:parseType="Triple"></ex:q></rdf:Description></rdf:RDF>"#,
+        open.repeat(129),
+        close.repeat(129)
+    );
+    let p = parse(&text, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(
+        e,
+        [
+            "triple terms nest deeper than 128: this one is not read",
+            "rdf:parseType=\"Triple\" holds exactly one triple"
+        ]
+    );
+}
+
 /// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
 /// first element past it, and its triple term is not read.
 #[test]

@@ -1750,11 +1750,17 @@ impl<'a> Grammar<'a> {
             }
             State::TripleProp { prop, triples, .. } => {
                 self.in_triple -= 1;
+                // Out of the triple terms around the one too deep, the
+                // next empty one is an error again.
+                let too_deep = self.too_deep;
+                if self.in_triple == 0 {
+                    self.too_deep = false;
+                }
                 if end.implied {
                     return;
                 }
                 if triples.len() != 1 {
-                    if !(self.too_deep && triples.is_empty()) {
+                    if !(too_deep && triples.is_empty()) {
                         self.error(
                             content(prop.tag),
                             "rdf:parseType=\"Triple\" holds exactly one triple",
