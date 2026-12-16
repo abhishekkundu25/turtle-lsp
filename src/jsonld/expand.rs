@@ -386,9 +386,10 @@ fn items_of(v: &Json) -> &[Json] {
 }
 
 /// Whether `key` IRI-expands (with `@vocab`) to the keyword `kw`: it is the
-/// keyword, or an alias of it. [`Expander::is_alias`] caches it.
+/// keyword, or an alias of it (a term may start with `@` when it has no
+/// keyword form, as `@1`). [`Expander::is_alias`] caches it.
 fn is_alias_with(ctx: &ActiveContext, key: &str, kw: &str) -> bool {
-    if key.starts_with('@') {
+    if has_keyword_form(key) {
         return key == kw;
     }
     ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(kw)
@@ -1201,6 +1202,26 @@ impl<'a> Expander<'a, '_, '_, '_> {
         Ok(())
     }
 
+    /// The property of a property-valued index: a term's is the context's
+    /// IRI; any other is a new one, charged to the budget.
+    fn index_property(&mut self, ctx: &ActiveContext, key: &str, at: Span) -> Option<Arc<str>> {
+        if let Some(d) = ctx.term(key) {
+            return d.iri.clone();
+        }
+        let iri = match self.iri_bytes <= self.iri_budget {
+            true => expand_iri(ctx, key, false, true),
+            false => None,
+        };
+        match iri {
+            Some(x) if self.charge(x.len()) => Some(Arc::from(x)),
+            None if self.iri_bytes <= self.iri_budget => None,
+            _ => {
+                self.refused(at);
+                None
+            }
+        }
+    }
+
     /// Step 13.8: an index, `@id` or `@type` map.
     fn index_map(
         &mut self,
@@ -1216,24 +1237,8 @@ impl<'a> Expander<'a, '_, '_, '_> {
         let by_id_or_type =
             container.contains(Container::ID) || container.contains(Container::TYPE);
         // 13.8.3.7.2.2: the property of a property-valued index, once per
-        // map. A term's is the context's IRI; any other is a new one.
-        let index_prop: Option<Arc<str>> =
-            if !container.contains(Container::INDEX) || &*index_key == "@index" {
-                None
-            } else if let Some(d) = ctx.term(&index_key) {
-                d.iri.clone()
-            } else if self.iri_bytes > self.iri_budget {
-                self.refused(p.span);
-                None
-            } else {
-                match expand_iri(ctx, &index_key, false, true) {
-                    Some(x) if !self.charge(x.len()) => {
-                        self.refused(p.span);
-                        None
-                    }
-                    x => x.map(Arc::from),
-                }
-            };
+        // map, at the first key that needs it.
+        let mut index_prop: Option<Option<Arc<str>>> = None;
         let mut out = Vec::new();
         for im in map_entries(map) {
             let index: &'a str = &im.key;
@@ -1278,7 +1283,13 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         im.key_span,
                         im.key_inner,
                     );
-                    let Some(prop_iri) = index_prop.clone() else {
+                    let prop_iri = match &index_prop {
+                        Some(iri) => iri.clone(),
+                        None => index_prop
+                            .insert(self.index_property(ctx, &index_key, p.span))
+                            .clone(),
+                    };
+                    let Some(prop_iri) = prop_iri else {
                         continue;
                     };
                     match &mut item {

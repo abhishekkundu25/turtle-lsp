@@ -326,6 +326,10 @@ of `check` is a follow-up, not part of A2-14.
 
 ## Follow-ups
 
+- Review of PR 11, finding 4: step 21 now folds a shared base once the
+  overlay's copies would cost more than it, but sibling contexts that each
+  start again from the same shared base still copy their overlays: about
+  S^1.5 for S scoped terms over them (not a regression; measure first).
 - Issue #217, the limiter of ticket 18: a JSON-LD keystroke parses the
   whole document again (65% of the server's work per keystroke: reader,
   expansion and index, RDF conversion), and the x86 bench row is 15.6 ms

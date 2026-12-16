@@ -960,6 +960,47 @@ mod tests {
         );
     }
 
+    /// A term that starts with `@` but has no keyword form (`@1`) can
+    /// alias `@none` in a language or index map. And a map with no key
+    /// that needs the index property does not expand it: empty maps under
+    /// a long namespace spend none of the IRI budget.
+    #[test]
+    fn index_and_language_maps_read_none_as_written() {
+        let triples = |text: &str| -> Vec<String> {
+            let p = parse(text, None, &NoNetwork::default());
+            assert!(
+                p.errors.is_empty(),
+                "{}: {:?}",
+                &text[..text.len().min(200)],
+                p.errors
+            );
+            p.triples
+                .iter()
+                .map(|t| format!("{:?} {} {:?}", t.s, t.p, t.o))
+                .collect()
+        };
+        let text = r#"{"@context": {"@1": "@none", "l": {"@id": "http://example.org/l", "@container": "@language"}}, "@id": "urn:s", "l": {"@1": "hello"}}"#;
+        let got = triples(text);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("\"hello\"") && got[0].contains("lang: None"),
+            "{got:?}"
+        );
+        let text = r#"{"@context": {"@1": "@none", "p": {"@id": "http://example.org/p", "@container": "@index", "@index": "http://example.org/by"}}, "@id": "urn:s", "p": {"@1": {"@id": "urn:o"}}}"#;
+        let got = triples(text);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("http://example.org/p"), "{got:?}");
+        let long = format!("http://example.org/{}/", "n".repeat(8 * 1024));
+        let nodes: Vec<_> = (0..2_000)
+            .map(|i| format!(r#"{{"@id": "urn:s{i}", "p": {{}}}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"@context": {{"ex": "{long}", "p": {{"@id": "urn:p", "@container": "@index", "@index": "ex:by"}}}}, "@graph": [{}]}}"#,
+            nodes.join(",")
+        );
+        assert_eq!(triples(&text), [""; 0]);
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{
