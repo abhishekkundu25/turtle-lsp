@@ -332,6 +332,14 @@ pub(crate) fn text_key(text: &str, lang: Option<&str>) -> u64 {
     h.finish()
 }
 
+/// A hash of a literal's text as it is written: [`text_key`] is the same for
+/// texts that differ in letter case or in the space around them.
+fn exact(text: &str) -> u32 {
+    let mut h = FxHasher::default();
+    h.write(text.as_bytes());
+    h.finish() as u32
+}
+
 /// The text and language of the literal `k`, an entry of source `s`, was
 /// made from.
 pub(super) fn literal<'a>(s: &'a Slot, k: &Keyed) -> (&'a str, Option<Iri>) {
@@ -561,6 +569,7 @@ impl DocFacts {
                 into.push(Keyed {
                     key: text_key(value, lang.as_ref().map(|l| l.as_str())),
                     subject: s,
+                    exact: exact(value),
                     statement: t.statement,
                     offset,
                 });

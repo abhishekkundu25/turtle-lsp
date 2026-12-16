@@ -496,6 +496,68 @@ fn put_ttl(k: &mut Knowledge, name: &str, body: &str) {
     k.set(&uri, Source::Open, analysis(&uri, &text, &none));
 }
 
+/// What other documents display of a source, beside what their lints read:
+/// the label and definition texts of its subjects, terms or not, and which
+/// IRIs are used as a predicate anywhere. Each step: whether the display
+/// generation moved, and the described generation.
+#[test]
+fn the_display_generation_moves_with_what_other_documents_show_and_only_then() {
+    let mut k = Knowledge::default();
+    let put = |k: &mut Knowledge, name: &str, body: &str| {
+        let before = (k.display_generation(), k.described_generation());
+        put_ttl(k, name, body);
+        let after = (k.display_generation(), k.described_generation());
+        (after.0 > before.0, after.1 > before.1)
+    };
+    // ex:a with a label, a definition, a comment and a value.
+    let a = |[label, definition, comment, value]: [&str; 4], more: &str| {
+        format!(
+            "ex:a rdfs:label \"{label}\" ; skos:definition \"{definition}\" ;\n\
+             rdfs:comment \"{comment}\" ; ex:p \"{value}\" .\n{more}"
+        )
+    };
+    put(&mut k, "a", &a(["Apple", "a fruit", "c", "v"], ""));
+    put(&mut k, "b", "ex:b ex:p ex:a .\n");
+    for (texts, more, display) in [
+        // A label text, where no two subjects share a label before or
+        // after (nothing a lint reads); its letter case and the space
+        // around it alone, which the text keys fold; a definition text.
+        (["Pear", "a fruit", "c", "v"], "", true),
+        (["pear", "a fruit", "c", "v"], "", true),
+        ([" pear", "a fruit", "c", "v"], "", true),
+        ([" pear", "a pome", "c", "v"], "", true),
+        // Not a comment, a literal of another predicate, a second use of a
+        // predicate, or the same again.
+        ([" pear", "a pome", "another", "v"], "", false),
+        ([" pear", "a pome", "another", "Pear"], "", false),
+        (
+            [" pear", "a pome", "another", "Pear"],
+            "ex:a ex:p 2 . # twice\n",
+            false,
+        ),
+        (
+            [" pear", "a pome", "another", "Pear"],
+            "ex:a ex:p 2 . # twice\n",
+            false,
+        ),
+        // A predicate first used.
+        (
+            [" pear", "a pome", "another", "Pear"],
+            "ex:a ex:new 2 .\n",
+            true,
+        ),
+    ] {
+        let moved = put(&mut k, "a", &a(texts, more));
+        assert_eq!(moved, (display, false), "{texts:?} {more}");
+    }
+    // Used in another source too, it stays used until the last use goes.
+    let b = put(&mut k, "b", "ex:b ex:p ex:a ; ex:new ex:a .\n");
+    assert_eq!(b, (false, false));
+    let a_drops = put(&mut k, "a", &a([" pear", "a pome", "another", "Pear"], ""));
+    assert_eq!(a_drops, (false, false));
+    assert_eq!(put(&mut k, "b", "ex:b ex:p ex:a .\n"), (true, false));
+}
+
 fn names(v: Vec<Iri>) -> Vec<String> {
     v.iter()
         .map(|i| i.replace("http://ex.org/", "ex:"))

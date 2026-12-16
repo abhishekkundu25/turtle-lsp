@@ -948,17 +948,18 @@ impl Server {
     /// itself is re-diagnosed right away as usual.
     fn check_described(&mut self) {
         // Analyzes the documents edited in this batch (diagnostics would anyway).
-        let g = self.ws.knowledge().described_generation();
-        if self.refresh.described_moved(g) {
+        let k = self.ws.knowledge();
+        if (self.refresh).moved([k.described_generation(), k.display_generation()]) {
             self.timers
                 .set(Timer::Described, Instant::now() + DESCRIBED_DEBOUNCE);
         }
     }
 
-    /// The pause after a described-set change has passed.
+    /// The pause after a change of the described set, or of what other
+    /// documents display, has passed.
     fn described_settled(&mut self) {
-        let g = self.ws.knowledge().described_generation();
-        if self.refresh.described_settled(g) {
+        let k = self.ws.knowledge();
+        if (self.refresh).settled([k.described_generation(), k.display_generation()]) {
             self.knowledge_changed();
         }
     }

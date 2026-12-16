@@ -7,6 +7,11 @@
 //! document that can change its diagnostics bumps the knowledge generation
 //! ([`Refresh::knowledge_changed`]); the client is asked to pull again only
 //! when a report went out since it was last asked.
+//!
+//! What an edit of one document changes for the others is acted on once
+//! typing pauses ([`Refresh::moved`], [`Refresh::settled`]): a change of
+//! what their lints read is a change of knowledge, a change of what they
+//! display alone asks for the display refreshes and nothing else.
 
 use super::client::Client;
 use lsp_types::request::Request as _;
@@ -23,10 +28,10 @@ pub(super) struct Refresh {
     reported: bool,
     /// The generation moved after a report went out: refresh at end of batch.
     refresh_needed: bool,
-    /// The knowledge index's described generation last acted on.
-    described_seen: u64,
-    /// The one the pause was last started for.
-    described_armed: u64,
+    /// The knowledge index's described and display generations last acted
+    /// on, and those the pause was last started for.
+    seen: [u64; 2],
+    armed: [u64; 2],
     /// `workspace/{inlayHint,semanticTokens,codeLens}/refresh`, those the
     /// client supports.
     display_refresh: Vec<&'static str>,
@@ -46,8 +51,8 @@ impl Refresh {
             generation: 0,
             reported: false,
             refresh_needed: false,
-            described_seen: 0,
-            described_armed: 0,
+            seen: [0; 2],
+            armed: [0; 2],
             display_refresh,
             display_stale: false,
         }
@@ -79,16 +84,20 @@ impl Refresh {
         format!("{version}:{}:{described}", self.generation)
     }
 
-    /// The described generation moved since the pause was last started:
-    /// start it again. A batch that leaves it alone does not postpone it.
-    pub(super) fn described_moved(&mut self, described: u64) -> bool {
-        described != std::mem::replace(&mut self.described_armed, described)
+    /// The described or the display generation (`now`) moved since the
+    /// pause was last started: start it again. A batch that leaves them
+    /// alone does not postpone it.
+    pub(super) fn moved(&mut self, now: [u64; 2]) -> bool {
+        now != std::mem::replace(&mut self.armed, now)
     }
 
-    /// Act on described generation `described`: true when it moved since
-    /// last acted on (and knowledge changed).
-    pub(super) fn described_settled(&mut self, described: u64) -> bool {
-        described != std::mem::replace(&mut self.described_seen, described)
+    /// Act on the generations `now`: true when the described generation
+    /// moved since last acted on (and knowledge changed). When only the
+    /// display generation did, what open documents display is stale.
+    pub(super) fn settled(&mut self, now: [u64; 2]) -> bool {
+        let seen = std::mem::replace(&mut self.seen, now);
+        self.display_stale |= now[1] != seen[1];
+        now[0] != seen[0]
     }
 
     /// End of a batch: ask the client for the refreshes due.
@@ -176,7 +185,25 @@ mod tests {
         assert_eq!(r.report_id("disk", 7), "disk:1:7");
         // The pause starts once per move of the described generation, and
         // it is acted on once.
-        assert!(r.described_moved(7) && !r.described_moved(7));
-        assert!(r.described_settled(7) && !r.described_settled(7));
+        assert!(r.moved([7, 0]) && !r.moved([7, 0]));
+        assert!(r.settled([7, 0]) && !r.settled([7, 0]));
+    }
+
+    #[test]
+    fn a_display_change_asks_for_the_display_refreshes_and_no_diagnostics() {
+        let (tx, rx) = memory();
+        let mut client = Client::new(tx);
+        let mut r = Refresh::new(true, true, vec!["workspace/inlayHint/refresh"]);
+        let id = r.report_id("1", 0);
+        assert!(r.moved([0, 1]) && !r.moved([0, 1]));
+        r.send(&mut client);
+        assert!(requests(&rx).is_empty(), "not before the pause has passed");
+        assert!(!r.settled([0, 1]), "no knowledge changed");
+        r.send(&mut client);
+        assert_eq!(requests(&rx), ["workspace/inlayHint/refresh"]);
+        assert_eq!(r.report_id("1", 0), id);
+        assert!(!r.settled([0, 1]));
+        r.send(&mut client);
+        assert!(requests(&rx).is_empty());
     }
 }

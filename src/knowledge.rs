@@ -64,6 +64,8 @@ struct Keyed {
     /// [`text_key`] of the literal.
     key: u64,
     subject: Iri,
+    /// A hash of the literal's text as written, which the key folds.
+    exact: u32,
     /// Where its triple is: the statement, and how many triples after the
     /// statement's first ([`DocFacts::firsts`]). An edit before the
     /// statement that adds no statement leaves it as it was.
@@ -252,6 +254,8 @@ pub struct Knowledge {
     generation: u64,
     /// See [`Knowledge::described_generation`].
     described_generation: u64,
+    /// See [`Knowledge::display_generation`].
+    display_generation: u64,
     /// What the last change changed: see [`Changes`].
     changes: Changes,
     /// Text key -> workspace sources with an entry under it, per [`Index`].

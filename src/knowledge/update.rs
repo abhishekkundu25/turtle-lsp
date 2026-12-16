@@ -35,6 +35,13 @@ impl Knowledge {
         self.described_generation
     }
 
+    /// Bumped when a change can alter what other documents display and no
+    /// lint reads: the label or definition text of a subject (a term or
+    /// not), or whether an IRI is used as a predicate anywhere.
+    pub(crate) fn display_generation(&self) -> u64 {
+        self.display_generation
+    }
+
     /// Note each namespace of `own_before` (whether it was own before the
     /// change) that changed sides.
     fn settle_namespaces(&mut self, own_before: FxHashMap<Iri, bool>) {
@@ -405,13 +412,13 @@ impl Knowledge {
         let old = self.slots[id as usize].take();
         let none = DocFacts::default();
         let mut own_before = FxHashMap::default();
-        self.apply(
-            id,
-            ws,
+        let (was, now) = (
             old.as_ref().map_or(&none, |s| &s.facts),
             new.as_ref().map_or(&none, |s| &s.facts),
-            &mut own_before,
         );
+        if self.apply(id, ws, was, now, &mut own_before) {
+            self.display_generation += 1;
+        }
         self.slots[id as usize] = new;
         self.settle_namespaces(own_before);
         self.settle_texts(texts);
@@ -427,7 +434,9 @@ impl Knowledge {
     /// Change what source `id` contributes from `old` to `new` (an empty
     /// [`DocFacts`]: no version). Only where the two differ is the index
     /// looked up: facts that give the same IRIs and keys in each role, after
-    /// a keystroke inside a comment for one, leave it as it is.
+    /// a keystroke inside a comment for one, leave it as it is. Whether
+    /// what other documents display changed
+    /// ([`Knowledge::display_generation`]).
     fn apply(
         &mut self,
         id: DocId,
@@ -435,7 +444,7 @@ impl Knowledge {
         old: &DocFacts,
         new: &DocFacts,
         own_before: &mut FxHashMap<Iri, bool>,
-    ) {
+    ) -> bool {
         let entries = &mut self.entries;
         let namespaces = &mut self.namespaces;
         let changes = &mut self.changes;
@@ -453,8 +462,9 @@ impl Knowledge {
                 lost.push(iri);
             }
         });
+        let mut predicates = false;
         diff(&old.predicates, &new.predicates, |iri, add| {
-            step(&mut entry(entries, iri).predicate, add);
+            predicates |= step(&mut entry(entries, iri).predicate, add);
             if !add {
                 lost.push(iri);
             }
@@ -512,7 +522,7 @@ impl Knowledge {
             });
             self.apply_curation(old, new);
         }
-        self.repost(id, old, new);
+        let texts = self.repost(id, old, new);
         for iri in lost {
             if let Some(e) = self.entries.get(&iri)
                 && e.is_empty()
@@ -529,6 +539,7 @@ impl Knowledge {
                 }
             }
         }
+        predicates || texts
     }
 
     /// Change one workspace source's curation facts from `old` to `new`,
@@ -610,15 +621,18 @@ impl Knowledge {
         (self.terms, self.deprecations) = (terms, deprecations);
     }
 
-    /// Change the text postings of source `id` from `old` to `new`.
-    fn repost(&mut self, id: DocId, old: &DocFacts, new: &DocFacts) {
+    /// Change the text postings of source `id` from `old` to `new`. Whether
+    /// its labels or definitions differ, as [`repost`] compares them.
+    fn repost(&mut self, id: DocId, old: &DocFacts, new: &DocFacts) -> bool {
+        let mut shown = false;
         for index in Index::ALL {
             let postings = match index {
                 Index::Label => &mut self.labels,
                 Index::Definition => &mut self.definitions,
                 Index::Comment => &mut self.comments,
             };
-            repost(postings, id, index.of(old), index.of(new));
+            shown |= repost(postings, id, index.of(old), index.of(new)) && index != Index::Comment;
         }
+        shown
     }
 }
