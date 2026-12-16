@@ -114,10 +114,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Turtle
     createClient: (options) => {
       const client = new WorkerClient(serverWorker(script, engine), options)
       current = client
-      // Every start sends every file (a new worker has none; to the same
-      // worker, after the client's own restart, a file sent again changes nothing).
+      // Every start sends `turtle-lsp.json`, then every file (a new worker
+      // has none; to the same worker, after the client's own restart, a file
+      // sent again changes nothing): the files are read with the settings.
       client.onDidChangeState((e) => {
-        if (e.newState === State.Running && current === client) void (files.sendAll(), reloadSettings())
+        if (e.newState === State.Running && current === client) void reloadSettings().finally(() => files.sendAll())
       })
       return client
     },
