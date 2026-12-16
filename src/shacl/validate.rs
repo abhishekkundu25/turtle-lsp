@@ -965,6 +965,8 @@ impl Compiler<'_, '_> {
             .objects(parent, v.property)
             .flat_map(|ps| g.objects(ps, v.qualified_value_shape))
             .collect();
+        #[cfg(test)]
+        SIBLINGS_READ.with(|c| c.set(c.get() + nodes.len()));
         dedup(&mut nodes);
         let found: Rc<[ShapeIx]> = self.shapes(nodes).into();
         self.qualified.insert(parent, found.clone());
@@ -1004,6 +1006,8 @@ impl Compiler<'_, '_> {
                     for parent in parents {
                         all.extend(self.qualified_of(parent).iter());
                     }
+                    #[cfg(test)]
+                    SIBLINGS_READ.with(|c| c.set(c.get() + all.len()));
                     all.sort_unstable();
                     all.dedup();
                     all.into()
@@ -1084,6 +1088,8 @@ thread_local! {
     static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Checks whose answers [`Run::settle`] looked at.
     static SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Sibling shapes read to make the sibling lists of qualified shapes.
+    static SIBLINGS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {

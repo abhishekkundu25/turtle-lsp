@@ -1986,39 +1986,21 @@ pub(crate) fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut(
 
 /// A4-12: the siblings were found again for each child, with a scan of a
 /// growing list: cubic in the children (base, best of three with the
-/// parse: 0.137 s for 1,600 children, 0.851 s for 3,200). Now twice the
-/// children take at most 2.2 times the time plus 5 ms (median of seven
-/// rounds);
-/// N = 80,000, as 1,600 take about 2 ms.
+/// parse: 0.137 s for 1,600 children, 0.851 s for 3,200). The sibling
+/// shapes read to make the lists now grow with the children: twice the
+/// children, at most 2.05 times the reads (the work, not the time, which a
+/// shared machine makes noisy).
 #[test]
-fn timing_disjoint_qualified_siblings_compile_in_linear_time() {
-    let graph = |n: usize| {
-        let p = parse(
-            &format!("{HEAD}{}", disjoint_siblings(n)),
-            &PrefixMap::default(),
-            Syntax::Turtle,
-        );
-        assert!(p.errors.is_empty(), "{:?}", p.errors);
-        p
-    };
-    let (small, large) = (graph(80_000), graph(160_000));
-    let (small, large) = (Graph::new(&[&small.triples]), Graph::new(&[&large.triples]));
-    let validate = |g: &Graph| {
-        let r = report_over(
-            g,
-            Arc::new(|| false),
-            None,
-            MIN_BATCH,
-            Budget::default(),
-            |_| true,
-            now,
-        )
-        .unwrap();
+fn disjoint_qualified_siblings_are_read_in_linear_work() {
+    let reads = |n: usize| {
+        SIBLINGS_READ.with(|c| c.set(0));
+        let r = bounded(&disjoint_siblings(n), Budget::default(), || false).unwrap();
         assert_eq!((r.results.len(), r.failures.len()), (0, 0));
+        SIBLINGS_READ.with(|c| c.get())
     };
-    let (n, two_n) = median_alternating(&mut || validate(&small), &mut || validate(&large));
-    assert!(n >= 0.02, "{n}");
-    assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
+    let (n, two_n) = (reads(1_600), reads(3_200));
+    assert!(n >= 1_600, "{n}");
+    assert!(two_n as f64 <= 2.05 * n as f64, "{n} {two_n}");
 }
 
 /// A child of two parents has the qualified value shapes of both as

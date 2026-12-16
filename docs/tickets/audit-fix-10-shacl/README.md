@@ -284,8 +284,12 @@ Each has a recommendation the ticket is written for.
   passed 2 runs in 5 at load 40, where the larger size loses more to cache
   contention (2.4 to 3.2 times). The work is linear: the SHACL part of
   `check` (`check` minus `check --no-shacl`) retires 0.27e9, 0.49e9 and
-  0.99e9 instructions for 20,000, 40,000 and 80,000 children. One run on a
-  quiet machine is needed before merge.
+  0.99e9 instructions for 20,000, 40,000 and 80,000 children. As a wall
+  time test it still failed 2 runs of 19 at load 3.5 to 5, so it was
+  replaced by `disjoint_qualified_siblings_are_read_in_linear_work`: a
+  test counter of the sibling shapes read to make the lists, at 1,600 and
+  3,200 children, twice the children at most 2.05 times the reads. With
+  ticket 04 reverted it reads 2,560,000 and 10,240,000 (4 times).
 - **07:** user story 15 holds for the compile, not for roots times
   datasets: each dataset still visits every root shape. The S7-12 test
   therefore puts its N node shapes under one root (`sh:node` to each);
@@ -406,19 +410,16 @@ Each has a recommendation the ticket is written for.
   on the base (ticket 23: `check .` at N = 200, base 7.80e9 and head
   7.75e9 instructions). Each dataset also still visits every root shape.
   Both are in Follow-ups.
-- **Three timing tests need one run on a quiet machine before merge:**
-  `timing_disjoint_qualified_siblings_compile_in_linear_time` (ticket 04),
+- **Two timing tests need one run on a quiet machine before merge:**
   `timing_shape_checks_over_many_focus_nodes_are_linear` (ticket 06) and
   `features::shacl_validate::tests::timing_a_run_grows_with_the_documents_and_datasets`
   (ticket 23). They time the median of alternating rounds and failed some
   runs at load 40 to 50. In the close-out each passed alone at load 11 to
-  22. Run again at load 3.5 to 5, the tests of 06 and 23 passed 3 runs of
-  3, and the test of 04 failed 2 runs of 19 (once 0.0794 s against
-  0.0330 s, 2.4 times; it allows 2.2 times plus 5 ms). The test is new in
-  this PR, so `main` has no result to compare; on `main` the compile is
-  cubic. The instructions of the SHACL part grow linearly (Departures,
-  04), so this is the test's margin, not the code: a decision for the
-  maintainer.
+  22, and 3 runs of 3 at load 3.5 to 5. The scaling test of ticket 04
+  failed 2 runs of 19 at load 3.5 to 5 (once 2.4 times against 2.2 times
+  plus 5 ms), with instructions that grow linearly: it now counts the
+  sibling shapes read, not the time
+  (`disjoint_qualified_siblings_are_read_in_linear_work`).
 
 ## Validation (17 December 2026)
 
