@@ -386,6 +386,33 @@ fn a_sparql_document_does_not_rerun_reasoning() {
     assert!(e.server.timers.is_set(Timer::ReasoningTyping));
 }
 
+/// A SPARQL document adds no triples to validate either: with
+/// `shacl.onType` on (the default), editing one schedules no validation
+/// and starts none. An RDF document does.
+#[test]
+fn a_sparql_edit_does_not_validate_again() {
+    let mut e = embedded();
+    open(&mut e, "file:///w/a.ttl", TTL);
+    let q = "file:///w/q.rq";
+    e.handle(vec![notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": q, "languageId": "sparql", "version": 1, "text": "SELECT * { ?s ?p ?o }"}}),
+    )]);
+    e.server.timers.clear(Timer::ShaclTyping);
+    let before = e.server.shacl.generation();
+    e.handle(vec![notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": q, "version": 2}, "contentChanges": [{"text": "ASK { ?s ?p ?o }"}]}),
+    )]);
+    assert!(!e.server.timers.is_set(Timer::ShaclTyping));
+    assert_eq!(e.server.shacl.generation(), before);
+    e.handle(vec![notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": "file:///w/a.ttl", "version": 2}, "contentChanges": [{"text": TTL}]}),
+    )]);
+    assert!(e.server.timers.is_set(Timer::ShaclTyping));
+}
+
 /// A server on threads, with progress, and its client's end.
 fn threaded() -> (Server, wire::Outbox) {
     let (here, host) = wire::memory();

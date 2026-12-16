@@ -787,7 +787,8 @@ impl Server {
         // As for a request: it sees the current text.
         self.publish_dirty();
         self.ensure_indexed();
-        let (hover, wait) = self.session().hover_or_wait(&held.uri, held.pos);
+        let patience = self.hover_patience();
+        let (hover, wait) = self.session().hover_or_wait(&held.uri, held.pos, patience);
         if let Some(ended) = wait
             && self.hovers.hold(id.clone(), held, ended)
         {
@@ -799,6 +800,15 @@ impl Server {
                 .client
                 .send(Response::new_err(id, code as i32, message)),
         };
+    }
+
+    /// How long a hover waits here for its proofs: on threads not at all,
+    /// it is held at once ([`hovers`]) and the main loop goes on.
+    fn hover_patience(&self) -> std::time::Duration {
+        match self.spawn {
+            Spawn::Thread => std::time::Duration::ZERO,
+            Spawn::Inline => crate::reasoning::HOVER_WAIT,
+        }
     }
 
     /// The initial index arrived, or its thread ended without one.
@@ -1075,13 +1085,13 @@ impl Server {
                         self.enc,
                     );
                     self.after_edit(fx);
-                    // SHACL results stay until typing pauses (or the next save).
-                    if self.layers.settings().shacl_on_type {
+                    // SHACL results stay until typing pauses (or the next save);
+                    // a SPARQL document adds no triples to validate.
+                    if rdf && self.layers.settings().shacl_on_type {
                         self.timers
                             .set(Timer::ShaclTyping, Instant::now() + SHACL_TYPING_DEBOUNCE);
                     }
-                    // So do the reasoning findings; a SPARQL document adds no
-                    // triples to reason over.
+                    // So do the reasoning findings.
                     if rdf {
                         self.reason_after_typing();
                     }
@@ -1693,7 +1703,8 @@ impl Server {
                     .as_ref()
                     .filter(|_| self.spawn == Spawn::Thread)
                     .map(|r| hovers::Hovers::deadline(r.hover_limit()));
-                let (hover, wait) = self.session().hover_or_wait(uri, at.position);
+                let patience = self.hover_patience();
+                let (hover, wait) = self.session().hover_or_wait(uri, at.position, patience);
                 if let (Some(ended), Some(deadline)) = (wait, deadline) {
                     let held = hovers::Held {
                         uri: uri.to_string(),

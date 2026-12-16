@@ -24,15 +24,17 @@ impl Session<'_> {
     /// project's. The server asks [`Session::hover_or_wait`].
     #[cfg(test)]
     pub(crate) fn hover(&mut self, uri: &str, pos: Position) -> Option<Hover> {
-        self.hover_or_wait(uri, pos).0
+        self.hover_or_wait(uri, pos, crate::reasoning::HOVER_WAIT).0
     }
 
     /// [`Session::hover`], and when its proofs are still being searched
-    /// for, what ends when that search does: hovering again then has them.
+    /// for after `patience`, what ends when that search does: hovering
+    /// again then has them.
     pub(crate) fn hover_or_wait(
         &mut self,
         uri: &str,
         pos: Position,
+        patience: std::time::Duration,
     ) -> (Option<Hover>, Option<crossbeam_channel::Receiver<()>>) {
         let Some(doc) = self.doc(uri) else {
             return (None, None);
@@ -43,7 +45,7 @@ impl Session<'_> {
         };
         let k = self.ws.knowledge();
         match doc {
-            Doc::Rdf(a) => hover::hover_or_wait(&a, k, self.enc, pos, reasoning),
+            Doc::Rdf(a) => hover::hover_or_wait(&a, k, self.enc, pos, reasoning, patience),
             Doc::Sparql(q) => (sparql_features::hover(&q, k, self.enc, pos), None),
         }
     }

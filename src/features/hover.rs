@@ -11,19 +11,20 @@ use crate::vocab::{TermKind, VOCABS};
 use crate::workspace::uri_to_path;
 use lsp_types::*;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Inferred types a hover lists; the rest are counted.
 const MAX_INFERRED: usize = 20;
 
 pub fn hover(a: &Analysis, k: &Knowledge, enc: Encoding, pos: Position) -> Option<Hover> {
-    hover_or_wait(a, k, enc, pos, None).0
+    hover_or_wait(a, k, enc, pos, None, HOVER_WAIT).0
 }
 
 /// [`hover`], and on a resource, with `reasoning` on, the types reasoning
 /// infers for it after what [`hover`] says (see [`inferred`]); `reasoning`
 /// holds the project's prefixes for `a` too, which the proofs are named
 /// with after `a`'s own ([`Naming`]). When the proofs are still being
-/// searched for, also what ends when that search does
+/// searched for after `patience`, also what ends when that search does
 /// ([`Shared::search_ended`]): asked again then, the hover has them, or
 /// starts their search.
 pub(crate) fn hover_or_wait(
@@ -32,9 +33,10 @@ pub(crate) fn hover_or_wait(
     enc: Encoding,
     pos: Position,
     reasoning: Option<(&Arc<Shared>, Arc<PrefixMap>)>,
+    patience: Duration,
 ) -> (Option<Hover>, Option<crossbeam_channel::Receiver<()>>) {
     let mut wait = None;
-    let hover = hover_with(a, k, enc, pos, reasoning, &mut wait);
+    let hover = hover_with(a, k, enc, pos, reasoning, patience, &mut wait);
     (hover, wait)
 }
 
@@ -44,6 +46,7 @@ fn hover_with(
     enc: Encoding,
     pos: Position,
     reasoning: Option<(&Arc<Shared>, Arc<PrefixMap>)>,
+    patience: Duration,
     wait: &mut Option<crossbeam_channel::Receiver<()>>,
 ) -> Option<Hover> {
     let offset = a.offset(enc, pos)?;
@@ -121,7 +124,7 @@ fn hover_with(
     let label = text_label.unwrap_or_else(|| short(&r.iri, &prefixes));
     let mut body = describe_iri(&r.iri, &label, k, &prefixes)?;
     if let Some((shared, project)) = reasoning {
-        let types = shared.inferred_types(&r.iri, HOVER_WAIT);
+        let types = shared.inferred_types(&r.iri, patience);
         if matches!(types, Types::Pending(_)) {
             *wait = shared.search_ended();
         }
