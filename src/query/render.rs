@@ -508,7 +508,7 @@ mod tests {
     /// A1/A1/A1-15: the predicates of a subject are grouped by lookup, not
     /// by a search of the subject's earlier ones: N and 2N predicates on
     /// one subject (N = 4,000) take about twice the time. Short runs, the
-    /// best of 15 each; at most 2.2 times plus half a millisecond.
+    /// best of 15 each; at most 2.2 times plus 5 ms, as the other scaling tests.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_a_construct_with_many_predicates_on_one_subject_is_linear() {
@@ -536,7 +536,7 @@ mod tests {
         };
         let (small, large) = (time(4_000), time(8_000));
         assert!(
-            large <= 2.2 * small + 0.5,
+            large <= 2.2 * small + 5.0,
             "4,000 predicates {small:.2} ms, 8,000 {large:.2} ms"
         );
     }

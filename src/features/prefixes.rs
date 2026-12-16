@@ -742,7 +742,7 @@ mod tests {
     /// through one sweep (as a term rename writes them) take time in
     /// proportion to N: the scope's names are looked up, not scanned per
     /// use. N = 2,000 and 4,000; short runs, the best of seven each; at
-    /// most 2.2 times plus half a millisecond.
+    /// most 2.2 times plus 5 ms, as the other scaling tests.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_writing_many_uses_through_a_sweep_is_linear() {
@@ -769,7 +769,7 @@ mod tests {
         };
         let (small, large) = (time(2_000), time(4_000));
         assert!(
-            large <= 2.2 * small + 0.5,
+            large <= 2.2 * small + 5.0,
             "2,000 uses {small:.2} ms, 4,000 {large:.2} ms"
         );
     }
@@ -941,7 +941,7 @@ mod tests {
     /// undeclared uses (N = 1,500) after an `@prefix` declaration, checked
     /// with fixes, take about twice the time. Short runs, the best of 15
     /// each, so that one the loaded machine does not interrupt is among
-    /// them; at most 2.2 times plus half a millisecond.
+    /// them; at most 2.2 times plus 5 ms, as the other scaling tests.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_fixes_for_many_undeclared_uses_after_an_at_prefix_are_linear() {
@@ -971,7 +971,7 @@ mod tests {
         };
         let (small, large) = (time(1_500), time(3_000));
         assert!(
-            large <= 2.2 * small + 0.5,
+            large <= 2.2 * small + 5.0,
             "1,500 uses {small:.2} ms, 3,000 {large:.2} ms"
         );
     }

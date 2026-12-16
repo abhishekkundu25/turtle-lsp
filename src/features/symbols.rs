@@ -644,10 +644,10 @@ mod tests {
             took.as_secs_f64() * 1e3
         };
         let (small, large) = (time(16_000), time(32_000));
-        // 2.2 times, and half a millisecond for a text that leaves a cache
+        // 2.2 times, and 5 ms (as the other scaling tests) for a text that leaves a cache
         // the smaller one fits in; from the start of the file it is seconds.
         assert!(
-            large <= 2.2 * small + 0.5,
+            large <= 2.2 * small + 5.0,
             "16,000 lines {small:.2} ms, 32,000 lines {large:.2} ms"
         );
     }

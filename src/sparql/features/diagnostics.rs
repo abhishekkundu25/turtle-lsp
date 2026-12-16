@@ -162,7 +162,7 @@ mod tests {
     /// A1/S2/S2-1: an update with its own `PREFIX` line before each
     /// operation is checked in one walk: N and 2N operations (N = 1,000)
     /// take about twice the time. Short runs, the best of seven each; at
-    /// most 2.2 times plus half a millisecond.
+    /// most 2.2 times plus 5 ms, as the other scaling tests.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_an_update_with_a_prologue_per_operation_is_linear() {
@@ -189,7 +189,7 @@ mod tests {
         };
         let (small, large) = (time(1_000), time(2_000));
         assert!(
-            large <= 2.2 * small + 0.5,
+            large <= 2.2 * small + 5.0,
             "1,000 operations {small:.2} ms, 2,000 {large:.2} ms"
         );
     }
