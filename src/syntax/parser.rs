@@ -564,7 +564,7 @@ pub(crate) fn statement_restriction(
 ) -> Option<SyntaxError> {
     let newline = |a: u32, b: u32| {
         let (a, b) = (a.min(b) as usize, a.max(b) as usize);
-        src.as_bytes()[a..b].contains(&b'\n')
+        lines::has_break(&src[a..b])
     };
     let m = if prev_end.is_some_and(|end| !newline(end, span.start)) {
         NT_ONE_PER_LINE

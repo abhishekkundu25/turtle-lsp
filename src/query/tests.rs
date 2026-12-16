@@ -252,6 +252,27 @@ fn update_is_unsupported() {
     assert!(matches!(r, Err(QueryError::Unsupported(_))));
 }
 
+/// The line of a syntax error is the one `check` reports: a line ends at
+/// `\n`, `\r\n` or a lone `\r`.
+#[test]
+fn a_syntax_error_in_a_cr_only_query_has_its_line() {
+    let d = people();
+    for end in ["\r", "\r\n", "\n"] {
+        let q = format!("SELECT * WHERE {{{end}  ?s ?p ?o }}{end}BAD");
+        let Err(QueryError::Syntax {
+            offset,
+            line,
+            column,
+            ..
+        }) = run_on(&[&d], &q)
+        else {
+            panic!()
+        };
+        assert_eq!((line, column), (3, 1), "{end:?}");
+        assert_eq!(&q[offset..], "BAD", "{end:?}");
+    }
+}
+
 #[test]
 fn syntax_error_has_its_position() {
     let d = people();

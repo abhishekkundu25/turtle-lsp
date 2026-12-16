@@ -7,6 +7,7 @@
 
 mod iri;
 pub mod lexer;
+pub(crate) mod lines;
 pub(crate) mod names;
 mod parser;
 pub(crate) mod sniff;

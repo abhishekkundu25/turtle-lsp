@@ -5,6 +5,7 @@
 
 use crate::sparql;
 use crate::syntax::lexer::{Kind, Token};
+use crate::syntax::lines::starts_line;
 pub use crate::syntax::splice::Fallback;
 use crate::syntax::splice::{self, Change, Edit, Window};
 use crate::syntax::{self, Iri, IriKey, IriMap, Node, Parsed, PrefixMap, Ref, Span, Syntax};
@@ -774,16 +775,6 @@ impl LineIndex {
         }
         scanned(x - from);
         u32::try_from(want + (x - start) as u64 - units).ok()
-    }
-}
-
-/// Whether a line starts at byte `x` of `text`: after a `\n`, or after a
-/// `\r` that no `\n` follows.
-fn starts_line(b: &[u8], x: usize) -> bool {
-    match b.get(x.wrapping_sub(1)) {
-        Some(b'\n') => true,
-        Some(b'\r') => b.get(x) != Some(&b'\n'),
-        _ => false,
     }
 }
 

@@ -17,7 +17,7 @@ use crate::jsonld::context_edit::Tokens;
 use crate::knowledge::Knowledge;
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::newline;
-use crate::syntax::{Family, Iri, Node, Severity, Span, Syntax};
+use crate::syntax::{Family, Iri, Node, Severity, Span, Syntax, lines};
 use crate::vocab::VOCABS;
 use crate::workspace::{PREFIX_FILE, file_uri_name};
 use lsp_types::*;
@@ -204,8 +204,14 @@ pub(crate) fn candidate_title(prefix: &str, c: &PrefixCandidate, keyword: &str) 
 /// is alone on them, else just the directive.
 pub(crate) fn removal(text: &str, span: Span) -> Span {
     let (start, end) = (span.start as usize, span.end as usize);
-    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+    let line_start = lines::line_start(text, start);
+    // Past the line's break: a `\r\n` is one.
+    let line_end = lines::line_end(text, end);
+    let line_end = match &text.as_bytes()[line_end..] {
+        [b'\r', b'\n', ..] => line_end + 2,
+        [_, ..] => line_end + 1,
+        [] => line_end,
+    };
     let alone = text[line_start..start].trim().is_empty() && text[end..line_end].trim().is_empty();
     if alone {
         Span::new(line_start as u32, line_end as u32)
@@ -1181,6 +1187,20 @@ mod tests {
             out.replace_range(s as usize..e as usize, &t);
         }
         out
+    }
+
+    /// A directive alone on its line goes with its line, whatever ends the line.
+    #[test]
+    fn a_removed_prefix_takes_its_line_with_any_line_end() {
+        for end in ["\n", "\r\n", "\r"] {
+            let text = format!(
+                "@prefix ex: <http://e/> .{end}@prefix u: <http://u/> .{end}ex:s ex:p ex:o .{end}"
+            );
+            let (a, actions) = fixes("file:///t/doc.ttl", &text);
+            let out = applied(&a, &actions, "Remove unused prefix");
+            let want = format!("@prefix ex: <http://e/> .{end}ex:s ex:p ex:o .{end}");
+            assert_eq!(out, want, "{end:?}");
+        }
     }
 
     /// Removing a directive between two names keeps them apart.
