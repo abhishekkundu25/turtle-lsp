@@ -30,6 +30,7 @@
 //! the tag's `>`: it is replaced only to where the IRI typed ends, as one
 //! not closed.
 
+pub(crate) use super::grammar::names_element;
 use super::xml::cursor::{At, Document, Element};
 use super::xml::{self, Tag};
 use crate::syntax::{RDF, Span, has_scheme};
@@ -311,7 +312,16 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
             (Slot::Value { of, quote, entity }, span)
         }
         At::AttrName(a) => {
-            let attrs = tag_attrs(&content, &a.tag);
+            // A tag being typed takes any attribute; one that is complete
+            // has its content, and in a triple term its triples, already.
+            let end = xml::raw_attrs(text, a.tag.name.span.end as usize, |_| {});
+            let complete = end.how != xml::TagEnd::Cut;
+            let body = if complete {
+                body(text, &a.tag, &c.open)
+            } else {
+                Body::Empty
+            };
+            let attrs = tag_attrs(&content, &a.tag, body, in_triple && complete);
             if attrs.is_empty() {
                 return None;
             }
@@ -397,13 +407,43 @@ fn property_content(e: &Element<'_>) -> Content {
     }
 }
 
+/// What follows the start tag of a property element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// Nothing: [`body`].
+    Empty,
+    /// Character data: a literal, which takes a datatype.
+    Text,
+    /// Markup: a node element, or what this does not read past.
+    Markup,
+}
+
+/// What the body of `tag`, in the elements `open`, starts with. It has
+/// none when it is empty (`/>`, as the scanner reads the tag), or when what
+/// follows its start tag, after white space, is the end of the text or an
+/// end tag that closes it: its own or an open element's. One that closes
+/// nothing the scanner passes over, and what follows it is the body.
+fn body(text: &str, tag: &Tag<'_>, open: &[Element<'_>]) -> Body {
+    let after = text
+        .get(tag.span.end as usize..)
+        .unwrap_or("")
+        .trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let closes = |end: &str| {
+        let name = &end[..end.bytes().position(xml::ends_name).unwrap_or(end.len())];
+        name == tag.name.raw || open.iter().any(|e| e.tag.name.raw == name)
+    };
+    if tag.empty || after.is_empty() || after.strip_prefix("</").is_some_and(closes) {
+        Body::Empty
+    } else if after.starts_with('<') && !after.starts_with("<![CDATA[") {
+        Body::Markup
+    } else {
+        Body::Text
+    }
+}
+
 /// Whether `rdf:parseType` on `v.tag`, in the elements `open`, may be
 /// offered: not when the property element already has body content
 /// (changing `parseType` changes how its children read and can break them).
-/// It has none when it is empty (`/>`, as the scanner reads the tag), or when
-/// what follows its start tag, after white space, is the end of the text or
-/// an end tag that closes it: its own or an open element's. One that closes
-/// nothing the scanner passes over, and what follows it is the body.
 fn parse_type_offer(
     text: &str,
     v: &super::xml::cursor::AttrValue<'_>,
@@ -412,17 +452,8 @@ fn parse_type_offer(
     let raw_tag = text.get(v.tag.span.start as usize..v.tag.span.end as usize)?;
     let self_closing = v.tag.empty;
     let tag_closed = raw_tag.ends_with('>');
-    if !self_closing {
-        let after = text
-            .get(v.tag.span.end as usize..)?
-            .trim_start_matches(|c: char| c.is_ascii_whitespace());
-        let closes = |end: &str| {
-            let name = &end[..end.bytes().position(xml::ends_name).unwrap_or(end.len())];
-            name == v.tag.name.raw || open.iter().any(|e| e.tag.name.raw == name)
-        };
-        if !after.is_empty() && !after.strip_prefix("</").is_some_and(closes) {
-            return None;
-        }
+    if body(text, &v.tag, open) != Body::Empty {
+        return None;
     }
     let already_valid_other = matches!(&*v.attr.value.text, "Resource" | "Collection" | "Literal");
     let allow_triple = !self_closing && !(tag_closed && already_valid_other);
@@ -438,8 +469,13 @@ fn parse_type_offer(
 }
 
 /// The RDF/XML syntax attributes valid on `tag` in `content` that are not
-/// already present or mutually exclusive with attributes on `tag`.
-fn tag_attrs(content: &Content, tag: &Tag<'_>) -> Vec<AttrKind> {
+/// already present or mutually exclusive with attributes on `tag`, or with
+/// the `body` of a property element, which holds one object: a child node
+/// takes none that gives another, text takes `rdf:datatype`. With
+/// `one_triple` (a complete tag inside `rdf:parseType="Triple"`, which
+/// holds exactly one triple), none that makes a triple of its own:
+/// `rdf:type` on a node element, `rdf:ID` on a property element.
+fn tag_attrs(content: &Content, tag: &Tag<'_>, body: Body, one_triple: bool) -> Vec<AttrKind> {
     let has_rdf = |local: &str| tag.attrs.iter().any(|a| a.name.is(RDF, local));
     let has_xml_lang = tag
         .attrs
@@ -451,7 +487,7 @@ fn tag_attrs(content: &Content, tag: &Tag<'_>) -> Vec<AttrKind> {
             if !has_rdf("about") && !has_rdf("ID") && !has_rdf("nodeID") {
                 out.extend([AttrKind::About, AttrKind::Id, AttrKind::NodeId]);
             }
-            if !has_rdf("type") {
+            if !has_rdf("type") && !one_triple {
                 out.push(AttrKind::Type);
             }
             if !has_xml_lang {
@@ -465,14 +501,19 @@ fn tag_attrs(content: &Content, tag: &Tag<'_>) -> Vec<AttrKind> {
                 || has_rdf("parseType")
                 || tag.attrs.iter().any(fixes_object);
             if !has_object {
-                out.extend([
+                let all = [
                     AttrKind::Resource,
                     AttrKind::Datatype,
                     AttrKind::ParseType,
                     AttrKind::NodeId,
-                ]);
+                ];
+                out.extend(all.into_iter().filter(|kind| match kind {
+                    AttrKind::ParseType => true,
+                    AttrKind::Datatype => body != Body::Markup,
+                    _ => body == Body::Empty,
+                }));
             }
-            if !has_rdf("ID") {
+            if !has_rdf("ID") && !one_triple {
                 out.push(AttrKind::Id);
             }
             if !has_xml_lang {
@@ -500,13 +541,8 @@ fn makes_a_triple(typed: &str, prefixes: &BTreeMap<&str, Cow<'_, str>>, node: bo
     let Some(ns) = prefixes.get(prefix) else {
         return false;
     };
-    if ns.as_ref() == RDF {
-        if !node && local == "li" {
-            return true;
-        }
-        if local == "Description" || super::grammar::RESERVED_ELEMENTS.contains(&local) {
-            return false;
-        }
+    if ns.as_ref() == RDF && (local == "Description" || !names_element(local, node)) {
+        return false;
     }
     oxiri::Iri::parse(format!("{ns}{local}")).is_ok()
 }
@@ -1108,6 +1144,60 @@ mod tests {
         }
     }
 
+    /// The attributes offered at the `|` of `marked`.
+    fn attrs(marked: &str) -> Vec<AttrKind> {
+        let offset = marked.find('|').expect("a `|` marks the offset");
+        let text = marked.replacen('|', "", 1);
+        let doc = Document::read(&text);
+        match at(&text, &doc, offset).map(|e| e.slot) {
+            Some(Slot::Attribute(attrs)) => attrs,
+            other => panic!("{marked}: {other:?}"),
+        }
+    }
+
+    /// Audit A1/A2/A2-07: a property element holds one object. Where its
+    /// content gives one, no attribute that gives another is offered: none
+    /// beside a child node, `rdf:datatype` alone beside text.
+    #[test]
+    fn a_property_with_a_child_or_text_takes_no_object_attribute() {
+        use AttrKind::*;
+        let open = format!("{HEAD}  <rdf:Description rdf:about=\"{EX}s\">\n    ");
+        let close = "\n  </rdf:Description>\n</rdf:RDF>\n";
+        for body in [
+            "<ex:C/>",
+            "\n      <ex:C rdf:about=\"x\"/>\n    ",
+            "<rdf:Description/>",
+        ] {
+            assert_eq!(
+                attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
+                [ParseType, Id, XmlLang],
+                "{body}"
+            );
+        }
+        for body in ["text", "\n  Alice ", "<![CDATA[text]]>", "&amp;"] {
+            assert_eq!(
+                attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
+                [Datatype, ParseType, Id, XmlLang],
+                "{body}"
+            );
+        }
+        // No content, or a tag still being typed: any of them.
+        for marked in [
+            format!("{open}<ex:p |></ex:p>{close}"),
+            format!("{open}<ex:p |>\n    </ex:p>{close}"),
+            format!("{open}<ex:p |/>{close}"),
+            format!("{open}<ex:p |>{close}"),
+            format!("{open}<ex:p |"),
+            format!("{open}<ex:p |\n    <ex:q>text</ex:q>{close}"),
+        ] {
+            assert_eq!(
+                attrs(&marked),
+                [Resource, Datatype, ParseType, NodeId, Id, XmlLang],
+                "{marked}"
+            );
+        }
+    }
+
     #[test]
     fn end_tags_matches_scanner_on_unquoted_attrs_and_quoted_gt() {
         // Quoted `>` in a nested self-closing tag (A1): outer tag is still matched.
@@ -1194,5 +1284,55 @@ mod tests {
         let doc = Document::read(&text);
         let e = at(&text, &doc, offset).unwrap();
         assert!(e.allow_description);
+    }
+
+    /// Audit A1/A2/A2-09: inside `rdf:parseType="Triple"` an attribute
+    /// that makes a triple of its own (`rdf:type` on a node element,
+    /// `rdf:ID` on a property element, which reifies) is not offered in a
+    /// complete start tag: the term would hold two.
+    #[test]
+    fn an_attribute_never_adds_a_second_triple_to_a_triple_term() {
+        use AttrKind::*;
+        let open = format!(
+            "{HEAD}  <rdf:Description rdf:about=\"{EX}s\">\n    <ex:says rdf:parseType=\"Triple\">\n      "
+        );
+        let close = "\n    </ex:says>\n  </rdf:Description>\n</rdf:RDF>\n";
+        // The audit's trigger.
+        assert_eq!(
+            attrs(&format!("{open}<rdf:Description ex:q=\"A\" |/>{close}")),
+            [About, Id, NodeId, XmlLang]
+        );
+        assert_eq!(
+            attrs(&format!(
+                "{open}<rdf:Description rdf:about=\"{EX}a\"><ex:p |>b</ex:p></rdf:Description>{close}"
+            )),
+            [Datatype, ParseType, XmlLang]
+        );
+        // Deeper in the term, too.
+        assert_eq!(
+            attrs(&format!(
+                "{open}<rdf:Description rdf:about=\"{EX}a\"><ex:p><ex:C |/></ex:p></rdf:Description>{close}"
+            )),
+            [About, Id, NodeId, XmlLang]
+        );
+        // A tag being typed is offered what any is.
+        assert_eq!(
+            attrs(&format!("{open}<rdf:Description |")),
+            [About, Id, NodeId, Type, XmlLang]
+        );
+        // Outside a triple term both are offered.
+        let open = format!("{HEAD}  ");
+        assert_eq!(
+            attrs(&format!(
+                "{open}<rdf:Description ex:q=\"A\" |/>\n</rdf:RDF>\n"
+            )),
+            [About, Id, NodeId, Type, XmlLang]
+        );
+        assert_eq!(
+            attrs(&format!(
+                "{open}<rdf:Description rdf:about=\"{EX}a\"><ex:p |>b</ex:p></rdf:Description>\n</rdf:RDF>\n"
+            )),
+            [Datatype, ParseType, Id, XmlLang]
+        );
     }
 }
