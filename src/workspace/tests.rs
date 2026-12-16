@@ -1166,6 +1166,47 @@ fn prefixes_are_cached_by_file_and_a_change_reaches_only_the_files_it_serves() {
     assert_eq!(ws.add_reparsed(parsed), Effects::default());
 }
 
+/// B1/S9/B1-S9-6: a checkout writes `a.ttl` and a new prefixes.ttl, and the
+/// data file's event comes first. Its parse reads the new prefixes.ttl
+/// (the folder cache was emptied by an earlier event elsewhere); the event
+/// of the prefixes.ttl must still reach the other files of the folder.
+#[test]
+fn a_prefix_file_event_after_a_lazy_read_still_reaches_the_other_files() {
+    let root = TempDir::new("prefix-order");
+    let data = "ex:a ex:p ex:b .\n";
+    let a = write(&root.0, "data/a.ttl", data);
+    let z = write(&root.0, "data/z.ttl", data);
+    let other = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix o: <http://o.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![a.clone(), z.clone(), other.clone()]);
+    std::fs::write(&other, "@prefix o: <http://o.org/2/> .\n").unwrap();
+    ws.files_changed(&[(other, Change::Changed)]);
+
+    std::fs::write(&a, format!("{data}# changed\n")).unwrap();
+    let pf = write(
+        &root.0,
+        "data/prefixes.ttl",
+        "@prefix ex: <http://example.org/> .\n",
+    );
+    ws.files_changed(&[(a.clone(), Change::Changed)]);
+    let fx = ws.files_changed(&[(pf.clone(), Change::Created)]);
+    assert_eq!(fx.reparse, std::slice::from_ref(&z));
+    apply_reparse(&mut ws, fx);
+    for f in [&a, &z] {
+        let indexed = ws.indexed_analysis(&uri(f)).unwrap();
+        assert!(indexed.parsed.errors.is_empty(), "{f:?}");
+    }
+    // The same event again (the echo of a save) changes nothing.
+    assert_eq!(
+        ws.files_changed(&[(pf, Change::Changed)]).reparse,
+        [] as [PathBuf; 0]
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn vscode_and_url_spellings_of_a_windows_path_match() {
@@ -1779,10 +1820,11 @@ fn analyses_after_edits_match_a_fresh_open() {
     );
     assert!(matches!(ws.open[uri].analyzed, Analyzed::No));
     assert_as_fresh(&mut ws, uri, "full then ranged in one batch");
-    // New prefixes: analyzed again from the same text, then edited.
+    // New prefixes (none the text uses, so a fresh open of the text alone
+    // reads the same): analyzed again from the same text, then edited.
     ws.open_doc(
         "file:///w/prefixes.ttl".into(),
-        "@prefix ex: <http://e/> .\n".into(),
+        "@prefix other: <http://e/> .\n".into(),
         1,
     );
     assert!(matches!(ws.open[uri].analyzed, Analyzed::Outdated(_)));
@@ -2003,6 +2045,7 @@ fn an_edit_to_an_open_prefix_file_reaches_open_documents_now_and_indexed_files_o
     let indexed = |ws: &Workspace| ws.indexed_analysis(&uri(&served[0])).unwrap().clone();
     assert!(indexed(&ws).external.contains_key("one"));
 
+    std::fs::write(&pf, "@prefix uno: <http://uno.org/> .\n").unwrap();
     let mut fx = ws.save_doc(&uri(&pf));
     fx.reparse.sort();
     assert_eq!(
@@ -2012,6 +2055,203 @@ fn an_edit_to_an_open_prefix_file_reaches_open_documents_now_and_indexed_files_o
             ..knowledge_and_data()
         }
     );
+}
+
+/// B1/S9/B1-S9-5: while a prefixes.ttl has unsaved edits, the open documents
+/// read the buffer and every closed file reads the file, also one that is
+/// indexed again meanwhile (it changed on disk, or its tab was closed).
+#[test]
+fn an_indexed_file_parsed_again_reads_the_saved_prefixes_not_the_unsaved_ones() {
+    let root = TempDir::new("fx-unsaved-prefixes");
+    let saved = "@prefix ex: <http://example.org/> .\n";
+    let data = "ex:a ex:p ex:b .\n";
+    let pf = write(&root.0, "prefixes.ttl", saved);
+    let one = write(&root.0, "one.ttl", data);
+    let two = write(&root.0, "two.ttl", data);
+    let three = write(&root.0, "three.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![pf.clone(), one.clone(), two.clone(), three.clone()]);
+    ws.open_doc(uri(&pf), saved.into(), 1);
+    let unsaved = vec![full("@prefix other: <http://example.org/> .\n")];
+    ws.change_doc(&uri(&pf), 2, unsaved, Encoding::Utf16);
+
+    std::fs::write(&two, format!("{data}# touched\n")).unwrap();
+    ws.files_changed(&[(two.clone(), Change::Changed)]);
+    ws.open_doc(uri(&three), data.into(), 1);
+    assert!(
+        ws.analysis(&uri(&three))
+            .unwrap()
+            .external
+            .contains_key("other")
+    );
+    ws.close_doc(&uri(&three));
+    for f in [&one, &two, &three] {
+        let indexed = ws.indexed_analysis(&uri(f)).unwrap();
+        assert!(indexed.external.contains_key("ex"), "{f:?}");
+        assert!(indexed.parsed.errors.is_empty(), "{f:?}");
+    }
+    // An open document reads the unsaved prefixes.
+    ws.open_doc(uri(&one), data.into(), 1);
+    assert!(
+        ws.analysis(&uri(&one))
+            .unwrap()
+            .external
+            .contains_key("other")
+    );
+}
+
+/// A1/S9/S9-7: a prefixes.ttl open in a tab changes on disk (a pull). The
+/// closed files follow the file, whether the editor's reload of the buffer
+/// comes before the watcher's event or after it.
+#[test]
+fn an_open_prefix_file_changed_on_disk_reaches_the_closed_files() {
+    let old = "@prefix ex: <http://example.org/old#> .\n";
+    let new = "@prefix ex: <http://example.org/new#> .\n";
+    for reload_first in [true, false] {
+        let root = TempDir::new("fx-open-prefixes-disk");
+        let pf = write(&root.0, "prefixes.ttl", old);
+        let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        ws.open_doc(uri(&pf), old.into(), 1);
+        std::fs::write(&pf, new).unwrap();
+        if reload_first {
+            ws.change_doc(&uri(&pf), 2, vec![full(new)], Encoding::Utf16);
+        }
+        let fx = ws.files_changed(&[(pf.clone(), Change::Changed)]);
+        assert_eq!(
+            fx,
+            Effects {
+                reparse: vec![a],
+                ..knowledge_and_data()
+            },
+            "reload first: {reload_first}"
+        );
+        apply_reparse(&mut ws, fx);
+        if !reload_first {
+            ws.change_doc(&uri(&pf), 2, vec![full(new)], Encoding::Utf16);
+        }
+        assert!(ws.knowledge().is_described("http://example.org/new#Thing"));
+        assert!(!ws.knowledge().is_described("http://example.org/old#Thing"));
+        // The watcher's echo of a save is no second change.
+        ws.save_doc(&uri(&pf));
+        let echo = ws.files_changed(&[(pf, Change::Changed)]);
+        assert_eq!(echo, Effects::default());
+    }
+}
+
+/// The context twin of A1/S9/S9-7: an open context file is reloaded from
+/// the disk (a pull), and the closed documents that use it follow.
+#[test]
+fn an_open_context_file_reloaded_from_disk_reaches_its_closed_users() {
+    let root = TempDir::new("fx-open-context-disk");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    std::fs::write(&ctx, named_in("c2")).unwrap();
+    ws.change_doc(&uri(&ctx), 2, vec![full(&named_in("c2"))], Encoding::Utf16);
+    let fx = ws.files_changed(&[(ctx, Change::Changed)]);
+    assert_eq!(fx, knowledge_and_data());
+    let indexed = ws.indexed_analysis(&uri(&closed)).unwrap();
+    assert_eq!(
+        predicates(&indexed.parsed.triples),
+        ["http://example.org/c2#name"]
+    );
+}
+
+/// A1/A5/A5-6: a new prefixes.ttl that is not saved yet supplies its
+/// prefixes to the open documents below it. The closed files keep what the
+/// disk says: nothing here, and below `sub/` the saved prefixes.ttl above.
+#[test]
+fn a_new_unsaved_prefix_file_supplies_prefixes_to_open_documents() {
+    let root = TempDir::new("fx-new-prefixes");
+    let data = "ex:a ex:p ex:b .\n";
+    let closed = write(&root.0, "closed.ttl", data);
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    let a = uri(&root.0.join("a.ttl"));
+    let deep = uri(&root.0.join("sub/deep.ttl"));
+    ws.open_doc(a.clone(), data.into(), 1);
+    ws.open_doc(deep.clone(), data.into(), 1);
+    assert!(ws.analysis(&a).unwrap().external.is_empty());
+
+    let pf = uri(&root.0.join("prefixes.ttl"));
+    let fx = ws.open_doc(
+        pf.clone(),
+        "@prefix ex: <http://example.org/> .\n".into(),
+        1,
+    );
+    assert_eq!(fx, knowledge_and_data());
+    for open in [&a, &deep] {
+        let now = ws.analysis(open).unwrap();
+        assert!(now.external.contains_key("ex"), "{open}");
+        assert!(now.parsed.errors.is_empty(), "{open}");
+    }
+    ws.files_changed(&[(closed.clone(), Change::Changed)]);
+    assert!(
+        ws.indexed_analysis(&uri(&closed))
+            .unwrap()
+            .external
+            .is_empty()
+    );
+
+    // A nearer unsaved one wins for the open documents below it only.
+    let nearer = uri(&root.0.join("sub/prefixes.ttl"));
+    ws.open_doc(
+        nearer.clone(),
+        "@prefix sub: <http://sub.org/> .\n".into(),
+        1,
+    );
+    assert!(ws.analysis(&deep).unwrap().external.contains_key("sub"));
+    assert!(ws.analysis(&a).unwrap().external.contains_key("ex"));
+    ws.close_doc(&nearer);
+    assert!(ws.analysis(&deep).unwrap().external.contains_key("ex"));
+
+    // Closed without a save: its prefixes are gone with the buffer.
+    ws.close_doc(&pf);
+    assert!(ws.analysis(&a).unwrap().external.is_empty());
+}
+
+/// An edit of an open prefixes.ttl that leaves its prefixes as they were (a
+/// comment, a blank) outdates no analysis; one that changes a prefix does.
+#[test]
+fn an_edit_of_a_prefix_file_that_changes_no_prefix_analyses_nothing_again() {
+    let root = TempDir::new("fx-prefix-comment");
+    let text = "@prefix ex: <http://example.org/> .\n";
+    let pf = write(&root.0, "prefixes.ttl", text);
+    write(
+        &root.0,
+        "own/prefixes.ttl",
+        "@prefix two: <http://two.org/> .\n",
+    );
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    let below = uri(&root.0.join("deeper/a.ttl"));
+    let query = uri(&root.0.join("q.rq"));
+    let own = uri(&root.0.join("own/b.ttl"));
+    ws.open_doc(below.clone(), "ex:a ex:p ex:b .\n".into(), 1);
+    ws.open_doc(query.clone(), "SELECT * WHERE { ?s ex:p ?o }\n".into(), 1);
+    ws.open_doc(own.clone(), "two:a two:p two:b .\n".into(), 1);
+    let (a, q, b) = (
+        ws.analysis(&below).unwrap(),
+        ws.sparql(&query).unwrap(),
+        ws.analysis(&own).unwrap(),
+    );
+    ws.open_doc(uri(&pf), text.into(), 1);
+    assert!(Arc::ptr_eq(&a, &ws.analysis(&below).unwrap()), "opened");
+    let comment = vec![full(&format!("{text}# a comment\n"))];
+    ws.change_doc(&uri(&pf), 2, comment, Encoding::Utf16);
+    assert!(Arc::ptr_eq(&a, &ws.analysis(&below).unwrap()), "a comment");
+    assert!(Arc::ptr_eq(&q, &ws.sparql(&query).unwrap()), "a comment");
+    let renamed = vec![full("@prefix ex: <http://example.org/2/> .\n")];
+    ws.change_doc(&uri(&pf), 3, renamed, Encoding::Utf16);
+    let now = ws.analysis(&below).unwrap();
+    assert!(!Arc::ptr_eq(&a, &now));
+    assert_eq!(now.external["ex"], "http://example.org/2/");
+    assert!(!Arc::ptr_eq(&q, &ws.sparql(&query).unwrap()));
+    // A folder with a prefixes.ttl of its own reads that one, as before.
+    assert!(Arc::ptr_eq(&b, &ws.analysis(&own).unwrap()));
 }
 
 #[test]

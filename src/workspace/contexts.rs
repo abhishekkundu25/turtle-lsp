@@ -217,6 +217,12 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether any kept analysis asked for the context file `key`
+    /// ([`file_key`]).
+    pub(super) fn uses_context(&self, key: &str) -> bool {
+        !self.context_users(|u| u == key).is_empty()
+    }
+
     /// The JSON-LD context at `url` was fetched in the background (or the
     /// fetch failed): the documents that use it are analyzed or parsed
     /// again.

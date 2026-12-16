@@ -222,10 +222,14 @@ pub(crate) struct Workspace {
     knowledge: Knowledge,
     /// Directory -> the prefixes.ttl that serves it (None = no file found).
     prefix_dirs: FxHashMap<PathBuf, Option<PathBuf>>,
-    /// A prefixes.ttl -> its prefixes over the settings prefixes, with the
-    /// file's stamp when they were read. Every directory the file serves
-    /// shares the one map.
+    /// A prefixes.ttl -> its saved state: the file's prefixes over the
+    /// settings prefixes, with the file's stamp when they were read. Every
+    /// directory the file serves shares the one map.
     prefix_files: FxHashMap<PathBuf, PrefixEntry>,
+    /// The directory of an open prefixes.ttl -> its live state: the
+    /// buffer's prefixes over the settings prefixes, which the open
+    /// documents below read.
+    live_prefixes: FxHashMap<PathBuf, Arc<PrefixMap>>,
     /// The settings prefixes alone: the map of a file no prefixes.ttl serves.
     settings_map: Option<Arc<PrefixMap>>,
     /// The same for documents without a file path (the browser build): URI
@@ -509,9 +513,9 @@ impl Workspace {
 
     /// Apply the client's edits to the open document `uri`. The document is
     /// due for diagnostics. An edit to a prefixes.ttl analyzes the open
-    /// documents below it again and changes knowledge; the indexed files
-    /// follow when it is saved or closed (re-reading the workspace per
-    /// keystroke stalls). An edit to a context file analyzes the open
+    /// documents below it again, when it changes a prefix, and changes
+    /// knowledge; the indexed files read the saved file, and follow when it
+    /// is saved or closed (re-reading the workspace per keystroke stalls). An edit to a context file analyzes the open
     /// documents that use it again.
     pub(crate) fn change_doc(
         &mut self,
@@ -573,7 +577,7 @@ impl Workspace {
         let mut fx = Effects::one(uri);
         if is_prefix_uri(uri) {
             match uri_to_path(uri) {
-                Some(file) => self.invalidate_open_prefixes(&file),
+                Some(file) => self.open_prefixes_edited(uri, &file),
                 // No file path (the browser build): every open document.
                 None => {
                     self.prefixes_changed(None);

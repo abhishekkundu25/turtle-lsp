@@ -440,9 +440,15 @@ impl Workspace {
                 continue;
             }
             let key = path_to_uri(path).unwrap_or_default();
-            let open = self.open.contains_key(&key);
-            // A JSON-LD context file on disk (the open copy wins).
-            if !open && self.context_changed(&key, true) {
+            let open = self.open.get(&key);
+            // A JSON-LD context file on disk. The open copy wins while it
+            // differs from the file; once it is the file's text (the editor
+            // read the file again), the closed users follow, as on a save.
+            let saved = open.is_none_or(|d| {
+                self.uses_context(&key) && read_text(path).is_some_and(|t| t == d.text)
+            });
+            let open = open.is_some();
+            if saved && self.context_changed(&key, true) {
                 disk_changed = true;
             }
             if !self.watched(path) {
@@ -454,12 +460,19 @@ impl Workspace {
                 fx.on_disk.push(path.clone());
                 continue;
             }
-            if !is_rdf_file(path) || open {
-                // An open prefixes.ttl was handled on save.
+            if !is_rdf_file(path) {
                 continue;
             }
-            if path.file_name().is_some_and(|f| f == PREFIX_FILE) {
+            // An open prefixes.ttl too: its saved state serves the closed
+            // files. Not the echo of its save, which was handled then.
+            if path.file_name().is_some_and(|f| f == PREFIX_FILE)
+                && !(open && self.prefix_file_announced(path))
+            {
                 prefix_files.push(path.clone());
+            }
+            if open {
+                // The open text is the document; the file is read on close.
+                continue;
             }
             fx.on_disk.push(path.clone());
             reindex.push(path.clone());
