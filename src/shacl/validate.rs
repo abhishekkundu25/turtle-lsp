@@ -548,7 +548,13 @@ fn xsd_pattern(pattern: &str, x: bool) -> String {
     while let Some(c) = chars.next() {
         let next = chars.peek().copied();
         match c {
-            _ if escaped => escaped = false,
+            // An escaped character is no `-` of a `--`: `[\--9]` is a range.
+            _ if escaped => {
+                escaped = false;
+                out.push(c);
+                prev = None;
+                continue;
+            }
             '\\' => escaped = true,
             '[' => class += 1,
             ']' => class = class.saturating_sub(1),
