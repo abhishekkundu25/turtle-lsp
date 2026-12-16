@@ -19,7 +19,7 @@ import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { startServer, uriOf, positionOf, tempDir } from "./lsp-client.mjs"
+import { startServer, uriOf, positionOf, tempDir, globMatcher } from "./lsp-client.mjs"
 import { applyEdits } from "./jsonld-fixtures.mjs"
 
 // Three errors: a prefix not declared (line 8), a class expression missing
@@ -327,7 +327,7 @@ describe("an open OWL/XML document", () => {
       assert.deepEqual(xml, want[r.id] ?? [], r.id)
     }
     const watch = registrations.find((r) => r.method === "workspace/didChangeWatchedFiles")
-    assert.ok(watch.registerOptions.watchers[0].globPattern.includes("*.owx"), JSON.stringify(watch))
+    assert.ok(globMatcher(watch.registerOptions.watchers[0].globPattern)("a/x.owx"), JSON.stringify(watch))
   })
 
   // Follows the rename part of "the writing features are registered for
