@@ -296,18 +296,10 @@ fn prepare(
 /// `sh:ConstraintComponent` (or a subclass) with an IRI and parameters.
 fn components(g: &Graph) -> Vec<Component> {
     let v = vocab::get();
-    let Some(cc) = g.iri(v.constraint_component) else {
-        return Vec::new();
-    };
-    let mut classes = FxHashSet::default();
-    let mut todo = vec![cc];
-    let mut nodes = Vec::new();
-    while let Some(c) = todo.pop() {
-        if classes.insert(c) {
-            todo.extend(g.subjects(v.sub_class_of, c));
-            nodes.extend(g.subjects(v.rdf_type, c));
-        }
-    }
+    let mut nodes: Vec<Id> = model::subclasses(g, v.constraint_component)
+        .into_iter()
+        .flat_map(|c| g.subjects(v.rdf_type, c))
+        .collect();
     dedup(&mut nodes);
     nodes
         .into_iter()
@@ -1978,13 +1970,13 @@ impl Run<'_, '_, '_> {
     }
 
     /// The focus nodes of shape `s`: its explicit targets, and itself as a
-    /// class when it is one.
+    /// class when it is one and is typed as a shape.
     fn focus_nodes(&mut self, s: &model::Shape) -> Vec<Id> {
         let g = self.g;
         let v = vocab::get();
         let node = s.node;
         let mut out = Vec::new();
-        if self.is_class(node) {
+        if (s.typed_node_shape || s.typed_property_shape) && self.is_class(node) {
             out.extend(self.instances(node));
         }
         // Its targets of every kind, in the order it states them.
@@ -2105,14 +2097,14 @@ fn roots<'m>(g: &Graph, model: &'m Shapes) -> Vec<&'m model::Shape> {
                 keyed.push((k, t < own_from, t, si));
             }
         }
-        if s.typed_node_shape || s.typed_property_shape {
-            for (t, tr) in g.out(s.node) {
-                let shape_class = |c: &Iri| *c == v.node_shape || *c == v.property_shape;
-                if tr.p == v.rdf_type
-                    && let Some(k) = g.as_iri(tr.o).filter(shape_class).and_then(kind)
-                {
-                    keyed.push((k, t < own_from, t, si));
-                }
+        for &(t, property) in &s.typed {
+            let class = if property {
+                v.property_shape
+            } else {
+                v.node_shape
+            };
+            if let Some(k) = kind(class) {
+                keyed.push((k, t < own_from, t, si));
             }
         }
     }

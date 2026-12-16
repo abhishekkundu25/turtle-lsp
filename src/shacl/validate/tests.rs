@@ -414,6 +414,70 @@ fn owl_class_is_an_implicit_target() {
     );
 }
 
+const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+
+/// A4-02: a shape is a SHACL instance of `sh:NodeShape`, so typed with a
+/// subclass of it too. ex:C was no shape at all.
+#[test]
+fn a_subclass_of_node_shape_is_an_implicit_class_target() {
+    assert_eq!(
+        results(&format!(
+            "ex:Kind <{RDFS}subClassOf> sh:NodeShape .\nex:C a <{RDFS}Class> , ex:Kind ; sh:nodeKind sh:Literal .\nex:x a ex:C ."
+        )),
+        1
+    );
+}
+
+/// S7-3: a class with a target of its own is no implicit class target
+/// unless it is typed as a shape: only ex:bob is a focus node.
+#[test]
+fn an_untyped_class_with_a_target_has_no_implicit_class_target() {
+    let (found, _) = named(
+        "ex:Person a <http://www.w3.org/2002/07/owl#Class> ; sh:targetNode ex:bob ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .\nex:bob ex:age 3 .\nex:alice a ex:Person .",
+    );
+    assert_eq!(found, ["bob None MinCountConstraintComponent"]);
+}
+
+/// The class of A4-02 and S7-3: a shape that is a class targets its
+/// instances if and only if it is typed as a shape, directly or through
+/// `rdfs:subClassOf`, of either shape class.
+#[test]
+fn the_implicit_class_target_needs_a_typed_shape_that_is_a_class() {
+    let sub = format!("<{RDFS}subClassOf>");
+    for (types, declared, implicit) in [
+        ("sh:NodeShape", "", true),
+        ("sh:PropertyShape", "", true),
+        (
+            "ex:Kind",
+            "ex:Kind SUB ex:Mid . ex:Mid SUB sh:NodeShape .",
+            true,
+        ),
+        ("ex:Kind", "ex:Kind SUB sh:PropertyShape .", true),
+        // Not typed as a shape: a superclass of sh:NodeShape, nothing.
+        ("ex:Kind", "sh:NodeShape SUB ex:Kind .", false),
+        ("ex:Kind", "", false),
+    ] {
+        let declared = declared.replace("SUB", &sub);
+        for (class, is_class) in [
+            (format!("<{RDFS}Class>"), true),
+            ("<http://www.w3.org/2002/07/owl#Class>".to_string(), true),
+            ("ex:NoClass".to_string(), false),
+        ] {
+            // The explicit target keeps it a shape and a root in every row.
+            let body = format!(
+                "{declared}\nex:C a {types} , {class} ; sh:targetNode ex:t ; sh:path ex:p ; sh:minCount 1 .\nex:i a ex:C ."
+            );
+            let (found, failures) = named(&body);
+            assert!(failures.is_empty(), "{failures:?}");
+            let mut expected = vec!["t None MinCountConstraintComponent"];
+            if implicit && is_class {
+                expected.insert(0, "i None MinCountConstraintComponent");
+            }
+            assert_eq!(found, expected, "{body}");
+        }
+    }
+}
+
 #[test]
 fn pattern_flags() {
     let t = |pattern: &str, flags: &str, value: &str| {

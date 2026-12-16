@@ -6,7 +6,7 @@
 //! the parser recorded.
 //!
 //! A node counts as a shape when it is typed `sh:NodeShape` /
-//! `sh:PropertyShape`, has a target (a Core one or a SHACL-SPARQL
+//! `sh:PropertyShape` (or a subclass of one: a SHACL instance), has a target (a Core one or a SHACL-SPARQL
 //! `sh:target`) or `sh:path`, or is the value of a shape-expecting parameter
 //! (`sh:property`, `sh:node`, `sh:qualifiedValueShape`, `sh:not`, members of
 //! `sh:and` / `sh:or` / `sh:xone`). IRIs count only when these triples
@@ -54,6 +54,9 @@ pub(crate) struct Shape {
     pub(crate) kind: ShapeKind,
     pub(crate) typed_node_shape: bool,
     pub(crate) typed_property_shape: bool,
+    /// The `rdf:type` triples that say so, each with whether its class is
+    /// a property shape class.
+    pub(crate) typed: Vec<(u32, bool)>,
     /// The first `sh:property` triple with this shape as value.
     pub(crate) via_property: Option<u32>,
     /// The value of some `sh:node` (so a node shape).
@@ -108,8 +111,10 @@ impl Shapes {
         let mut made: Vec<(u32, u32, Id)> = Vec::new();
         let mut via_property: FxHashMap<Id, u32> = FxHashMap::default();
         let mut via_node: FxHashSet<Id> = FxHashSet::default();
-        for class in [v.node_shape, v.property_shape] {
-            for (i, t) in g.iri(class).into_iter().flat_map(|c| g.incoming(c)) {
+        let node_classes = subclasses(g, v.node_shape);
+        let property_classes = subclasses(g, v.property_shape);
+        for &class in node_classes.iter().chain(&property_classes) {
+            for (i, t) in g.incoming(class) {
                 if t.p == v.rdf_type && is_node(g, t.s) {
                     made.push((i, 0, t.s));
                 }
@@ -177,6 +182,7 @@ impl Shapes {
                 kind: ShapeKind::Node,
                 typed_node_shape: false,
                 typed_property_shape: false,
+                typed: Vec::new(),
                 via_property: via_property.get(&node).copied(),
                 via_node: via_node.contains(&node),
                 path: None,
@@ -184,17 +190,18 @@ impl Shapes {
                 sparql_targets: Vec::new(),
                 params: Vec::new(),
             };
-            // A shape triple two documents have is one parameter: the
-            // first copy's ([`Graph::is_repeat`]).
-            for (i, t) in g.out(node).filter(|t| !g.is_repeat(t.0)) {
+            for (i, t) in g.out(node) {
                 if t.p == v.rdf_type {
-                    if let Some(o) = g.as_iri(t.o) {
-                        shape.typed_node_shape |= o == v.node_shape;
-                        shape.typed_property_shape |= o == v.property_shape;
+                    for (classes, property) in [(&node_classes, false), (&property_classes, true)] {
+                        if classes.contains(&t.o) {
+                            shape.typed.push((i, property));
+                        }
                     }
                     continue;
                 }
-                if !shacl(&t.p) {
+                // A shape triple two documents have is one parameter: the
+                // first copy's ([`Graph::is_repeat`]).
+                if !shacl(&t.p) || g.is_repeat(i) {
                     continue;
                 }
                 shape.params.push(i);
@@ -206,6 +213,8 @@ impl Shapes {
                     shape.sparql_targets.push(i);
                 }
             }
+            shape.typed_node_shape = shape.typed.iter().any(|t| !t.1);
+            shape.typed_property_shape = shape.typed.iter().any(|t| t.1);
             if shape.path.is_some() || shape.typed_property_shape || shape.via_property.is_some() {
                 shape.kind = ShapeKind::Property;
             }
@@ -218,6 +227,23 @@ impl Shapes {
     pub(crate) fn get(&self, node: Id) -> Option<&Shape> {
         self.index.get(&node).map(|&i| &self.shapes[i as usize])
     }
+}
+
+/// `class` and its subclasses in `g` (`rdfs:subClassOf*`, backwards), in the
+/// order a walk from `class` meets them: the classes whose instances are
+/// SHACL instances of `class`. None when `g` does not name `class`.
+pub(crate) fn subclasses(g: &Graph, class: Iri) -> Vec<Id> {
+    let sub = vocab::get().sub_class_of;
+    let mut seen = FxHashSet::default();
+    let mut classes = Vec::new();
+    let mut todo: Vec<Id> = g.iri(class).into_iter().collect();
+    while let Some(c) = todo.pop() {
+        if seen.insert(c) {
+            classes.push(c);
+            todo.extend(g.subjects(sub, c));
+        }
+    }
+    classes
 }
 
 /// The `rdf:first` triples of the RDF collection starting at `head`, in

@@ -12,7 +12,7 @@ earlier waves move some of them.
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [A malformed shape parameter is a failure](01-malformed-parameters.md) | `A1/A4/A4-11` (+dup `A1/S7/S7-9`), `B1/S7/B1-S7-2`, `B1/S7/B1-S7-3`, `A1/A4/A4-03` | done | — | **`src/shacl/validate.rs`** (`number` ~:530, `Compiler::build` ~:645-726), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (one visibility), **`src/shacl/validate/tests.rs`** |
-| 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | todo | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
+| 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | done | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
 | 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | todo | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
 | 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
 | 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | done | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
@@ -221,6 +221,10 @@ Each has a recommendation the ticket is written for.
   fixtures, and of shapes written in two statements, over two files (40
   splits each): the fixtures alone have no misplaced parameter, so over
   them the check is empty.
+- **02:** `grep -rn "sh:targetNode" test/fixtures` finds nothing: no
+  fixture relied on an untyped class target. `model::subclasses` gives the
+  classes in walk order, not as a set, so that the components keep their
+  order.
 
 ## Follow-ups
 
