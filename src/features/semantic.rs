@@ -215,7 +215,8 @@ fn raw_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
 
 /// JSON-LD tokens from the source index: keywords and aliases are keywords,
 /// keys that expand to an IRI are properties, `@type` values are classes,
-/// and term definitions in this document are declarations.
+/// or in a value object datatypes, and term definitions in this document
+/// are declarations.
 fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
     use crate::jsonld::source::{Origin, UseKind, UseRole};
     let idx = &a.source_index;
@@ -237,6 +238,15 @@ fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
             });
         }
     };
+    // The datatypes of value objects, which the parse records.
+    let refs = &a.parsed.refs;
+    let datatype_at = |start: u32| {
+        let i = refs.partition_point(|r| r.span.start < start);
+        refs[i..]
+            .iter()
+            .take_while(|r| r.span.start == start)
+            .any(|r| r.role == Role::Datatype)
+    };
     let first = idx.uses.partition_point(|u| u.span.end <= from);
     for u in idx.uses[first..].iter().take_while(|u| u.span.start <= to) {
         let (start, end) = (u.span.start, u.span.end);
@@ -246,8 +256,12 @@ fn jsonld_tokens(a: &Analysis, k: &Knowledge, from: u32, to: u32) -> Vec<Raw> {
                 let Some(iri) = &u.iri else { continue };
                 let c = classify_iri(iri);
                 match u.role {
-                    // A value object's `@type` is a datatype.
-                    UseRole::Type => push(start, end, c.ty.unwrap_or(CLASS), c.mods),
+                    // A value object's `@type` is a datatype, as its IRI is
+                    // known; a node's is a class.
+                    UseRole::Type if datatype_at(start) => {
+                        push(start, end, c.ty.unwrap_or(DATATYPE), c.mods)
+                    }
+                    UseRole::Type => push(start, end, CLASS, c.mods),
                     UseRole::Key => push(start, end, PROPERTY, c.mods),
                     UseRole::Id => {}
                 }
@@ -441,6 +455,7 @@ pub(crate) fn classify(k: &Knowledge, iri: &str) -> Class {
         .or_else(|| is_datatype(iri).then_some(DATATYPE))
         .or_else(|| {
             vocab_term.map(|t| match t.kind {
+                TermKind::Class if t.datatype => DATATYPE,
                 TermKind::Class => CLASS,
                 TermKind::Property => PROPERTY,
                 TermKind::Individual => INDIVIDUAL,
@@ -698,6 +713,37 @@ mod tests {
         let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
         assert_eq!(ty("xsd:integer"), Some(DATATYPE), "{t:?}");
         assert_eq!(ty("ex:Thing"), Some(CLASS), "{t:?}");
+    }
+
+    /// A vocabulary datatype that is a class (`geo:wktLiteral`) and an
+    /// unknown IRI are datatypes in a value object's `@type`; a node's
+    /// `@type` is a class even when its IRI is a predicate too. In Turtle
+    /// the vocabulary datatype is a datatype too.
+    #[test]
+    fn a_jsonld_type_is_a_datatype_in_a_value_and_a_class_in_a_node() {
+        let text = r#"{"@context": {"ex": "http://example.com/ns#", "geo": "http://www.opengis.net/ont/geosparql#"},
+"@id": "ex:s", "@type": "ex:p", "ex:p": [{"@value": "POINT(1 2)", "@type": "geo:wktLiteral"}, {"@value": "1", "@type": "ex:myType"}]}"#;
+        let a = Analysis::with_syntax(
+            "file:///t.jsonld".into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        );
+        let t = tokens_of(a, Encoding::Utf16);
+        let ty = |s: &str| t.iter().find(|x| x.0 == s).map(|x| x.1);
+        assert_eq!(ty("geo:wktLiteral"), Some(DATATYPE), "{t:?}");
+        assert_eq!(ty("ex:myType"), Some(DATATYPE), "{t:?}");
+        let node_type = t.iter().filter(|x| x.0 == "ex:p").map(|x| x.1);
+        assert_eq!(node_type.collect::<Vec<_>>(), [CLASS, PROPERTY], "{t:?}");
+        let turtle = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                      <urn:s> <urn:p> \"POINT(1 2)\"^^geo:wktLiteral .\n";
+        let t = tokens(turtle, Encoding::Utf16);
+        assert_eq!(
+            t.iter().find(|x| x.0 == "wktLiteral").map(|x| x.1),
+            Some(DATATYPE),
+            "{t:?}"
+        );
     }
 
     #[test]
