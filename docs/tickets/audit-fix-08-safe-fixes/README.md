@@ -21,7 +21,7 @@ class test the ticket or the oracle ticket names.
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [One fix round applies every fix that does not conflict](01-fix-round.md) | `A1/S10/S10-2`, `B2/T3/b2-T3-12` | done | — | **`src/batch.rs`** (~:42, ~:235-240, ~:447-512), `src/cli/check.rs` (~:90-98), `test/cli.test.mjs` |
-| 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | todo | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
+| 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | done | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
 | 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | todo | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
 | 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | done | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
 | 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | done | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
@@ -202,6 +202,23 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   the edits of one call and makes the range set once per call, seeded from
   the edits already there; `push_spans` calls it once per file, so the URI
   is resolved once. Same lookups, no new field.
+
+- **02, the carrier** is one field of `SourceIndex`, `context_failed`,
+  set through `Builder::context_failed` by the expander when a context
+  error is `LoadingRemoteContextFailed` (`Expander::context_error` in
+  `src/jsonld/expand.rs`, a file this ticket did not list: two lines).
+  `finish` is not edited.
+- **02, the fix that keeps its diagnostic is a real one,** not a test-only
+  source: a context that does not load because it is invalid
+  (`{"foaf": 5}`, `"@vocab": 5`, `"@version": 2`) gets the
+  `jsonld-undefined-prefix` fix, a member the failed context never reads.
+  Before, each run added 20 duplicate members. Now one is added and
+  `left` counts the fix; `a_fix_whose_diagnostic_stays_is_applied_once`
+  pins it. Offering no fix there (any context error, not only a load
+  failure) is left to PR 11 ticket 03, which changes what one bad term
+  definition does to its context (#215).
+- **02, `left`** counts the fixes not applied again as well as those the
+  round cap leaves; the CLI line from 01 is unchanged.
 
 ## Coverage
 

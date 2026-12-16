@@ -237,8 +237,9 @@ pub struct FixOutcome {
     pub files: Vec<BatchFile>,
     /// How many fixes were applied.
     pub applied: usize,
-    /// How many fixes the run could still apply when it stopped: more than
-    /// 0 only when it stopped at [`MAX_FIX_ROUNDS`].
+    /// How many fixes were still offered when the run stopped: those that
+    /// were applied once and did not remove their diagnostic (they are not
+    /// applied again), and those a stop at [`MAX_FIX_ROUNDS`] left.
     pub(crate) left: usize,
 }
 
@@ -461,24 +462,27 @@ fn fix_all_in(
     let mut files = files.to_vec();
     let (mut applied, mut left) = (0, 0);
     let mut loaded = None;
+    // The fixes taken so far, by (file, code, message, the texts their
+    // edits replace): one offered again did not remove its diagnostic.
+    let mut done = rustc_hash::FxHashSet::default();
     // One round past the cap only counts what the last one left.
     for round in 0..=MAX_FIX_ROUNDS {
         let mut input = Input::new(&files, settings, enc, disk, loaded.take(), true);
         loaded = input.imports.clone();
         let mut round_edits = EditTransaction::new(&files);
-        let (mut taken, mut waiting) = (0, 0);
+        let (mut taken, mut waiting, mut stuck) = (0, 0, 0);
+        let mut taken_now = Vec::new();
         let lines = LineIndexes::new(&files);
         // No fix writes RDF/XML (only an editor's rename does), OWL
         // Functional syntax or OWL/XML (nothing does): such a file is neither
         // fixed nor edited by another file's fix.
         let read_only: Vec<bool> = files.iter().map(|f| input.is_read_only(&f.uri)).collect();
-        for (f, _) in files
-            .iter()
-            .zip(&read_only)
-            .filter(|(f, ro)| !f.context && !**ro)
-        {
+        for (n, f) in files.iter().enumerate() {
+            if f.context || read_only[n] {
+                continue;
+            }
             let diags = input.diagnostics(&f.uri, &[]);
-            for fixes in input.fixes(&f.uri, &diags) {
+            for (d, fixes) in diags.iter().zip(input.fixes(&f.uri, &diags)) {
                 let Some(fix) = fixes
                     .into_iter()
                     .find(|x| x.preferred && (x.safe || include_unsafe))
@@ -494,15 +498,38 @@ fn fix_all_in(
                 {
                     continue;
                 }
+                let code = match &d.code {
+                    Some(lsp_types::NumberOrString::String(c)) => c.clone(),
+                    _ => String::new(),
+                };
+                let replaced: Vec<_> = edits
+                    .iter()
+                    .map(|(i, s, e, _)| {
+                        (
+                            *i,
+                            files[*i].text.get(*s..*e).unwrap_or_default().to_string(),
+                        )
+                    })
+                    .collect();
+                let key = (n, code, d.message.clone(), replaced);
+                if done.contains(&key) {
+                    stuck += 1;
+                    continue;
+                }
                 match round_edits.add(edits) {
-                    Added::Taken => taken += 1,
+                    Added::Taken => {
+                        taken += 1;
+                        taken_now.push(key);
+                    }
                     Added::Waits => waiting += 1,
                     Added::Nothing => {}
                 }
             }
         }
+        done.extend(taken_now);
+        left = stuck;
         if round == MAX_FIX_ROUNDS {
-            left = taken + waiting;
+            left += taken + waiting;
         }
         if taken == 0 || round == MAX_FIX_ROUNDS {
             break;
@@ -1223,6 +1250,22 @@ mod tests {
         let all = fix_all(&files, &settings, true);
         assert!(all.applied > safe.applied);
         assert!(all.files[0].text.contains("rdfs:label \"a\""));
+    }
+
+    /// B1/S10/S10b-1: a fix that leaves its diagnostic is applied once, and
+    /// counted as left. A context with an invalid term definition is not
+    /// read, so the member the fix adds to it defines nothing: each run
+    /// added 20 `"foaf"` members.
+    #[test]
+    fn a_fix_whose_diagnostic_stays_is_applied_once() {
+        let text = "{\"@context\": {\"foaf\": 5}, \"foaf:name\": \"x\"}\n";
+        let files = [file("a.jsonld", text)];
+        let out = fix_all_in(&files, &Settings::default(), true, None);
+        assert_eq!((out.applied, out.left), (1, 1));
+        assert_eq!(
+            out.files[0].text,
+            "{\"@context\": {\"foaf\": \"http://xmlns.com/foaf/0.1/\", \"foaf\": 5}, \"foaf:name\": \"x\"}\n"
+        );
     }
 
     #[test]

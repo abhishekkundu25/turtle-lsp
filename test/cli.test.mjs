@@ -293,6 +293,30 @@ test("check --fix: a run stopped by the round cap says how many fixable problems
   assert.equal(again.out, "")
 })
 
+// Offline, a remote context does not load: the prefix may be defined
+// there. Each run wrote `"rdfs"` into the context 20 times (S10b-1).
+// `--unsafe-fixes` keeps the test valid whether the JSON-LD prefix fix is
+// safe or not.
+test("check --fix: a JSON-LD file whose remote context is not loaded is left as it is", (t) => {
+  const doc = `{"@context":"http://127.0.0.1:9/ctx.jsonld","rdfs:label":"x"}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  for (let i = 0; i < 2; i++) {
+    const r = run(ws, ["check", "--fix", "--unsafe-fixes"])
+    assert.doesNotMatch(r.err, /Applied/)
+    assert.match(r.out, /loading remote context failed/)
+    assert.doesNotMatch(r.out, /jsonld-undefined-prefix/)
+    assert.equal(read(ws, "a.jsonld"), doc)
+  }
+  // A context that loads still gets the prefix it lacks.
+  const loaded = workspace(t, {
+    "ctx.jsonld": `{"@context": {"ex": "http://example.org/"}}\n`,
+    "a.jsonld": `{"@context": "ctx.jsonld", "rdfs:label": "x"}\n`,
+  })
+  const r = run(loaded, ["check", "--fix", "--unsafe-fixes"])
+  assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(loaded, "a.jsonld"), `{"@context": ["ctx.jsonld", { "rdfs": "http://www.w3.org/2000/01/rdf-schema#" }], "rdfs:label": "x"}\n`)
+})
+
 test("check: columns count code points", (t) => {
   // "é" is 2 UTF-8 bytes and 1 UTF-16 unit; "😀" 4 bytes and 2 units.
   const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": "<http://x/é😀> rdfs:labl \"a\" .\n" })

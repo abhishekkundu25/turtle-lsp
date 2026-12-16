@@ -44,8 +44,9 @@
 //! keyword-like key) are [`Dropped`] records, for lints.
 
 use super::context::{
-    ActiveContext, Container, ContextError, Direction, Options, Processor, ScopedContext,
-    expand_iri, has_keyword_form, is_absolute_iri, is_blank_node, is_keyword, resolve_iri,
+    ActiveContext, Container, ContextError, Direction, ErrorCode, Options, Processor,
+    ScopedContext, expand_iri, has_keyword_form, is_absolute_iri, is_blank_node, is_keyword,
+    resolve_iri,
 };
 use super::json::{self, Json, Member, Object, Value};
 use super::source::{Builder, SourceIndex, Use, UseKind, UseRole};
@@ -501,6 +502,9 @@ impl<'a> Expander<'a, '_, '_, '_> {
     }
 
     fn context_error(&mut self, e: ContextError) {
+        if e.code == ErrorCode::LoadingRemoteContextFailed {
+            self.index.context_failed();
+        }
         self.errors.push(e.to_syntax_error());
     }
 

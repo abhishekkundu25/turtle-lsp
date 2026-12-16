@@ -124,8 +124,12 @@ fn scheme_word(s: &str) -> Option<&str> {
 /// ([`SourceIndex::context_strings`]: a term's IRI, `@id`, `@reverse`,
 /// `@type`, `@vocab`, a term key with no IRI of its own), where the
 /// contexts before the string define no `word`. Whether `word` is a known
-/// prefix is the caller's check.
+/// prefix is the caller's check. None when a context did not load: it may
+/// define any word.
 pub(crate) fn undefined_prefixes<'t>(text: &'t str, index: &SourceIndex) -> Vec<(Span, &'t str)> {
+    if index.context_failed {
+        return Vec::new();
+    }
     // The span, and whether the contexts already say `word` is defined
     // (`None`: look it up in the active context at the span).
     let mut spans: Vec<(Span, Option<bool>)> = index
@@ -411,6 +415,32 @@ mod tests {
             .into_iter()
             .map(|(s, w)| (at(text, s), w))
             .collect()
+    }
+
+    /// B1/S10/S10b-1: a context that did not load may define the word, so
+    /// no compact IRI of the document is reported; the load error is.
+    #[test]
+    fn no_undefined_prefix_under_a_context_that_did_not_load() {
+        let text = r#"{"@context":"http://127.0.0.1:9/ctx.jsonld","rdfs:label":"x"}"#;
+        assert_eq!(undefined(text), []);
+        let d = parse_document(text, Some(BASE), &NoNetwork::default());
+        let errors: Vec<_> = d.parsed.errors.iter().map(|e| e.message()).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("loading remote context failed"),
+            "{errors:?}"
+        );
+        // One that loads is read: what it does not define is reported.
+        let loader = NoNetwork::default().with(
+            "http://127.0.0.1:9/ctx.jsonld",
+            r#"{"@context": {"ex": "http://ex.org/"}}"#,
+        );
+        let d = parse_document(text, Some(BASE), &loader);
+        let found: Vec<_> = undefined_prefixes(text, &d.index)
+            .into_iter()
+            .map(|(s, w)| (at(text, s), w))
+            .collect();
+        assert_eq!(found, [("rdfs:label", "rdfs")]);
     }
 
     #[test]

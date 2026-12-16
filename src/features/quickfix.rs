@@ -1587,6 +1587,16 @@ mod tests {
         );
         let fixer = Fixer::new(&after, &k, Encoding::Utf8, &uri);
         assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
+        // B1/S10/S10b-1: nor when the context is now one that did not load,
+        // which may define the prefix.
+        let offline = Analysis::new(
+            uri.to_string(),
+            "{\"@context\": \"http://127.0.0.1:9/ctx.jsonld\",\n \"@id\": \"foaf:me\"}\n",
+            Arc::default(),
+            true,
+        );
+        let fixer = Fixer::new(&offline, &k, Encoding::Utf8, &uri);
+        assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
     }
 }
 
