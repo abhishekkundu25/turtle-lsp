@@ -97,6 +97,117 @@ fn timing_a_large_owl_xml_document_reads_within_budget() {
     );
 }
 
+/// One `xml:lang` on the root, `1000·s` characters long, inherited by
+/// `1000·s` literals (s = 4, then 8): the mapping takes the tag once, not
+/// once per literal, so twice the input takes at most 2.2 times the time.
+#[test]
+fn timing_literals_under_a_long_inherited_xml_lang_map_in_linear_time() {
+    let make = |s: usize| {
+        let tag = format!("en-x{}", "-aaaaaaaa".repeat(1000 * s / 9));
+        let items: String = (0..1000 * s)
+            .map(|k| format!("<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><IRI>c{k}</IRI><Literal>v{k}</Literal></AnnotationAssertion>\n"))
+            .collect();
+        format!(
+            "{OPEN} xml:lang=\"{tag}\" xml:base=\"http://example.org/\">\n<Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n{items}{CLOSE}"
+        )
+    };
+    let p = super::parse(&make(1), None);
+    assert!(
+        p.errors.is_empty(),
+        "{:?}",
+        &p.errors[..p.errors.len().min(3)]
+    );
+    assert!(
+        p.triples
+            .iter()
+            .any(|t| matches!(&t.o, crate::syntax::Node::Literal { lang: Some(_), .. })),
+        "the literals take the root's language"
+    );
+    // As many repetitions as make the first take 20 ms, the two sizes in
+    // turn, the best of five; inputs well inside the caches.
+    let time = |text: &str, reps: u32| {
+        let t = Instant::now();
+        for _ in 0..reps {
+            drop(super::parse(text, None));
+        }
+        t.elapsed()
+    };
+    let (small_text, big_text) = (make(4), make(8));
+    let mut reps = 1;
+    while time(&small_text, reps) < Duration::from_millis(20) {
+        reps *= 2;
+    }
+    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(time(&small_text, reps));
+        big = big.min(time(&big_text, reps));
+    }
+    eprintln!("inherited xml:lang: {small:?} at 4, {big:?} at 8 ({reps} runs)");
+    assert!(
+        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
+        "{big:?} at 8, {small:?} at 4"
+    );
+}
+
+/// The three shapes the mapper once took superlinear time on (the
+/// annotation of a pairwise axiom with a long IRI, one huge item before
+/// many small ones, and a long inherited `xml:lang`) allocate in
+/// proportion to the text: twice the input, at most 2.2 times the bytes
+/// ([`work`]), whatever the machine. A first parse, not counted, interns
+/// the IRIs.
+#[test]
+fn the_mapper_s_hard_shapes_allocate_in_proportion_to_the_text() {
+    const HEAD: &str = "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\n";
+    let pairwise = |n: usize| {
+        let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
+        let iri = format!("http://x/{}", "a".repeat(16 * n));
+        format!("{HEAD}SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})\n)")
+    };
+    let huge = |n: usize| {
+        let annotations: String = (0..n)
+            .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
+            .collect();
+        let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
+        format!("{HEAD}SubClassOf({annotations} :A :B)\n{small})")
+    };
+    let lang = |s: usize| {
+        let tag = format!("en-x{}", "-aaaaaaaa".repeat(1000 * s / 9));
+        let items: String = (0..1000 * s)
+            .map(|k| format!("<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><IRI>c{k}</IRI><Literal>v{k}</Literal></AnnotationAssertion>\n"))
+            .collect();
+        format!(
+            "{OPEN} xml:lang=\"{tag}\" xml:base=\"http://example.org/\">\n<Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n{items}{CLOSE}"
+        )
+    };
+    let ofn = |t: &str| drop(crate::ofn::parse(t, None));
+    let owx = |t: &str| drop(super::parse(t, None));
+    type Shape<'f> = (
+        &'f str,
+        &'f dyn Fn(usize) -> String,
+        &'f dyn Fn(&str),
+        usize,
+    );
+    let shapes: [Shape; 3] = [
+        ("pairwise annotation", &pairwise, &ofn, 4_000),
+        ("a huge item, then small ones", &huge, &ofn, 8_000),
+        ("inherited xml:lang", &lang, &owx, 4),
+    ];
+    for (what, make, parse, n) in shapes {
+        let bytes = |n: usize| {
+            let text = make(n);
+            parse(&text);
+            work::counted(|| parse(&text)).1.bytes
+        };
+        let (small, big) = (bytes(n), bytes(2 * n));
+        eprintln!("{what}: {small} bytes at {n}, {big} at {}", 2 * n);
+        assert!(
+            big as f64 <= 2.2 * small as f64,
+            "{what}: {big} bytes at {}, {small} at {n}",
+            2 * n
+        );
+    }
+}
+
 /// The budget of [`timing_a_large_owl_xml_document_reads_within_budget`],
 /// the reader and the mapping together. Measured on 2026-11-23, release
 /// build with the shipped profile (fat LTO), on an Apple M6 (12 cores),

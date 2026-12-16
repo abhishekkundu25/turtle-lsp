@@ -1347,6 +1347,21 @@ fn errors_stop_at_the_limit_and_say_so() {
     );
 }
 
+/// A1/A3/A3-6: the mapping's errors past the limit say so too, as the
+/// grammar's do.
+#[test]
+fn mapped_errors_past_the_limit_say_so() {
+    let body = "Annotation(rdfs:label \"x@!\"^^rdf:PlainLiteral)\n".repeat(MAX_ERRORS + 1);
+    let text = in_ontology(&body);
+    assert!(doc(&text).errors.is_empty());
+    let p = parse(&text, None);
+    assert_eq!(p.errors.len(), MAX_ERRORS + 1);
+    assert_eq!(
+        p.errors[MAX_ERRORS].message(),
+        format!("More than {MAX_ERRORS} errors; the rest are not reported")
+    );
+}
+
 /// Long tokens, long runs of one character, and text that is no token at
 /// all: each is read once, whatever it is.
 #[test]
@@ -1875,6 +1890,68 @@ fn timing_abbreviated_iris_with_a_long_namespace_check_in_linear_time() {
             "{bad:?}: {t_big:?} at 4x, {t_small:?} at 1x"
         );
     }
+}
+
+/// Twice the input in at most 2.2 times the time: `make(n)` and
+/// `make(2n)` parsed and mapped, each timed as the best of five runs of as
+/// many repetitions as make the first take 20 ms, the two sizes in turn so
+/// that a change of load falls on both. The inputs stay small (well inside
+/// the caches), so that the time measures the work.
+#[track_caller]
+fn doubles_in_linear_time(what: &str, n: usize, make: impl Fn(usize) -> String) {
+    let time = |text: &str, reps: u32| {
+        let t = std::time::Instant::now();
+        for _ in 0..reps {
+            drop(parse(text, None));
+        }
+        t.elapsed()
+    };
+    let (small_text, big_text) = (make(n), make(2 * n));
+    let mut reps = 1;
+    while time(&small_text, reps) < std::time::Duration::from_millis(20) {
+        reps *= 2;
+    }
+    let (mut small, mut big) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(time(&small_text, reps));
+        big = big.min(time(&big_text, reps));
+    }
+    eprintln!(
+        "{what}: {small:?} at {n}, {big:?} at {} ({reps} runs)",
+        2 * n
+    );
+    assert!(
+        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
+        "{what}: {big:?} at {}, {small:?} at {n}",
+        2 * n
+    );
+}
+
+/// A1/A3/A3-7: a pairwise axiom maps its annotation for each pair; with N
+/// individuals and an annotation IRI 16N characters long, both grown, the
+/// time stays linear in the text.
+#[test]
+fn timing_a_long_annotation_iri_on_a_pairwise_axiom_maps_in_linear_time() {
+    doubles_in_linear_time("pairwise annotation", 4_000, |n| {
+        let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
+        let iri = format!("http://x/{}", "a".repeat(16 * n));
+        in_ontology(&format!(
+            "SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})"
+        ))
+    });
+}
+
+/// One item with many annotations does not slow every item after it: M
+/// annotations on one axiom, then N small axioms, both doubled.
+#[test]
+fn timing_a_huge_item_does_not_slow_the_items_after_it() {
+    doubles_in_linear_time("a huge item, then small ones", 8_000, |n| {
+        let annotations: String = (0..n)
+            .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
+            .collect();
+        let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
+        in_ontology(&format!("SubClassOf({annotations} :A :B)\n{small}"))
+    });
 }
 
 /// A generated document the size of `hp-edit.owl` (31 MB), in the shape

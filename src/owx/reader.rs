@@ -43,7 +43,7 @@
 use super::CODE;
 use crate::ofn::signature::{Cat, Entity, Rep, Slot, is_axiom, keyword_in, signature};
 use crate::ofn::tree::{Document, Keyword, Node, NodeKind};
-use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_warnings, shown};
+use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_errors, more_warnings, shown};
 use crate::rdfxml::xml::{self, Attr, End, Event, Ns, Prolog, Refs, Scanner, Tag};
 use crate::syntax::{
     Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, PrefixDecl, Severity, Span, SyntaxError,
@@ -597,12 +597,7 @@ impl<'a> Reader<'a> {
         let cut = all.get(MAX_ERRORS).map(|e| e.span).or(dropped);
         all.truncate(MAX_ERRORS);
         if let Some(span) = cut {
-            all.push(SyntaxError::new(
-                span,
-                format!("More than {MAX_ERRORS} errors; the rest are not reported"),
-                Severity::Error,
-                CODE,
-            ));
+            all.push(more_errors(span, CODE));
         }
         if let Some(span) = dropped_warning {
             warnings.push(more_warnings(span, CODE));
