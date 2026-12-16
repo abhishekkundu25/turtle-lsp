@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// SHACL-SPARQL `sh:target`) name no class, and a shape without a target,
 /// such as one reached only through `sh:node` or `sh:property`, applies to
 /// no class. The shape's kind is not checked: a property shape with
-/// `sh:targetClass` counts too.
+/// `sh:targetClass` counts too. A shape or a property shape with
+/// `sh:deactivated true` checks nothing, and is left out.
 ///
 /// [`DocFacts`] finds these shapes in one pass over the parse at each edit,
 /// not through the model: a graph of the document plus its model costs two
@@ -45,8 +46,10 @@ pub(crate) struct Shape {
 /// written for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PropertyConstraint {
-    /// `sh:path` when it is a single predicate IRI (the last such one).
-    pub(crate) path: Option<Iri>,
+    /// The predicates of `sh:path` (the first one written, as the model
+    /// reads it): one for a predicate path, those of a sequence path of at
+    /// most [`MAX_PATH_STEPS`] predicates, none for any other path.
+    pub(crate) path: Vec<Iri>,
     pub(crate) min_count: Option<u32>,
     pub(crate) max_count: Option<u32>,
     pub(crate) class: Vec<Iri>,
@@ -56,6 +59,10 @@ pub(crate) struct PropertyConstraint {
     /// The property shape (the object of `sh:property`).
     pub(crate) span: Span,
 }
+
+/// The most predicates of a sequence path that [`PropertyConstraint::path`]
+/// keeps: more than the subjects completion looks at around the cursor.
+pub(crate) const MAX_PATH_STEPS: usize = 10;
 
 /// What one source contributes beyond its analysis' own indexes.
 #[derive(Default, Debug)]
@@ -625,6 +632,14 @@ impl DocFacts {
             }
         }
         let of = |s: Subj| by_subject.get(&s).map(Vec::as_slice).unwrap_or(&[]);
+        // As the validator: only the literal `true`.
+        let deactivated = |s: Subj| {
+            of(s).iter().map(|&i| &triples[i as usize]).any(|t| {
+                t.p == v.deactivated
+                    && matches!(&t.o, Node::Literal { value, datatype, .. }
+                        if &**value == "true" && *datatype == v.xsd_boolean)
+            })
+        };
         let mut seen = FxHashSet::default();
         for node in nodes {
             if !seen.insert(node) {
@@ -648,7 +663,7 @@ impl DocFacts {
             if let (Subj::Iri(s), true, true) = (node, is_shape, is_class) {
                 targets.push(s);
             }
-            if targets.is_empty() {
+            if targets.is_empty() || deactivated(node) {
                 continue;
             }
             let properties = own
@@ -656,9 +671,10 @@ impl DocFacts {
                 .map(|&i| &triples[i as usize])
                 .filter(|t| t.p == v.property)
                 .filter_map(|t| {
-                    let ps = subj(&t.o)?;
+                    let ps = subj(&t.o).filter(|&ps| !deactivated(ps))?;
+                    let mut path = None;
                     let mut c = PropertyConstraint {
-                        path: None,
+                        path: Vec::new(),
                         min_count: None,
                         max_count: None,
                         class: Vec::new(),
@@ -673,7 +689,9 @@ impl DocFacts {
                             _ => None,
                         };
                         match &pt.o {
-                            Node::Iri(o) if pt.p == v.path => c.path = Some(*o),
+                            o if pt.p == v.path => {
+                                path.get_or_insert(o);
+                            }
                             Node::Iri(o) if pt.p == v.class => c.class.push(*o),
                             Node::Iri(o) if pt.p == v.datatype => c.datatype = Some(*o),
                             _ if pt.p == v.min_count => c.min_count = count(),
@@ -684,6 +702,7 @@ impl DocFacts {
                             _ => {}
                         }
                     }
+                    c.path = path.map(|p| steps(p, &of, triples)).unwrap_or_default();
                     Some(c)
                 })
                 .collect();
@@ -710,6 +729,47 @@ impl DocFacts {
                 targets,
                 properties,
             });
+        }
+
+        /// The predicates of the path at `node`, as the SHACL model reads
+        /// it ([`crate::shacl::model::path`]): the IRI itself, or the
+        /// members of a list of 2 to [`MAX_PATH_STEPS`] IRIs that ends at
+        /// `rdf:nil` (each cell's first `rdf:first` and `rdf:rest`). None
+        /// for any other path.
+        fn steps<'t>(
+            node: &Node,
+            of: &dyn Fn(Subj) -> &'t [u32],
+            triples: &[syntax::Triple],
+        ) -> Vec<Iri> {
+            let v = vocab::get();
+            let nil = Node::Iri(v.rdf_nil);
+            if let Node::Iri(p) = node {
+                return if *node == nil { Vec::new() } else { vec![*p] };
+            }
+            let mut out = Vec::new();
+            let mut cur = node;
+            while *cur != nil {
+                let cell = || subj(cur).into_iter().flat_map(of);
+                let object = |p: Iri| {
+                    cell()
+                        .map(|&i| &triples[i as usize])
+                        .find(|t| t.p == p)
+                        .map(|t| &t.o)
+                };
+                match (object(v.rdf_first), object(v.rdf_rest)) {
+                    (Some(Node::Iri(step)), Some(rest))
+                        if out.len() < MAX_PATH_STEPS && *step != v.rdf_nil =>
+                    {
+                        out.push(*step);
+                        cur = rest;
+                    }
+                    _ => return Vec::new(),
+                }
+            }
+            if out.len() < 2 {
+                out.clear();
+            }
+            out
         }
 
         /// The members of an RDF collection: every `rdf:first` of a cell,

@@ -37,8 +37,7 @@ mod counts;
 use counts::Posting;
 mod facts;
 pub(crate) use facts::{
-    DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY,
-    header_properties, text_key,
+    DocFacts, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, header_properties, text_key,
 };
 mod mirror;
 pub(crate) use mirror::Mirror;

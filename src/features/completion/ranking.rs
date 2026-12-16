@@ -15,7 +15,7 @@
 //! inside `ex:p [ ... ]`.
 
 use crate::analysis::Analysis;
-use crate::knowledge::{DocId, Knowledge, PropertyConstraint, Shape, namespace_of};
+use crate::knowledge::{DocId, Knowledge, Shape, namespace_of};
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::{Iri, Node, PrefixMap, RDF_TYPE, Role, Span, XSD};
 use crate::vocab::{TermKind, VOCABS};
@@ -91,11 +91,6 @@ impl Ranking {
 struct Preds {
     rdf_type: Iri,
     domain: [Iri; 3],
-    sh_property: Iri,
-    sh_path: Iri,
-    rdf_first: Iri,
-    rdf_rest: Iri,
-    rdf_nil: Iri,
     rdfs_datatype: Iri,
 }
 
@@ -110,11 +105,6 @@ fn preds() -> &'static Preds {
                 i("https://schema.org/domainIncludes"),
                 i("http://schema.org/domainIncludes"),
             ],
-            sh_property: i("http://www.w3.org/ns/shacl#property"),
-            sh_path: i("http://www.w3.org/ns/shacl#path"),
-            rdf_first: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#first"),
-            rdf_rest: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#rest"),
-            rdf_nil: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"),
             rdfs_datatype: i("http://www.w3.org/2000/01/rdf-schema#Datatype"),
         }
     })
@@ -165,10 +155,7 @@ pub(crate) fn predicates_for(k: &Knowledge, subjects: &[Subject], prefixes: &Pre
         for &c in &classes {
             for (doc, shape) in k.shapes_targeting(&c) {
                 for pc in &shape.properties {
-                    let Some(path) = constraint_path(k, doc, pc) else {
-                        continue;
-                    };
-                    let Some((&last, head)) = path.split_last() else {
+                    let Some((&last, head)) = pc.path.split_last() else {
                         continue;
                     };
                     if head != level.path.as_slice() {
@@ -240,10 +227,7 @@ pub(crate) fn objects_for(
         for &c in &types {
             for (doc, shape) in k.shapes_targeting(&c) {
                 for pc in &shape.properties {
-                    let Some(path) = constraint_path(k, doc, pc) else {
-                        continue;
-                    };
-                    let Some((&last, head)) = path.split_last() else {
+                    let Some((&last, head)) = pc.path.split_last() else {
                         continue;
                     };
                     if last != pred || head != level.path.as_slice() {
@@ -724,48 +708,6 @@ fn vocab_domains(class: &str) -> Option<(&'static crate::vocab::Vocabulary, &'st
 
 // ---- shapes ----
 
-/// The constraint's path as a list of predicates: a single predicate, or a
-/// sequence path of predicates.
-fn constraint_path(k: &Knowledge, doc: DocId, pc: &PropertyConstraint) -> Option<Vec<Iri>> {
-    if let Some(p) = pc.path {
-        return Some(vec![p]);
-    }
-    let p = preds();
-    let a = k.doc(doc);
-    // The statement whose sh:property is the constraint (in JSON-LD the
-    // constraint is a node object nested in it).
-    let (triples, shape) = a.parsed.statements_around(pc.span).find_map(|st| {
-        let triples = statement_triples(a, st as u32);
-        let shape = triples
-            .iter()
-            .find(|t| t.p == p.sh_property && t.o_span == pc.span)
-            .map(|t| t.o.clone())?;
-        Some((triples, shape))
-    })?;
-    let mut node = triples
-        .iter()
-        .find(|t| t.s == shape && t.p == p.sh_path)
-        .map(|t| t.o.clone())?;
-    let mut out = Vec::new();
-    while node != Node::Iri(p.rdf_nil) {
-        if out.len() >= MAX_DEPTH || !matches!(node, Node::Blank(_)) {
-            return None;
-        }
-        let item = |pred: Iri| {
-            triples
-                .iter()
-                .find(|t| t.s == node && t.p == pred)
-                .map(|t| t.o.clone())
-        };
-        let Some(Node::Iri(step)) = item(p.rdf_first) else {
-            return None;
-        };
-        out.push(step);
-        node = item(p.rdf_rest)?;
-    }
-    Some(out)
-}
-
 fn shape_name(k: &Knowledge, doc: DocId, shape: &Shape, prefixes: &PrefixMap) -> String {
     match shape.node {
         Some(n) => super::shorten(&n, prefixes).unwrap_or_else(|| {
@@ -999,5 +941,52 @@ mod tests {
         assert_eq!(texts[..2], ["\"v0\"", "\"v1\""]);
         assert_eq!(texts[9_989], "\"v9989\"");
         assert!(checks <= 10_000, "{checks} checks");
+    }
+
+    /// T2-13: the path of each property shape was looked for in the whole
+    /// statement at each request, so one shape with N sequence paths cost
+    /// N times N (N = 1,000, 2,000, 4,000: 19, 74 and 316 ms). The paths are
+    /// read once, when the document is indexed: twice the shapes take at
+    /// most 2.2 times the time plus 5 ms, the best of three runs each.
+    #[test]
+    fn timing_sequence_paths_rank_in_linear_time() {
+        let ex = |l: &str| Iri::intern(&format!("http://example.org/{l}"));
+        let rank = |n: usize| {
+            let mut shapes = format!(
+                "{HEAD}@prefix sh: <http://www.w3.org/ns/shacl#> .\nex:S sh:targetClass ex:C"
+            );
+            for i in 0..n {
+                shapes.push_str(&format!(
+                    " ;\n  sh:property [ sh:path ( ex:p ex:q{i} ) ; sh:minCount 1 ]"
+                ));
+            }
+            shapes.push_str(" .\n");
+            let k = knowledge_of(&[("file:///w/shapes.ttl", shapes)]);
+            // Inside the value of ex:p of an ex:C.
+            let subjects = [
+                Subject {
+                    types: vec![],
+                    path: vec![],
+                },
+                Subject {
+                    types: vec![ex("C")],
+                    path: vec![ex("p")],
+                },
+            ];
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let r = predicates_for(&k, &subjects, &Prefixes::default());
+                best = best.min(start.elapsed().as_secs_f64());
+                assert_eq!(r.iris.len(), n);
+                assert_eq!(r.iris[&ex("q7")].detail.as_deref(), Some("required by S"));
+            }
+            best
+        };
+        let (small, large) = (rank(1_000), rank(2_000));
+        assert!(
+            large <= 2.2 * small + 0.005,
+            "1,000 paths {small:.4} s, 2,000 paths {large:.4} s"
+        );
     }
 }

@@ -73,6 +73,34 @@ test("sh:in of a sequence path is offered inside the intermediate [ ]", async ()
   assert.equal(first.detail, "allowed by sdsh:AssetShape")
 })
 
+const SH = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
+
+test("a deactivated shape requires nothing", async () => {
+  // The validator checks nothing for a deactivated shape or property shape;
+  // completion called its property required, first in the list.
+  const ex = "@prefix ex: <http://example.org/t2-08/> .\n"
+  const shapes =
+    "ex:S sh:deactivated true ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n" +
+    "ex:T sh:targetClass ex:C ; sh:property [ sh:deactivated true ; sh:path ex:q ; sh:minCount 1 ] , [ sh:path ex:r ; sh:minCount 1 ] .\n"
+  const text = `${SH}${ex}${shapes}ex:x a ex:C ;\n    `
+  const res = await complete(w, workspace, text)
+  const detail = (label) => res.items.find((i) => i.label === label)?.detail
+  assert.equal(detail("ex:r"), "required by ex:T", show(res))
+  assert.equal(labels(res)[0], "ex:r", show(res))
+  for (const off of ["ex:p", "ex:q"]) assert.doesNotMatch(detail(off) ?? "", /required by/, `${off}: ${show(res)}`)
+})
+
+test("a named property shape with a sequence path offers its last step", async () => {
+  // The path was looked for in the statement that holds sh:property only.
+  const ex = "@prefix ex: <http://example.org/t2-09/> .\n"
+  const shapes = "ex:S sh:targetClass ex:C ; sh:property ex:P .\nex:P sh:path ( ex:p ex:q ) ; sh:minCount 1 .\n"
+  const text = `${SH}${ex}${shapes}ex:x a ex:C ;\n    ex:p [ `
+  const res = await complete(w, workspace, text)
+  const q = res.items.find((i) => i.label === "ex:q")
+  assert.equal(q?.detail, "required by ex:S", show(res))
+  assert.equal(labels(res)[0], "ex:q", show(res))
+})
+
 test("datatype ranges offer no instances", async () => {
   const res = await complete(p, path.join(project, "data"), "obj:x a sd:Asset ;\n    sd:designation ")
   assert.ok(!labels(res).some((l) => /^obj:./.test(l)), show(res))

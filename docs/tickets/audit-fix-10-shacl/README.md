@@ -19,7 +19,7 @@ earlier waves move some of them.
 | 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | todo | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
 | 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
 | 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | done | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
-| 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | todo | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
+| 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | done | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
 | 10 | [The shape lint knows a path in another file, and reads each file once](10-shape-lint-paths.md) | `A1/S7/S7-7`, `B2/T5/b2-T5-7` | todo | — | **`src/features/shacl_lint.rs`** (~:28-36, ~:60-65, ~:154-179, ~:317-329), `test/shacl-lint.test.mjs` |
 | 11 | [`check` of some files applies the settings to context files](11-context-file-filter.md) | `B2/T5/b2-T5-2` | todo | — | `src/diagnose.rs` (`compose` ~:98-139), **`src/batch.rs`** (`analyse_in` ~:278-292), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`** |
 | 12 | [`check` reports the reasoning findings the editor shows](12-check-reasoning.md) | `B1/S10/S10b-3` | todo | 11 (lock) | **`src/batch.rs`** (~:274, ~:293-297, ~:648-690), `src/reasoning/mod.rs`, `src/reasoning/worker.rs`, `src/server.rs` (`reason` ~:1962-1990), `src/cli/output.rs` (~:365-546), `src/cli/check.rs` (~:122-133), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`**, `test/cli-codes.test.mjs` |
@@ -211,6 +211,12 @@ Each has a recommendation the ticket is written for.
   a chain and a ring inside the depth limit: at the limit the results
   still depend on which constraint comes first (as before; the pinned
   `the_depth_limit_is_reported_and_never_cached` says so).
+- **09:** with several `sh:path` on one property shape, the stored path
+  is the first one, as the model and the validator read it; it was the
+  last one that is an IRI. A sequence of one member is no path (ticket
+  01), so it gives no ranking. `src/knowledge.rs` loses one name of a
+  re-export (`PropertyConstraint`), which only the request-time scan used
+  outside `knowledge`.
 
 ## Follow-ups
 

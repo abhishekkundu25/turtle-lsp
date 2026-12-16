@@ -1,4 +1,4 @@
-use super::facts::TermState;
+use super::facts::{MAX_PATH_STEPS, PropertyConstraint, TermState};
 use super::*;
 use crate::shacl::vocab;
 use crate::syntax::PrefixMap;
@@ -224,7 +224,7 @@ fn facts_from_the_project_fixture() {
         shape
             .properties
             .iter()
-            .find(|p| p.path.is_some_and(|x| x == iri(l).as_str()))
+            .find(|p| p.path == [Iri::intern(&iri(l))])
             .unwrap()
     };
     let d = by_path("designation");
@@ -236,8 +236,8 @@ fn facts_from_the_project_fixture() {
     let f = by_path("fillsPosition");
     assert_eq!(f.class, [Iri::intern(&iri("Position"))]);
     assert_eq!((f.min_count, f.max_count), (None, Some(1)));
-    // A sequence path is not a simple predicate; its sh:in list is kept.
-    let seq = shape.properties.iter().find(|p| p.path.is_none()).unwrap();
+    // A sequence path is its predicates; its sh:in list is kept.
+    let seq = shape.properties.iter().find(|p| p.path.len() == 2).unwrap();
     assert_eq!(
         seq.in_values,
         Some(vec![Node::Iri(Iri::intern(
@@ -1407,7 +1407,7 @@ fn describe(text: &str, s: &Shape) -> Vec<String> {
         out.push(format!(
             "{:?} path={:?} min={:?} max={:?} class={:?} datatype={:?} in={:?}",
             at(c.span),
-            c.path.as_ref().map(short),
+            c.path.iter().map(short).collect::<Vec<_>>(),
             c.min_count,
             c.max_count,
             c.class.iter().map(short).collect::<Vec<_>>(),
@@ -1445,8 +1445,8 @@ ex:V sh:property [ sh:path ex:r ; sh:maxCount 2 ] .
         found,
         [
             r#"ex:S "ex:S a sh:NodeShape ; sh:targetClass ex:C ;" targets=["ex:C"]"#,
-            r#""[ sh:path ex:p ; sh:minCount 1 ; sh:class ex:K ]" path=Some("ex:p") min=Some(1) max=None class=["ex:K"] datatype=None in=None"#,
-            r#""[ ]" path=None min=None max=None class=[] datatype=None in=None"#,
+            r#""[ sh:path ex:p ; sh:minCount 1 ; sh:class ex:K ]" path=["ex:p"] min=Some(1) max=None class=["ex:K"] datatype=None in=None"#,
+            r#""[ ]" path=[] min=None max=None class=[] datatype=None in=None"#,
         ]
     );
     for class in ["U", "V", "p", "q", "r", "K", "S"] {
@@ -1510,9 +1510,34 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
     let g = Graph::new(&[&*all]);
     let shapes = model::Shapes::new(&g);
     let doc = |n: u32| &triples[g.origin(n).1 as usize];
+    // The validator's rule: only the literal `true`.
+    let deactivated = |shape: Id| {
+        let params = shapes.get(shape).map_or(&[][..], |s| s.params.as_slice());
+        params.iter().map(|&i| doc(i)).any(|t| {
+            t.p == v.deactivated
+                && matches!(&t.o, Node::Literal { value, datatype, .. }
+                    if &**value == "true" && *datatype == v.xsd_boolean)
+        })
+    };
+    // The model's path, when it is one predicate or a sequence of them.
+    let steps = |shape: Id| -> Vec<Iri> {
+        let predicate = |p: &model::Path| match p {
+            model::Path::Predicate(i) => Some(*i),
+            _ => None,
+        };
+        match shapes.get(shape).and_then(|s| s.path.as_ref()) {
+            Some((model::Path::Sequence(ps), _)) if ps.len() <= MAX_PATH_STEPS => ps
+                .iter()
+                .map(predicate)
+                .collect::<Option<Vec<Iri>>>()
+                .unwrap_or_default(),
+            Some((p, _)) => predicate(p).into_iter().collect(),
+            None => Vec::new(),
+        }
+    };
     let constraint = |shape: Id, span: Span| {
         let mut c = PropertyConstraint {
-            path: None,
+            path: steps(shape),
             min_count: None,
             max_count: None,
             class: Vec::new(),
@@ -1526,12 +1551,6 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
                 Node::Literal { value, .. } => value.trim().parse::<u32>().ok(),
                 _ => None,
             };
-            if t.p == v.path {
-                if let Node::Iri(o) = &t.o {
-                    c.path = Some(*o);
-                }
-                continue;
-            }
             match (v.param(t.p), &t.o) {
                 (Some(Param::Class), Node::Iri(o)) => c.class.push(*o),
                 (Some(Param::Datatype), Node::Iri(o)) => c.datatype = Some(*o),
@@ -1572,7 +1591,7 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
                 targets.push(iri);
             }
         }
-        if targets.is_empty() {
+        if targets.is_empty() || deactivated(s.node) {
             continue;
         }
         targets.sort_unstable();
@@ -1581,7 +1600,7 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
             .params
             .iter()
             .map(|&i| (i, g.triple_at(i)))
-            .filter(|(_, t)| t.p == v.property && is_node(&g, t.o))
+            .filter(|(_, t)| t.p == v.property && is_node(&g, t.o) && !deactivated(t.o))
             .map(|(i, t)| constraint(t.o, doc(i).o_span))
             .collect();
         let span = g
@@ -1623,6 +1642,11 @@ fn same_shapes_as_the_model(name: &str, text: &str, external: &Arc<PrefixMap>) -
 /// malformed and cyclic `sh:in` lists, an `sh:property` IRI with no
 /// triples, an undeclared prefix, and shapes that the model finds
 /// earlier than their target (by `sh:targetNode`, `sh:node`, `sh:path`).
+/// T2-08 and T2-09: `sh:deactivated` `true`, `false` and the string
+/// `"true"` on a shape and on a property shape, inline and named; and
+/// paths that are a sequence of predicates (named too, and of 10 and 11
+/// steps) or are not (one member, empty, a literal or a path as member,
+/// an operator, a list that goes round, forks or does not end).
 const CORNERS: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -1660,13 +1684,31 @@ ex:Typed a sh:NodeShape .
 ex:Shared sh:targetClass ex:S1 ; sh:property _:shared .
 ex:Shared2 sh:targetClass ex:S2 ; sh:property _:shared .
 _:shared sh:path ex:sh ; sh:minCount 0 .
+ex:Off sh:targetClass ex:O ; sh:deactivated true ; sh:property [ sh:path ex:off ] .
+ex:NotOff sh:targetClass ex:O ; sh:deactivated false ; sh:property [ sh:path ex:on1 ] .
+ex:StringOff sh:targetClass ex:O ; sh:deactivated \"true\" ; sh:property [ sh:path ex:on2 ] .
+ex:PartOff sh:targetClass ex:O ;
+  sh:property [ sh:path ex:off ; sh:deactivated true ] , [ sh:path ex:on3 ; sh:deactivated false ] ,
+              [ sh:path ex:on4 ; sh:deactivated \"true\" ] , ex:NamedOff , ex:NamedSeq .
+ex:NamedOff sh:path ex:off ; sh:deactivated true , false .
+ex:NamedSeq sh:path ( ex:s1 ex:s2 ex:s3 ) ; sh:minCount 1 .
+ex:Paths sh:targetClass ex:P ;
+  sh:property [ sh:path ( ex:one ) ] , [ sh:path ( ) ] , [ sh:path ( ex:s1 \"two\" ) ] ,
+              [ sh:path ( ex:s1 [ sh:inversePath ex:s2 ] ) ] , [ sh:path [ sh:inversePath ex:s1 ] ] ,
+              [ sh:path _:cycle ] , [ sh:path _:forked ] , [ sh:path _:open ] , [ sh:path rdf:nil ] ,
+              [ sh:path ( ex:s1 rdf:nil ) ] , [ sh:path \"lit\" ] ,
+              [ sh:path ( ex:s1 ex:s2 ) ; sh:path ex:second ] ,
+              [ sh:path ( ex:a1 ex:a2 ex:a3 ex:a4 ex:a5 ex:a6 ex:a7 ex:a8 ex:a9 ex:a10 ) ] ,
+              [ sh:path ( ex:a1 ex:a2 ex:a3 ex:a4 ex:a5 ex:a6 ex:a7 ex:a8 ex:a9 ex:a10 ex:a11 ) ] .
+_:open rdf:first ex:o1 ; rdf:rest _:open2 .
+_:open2 rdf:first ex:o2 .
 ";
 
 #[test]
 fn the_builder_finds_the_shapes_of_the_model_that_target_classes() {
     let none = Arc::new(PrefixMap::default());
     let project = project_prefixes();
-    assert_eq!(same_shapes_as_the_model("corners.ttl", CORNERS, &none), 12);
+    assert_eq!(same_shapes_as_the_model("corners.ttl", CORNERS, &none), 16);
     // Every fixture, cut short and renamed as the incremental test does.
     let texts = fixtures();
     let mut found = 0;
