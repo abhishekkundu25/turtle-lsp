@@ -128,9 +128,11 @@ end
 -- Moves the finished binary into bin/, replacing the old one only now and
 -- only with one that runs here. Returns what its --version printed.
 local function install(from)
-  local probe = exec({ from, "--version" }, LIMIT.probe)
-  if probe.code ~= 0 then
-    error("the new " .. exe .. " does not run on this machine (--version exited " .. probe.code .. "); the installed server is unchanged", 0)
+  -- A binary for another machine does not even start (ENOEXEC).
+  local started, probe = pcall(exec, { from, "--version" }, LIMIT.probe)
+  if not started or probe.code ~= 0 then
+    local why = started and "--version exited " .. probe.code or tostring(probe)
+    error("the new " .. exe .. " does not run on this machine (" .. why .. "); the installed server is unchanged", 0)
   end
   local to = root .. "/bin/" .. exe
   local ok, err = vim.uv.fs_rename(from, to)

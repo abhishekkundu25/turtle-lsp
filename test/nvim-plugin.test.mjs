@@ -48,15 +48,20 @@ before(async () => {
     fs.writeFileSync(path.join(release, "stage-broken", EXE), BROKEN_SERVER, { mode: 0o755 })
     pack(path.join(release, "stage-broken"), path.join(release, "BROKEN"))
     fs.writeFileSync(path.join(release, "BROKEN_SUMS"), `${crypto.createHash("sha256").update(fs.readFileSync(path.join(release, "BROKEN"))).digest("hex")}  ${ASSET}\n`)
+    // And one that cannot even start (ENOEXEC): a binary for another machine.
+    fs.mkdirSync(path.join(release, "stage-noexec"))
+    fs.writeFileSync(path.join(release, "stage-noexec", EXE), Buffer.concat([Buffer.from("\x7fELF\x02\x01\x01", "latin1"), Buffer.alloc(57)]), { mode: 0o755 })
+    pack(path.join(release, "stage-noexec"), path.join(release, "NOEXEC"))
+    fs.writeFileSync(path.join(release, "NOEXEC_SUMS"), `${crypto.createHash("sha256").update(fs.readFileSync(path.join(release, "NOEXEC"))).digest("hex")}  ${ASSET}\n`)
   }
   server = http.createServer((req, res) => {
     // /good/<file> serves the release; /bad/<file> the same with a wrong checksum;
     // /gone/<file> has nothing (HTTP 404); /corrupt/<file> has an archive that does not unpack;
-    // /broken/<file> has a server that does not run.
+    // /broken/<file> has a server that does not run; /noexec/<file> one that does not start.
     const [, kind, name] = req.url.split("/")
     requests.push(req.url)
     if (kind === "gone") return res.writeHead(404).end()
-    const pair = { corrupt: ["CORRUPT", "CORRUPT_SUMS"], broken: ["BROKEN", "BROKEN_SUMS"] }[kind]
+    const pair = { corrupt: ["CORRUPT", "CORRUPT_SUMS"], broken: ["BROKEN", "BROKEN_SUMS"], noexec: ["NOEXEC", "NOEXEC_SUMS"] }[kind]
     const stand = kind === "bad" && name === "SHA256SUMS" ? "BAD" : pair ? (name === "SHA256SUMS" ? pair[1] : pair[0]) : name
     const file = path.join(release, stand)
     if (!fs.existsSync(file)) return res.writeHead(404).end()
@@ -337,13 +342,15 @@ test("a new server that cannot run does not replace the installed one", { skip: 
   for (const [how, env] of [
     ["download", { TURTLE_LSP_RELEASE_URL: `${base}/broken` }],
     ["build", { TURTLE_LSP_RELEASE_URL: `${base}/gone`, FAKE_BROKEN: path.join(release, "stage-broken", EXE) }],
+    ["download-noexec", { TURTLE_LSP_RELEASE_URL: `${base}/noexec` }],
+    ["build-noexec", { TURTLE_LSP_RELEASE_URL: `${base}/gone`, FAKE_BROKEN: path.join(release, "stage-noexec", EXE) }],
   ]) {
     const dir = checkout(`broken-${how}`)
     preinstall(dir)
     const tools = toolbox(`tools-broken-${how}`, { cargo: CARGO_BUILDS("$FAKE_BROKEN") })
     const r = await nvim(["-l", path.join(dir, "build.lua")], { ...fakeEnv(tools), ...env })
     assert.notEqual(r.code, 0, `${how}: ${r.out}`)
-    assert.match(r.out, /does not run on this machine/, how)
+    assert.match(r.out, /does not run on this machine .*; the installed server is unchanged/, how)
     assert.ok(unchanged(dir), `${how}: the installed server changed`)
     assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE], `${how}: leftovers`)
   }
@@ -426,6 +433,7 @@ test("only a server that ran replaces the installed one", { skip: fakeSkip }, as
     signal: 'kill -TERM "$$"',
     nothing: "exit 0",
     broken: CARGO_BUILDS("$FAKE_BROKEN"),
+    noexec: CARGO_BUILDS("$FAKE_NOEXEC"),
     good: CARGO_BUILDS("$FAKE_SERVER"),
   }
   // [path, failure point, release, cargo, what the message names]; a folder
@@ -435,12 +443,14 @@ test("only a server that ran replaces the installed one", { skip: fakeSkip }, as
     ["download", "checksum wrong", "bad", null, /does not match SHA256SUMS/],
     ["download", "unpack fails", "corrupt", null, /tar -xf .* failed/],
     ["download", "--version fails", "broken", null, /does not run on this machine/],
+    ["download", "--version cannot start", "noexec", null, /does not run on this machine/],
     ["download", "rename fails", "good", null, /could not replace/],
     ["download", "no failure", "good", null, null],
     ["build", "cargo fails", "gone", cargo.fails, /cargo build .* failed: error: could not compile/],
     ["build", "cargo stopped by a signal", "gone", cargo.signal, /cargo build .* was stopped by signal 15/],
     ["build", "cargo builds nothing", "gone", cargo.nothing, /cargo build named no turtle-lsp binary/],
     ["build", "--version fails", "gone", cargo.broken, /does not run on this machine/],
+    ["build", "--version cannot start", "gone", cargo.noexec, /does not run on this machine/],
     ["build", "rename fails", "gone", cargo.good, /could not replace/],
     ["build", "no failure", "gone", cargo.good, null],
   ]
@@ -455,7 +465,7 @@ test("only a server that ran replaces the installed one", { skip: fakeSkip }, as
     } else preinstall(dir)
     const tools = toolbox(`tools-row-${n}`, script ? { cargo: script } : {})
     const r = await nvim(["-l", path.join(dir, "build.lua")], {
-      ...fakeEnv(tools, { FAKE_SERVER: serverPath, FAKE_BROKEN: path.join(release, "stage-broken", EXE) }),
+      ...fakeEnv(tools, { FAKE_SERVER: serverPath, FAKE_BROKEN: path.join(release, "stage-broken", EXE), FAKE_NOEXEC: path.join(release, "stage-noexec", EXE) }),
       TURTLE_LSP_RELEASE_URL: `${base}/${kind}`,
     })
     assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE], `${row}: a staged file is left`)
