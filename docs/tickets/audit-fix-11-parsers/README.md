@@ -224,16 +224,22 @@ allocation and one free per key, string and number. Those are 33,015 of
 the reader's 40,527 allocations, and 36% of the keystroke's allocations,
 but 0.26 to 0.31 ms of its 4.8 to 5.8 ms (5% to 6%): about 9 ns each.
 
-**The limiter.** No one stage: a keystroke parses the whole document again
-(`splice::applies` answers `Fallback::Syntax` for JSON-LD), and that parse
-is about three quarters of the in-process keystroke (3.67 of 4.84 ms, 4.39
-of 5.78), about evenly the JSON reader (apart from its string allocations)
-and expansion with the source index, then RDF conversion; diagnostics are
-most of the rest. The bench row adds the transport to it (the change, and
-1,499 diagnostics written as JSON on every publish), which this table does
-not split. The x86 runner's keystroke is about 2.9 times this Mac's
-in-process figure (15.6 ms against `tests/jsonld_budget.rs`'s best
-keystroke of 5.4 ms here).
+**The limiter.** A keystroke parses the whole document again
+(`splice::applies` answers `Fallback::Syntax` for JSON-LD). In the table
+the parse is about three quarters of the in-process keystroke (3.67 of
+4.84 ms, 4.39 of 5.78). The server does one more thing the table leaves
+out: it turns the 1,499 diagnostics (307,697 bytes of JSON on every
+publish) into a `serde_json::Value` and writes it. A profile of the server
+(macOS `sample`, 6 s of keystrokes in the bench document, a no-LTO build
+with line tables) puts its work at: the parse 65% (expansion with the
+source index 27%, JSON reader 15%, RDF conversion 15%, freeing the trees
+6%), the diagnostics 12%, their JSON 17% (`send_diagnostics` and the
+writer thread), the facts and the rest 6%. The server's CPU time is 12.5
+ms per keystroke here (shipped profile, load average 45, `ps` before and
+after 100 keystrokes), more than the table's 4.8 ms: the table keeps the
+best of 7 undisturbed runs, the server's figure is a mean under load; the
+shares agree. The bench row on this Mac, at load average 64 to 83, is 24
+to 37 ms: the rest is waiting for a CPU.
 
 **What else the number could be measuring, ruled out:**
 - The allocator (#219): the server binary, the lib tests and
@@ -255,7 +261,8 @@ keystroke of 5.4 ms here).
   its numbers are those of every keystroke after the open.
 
 **The gate** (criterion written before the per-stage measurement): the
-x86 median, 15.6 ms, is over 10 ms by 36%. Ticket 19 is built only if the
+x86 median, 15.6 ms, is over 10 ms by 56%: it must lose 36%. Ticket 19 is
+built only if the
 reader's key and string allocations are (a) the largest single cost in the
 table, or (b) at least 36% of the keystroke, so that 19 alone could reach
 10 ms. They are neither: (a) 0.3 ms against about 2 ms for expansion and
@@ -307,11 +314,12 @@ of `check` is a follow-up, not part of A2-14.
 ## Follow-ups
 
 - Issue #217, the limiter of ticket 18: a JSON-LD keystroke parses the
-  whole document again (about three quarters of the in-process keystroke:
-  reader 1.2 to 1.9 ms, expansion and index 1.8 to 2.0 ms, RDF conversion
-  0.7 to 1.2 ms on arm64), and the x86 bench row is 15.6 ms (10 runs, 10.4
-  to 19.4). Ticket 20 (the `@graph` splice) is the change that removes it;
-  decision D8(a) decides it.
+  whole document again (65% of the server's work per keystroke: reader,
+  expansion and index, RDF conversion), and the x86 bench row is 15.6 ms
+  (10 runs, 10.4 to 19.4). Ticket 20 (the `@graph` splice) removes most of
+  the parse; decision D8(a) decides it. A second cost, 17%: the server
+  builds a `serde_json::Value` of every diagnostic on each publish (1,499
+  in the bench document, 307,697 bytes) before it writes it.
 - Context term definitions under one long namespace expand inside
   `Processor`, which has no text length to budget against (the second
   site of `A2-14`'s shape; measure first).
