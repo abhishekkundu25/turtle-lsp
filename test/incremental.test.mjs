@@ -184,3 +184,29 @@ for (const c of cases) {
     }
   })
 }
+
+test("an edit after a failed directive in a TriG block gives a fresh parse's diagnostics", async () => {
+  const ws = tempDir("turtle-incremental-")
+  const uri = uriOf(path.join(ws, "block.trig"))
+  const s = await startServer({ cwd: ws })
+  try {
+    await s.request("workspace/symbol", { query: "" })
+    for (const directive of ["@base", "@prefix", "@prefix p:", "@version"]) {
+      let text = `{ ${directive}\np:x a <urn:T> . }\n`
+      s.open(uri, text, "trig")
+      await s.diagnosticsFor(uri)
+      const r = replace(text, "p:x", "<urn:x>")
+      s.changeRange(uri, [r.change])
+      text = r.text
+      const edited = await s.diagnosticsFor(uri)
+      const symbols = await s.request("textDocument/documentSymbol", { textDocument: { uri } })
+      const fresh = await reopened(s, uri, text, "trig")
+      assert.deepEqual(edited, fresh, directive)
+      assert.deepEqual(symbols, await s.request("textDocument/documentSymbol", { textDocument: { uri } }), directive)
+      s.close(uri)
+    }
+  } finally {
+    await s.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})

@@ -128,6 +128,8 @@ struct Lexer<'a> {
     b: &'a [u8],
     i: usize,
     out: Vec<Token>,
+    /// The tokens before `src`, when it is a piece of a text.
+    before: &'a [Token],
 }
 
 #[cfg(test)]
@@ -137,6 +139,22 @@ thread_local! {
 }
 
 pub fn tokenize(src: &str) -> Vec<Token> {
+    tokenize_after(src, &[])
+}
+
+/// Whether `@base`, `@prefix` and `@version` after `toks` are language
+/// tags: the last token that is not a comment is a string, and no
+/// directive follows a string, except the one a `VERSION` directive (with
+/// no dot) names.
+pub(crate) fn tag_follows<'t>(toks: impl DoubleEndedIterator<Item = &'t Token>) -> bool {
+    let mut back = toks.rev().filter(|t| t.kind != Kind::Comment);
+    back.next().is_some_and(|t| t.kind == Kind::String)
+        && back.next().is_none_or(|t| t.kind != Kind::SparqlVersion)
+}
+
+/// [`tokenize`] a piece of a text that `before` (its tokens, or the last of
+/// them) comes before.
+pub(crate) fn tokenize_after(src: &str, before: &[Token]) -> Vec<Token> {
     #[cfg(test)]
     LEXED.with(|n| n.set(n.get() + src.len()));
     let mut lx = Lexer {
@@ -144,6 +162,7 @@ pub fn tokenize(src: &str) -> Vec<Token> {
         b: src.as_bytes(),
         i: 0,
         out: Vec::with_capacity(src.len() / 6),
+        before,
     };
     lx.run();
     lx.out
@@ -322,6 +341,7 @@ impl<'a> Lexer<'a> {
             .unwrap_or(rest.len());
         let word = &rest[..word_end];
         let kind = match word {
+            _ if tag_follows(self.before.iter().chain(&self.out)) => None,
             b"prefix" => Some(Kind::PrefixDirective),
             b"base" => Some(Kind::BaseDirective),
             b"version" => Some(Kind::VersionDirective),
@@ -660,6 +680,28 @@ mod tests {
         assert_eq!(k[4].0, Kind::RTripleTerm);
         assert!(k.iter().any(|t| t.0 == Kind::Tilde));
         assert!(k.contains(&(Kind::LangTag, "@en--ltr")));
+    }
+
+    #[test]
+    fn a_directive_word_after_a_string_is_a_language_tag() {
+        let k = kinds("<http://e/s> <http://e/p> \"x\"@base .");
+        assert_eq!(
+            k.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [Kind::Iri, Kind::Iri, Kind::String, Kind::LangTag, Kind::Dot]
+        );
+        for (text, tag) in [
+            ("\"x\" @prefix", "@prefix"),
+            ("'''x''' @version", "@version"),
+            ("\"x\" # a comment\n @base", "@base"),
+        ] {
+            assert_eq!(kinds(text).last(), Some(&(Kind::LangTag, tag)), "{text}");
+        }
+        // Anywhere else they are directives, also after the version a
+        // `VERSION` directive names.
+        let k = kinds("\"x\" . @base <a> . ex:a @prefix VERSION \"1.2\" @version");
+        assert_eq!(k[2].0, Kind::BaseDirective);
+        assert_eq!(k[6].0, Kind::PrefixDirective);
+        assert_eq!(k[9].0, Kind::VersionDirective);
     }
 
     #[test]

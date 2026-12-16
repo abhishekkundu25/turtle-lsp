@@ -107,6 +107,18 @@ test("the language id decides the syntax", async () => {
   assert.ok(turtle.diags.some((d) => d.severity === 1), "TriG block accepted as Turtle")
 })
 
+test("a literal tagged @base, @prefix or @version is read in all four syntaxes", async () => {
+  const text = '<http://e/a> <http://e/p> "x"@base .\n<http://e/b> <http://e/p> "y" @prefix .\n<http://e/c> <http://e/p> "z"@version .\n'
+  for (const [file, lang] of [["tags.ttl", "turtle"], ["tags.trig", "trig"], ["tags.nt", "ntriples"], ["tags.nq", "nquads"]]) {
+    const uri = uriOf(path.join(dir, file))
+    const { diags } = await openAs(uri, text, lang)
+    assert.deepEqual(diags, [], `${lang}: ${fmt(diags)}`)
+    const r = await s.request("turtle/query", { query: "SELECT ?l WHERE { ?s ?p ?o BIND(LANG(?o) AS ?l) } ORDER BY ?l", files: [uri] })
+    assert.deepEqual(r.results.bindings.map((b) => b.l.value), ["base", "prefix", "version"], lang)
+    s.conn.sendNotification("textDocument/didClose", { textDocument: { uri } })
+  }
+})
+
 test("graph blocks fold", async () => {
   const { uri } = await open("graphs.trig")
   const ranges = await s.request("textDocument/foldingRange", { textDocument: { uri } })

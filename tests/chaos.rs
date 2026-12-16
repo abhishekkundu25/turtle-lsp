@@ -983,6 +983,49 @@ fn the_edited_end_counts_an_insertion_at_the_start_of_a_replacement() {
     assert_eq!(edited_end((10, 13, 2), &[(0, 4, 1), (20, 20, 9)]), 9);
 }
 
+/// Directive words as language tags and a failed directive in a TriG block:
+/// edits around them give what a fresh open gives.
+#[test]
+fn directive_words_after_strings_and_a_failed_directive_in_a_block_match_a_fresh_open() {
+    let tags = "<http://e/a> <http://e/p> \"x\" @basic .\n<http://e/b> <http://e/p> 2 @base .\n<http://e/c> <http://e/p> \"z\"@version .\n";
+    let mut cases = Vec::new();
+    for syntax in [
+        Syntax::Turtle,
+        Syntax::TriG,
+        Syntax::NTriples,
+        Syntax::NQuads,
+    ] {
+        for (find, put) in [("@basic", "@base"), ("2", "\"2\""), ("\"z\"", "z")] {
+            cases.push((syntax, tags.to_string(), find, put));
+        }
+    }
+    let version = "VERSION \"1.2\"\n@base <http://e/> .\n<a> <b> \"c\" # c\n@base .\n<d> <e> 2 # c\n@prefix .\n";
+    for (find, put) in [
+        ("VERSION", "x"),
+        ("\"c\"", "VERSION \"c\""),
+        ("2", "\"2\""),
+        ("\"c\" #", "c #"),
+    ] {
+        cases.push((Syntax::Turtle, version.to_string(), find, put));
+    }
+    for directive in ["@base", "@prefix", "@prefix p:", "@version"] {
+        let block = format!("{{ {directive}\np:x a <urn:T> . }}\n");
+        cases.push((Syntax::TriG, block, "p:x", "<urn:x>"));
+    }
+    for (syntax, text, find, put) in cases {
+        let at = text.find(find).unwrap();
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            let batches = vec![Batch {
+                changes: vec![oracle::change(&text, at..at + find.len(), put, enc)],
+                analyse: true,
+            }];
+            if let Err(diff) = oracle::check(syntax, &text, batches, enc) {
+                panic!("{syntax:?} {text:?}, {find:?} to {put:?}: {diff}");
+            }
+        }
+    }
+}
+
 /// [`xml_completions_keep_the_parse`] on `text`, completing at its `|`,
 /// with the item `label` alone.
 fn xml_check(syntax: Syntax, text: &str, label: &str) {

@@ -26,7 +26,7 @@
 //!
 //! The fallbacks ([`Fallback`]) are strict: a fallback costs only speed.
 
-use super::lexer::{Kind, Token, tokenize};
+use super::lexer::{Kind, Token, tokenize_after};
 use super::parser::{
     self, Ended, Halt, MAX_NESTING, Restriction, Start, Top, lexer_error, restriction_of,
     statement_restriction, token_restriction,
@@ -312,6 +312,17 @@ impl<'t> Splice<'t> {
                 });
                 let a = if opens_block { j } else { j.saturating_sub(1) };
                 let t0 = token_at(toks, p.statements[a].span.start).ok_or(Fallback::Unsure)?;
+                // A failed directive between the `{` and the first statement
+                // may read the edited tokens.
+                if opens_block
+                    && toks[..t0]
+                        .iter()
+                        .rev()
+                        .find(|t| t.kind != Kind::Comment)
+                        .is_some_and(|t| t.kind != Kind::LBrace)
+                {
+                    return Err(Fallback::GraphBlock);
+                }
                 // Whatever comes before the first statement read its first
                 // token: start at the document's start then.
                 (opens_block || a > 0 || t0 < k0).then_some((a, t0))
@@ -839,9 +850,23 @@ fn relex(
     limit: usize,
     syntax: Syntax,
 ) -> Result<(Vec<Token>, usize), Fallback> {
-    let mut out = Vec::new();
+    let mut out: Vec<Token> = Vec::new();
     let mut pos = from as usize;
     let mut piece_len = 256;
+    // The last tokens before a piece that are not comments: what a
+    // directive word reads as depends on them (see `tag_follows`).
+    let before = |out: &[Token]| -> Vec<Token> {
+        let mut last: Vec<Token> = old[..k0]
+            .iter()
+            .chain(out)
+            .rev()
+            .filter(|t| t.kind != Kind::Comment)
+            .take(2)
+            .copied()
+            .collect();
+        last.reverse();
+        last
+    };
     loop {
         if pos - from as usize > limit {
             return Err(Fallback::WindowTooLarge);
@@ -851,7 +876,7 @@ fn relex(
             end += 1;
         }
         let piece = &text[pos..end];
-        let toks = tokenize(piece);
+        let toks = tokenize_after(piece, &before(&out));
         let settled = if end == text.len() {
             toks.len()
         } else {
@@ -870,9 +895,13 @@ fn relex(
             if syntax != Syntax::TriG && t.kind == Kind::Graph {
                 t = t.into_unexpected_word();
             }
-            if t.start >= new_end {
+            // An old token of the same kind, not a comment: what follows a
+            // comment reads by what comes before it (see `tag_follows`).
+            if t.start >= new_end && t.kind != Kind::Comment {
                 let at = moved(t.start, -delta);
-                if let Ok(j) = old[k0..].binary_search_by_key(&at, |o| o.start) {
+                if let Ok(j) = old[k0..].binary_search_by_key(&at, |o| o.start)
+                    && old[k0 + j].kind == t.kind
+                {
                     return Ok((out, k0 + j));
                 }
             }
@@ -1197,6 +1226,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_after_a_blank_splices_as_a_tag() {
+        let t = turtle("ex:a ex:p 1 .\nex:b ex:p \"x\" @basic .\nex:c ex:p 2 .\n");
+        assert_eq!(replace(&t, Syntax::Turtle, "@basic", "@base"), Ok(()));
+        let new_text = t.replace("@basic", "@base");
+        assert_eq!(full(&new_text, Syntax::Turtle).errors, []);
+        // A word that was a directive after an edit makes a string of what
+        // is before it, and the other way round: equal to a full parse, or
+        // a full parse.
+        let t = turtle("ex:a ex:p 1 .\nex:b ex:p 2 @base .\nex:c ex:p 3 .\n");
+        let _ = replace(&t, Syntax::Turtle, "2", "\"2\"");
+        let t = turtle("ex:a ex:p 1 .\nex:b ex:p \"2\" # c\n @base .\nex:c ex:p 3 .\n");
+        let _ = replace(&t, Syntax::Turtle, "\"2\"", "2");
+        let _ = replace(&t, Syntax::Turtle, "\"2\" ", "2\" ");
+    }
+
+    #[test]
     fn a_comment_edit() {
         let t = turtle("ex:a ex:p 1 . # one\n# two\nex:b ex:p 2 .\n");
         assert_eq!(replace(&t, Syntax::Turtle, "one", "uno"), Ok(()));
@@ -1395,6 +1440,25 @@ mod tests {
             "{HEAD}ex:g {{ ex:a ex:p 1 . }}\nex:b ex:p 2 .\nex:c ex:p 3 .\nex:h {{ ex:d ex:p 4 . }}\n"
         );
         assert_eq!(replace(&t, Syntax::TriG, "3", "33"), Ok(()));
+    }
+
+    #[test]
+    fn a_block_whose_first_statement_follows_a_failed_directive_starts_before_it() {
+        for directive in ["@prefix p:\n", "@base\n", "@prefix\n", "@version\n"] {
+            for t in [
+                format!("{{ {directive}p:x a <urn:T> . }}\n"),
+                format!(
+                    "{HEAD}ex:g {{ ex:a ex:p 1 . }}\nex:h {{ {directive}p:x a <urn:T> .\n  ex:b ex:p 2 . }}\n"
+                ),
+            ] {
+                // Equal to a full parse, or a full parse.
+                let r = replace(&t, Syntax::TriG, "p:x", "<urn:x>");
+                assert!(
+                    matches!(r, Ok(()) | Err(Fallback::GraphBlock)),
+                    "{t:?}: {r:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1657,6 +1721,27 @@ mod tests {
             .collect();
         out.push((quads.clone(), Syntax::NQuads));
         out.push((quads.replace(" <http://e/g> .", " ."), Syntax::NTriples));
+        // Directive words as language tags, and a directive inside a block,
+        // whole and broken.
+        let tags = "<http://e/a> <http://e/p> \"x\"@base .\n<http://e/b> <http://e/p> \"y\" @prefix .\n<http://e/c> <http://e/p> \"z\"@version .\n";
+        for syntax in [
+            Syntax::Turtle,
+            Syntax::TriG,
+            Syntax::NTriples,
+            Syntax::NQuads,
+        ] {
+            out.push((tags.to_string(), syntax));
+        }
+        out.push((
+            "VERSION \"1.2\"\n@base <http://e/> .\nVERSION '1.2' # c\n@prefix p: <http://e/> .\np:a p:b \"x\" @version .\n".into(),
+            Syntax::Turtle,
+        ));
+        out.push((
+            format!(
+                "{HEAD}ex:g {{ @base <http://e/> .\n  ex:a ex:p \"x\"@base .\n}}\nex:h {{ @base\n  ex:b a <urn:T> .\n  ex:c ex:p 1 .\n}}\n"
+            ),
+            Syntax::TriG,
+        ));
         out
     }
 
