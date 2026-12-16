@@ -30,8 +30,10 @@ vim.api.nvim_create_autocmd("BufReadPre", {
     vim.opt_local.modeline = false
   end,
 })
--- Each client's exit, by id: what Neovim's own exit report says.
+-- Each client's exit, by id: what Neovim's own exit report says. A check
+-- that kills a server on purpose (as a crash) names it in `killed`.
 local exited = {}
+local killed = {}
 vim.lsp.config("turtle_lsp", {
   cmd = { server },
   on_exit = function(code, signal, id)
@@ -267,6 +269,12 @@ local function wipe_under(dir)
         return c.initialized or c:is_stopped()
       end, 20)
       c:stop()
+      -- And until the server has exited: a second stop meanwhile (a disable
+      -- in the next check) asks it to shut down again; it refuses, being
+      -- shut down, and Neovim kills it.
+      vim.wait(TIMEOUT, function()
+        return exited[c.id] ~= nil
+      end, 20)
     end
   end
   vim.fn.delete(dir, "rf")
@@ -835,6 +843,7 @@ check("a .owl buffer's client that exits or is stopped does not come back", func
     -- Neovim reports that exit when its code is not 0, as on Windows; that
     -- one message is this check's own doing, not an error to surface.
     local before = #client_errors
+    killed[c.id] = true
     c.rpc.terminate()
     stays_gone(owl_buf, "exited")
     assert(vim.wait(TIMEOUT, function()
@@ -1408,6 +1417,19 @@ end)
 
 check(".turtle files are Turtle", function()
   assert(vim.filetype.match({ filename = "x.turtle" }) == "turtle")
+end)
+
+check("every server the plugin or these checks stopped exited when asked, none was killed", function()
+  -- A kill is signal 15 on Unix, where Neovim says nothing, and exit code 1
+  -- on Windows, where it reports "Client turtle_lsp quit with exit code 1".
+  local bad = {}
+  for id, e in pairs(exited) do
+    if not killed[id] and (e.code ~= 0 or e.signal ~= 0) then
+      table.insert(bad, id .. ": code " .. e.code .. ", signal " .. e.signal)
+    end
+  end
+  table.sort(bad)
+  assert(#bad == 0, table.concat(bad, "; "))
 end)
 
 check("no LSP errors surfaced to the user", function()
