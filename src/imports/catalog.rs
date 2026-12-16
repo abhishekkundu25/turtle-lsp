@@ -228,6 +228,10 @@ mod tests {
             r#"<catalog><uri name="http://ex.com/a&amp;b" uri="a.ttl"/><uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></catalog>"#,
             r#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><group><uri name="http://ex.com/a&amp;b" uri="a.ttl"/></group><!-- <uri name="x" uri="y"/> --><uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></catalog>"#,
             "<!DOCTYPE catalog [<!ENTITY m 'https://mirror.example.com/'>]>\n<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\"><uri name=\"http://ex.com/a&#38;b\" uri=\"a.ttl\"/><uri name=\"http://ex.com/c\" uri=\"&m;c.ttl\"/></catalog>",
+            &format!("\u{feff}{plain}"),
+            &format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!DOCTYPE catalog PUBLIC \"-//OASIS//DTD XML Catalogs V1.1//EN\" \"http://www.oasis-open.org/committees/entity/release/1.1/catalog.dtd\">\n{plain}"
+            ),
         ] {
             assert_eq!(parse_catalog(xml, dir()), want, "{xml}");
         }
