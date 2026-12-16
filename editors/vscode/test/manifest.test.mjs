@@ -211,7 +211,8 @@ test("the browser entry runs in a virtual workspace, with what is off described"
   assert.equal(pkg.browser, "./out/web/extension.js")
   const cap = pkg.capabilities.virtualWorkspaces
   assert.equal(cap.supported, "limited")
-  assert.match(cap.description, /Run query/)
+  // Run query works there: its results come to the Query Results panel.
+  assert.doesNotMatch(cap.description, /Run query/)
   assert.match(cap.description, /2,000 files/)
   // Built by "npm run build" (npm test builds first).
   for (const out of [pkg.browser, "./out/web/worker.js"]) {

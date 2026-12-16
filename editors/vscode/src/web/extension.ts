@@ -1,7 +1,7 @@
 // The browser entry (vscode.dev, github.dev): the server is turtle-lsp's
 // engine in a web worker (worker.ts). It has no disk, so this side sends it
 // the workspace's files (files.ts) and layers `turtle-lsp.json` under the
-// user's settings; Run query, which writes its results to disk, is left out.
+// user's settings.
 // What the extension does with the client is in src/activate.ts, shared with
 // the desktop entry.
 import * as vscode from "vscode"
@@ -13,10 +13,6 @@ import { workspaceFileSync } from "./files"
 import { FILES } from "./handler"
 
 export type { TurtleApi }
-
-// The server's lenses that run a query (src/commands.rs): the browser has no
-// disk for the results. The `turtle/query` request still works.
-const QUERY_COMMANDS = new Set(["turtle.runQuery", "turtle.cancelQuery"])
 
 const SETTINGS_FILE = "turtle-lsp.json"
 /** The largest settings file read, as the native server (src/settings.rs). */
@@ -160,16 +156,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Turtle
     documentSelector: documentSelector(schemes()),
     baseSettings,
     createClient: (options) => {
-      const client = new WorkerClient(serverWorker(script, engine), {
-        ...options,
-        middleware: {
-          ...options.middleware,
-          provideCodeLenses: async (document, token, next) => {
-            const lenses = await next(document, token)
-            return lenses?.filter((l) => !QUERY_COMMANDS.has(l.command?.command ?? ""))
-          },
-        },
-      })
+      const client = new WorkerClient(serverWorker(script, engine), options)
       current = client
       // Every start sends every file (a new worker has none; to the same
       // worker, after the client's own restart, a file sent again changes nothing).
