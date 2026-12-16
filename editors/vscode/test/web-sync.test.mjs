@@ -19,16 +19,21 @@ function held(client) {
   return [...files]
 }
 
-/** Activates the browser entry with workspace reads held; the settings file read is let through. */
-async function activateHolding(h) {
-  h.hold("readFile")
-  const activating = h.activate("web/extension.ts")
+/** Lets every held read of the settings file through: each server start reads it before it sends the files. */
+async function passSettings(h) {
   for (;;) {
     await settle()
     const settings = h.held.find((x) => x.uri.endsWith("/turtle-lsp.json"))
     if (!settings) break
     settings.resolve()
   }
+}
+
+/** Activates the browser entry with workspace reads held; the settings file read is let through. */
+async function activateHolding(h) {
+  h.hold("readFile")
+  const activating = h.activate("web/extension.ts")
+  await passSettings(h)
   const api = await activating
   await api.idle()
   await settle()
@@ -47,6 +52,7 @@ test("a scan that no longer finds a file tells the server it is gone", async () 
   // The folder goes while its file is read, and the server restarts.
   await h.setFolders(["memfs://main"])
   await h.commands.get("turtle.restartServer")()
+  await passSettings(h)
   await api.idle()
   read.resolve()
   h.release("readFile")
