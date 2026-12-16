@@ -1417,6 +1417,12 @@ fn a_parameter_of_the_wrong_kind_is_a_failure() {
         "sh:uniqueLang \"true\"",
         "sh:minLength \"five\"",
         "sh:closed \"true\"",
+        // Neon review item 7: list members and the qualified parameters.
+        "sh:and ( \"bad\" )",
+        "sh:or ( ex:T \"bad\" )",
+        "sh:xone ( \"bad\" )",
+        "sh:qualifiedValueShape \"bad\" ; sh:qualifiedMinCount 1",
+        "sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 0 ; sh:qualifiedValueShapesDisjoint \"true\"",
     ];
     let shapes: Vec<String> = wrong
         .iter()
@@ -1427,7 +1433,7 @@ fn a_parameter_of_the_wrong_kind_is_a_failure() {
         "ex:S sh:targetNode ex:a ; sh:property {} .\nex:a ex:p0 1 .",
         shapes.join(" , ")
     );
-    assert_eq!(found(&body), (0, vec![FailureKind::Constraint; 7]));
+    assert_eq!(found(&body), (0, vec![FailureKind::Constraint; 12]));
     // "Nothing to check" is not a failure.
     assert_eq!(
         found(

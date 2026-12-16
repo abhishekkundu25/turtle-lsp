@@ -722,7 +722,7 @@ impl Compiler<'_, '_> {
             let Some(param) = v.param(p) else {
                 if (p == v.qualified_value_shape) && property_shape && !qualified_done {
                     qualified_done = true;
-                    self.qualified(node, o, &own, &mut shape);
+                    self.qualified(node, (ti, o), &own, &mut shape);
                 }
                 continue;
             };
@@ -739,6 +739,13 @@ impl Compiler<'_, '_> {
                 let cells = model::well_formed_list(g, head)
                     .ok_or("its value must be an RDF list that ends at rdf:nil")?;
                 Ok(cells.into_iter().map(|m| g.triple_at(m).o).collect())
+            };
+            let shape_members = |head: Id| -> Result<Vec<Id>, &str> {
+                let shapes = members(head)?;
+                match shapes.iter().any(|&m| matches!(g.term(m), Term::Value(_))) {
+                    true => Err("its members must be shapes, not literals"),
+                    false => Ok(shapes),
+                }
             };
             // A constraint, nothing to check (`sh:closed false`, a count on
             // a node shape), or why the value cannot be read.
@@ -779,9 +786,9 @@ impl Compiler<'_, '_> {
                     Param::LessThan if property_shape => C::LessThan(iri()?, false),
                     Param::LessThanOrEquals if property_shape => C::LessThan(iri()?, true),
                     Param::Not => C::Not(self.shape(shape_node()?)),
-                    Param::And => C::And(self.shapes(members(o)?)),
-                    Param::Or => C::Or(self.shapes(members(o)?)),
-                    Param::Xone => C::Xone(self.shapes(members(o)?)),
+                    Param::And => C::And(self.shapes(shape_members(o)?)),
+                    Param::Or => C::Or(self.shapes(shape_members(o)?)),
+                    Param::Xone => C::Xone(self.shapes(shape_members(o)?)),
                     Param::Node => C::Node(self.shape(shape_node()?)),
                     Param::Property => C::Property(self.shape(shape_node()?)),
                     Param::Closed => {
@@ -966,12 +973,26 @@ impl Compiler<'_, '_> {
 
     /// `sh:qualifiedValueShape` with its counts and, when asked, the sibling
     /// shapes its conforming values must not conform to.
-    fn qualified(&mut self, node: Id, q: Id, own: &[(u32, Iri, Id)], shape: &mut Shape) {
+    fn qualified(
+        &mut self,
+        node: Id,
+        (qi, q): (u32, Id),
+        own: &[(u32, Iri, Id)],
+        shape: &mut Shape,
+    ) {
         let g = self.g;
         let v = vocab::get();
-        let disjoint = own
-            .iter()
-            .any(|t| t.1 == v.qualified_disjoint && self.is_true(t.2));
+        if let Term::Value(_) = g.term(q) {
+            let why = "its value must be a shape, not a literal";
+            return shape.left_out(self.unread(node, qi, why), &mut self.failures);
+        }
+        let mut disjoint = false;
+        for &(ti, _, o) in own.iter().filter(|t| t.1 == v.qualified_disjoint) {
+            match self.boolean(o) {
+                Ok(yes) => disjoint |= yes,
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
+            }
+        }
         let siblings: Rc<[ShapeIx]> = if !disjoint {
             Rc::from([])
         } else {
