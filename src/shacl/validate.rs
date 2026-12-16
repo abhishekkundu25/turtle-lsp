@@ -223,6 +223,23 @@ struct Component {
     node_validator: Option<Id>,
     property_validator: Option<Id>,
     validator: Option<Id>,
+    /// Its `sh:message` values.
+    messages: Vec<Id>,
+}
+
+/// The messages of a result (decision 10-A, SHACL 2.1.5): the shape's,
+/// else those of `node` (the SPARQL constraint or the validator), else
+/// `fallback` (the component's).
+fn messages(g: &Graph, shape: &Shape, node: Id, fallback: &[Id]) -> Vec<Id> {
+    if !shape.messages.is_empty() {
+        return shape.messages.clone();
+    }
+    let own: Vec<Id> = g.objects(node, vocab::get().message).collect();
+    if own.is_empty() {
+        fallback.to_vec()
+    } else {
+        own
+    }
 }
 
 /// The local name of `iri`: after its last `#`, `/` or `:`.
@@ -296,6 +313,8 @@ fn prepare(
 
 /// The SPARQL-based constraint components declared in `g`: instances of
 /// `sh:ConstraintComponent` (or a subclass) with an IRI and parameters.
+/// Those of SHACL Core, which `shacl.ttl` declares and DASH gives
+/// validators, are left out: the validator implements them.
 fn components(g: &Graph) -> Vec<Component> {
     let v = vocab::get();
     let mut nodes: Vec<Id> = model::subclasses(g, v.constraint_component)
@@ -306,7 +325,7 @@ fn components(g: &Graph) -> Vec<Component> {
     nodes
         .into_iter()
         .filter_map(|n| {
-            let iri = g.as_iri(n)?;
+            let iri = g.as_iri(n).filter(|i| !i.starts_with(super::SH))?;
             let params: Vec<(Iri, String, bool)> = g
                 .objects(n, v.parameter)
                 .filter_map(|p| {
@@ -323,6 +342,7 @@ fn components(g: &Graph) -> Vec<Component> {
                 node_validator: g.object(n, v.node_validator),
                 property_validator: g.object(n, v.property_validator),
                 validator: g.object(n, v.validator),
+                messages: g.objects(n, v.message).collect(),
             })
         })
         .collect()
@@ -796,43 +816,57 @@ impl Compiler<'_, '_> {
             ask: false,
             constraint: Some(c),
             component: component("SPARQL"),
-            messages: g.objects(c, v.message).collect(),
+            messages: messages(g, shape, c, &[]),
             bindings: Vec::new(),
             source: c,
         };
         shape.constraints.push((C::Sparql(Rc::new(check)), ti));
     }
 
-    /// The SPARQL-based components whose mandatory parameters `shape` has.
-    /// Their parameters may be any predicate, so all of the shape's triples
-    /// are looked at.
+    /// The SPARQL-based components whose mandatory parameters `shape` has,
+    /// one check per value of a sole parameter. Their parameters may be any
+    /// predicate, so all of the shape's triples are looked at.
     fn component_uses(&mut self, shape: &mut Shape) {
         if self.components.is_empty() {
             return;
         }
         let g = self.g;
-        let v = vocab::get();
         let own: Vec<(u32, Iri, Id)> = g
             .out(shape.node)
             .filter(|t| !g.is_repeat(t.0))
             .map(|(i, t)| (i, t.p, t.o))
             .collect();
         for comp in &self.components {
-            let mut bindings = Vec::new();
-            let mut first = None;
-            let complete = comp.params.iter().all(|(path, name, optional)| {
-                match own.iter().find(|t| t.1 == *path) {
-                    Some(&(ti, _, o)) => {
-                        first.get_or_insert(ti);
-                        bindings.push((Variable::new_unchecked(name.as_str()), o));
-                        true
+            // A check for each value of a sole parameter, each from its own
+            // triple; with several, one for the first value of each.
+            let mut uses: Vec<(u32, Vec<(Variable, Id)>)> = Vec::new();
+            if let [(path, name, _)] = comp.params.as_slice() {
+                let mut seen = FxHashSet::default();
+                for &(ti, _, o) in own.iter().filter(|t| t.1 == *path) {
+                    if seen.insert(o) {
+                        uses.push((ti, vec![(Variable::new_unchecked(name.as_str()), o)]));
                     }
-                    None => *optional,
                 }
-            });
-            let Some(param) = first.filter(|_| complete) else {
+            } else {
+                let mut bindings = Vec::new();
+                let mut first = None;
+                let complete = comp.params.iter().all(|(path, name, optional)| {
+                    match own.iter().find(|t| t.1 == *path) {
+                        Some(&(ti, _, o)) => {
+                            first.get_or_insert(ti);
+                            bindings.push((Variable::new_unchecked(name.as_str()), o));
+                            true
+                        }
+                        None => *optional,
+                    }
+                });
+                if let Some(param) = first.filter(|_| complete) {
+                    uses.push((param, bindings));
+                }
+            }
+            if uses.is_empty() {
                 continue;
-            };
+            }
             let property = shape.path.is_some();
             let specific = if property {
                 comp.property_validator
@@ -869,22 +903,21 @@ impl Compiler<'_, '_> {
                 }
                 Some(Ok(q)) => q,
             };
-            let messages = if shape.messages.is_empty() {
-                g.objects(validator, v.message).collect()
-            } else {
-                shape.messages.clone()
-            };
-            let check = Check {
-                batch: !is_ask && sparql::batchable(&query),
-                query,
-                ask: is_ask,
-                constraint: None,
-                component: comp.iri,
-                messages,
-                bindings,
-                source: validator,
-            };
-            shape.constraints.push((C::Sparql(Rc::new(check)), param));
+            let messages = messages(g, shape, validator, &comp.messages);
+            let batch = !is_ask && sparql::batchable(&query);
+            for (param, bindings) in uses {
+                let check = Check {
+                    batch,
+                    query: query.clone(),
+                    ask: is_ask,
+                    constraint: None,
+                    component: comp.iri,
+                    messages: messages.clone(),
+                    bindings,
+                    source: validator,
+                };
+                shape.constraints.push((C::Sparql(Rc::new(check)), param));
+            }
         }
     }
 

@@ -600,6 +600,78 @@ fn sparql_constraint_with_message_template() {
     );
 }
 
+/// S7-5: a SPARQL constraint without `sh:message` takes the shape's.
+#[test]
+fn a_sparql_constraint_without_a_message_uses_the_shapes() {
+    let body = "ex:S sh:targetNode ex:x ; sh:message \"The shape's own message\" ; sh:sparql [ sh:select \"SELECT $this WHERE { $this <http://example.com/p> ?o }\" ] .\nex:x ex:p 1 .";
+    let (n, messages, failures) = report(body, || false).unwrap();
+    assert_eq!((n, failures), (1, 0));
+    assert_eq!(messages, ["The shape's own message"]);
+}
+
+/// B1-S7-6: a component's own `sh:message` is used when its validator
+/// has none.
+#[test]
+fn a_component_message_is_used_when_its_validator_has_none() {
+    let body = "ex:MaxLen a sh:ConstraintComponent ; sh:message \"component message\" ; sh:parameter [ sh:path ex:maxLen ] ; sh:validator [ a sh:SPARQLAskValidator ; sh:ask \"ASK { FILTER (STRLEN(STR($value)) <= $maxLen) }\" ] .\nex:S sh:targetNode ex:a ; sh:property [ sh:path ex:name ; ex:maxLen 3 ] .\nex:a ex:name \"abcdefgh\" .";
+    let (n, messages, failures) = report(body, || false).unwrap();
+    assert_eq!((n, failures), (1, 0));
+    assert_eq!(messages, ["component message"]);
+}
+
+/// Decision 10-A (SHACL 2.1.5, 5.1, 6.3): a result's messages are the
+/// shape's, else the constraint's or the validator's, else the
+/// component's; with none, there are none.
+#[test]
+fn result_messages_come_from_the_shape_then_the_validator_then_the_component() {
+    let say = |on: bool, text: &str| {
+        if on {
+            format!(" sh:message \"{text}\" ;")
+        } else {
+            String::new()
+        }
+    };
+    for bits in 0..8 {
+        let (shape, validator, comp) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        let body = format!(
+            "ex:Odd a sh:ConstraintComponent ;{} sh:parameter [ sh:path ex:odd ] ; sh:validator [{} sh:ask \"ASK {{ FILTER ($odd != $value) }}\" ] .\nex:S sh:targetNode 1 ;{} ex:odd 1 .",
+            say(comp, "component"),
+            say(validator, "validator"),
+            say(shape, "shape"),
+        );
+        let expected: Vec<&str> = [
+            (shape, "shape"),
+            (validator, "validator"),
+            (comp, "component"),
+        ]
+        .into_iter()
+        .find(|t| t.0)
+        .map(|t| t.1)
+        .into_iter()
+        .collect();
+        let (n, messages, failures) = report(&body, || false).unwrap();
+        assert_eq!((n, failures), (1, 0), "{body}");
+        assert_eq!(messages, expected, "{body}");
+    }
+    for bits in 0..4 {
+        let (shape, constraint) = (bits & 1 != 0, bits & 2 != 0);
+        let body = format!(
+            "ex:S sh:targetNode ex:x ;{} sh:sparql [{} sh:select \"SELECT $this WHERE {{ }}\" ] .",
+            say(shape, "shape"),
+            say(constraint, "constraint"),
+        );
+        let expected: Vec<&str> = [(shape, "shape"), (constraint, "constraint")]
+            .into_iter()
+            .find(|t| t.0)
+            .map(|t| t.1)
+            .into_iter()
+            .collect();
+        let (n, messages, failures) = report(&body, || false).unwrap();
+        assert_eq!((n, failures), (1, 0), "{body}");
+        assert_eq!(messages, expected, "{body}");
+    }
+}
+
 /// Issue #165: a SPARQL constraint reads the data graph as a set, so a
 /// triple two documents have (or one has two times) counts once.
 #[test]
@@ -701,6 +773,17 @@ fn deactivated_sparql_constraint() {
 fn sparql_target() {
     let body = "ex:S sh:target [ a sh:SPARQLTarget ; sh:select \"SELECT ?this WHERE { ?this <http://example.com/p> 1 }\" ] ; sh:sparql [ sh:select \"SELECT $this WHERE { }\" ] .\nex:a ex:p 1 .\nex:b ex:p 2 .";
     assert_eq!(report(body, || false).unwrap().0, 1);
+}
+
+/// A4-01: a component with one parameter checks every value of it,
+/// whatever their order.
+#[test]
+fn a_component_checks_every_value_of_its_parameter() {
+    let limit = "ex:Limit a sh:ConstraintComponent ; sh:parameter [ sh:path ex:limit ] ; sh:validator [ a sh:SPARQLAskValidator ; sh:ask \"ASK { FILTER ($value < $limit) }\" ] .\n";
+    for values in ["10, 3", "3, 10"] {
+        let body = format!("{limit}ex:S sh:targetNode 5 ; ex:limit {values} .");
+        assert_eq!(report(&body, || false).unwrap().0, 1, "{values}");
+    }
 }
 
 #[test]
@@ -981,6 +1064,16 @@ fn a_pattern_that_does_not_compile_is_a_failure() {
     assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
     assert_eq!(r.failures[0].kind, FailureKind::Constraint);
     assert!(r.failures[0].triple.is_some());
+}
+
+/// S7-2: a Core component that the graph declares again with a validator
+/// (as `shacl.ttl` with DASH does) is checked once, by the validator's own
+/// code.
+#[test]
+fn a_core_component_declared_with_a_validator_reports_once() {
+    let body = "sh:ClassConstraintComponent a sh:ConstraintComponent ; sh:parameter sh:ClassConstraintComponent-class ; sh:validator ex:hasClass .\nsh:ClassConstraintComponent-class sh:path sh:class .\nex:hasClass a sh:SPARQLAskValidator ; sh:message \"Value does not have class {$class}\" ; sh:ask \"ASK { $value <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/01/rdf-schema#subClassOf>* $class }\" .\nex:S a sh:NodeShape ; sh:targetNode ex:x ; sh:property [ sh:path ex:p ; sh:class ex:C ] .\nex:x ex:p ex:y .";
+    let (n, messages, failures) = report(body, || false).unwrap();
+    assert_eq!((n, failures), (1, 0), "{messages:?}");
 }
 
 /// The results of `body`, and the kind of each failure.
