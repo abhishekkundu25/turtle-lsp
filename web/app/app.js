@@ -5,6 +5,7 @@ import { SETS } from "./samples.js"
 import { $, esc } from "./dom.js"
 import { lineStarts, offsetOf, lineAt, applyEdits } from "./text.js"
 import { KNOWN, kindOf, picked, walkDropped, admit, limitsNote, readUtf8 } from "./files.js"
+import { VIOLATION, NOT_CHECKED, shaclStatus } from "./shacl.js"
 
 const TOOLS = [
   { id: "format", name: "Format", glyph: "¶", job: "Lays the file out again. The graph (or the query's algebra) is checked to be the same before anything is shown." },
@@ -359,8 +360,9 @@ function diffHtml(a, b, context = 3) {
 
 const rdfFiles = () => (S.result?.files ?? []).filter((f) => f.kind !== "sparql")
 const sparqlFiles = () => (S.result?.files ?? []).filter((f) => f.kind === "sparql")
-const shaclOf = (f) => f.diagnostics.filter((d) => d.code === "shacl-violation")
-const problemsOf = (f) => f.diagnostics.filter((d) => d.code !== "shacl-violation")
+// The SHACL tab's findings: the violations and what could not be checked.
+const shaclOf = (f) => f.diagnostics.filter((d) => d.code === VIOLATION || NOT_CHECKED.has(d.code))
+const problemsOf = (f) => f.diagnostics.filter((d) => d.code !== VIOLATION)
 const fixable = (files) => files.reduce((n, f) => n + problemsOf(f).filter((d) => d.fixes.some((x) => x.preferred)).length, 0)
 
 function counts() {
@@ -531,30 +533,34 @@ function renderTool() {
     const n = files.reduce((k, f) => k + problemsOf(f).length, 0)
     const fixes = fixable(files)
     stat = "all RDF files"
-    const list = problemList(files, (d) => d.code !== "shacl-violation", S.shown.validate)
+    const list = problemList(files, (d) => d.code !== VIOLATION, S.shown.validate)
     html =
       `<div class="thd"><b>${n} problem${n === 1 ? "" : "s"}</b><span class="stat">in ${files.filter((f) => problemsOf(f).length).length} of ${files.length} files</span><span class="sp"></span>${fixes ? `<button class="ibtn pri" data-fix-all="rdf">Apply all ${fixes} fixes</button>` : ""}</div>` +
       (list.html || `<p class="empty">No problems.</p>`) +
       moreButton("validate", list.hidden)
   } else if (S.tool === "shacl") {
     stat = "data × shapes"
+    const status = shaclStatus(S.result.files.flatMap((f) => f.diagnostics))
+    const unchecked = problemList(S.result.files, (d) => NOT_CHECKED.has(d.code), Infinity)
+    const k = S.result.files.reduce((n, f) => n + f.diagnostics.filter((d) => NOT_CHECKED.has(d.code)).length, 0)
+    if (k) html += `<div class="thd"><b>Incomplete: ${k} shape${k === 1 ? "" : "s"} could not be checked</b></div>` + unchecked.html
     const groups = new Map() // message -> [[file name, diagnostic, its index]]
     for (const f of S.result.files) {
       f.diagnostics.forEach((d, i) => {
-        if (d.code !== "shacl-violation") return
+        if (d.code !== VIOLATION) return
         if (!groups.has(d.message)) groups.set(d.message, [])
         groups.get(d.message).push([f.name, d, i])
       })
     }
     const n = [...groups.values()].reduce((k, g) => k + g.length, 0)
-    html = `<div class="thd"><b>${n} violation${n === 1 ? "" : "s"}</b><span class="stat">of ${groups.size} constraint${groups.size === 1 ? "" : "s"}</span></div>`
+    if (n || !k) html += `<div class="thd"><b>${n} violation${n === 1 ? "" : "s"}</b><span class="stat">of ${groups.size} constraint${groups.size === 1 ? "" : "s"}</span></div>`
     let room = S.shown.shacl
     for (const [message, items] of groups) {
       if (room <= 0) break
       html += `<h3 class="group">${esc(message)}</h3>` + items.slice(0, room).map(([name, d, i]) => problemHtml(name, d, i, { message: false })).join("")
       room -= items.length
     }
-    if (!n) html += `<p class="empty">The data conforms to the shapes.</p>`
+    if (status === "conforms") html += `<p class="empty">The data conforms to the shapes.</p>`
     html += moreButton("shacl", Math.max(0, n - S.shown.shacl))
   } else {
     const queries = sparqlFiles()

@@ -9,6 +9,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createEngine } from "../app/engine.js"
 import { SETS, WORKSPACE } from "../app/samples.js"
+import { VIOLATION, shaclStatus } from "../app/shacl.js"
 import { serverEnv, serverPath, startServer, tempDir, uriOf } from "../../test/lsp-client.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -490,6 +491,25 @@ test("the data is validated against the shapes in another file", () => {
   // Alice conforms.
   const lines = withCode(data, "shacl-violation").map((d) => d.range.start.line)
   assert.ok(lines.every((l) => l >= 6), JSON.stringify(lines))
+})
+
+// The class of B2/T10/b2-T10-1: every code the engine gives a SHACL run,
+// other than a violation, makes the Toolbox's status "incomplete"; a
+// skipped run is one.
+test("a SHACL run that could not check everything is incomplete, whatever its code", () => {
+  const source = fs.readFileSync(path.join(root, "src", "features", "shacl_validate.rs"), "utf8")
+  const codes = [...source.matchAll(/^pub\(crate\) const \w*CODE: &str = "([^"]+)";$/gm)].map((m) => m[1])
+  assert.ok(codes.length >= 5 && codes.includes(VIOLATION), codes.join(" "))
+  for (const code of codes) {
+    const status = shaclStatus([{ code }])
+    assert.equal(status, code === VIOLATION ? "does not conform" : "incomplete", code)
+  }
+  assert.equal(shaclStatus([{ code: "shacl-skipped" }, { code: VIOLATION }]), "does not conform")
+  assert.equal(shaclStatus([{ code: "unknown-term" }]), "conforms")
+  const res = engine.call("analyse", { files: starter(), settings: { shacl: { maxTriples: 1 } } })
+  const all = res.files.flatMap((f) => f.diagnostics)
+  assert.ok(all.some((d) => d.code === "shacl-skipped"), JSON.stringify(all.map((d) => d.code)))
+  assert.equal(shaclStatus(all), "incomplete")
 })
 
 test("without shapes there is no SHACL validation", () => {
