@@ -290,7 +290,7 @@ test("organise prefixes on a CRLF file writes no stray carriage returns", async 
   assert.equal(out, "@prefix a:\r\n  <http://a/> .\r\n@prefix b: <http://b/> .\r\nb:x a:y a:z .\r\n")
 })
 
-test("renaming a relative IRI writes the absolute IRI and leaves another file's <#me> alone", async () => {
+test("renaming a relative IRI keeps it relative and leaves another file's <#me> alone", async () => {
   const text = "<#me> <http://example.org/p> <#me> .\n"
   const a = uriOf(path.join(ws, "__rename-a.ttl"))
   const b = uriOf(path.join(ws, "__rename-b.ttl"))
@@ -305,7 +305,7 @@ test("renaming a relative IRI writes the absolute IRI and leaves another file's 
       newName: "you",
     })
     assert.deepEqual(Object.keys(edit.changes), [a])
-    assert.equal(applyEdits(text, edit.changes[a]), `<${a}#you> <http://example.org/p> <${a}#you> .\n`)
+    assert.equal(applyEdits(text, edit.changes[a]), "<#you> <http://example.org/p> <#you> .\n")
   } finally {
     s.close(a)
     s.close(b)
