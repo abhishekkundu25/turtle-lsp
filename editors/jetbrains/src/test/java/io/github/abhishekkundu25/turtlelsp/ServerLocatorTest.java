@@ -1,6 +1,7 @@
 package io.github.abhishekkundu25.turtlelsp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -19,7 +20,15 @@ public class ServerLocatorTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
+    /** An executable file named turtle-lsp in {@code dir}. */
     private Path exe(String dir) throws IOException {
+        Path f = plain(dir);
+        assertTrue(f.toFile().setExecutable(true));
+        return f;
+    }
+
+    /** A file named turtle-lsp in {@code dir} that cannot run. */
+    private Path plain(String dir) throws IOException {
         Path d = tmp.getRoot().toPath().resolve(dir);
         Files.createDirectories(d);
         return Files.createFile(d.resolve("turtle-lsp"));
@@ -33,7 +42,7 @@ public class ServerLocatorTest {
     public void aConfiguredPathIsUsedAsItIs() throws IOException {
         Path set = exe("set");
         Path bundled = exe("bundled");
-        assertEquals(new ServerLocator.Command(set), find(set.toString(), bundled, null));
+        assertEquals(new ServerLocator.Command(set, ServerLocator.Source.CONFIGURED), find(set.toString(), bundled, null));
     }
 
     @Test
@@ -47,17 +56,111 @@ public class ServerLocatorTest {
     }
 
     @Test
+    public void aMalformedPathEntryIsSkippedAndAMalformedConfiguredPathIsAnError() throws IOException {
+        Path onPath = exe("path");
+        // A NUL is malformed on every system (a quote is too, on Windows).
+        assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH), find(null, null, "/bad\0dir:" + onPath.getParent()));
+        var e = find("/bad\0dir/turtle-lsp", null, onPath.getParent().toString());
+        assertTrue(String.valueOf(e), e instanceof ServerLocator.Error err && err.message().contains("/bad"));
+    }
+
+    /**
+     * Every configured path, bundled binary and {@code PATH}: one answer, the
+     * one written here, and only the bundled binary is made executable.
+     */
+    @Test
+    public void everySourceOrderAndFileStateGivesOneAnswerAndChangesNoUserFile() throws IOException {
+        Path root = tmp.getRoot().toPath();
+        Path good = exe("user/good");
+        Path notExe = plain("user/plain");
+        Path pathGood = exe("path/good");
+        Path pathPlain = plain("path/plain");
+        Path bundled = plain("plugin/server");
+        Map<String, String> configured = new java.util.LinkedHashMap<>();
+        configured.put("unset", null);
+        configured.put("good", good.toString());
+        configured.put("missing", root.resolve("nope/turtle-lsp").toString());
+        configured.put("relative", "bin/turtle-lsp");
+        configured.put("not executable", notExe.toString());
+        configured.put("malformed", root + "/bad\0name");
+        // What a configured path gives, whatever the other two are.
+        Map<String, String> ownAnswer = Map.of(
+                "good", "CONFIGURED " + good,
+                "missing", "error: does not exist",
+                "relative", "error: must be absolute",
+                "not executable", "error: is not executable",
+                "malformed", "error: is not a valid path");
+        Map<String, String> paths = new java.util.LinkedHashMap<>();
+        paths.put("empty", "");
+        paths.put("malformed entry", root + "/bad\0dir");
+        paths.put("not executable", pathPlain.getParent().toString());
+        paths.put("good", pathGood.getParent().toString());
+        // With no configured path: by hand, for each bundled and PATH.
+        Map<String, String> unset = Map.of(
+                "present empty", "BUNDLED " + bundled,
+                "present malformed entry", "BUNDLED " + bundled,
+                "present not executable", "BUNDLED " + bundled,
+                "present good", "BUNDLED " + bundled,
+                "absent empty", "error: not found",
+                "absent malformed entry", "error: not found",
+                "absent not executable", "error: not found",
+                "absent good", "PATH " + pathGood);
+        for (var c : configured.entrySet()) {
+            for (boolean present : new boolean[] {true, false}) {
+                for (var p : paths.entrySet()) {
+                    String row = c.getKey() + " / bundled " + (present ? "present" : "absent") + " / PATH " + p.getKey();
+                    String want = c.getValue() == null
+                            ? unset.get((present ? "present " : "absent ") + p.getKey())
+                            : ownAnswer.get(c.getKey());
+                    // A PATH entry in the middle, between a malformed one and the end.
+                    String path = root + "/bad\0first:" + p.getValue();
+                    var found = find(c.getValue(), present ? bundled : root.resolve("plugin/none/turtle-lsp"), path);
+                    String got = switch (found) {
+                        case ServerLocator.Command cmd -> cmd.source() + " " + cmd.path();
+                        case ServerLocator.Error err -> "error: " + err.message();
+                    };
+                    assertTrue(row + ": " + got + ", expected " + want, want.startsWith("error: ")
+                            ? got.startsWith("error: ") && got.contains(want.substring(7)) : got.equals(want));
+                    if (found instanceof ServerLocator.Command cmd) TurtleLanguageServerFactory.runnable(cmd);
+                    assertTrue(row, Files.isExecutable(good) && Files.isExecutable(pathGood));
+                    assertFalse(row, Files.isExecutable(notExe) || Files.isExecutable(pathPlain));
+                    if (!bundled.toFile().setExecutable(false)) throw new IOException("chmod " + bundled);
+                }
+            }
+        }
+    }
+
+    @Test
     public void theBundledBinaryComesBeforeThePath() throws IOException {
         Path bundled = exe("bundled");
         Path onPath = exe("path");
-        assertEquals(new ServerLocator.Command(bundled), find("  ", bundled, onPath.getParent().toString()));
+        assertEquals(new ServerLocator.Command(bundled, ServerLocator.Source.BUNDLED), find("  ", bundled, onPath.getParent().toString()));
+    }
+
+    @Test
+    public void aFileOnThePathThatCannotRunIsSkippedAndNeverMadeExecutable() throws IOException {
+        Path broken = plain("first");
+        Path good = exe("second");
+        var found = find(null, null, broken.getParent() + ":" + good.getParent());
+        assertEquals(new ServerLocator.Command(good, ServerLocator.Source.PATH), found);
+        TurtleLanguageServerFactory.runnable((ServerLocator.Command) found);
+        assertFalse("the PATH file was made executable", Files.isExecutable(broken));
+    }
+
+    @Test
+    public void aConfiguredPathThatCannotRunIsAnError() throws IOException {
+        Path set = plain("set");
+        var e = find(set.toString(), exe("bundled"), null);
+        assertTrue(String.valueOf(e), e instanceof ServerLocator.Error err
+                && err.message().contains("not executable") && err.message().contains(set.toString()));
+        assertFalse(Files.isExecutable(set));
     }
 
     @Test
     public void onlyAbsolutePathEntriesCount() throws IOException {
         Path onPath = exe("path");
         String path = ":" + "relative/dir" + ":" + onPath.getParent();
-        assertEquals(new ServerLocator.Command(onPath), find(null, tmp.getRoot().toPath().resolve("none"), path));
+        assertEquals(new ServerLocator.Command(onPath, ServerLocator.Source.PATH), find(null, tmp.getRoot().toPath().resolve("none"), path));
         assertTrue(find(null, null, ":relative") instanceof ServerLocator.Error);
     }
 
