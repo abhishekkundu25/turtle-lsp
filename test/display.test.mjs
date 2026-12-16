@@ -273,3 +273,21 @@ describe("display follows an edit of another file", () => {
     }
   })
 })
+
+test("hover on an IRI shows no label taken from an undeclared name", async () => {
+  const cwd = tempDir("turtle-display-unresolved-")
+  const u = uriOf(path.join(cwd, "a.ttl"))
+  const s = await startServer({ cwd })
+  try {
+    // `ex:` is not declared: the first triple is about no IRI, not <ex:x>.
+    const text = 'ex:x <http://www.w3.org/2000/01/rdf-schema#label> "Wrong label" .\n<ex:x> <urn:p> 1 .\n'
+    s.open(u, text)
+    await s.diagnosticsFor(u)
+    const hover = await s.request("textDocument/hover", { textDocument: { uri: u }, position: positionOf(text, "<ex:x>", 2) })
+    assert.ok(hover, "a hover")
+    assert.ok(!JSON.stringify(hover).includes("Wrong label"), JSON.stringify(hover))
+  } finally {
+    await s.stop()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+})
