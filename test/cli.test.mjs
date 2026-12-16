@@ -432,6 +432,26 @@ test("check: turtle-lsp.json cannot turn on the network; --network can", async (
   assert.equal(on.err.includes("ignored imports.network"), true, "the file still cannot do it; the flag did")
 })
 
+test("check: an import answered with HTTP 300 is not cached as loaded", async (t) => {
+  const hits = []
+  const web = http.createServer((req, res) => {
+    hits.push(req.url)
+    res.writeHead(300)
+    res.end()
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const ws = workspace(t, {
+    "d.ttl": `@prefix owl: <http://www.w3.org/2002/07/owl#> .
+<http://ex.com/d> a owl:Ontology ; owl:imports <http://127.0.0.1:${web.address().port}/book> .
+`,
+  })
+  const first = await runAsync(ws, ["check", "--network"])
+  assert.match(first.out, /unresolved-import\].*300/, first.out + first.err)
+  const second = await runAsync(ws, ["check", "--network"])
+  assert.deepEqual(hits, ["/book", "/book"], second.out + second.err)
+})
+
 test("check: a timeout in turtle-lsp.json that no duration can hold exits 2 with a message, not a panic", (t) => {
   const ws = workspace(t, { "a.ttl": "<http://x/a> <http://x/b> <http://x/c> .\n", "turtle-lsp.json": '{"query":{"timeoutSeconds":1e300}}' })
   const r = run(ws, ["check"])

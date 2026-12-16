@@ -691,11 +691,11 @@ mod desktop {
     /// The target of the first `rel="alternate"` link of type
     /// `application/ld+json` in a `Link` header.
     pub(super) fn alternate_jsonld(header: &str) -> Option<String> {
-        header.split(',').find_map(|link| {
+        outside(header, ',').find_map(|link| {
             let (target, params) = link.trim().strip_prefix('<')?.split_once('>')?;
             let mut alternate = false;
             let mut jsonld = false;
-            for p in params.split(';') {
+            for p in outside(params, ';') {
                 let Some((k, v)) = p.split_once('=') else {
                     continue;
                 };
@@ -707,6 +707,20 @@ mod desktop {
                 }
             }
             (alternate && jsonld).then(|| target.to_string())
+        })
+    }
+
+    /// `text` split at each `sep` that is not inside `<…>` or `"…"`.
+    fn outside(text: &str, sep: char) -> impl Iterator<Item = &str> {
+        let (mut angle, mut quote) = (false, false);
+        text.split(move |c: char| {
+            match c {
+                '<' if !quote => angle = true,
+                '>' if !quote => angle = false,
+                '"' if !angle => quote = !quote,
+                _ => return c == sep && !angle && !quote,
+            }
+            false
         })
     }
 }
@@ -960,6 +974,57 @@ mod desktop_tests {
             alternate_jsonld(r#"<c.jsonld>; rel="http://www.w3.org/ns/json-ld#context""#),
             None
         );
+    }
+
+    #[test]
+    fn a_comma_inside_the_link_target_is_part_of_it() {
+        use super::desktop::alternate_jsonld;
+        let jsonld = r#"rel="alternate"; type="application/ld+json""#;
+        for (header, want) in [
+            (format!("</ctx,a>; {jsonld}"), Some("/ctx,a")),
+            // Several fields joined, the second one names it.
+            (
+                format!("<a.html>; rel=\"alternate\"; type=\"text/html\", <b>; {jsonld}"),
+                Some("b"),
+            ),
+            // A comma or a semicolon in a quoted value splits nothing.
+            (
+                format!(r#"<t>; title="a, <x>; b"; {jsonld}, <u>; {jsonld}"#),
+                Some("t"),
+            ),
+            (
+                r#"<p>; rel="alternate preload"; type="application/ld+json""#.into(),
+                Some("p"),
+            ),
+            (
+                r#"<q>; REL="alternate"; TYPE="application/ld+json""#.into(),
+                Some("q"),
+            ),
+            (
+                r#"<r>; rel="preload"; type="application/ld+json""#.into(),
+                None,
+            ),
+            (r#"<s>; rel="alternate"; type="text/html""#.into(), None),
+        ] {
+            assert_eq!(alternate_jsonld(&header).as_deref(), want, "{header}");
+        }
+    }
+
+    #[test]
+    fn a_jsonld_alternate_in_a_second_link_field_is_followed() {
+        let json = r#"{"@context": {}}"#;
+        let (base, log) = serve_with(move |path| {
+            match path {
+            "/separate" => "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nLink: </style.css>; rel=\"preload\"\r\nLink: </ctx>; rel=\"alternate\"; type=\"application/ld+json\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n<>".into(),
+            _ => format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/ld+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            ),
+        }
+        });
+        let doc = super::desktop::fetch(&format!("{base}/separate"), loopback()).unwrap();
+        assert_eq!(doc.url, format!("{base}/ctx"));
+        assert_eq!(*log.lock().unwrap(), ["/separate", "/ctx"]);
     }
 
     /// Fetches a context from the web: only with TURTLE_LSP_NETWORK_TESTS=1.

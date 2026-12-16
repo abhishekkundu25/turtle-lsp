@@ -229,8 +229,17 @@ fn get_from(
             current = next;
             continue;
         }
+        if !(200..300).contains(&status) {
+            return Err(failed(ureq::Error::StatusCode(status)));
+        }
         let content_type = header("content-type");
-        let link = header("link");
+        let links: Vec<&str> = resp
+            .headers()
+            .get_all("link")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let link = (!links.is_empty()).then(|| links.join(", "));
         let limit = budget.left().min(MAX_FETCH_BYTES);
         let body = resp
             .body_mut()
@@ -820,6 +829,51 @@ mod tests {
         let e = get(&format!("{base}/b"), "*/*", loopback(), &mut budget).unwrap_err();
         assert_eq!(e.status, Some(404));
         assert_eq!(*log.lock().unwrap(), ["/a", "/b"]);
+    }
+
+    #[test]
+    fn only_a_2xx_answer_is_a_document() {
+        let answer = |status: &str| {
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        let (base, _) = serve(move |path| match path {
+            "/200" => ok("<a> <b> <c> ."),
+            "/203" => answer("203 Non-Authoritative Information"),
+            "/204" => answer("204 No Content"),
+            "/300" => answer("300 Multiple Choices"),
+            "/304" => answer("304 Not Modified"),
+            "/305" => answer("305 Use Proxy"),
+            "/400" => answer("400 Bad Request"),
+            "/404" => answer("404 Not Found"),
+            _ => answer("500 Internal Server Error"),
+        });
+        for status in [200, 203, 204, 300, 304, 305, 400, 404, 500] {
+            let r = get(
+                &format!("{base}/{status}"),
+                "*/*",
+                loopback(),
+                &mut Budget::pass(),
+            );
+            match r {
+                Ok(_) => assert!((200..300).contains(&status), "{status} is a document"),
+                Err(e) => {
+                    assert!(!(200..300).contains(&status), "{status}: {}", e.message);
+                    assert_eq!(e.status, Some(status), "{}", e.message);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_link_field_is_read() {
+        let (base, _) = serve(|_| {
+            "HTTP/1.1 200 OK\r\nLink: <a>; rel=preload\r\nLink: <b>; rel=alternate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+        });
+        let r = get(&format!("{base}/x"), "*/*", loopback(), &mut Budget::pass()).unwrap();
+        assert_eq!(
+            r.link.as_deref(),
+            Some("<a>; rel=preload, <b>; rel=alternate")
+        );
     }
 
     #[test]
