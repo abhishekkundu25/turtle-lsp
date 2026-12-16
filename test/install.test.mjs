@@ -20,7 +20,9 @@ const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
 const windows = process.platform === "win32"
 const skip = !ASSET ? "no release asset for this platform" : false
 
-let home, release, server, base
+let home, release, server, base, sum
+// SHA256SUMS bodies by release name, for the tests that write their own.
+const sumsForms = new Map()
 before(async () => {
   if (skip) return
   home = fs.mkdtempSync(path.join(os.tmpdir(), "turtle-install-"))
@@ -28,7 +30,7 @@ before(async () => {
   fs.mkdirSync(path.join(release, "stage"), { recursive: true })
   fs.copyFileSync(serverPath, path.join(release, "stage", EXE))
   pack(path.join(release, "stage"), path.join(release, ASSET))
-  const sum = crypto.createHash("sha256").update(fs.readFileSync(path.join(release, ASSET))).digest("hex")
+  sum = crypto.createHash("sha256").update(fs.readFileSync(path.join(release, ASSET))).digest("hex")
   // Other names around this machine's, as a real SHA256SUMS lists them.
   fs.writeFileSync(
     path.join(release, "SHA256SUMS"),
@@ -41,6 +43,7 @@ before(async () => {
     // /other/ a SHA256SUMS without this machine's archive; /gone/ nothing.
     // Only these files: a path is never made from the request.
     const [, kind, name] = req.url.split("/")
+    if (sumsForms.has(kind) && name === "SHA256SUMS") return res.writeHead(200).end(sumsForms.get(kind))
     const sums = { bad: "BAD", other: "OTHER" }[kind] ?? "SHA256SUMS"
     const files = { SHA256SUMS: path.join(release, sums), [ASSET]: path.join(release, ASSET) }
     const file = kind === "gone" ? undefined : files[name]
@@ -93,6 +96,59 @@ test("installs the release's binary, checked against SHA256SUMS, and prints its 
   assert.match(r.err, /installed turtle-lsp \d/)
   // Only the binary: no temporary file is left beside it.
   assert.deepEqual(fs.readdirSync(dir), [EXE])
+})
+
+// install.sh's own tests: install.ps1 (Windows) reads paths and SHA256SUMS
+// with PowerShell, which neither cuts a path nor keeps a CR.
+const shSkip = skip || (windows && "install.sh runs on macOS and Linux")
+// Which shell `sh` is: dash (Ubuntu's) and macOS's sh read \c in echo's
+// argument as "stop here"; bash does not.
+const shell = () => (windows ? "" : fs.realpathSync(spawnSync("sh", ["-c", "command -v sh"], { encoding: "utf8" }).stdout.trim()))
+
+test("the path printed last is the path installed to, whatever characters it has", { skip: shSkip }, async (t) => {
+  t.diagnostic(`sh is ${shell()}`)
+  const dir = path.join(home, "test\\copy")
+  const r = await install("good", dir)
+  assert.equal(r.code, 0, r.out + r.err)
+  assert.equal(r.last, path.join(dir, EXE), r.out)
+  assert.ok(fs.readFileSync(path.join(dir, EXE)).equals(fs.readFileSync(serverPath)))
+})
+
+test("a SHA256SUMS with CRLF line ends is read", { skip: shSkip }, async () => {
+  sumsForms.set("crlf", `${"1".repeat(64)}  other.tar.gz\r\n${sum}  ${ASSET}\r\n`)
+  const dir = path.join(home, "crlf")
+  const r = await install("crlf", dir)
+  assert.equal(r.code, 0, r.out + r.err)
+  assert.ok(fs.readFileSync(path.join(dir, EXE)).equals(fs.readFileSync(serverPath)))
+})
+
+test("the installer's answer does not depend on how the checksum list or the path is written", { skip: shSkip }, async () => {
+  const forms = {
+    lf: (h) => `${"1".repeat(64)}  other.tar.gz\n${h}  ${ASSET}\n`,
+    crlf: (h) => `${h}  ${ASSET}\r\n${"1".repeat(64)}  other.tar.gz\r\n`,
+    "binary marker": (h) => `${h} *${ASSET}\n`,
+    "extra entries": (h) => `${"1".repeat(64)}  ${ASSET}.sig\n${"2".repeat(64)}  x-${ASSET}\n${h}  ${ASSET}\n${"3".repeat(64)}  ${ASSET}.vsix\n`,
+    "last, no final newline": (h) => `${"1".repeat(64)}  other.tar.gz\n${h}  ${ASSET}`,
+  }
+  const folders = ["with space", "back\\slash", "per%scent", "-n"]
+  let n = 0
+  for (const [form, body] of Object.entries(forms)) {
+    for (const folder of folders) {
+      const row = `${form}, ${folder}`
+      sumsForms.set(`form${++n}`, body(sum))
+      sumsForms.set(`wrong${n}`, body("0".repeat(64)))
+      const dir = path.join(home, `form${n}`, folder)
+      const r = await install(`form${n}`, dir)
+      assert.equal(r.code, 0, `${row}: ${r.out}${r.err}`)
+      assert.equal(r.last, path.join(dir, EXE), row)
+      assert.ok(fs.readFileSync(path.join(dir, EXE)).equals(fs.readFileSync(serverPath)), row)
+      const wrongDir = path.join(home, `wrong${n}`, folder)
+      const w = await install(`wrong${n}`, wrongDir)
+      assert.notEqual(w.code, 0, `${row}, wrong hash: ${w.out}${w.err}`)
+      assert.match(w.err, /does not match SHA256SUMS/, row)
+      assert.ok(!fs.existsSync(path.join(wrongDir, EXE)), `${row}: installed a wrong hash`)
+    }
+  }
 })
 
 test("running it again replaces an older binary with the release's", { skip }, async () => {

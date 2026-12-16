@@ -17,3 +17,8 @@
   Turtle files in `ws/vendor/` (importing each other in a cycle) and to
   RDF/XML in `ws/vendor/gear.rdf`. Local imports outside the workspace are
   never read.
+- `release-targets.json`: the server archives a release publishes, by
+  operating system and architecture, with every name of each architecture.
+  `test/release-targets.test.mjs` holds the release workflow, `build.lua`,
+  `install.sh` and `install.ps1` to it; `ServerLocatorTest` holds the
+  JetBrains plugin to it.

@@ -40,6 +40,8 @@ export interface PanelProbe {
   answers: number
   /** The page's summary line after its last draw. */
   status: string
+  /** The number of the view on screen, which Copy and Export name. */
+  view: number
   /** Handles `message` as if the webview had posted it. */
   receive(message: unknown): Promise<void>
 }
@@ -90,14 +92,14 @@ export class QueryResults implements vscode.Disposable {
       answer = await next(args)
     } catch (err) {
       if (existing) panel.fail(run, failure(err))
-      else panel.dispose()
+      else panel.discard(run)
       throw err
     }
     const read = parseAnswer(answer)
     if (read && same(read.uri) === same(uri)) panel.finish(run, read)
     else if (existing) panel.abandon(run)
     // A server without the result object writes the Markdown document instead.
-    else panel.dispose()
+    else panel.discard(run)
     return answer
   }
 
@@ -119,6 +121,8 @@ class ResultsPanel {
   private readonly uri: string
   private view: View = { phase: "running" }
   private runs = 0
+  /** The views shown: the page names the one on screen in Copy and Export. */
+  private views = 0
   /** The reasoning of the last run started: the Inferred choice until its result comes back. */
   private reasoning: Reasoning = "off"
   private disposed = false
@@ -134,7 +138,7 @@ class ResultsPanel {
       { enableScripts: true, localResourceRoots: [root] },
     )
     this.panel.webview.html = page(this.panel.webview, root)
-    this.probe = { answers: 0, status: "", receive: (m) => this.receive(m) }
+    this.probe = { answers: 0, status: "", view: 0, receive: (m) => this.receive(m) }
     const listener = this.panel.webview.onDidReceiveMessage((m) => this.receive(m))
     this.panel.onDidDispose(() => {
       this.disposed = true
@@ -145,6 +149,11 @@ class ResultsPanel {
 
   dispose(): void {
     if (!this.disposed) this.panel.dispose()
+  }
+
+  /** Closes the panel that run `run` opened, unless a later run has it. */
+  discard(run: number): void {
+    if (run === this.runs) this.dispose()
   }
 
   /** A run starts: "Running…" over the last result. Returns the run's number. */
@@ -176,7 +185,8 @@ class ResultsPanel {
 
   private show(view: View): void {
     this.view = view
-    if (!this.disposed) void this.panel.webview.postMessage({ type: "show", view })
+    this.probe.view = ++this.views
+    if (!this.disposed) void this.panel.webview.postMessage({ type: "show", view, number: this.views })
   }
 
   private async receive(raw: unknown): Promise<void> {
@@ -207,6 +217,8 @@ class ResultsPanel {
   }
 
   private async export(m: Extract<Message, { type: "copy" | "export" }>): Promise<void> {
+    // A click on a view the page no longer shows.
+    if (m.view !== this.views) return
     const result: Result | undefined = this.view.phase === "done" ? this.view.result : undefined
     if (!result) return
     const answer = result.answer

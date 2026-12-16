@@ -22,7 +22,7 @@ them.
   the release matrix (~:143) but has no server archive (~:270), so no
   installer may ask for it.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 5 source lines;
+**Blocked by:** none. **Status:** done. **Size:** S (about 5 source lines;
 the fixture and the parity test are about 120 lines).
 
 Files: `test/fixtures/release-targets.json` (new), `test/release-targets.test.mjs` (new), `build.lua` (~:61-73), `test/nvim-release.mjs` (~:20-26), `test/nvim-plugin.test.mjs`, `editors/jetbrains/src/test/java/io/github/abhishekkundu25/turtlelsp/ServerLocatorTest.java`, `editors/jetbrains/build.gradle.kts` (~:192-193: one system property with the fixture's path).

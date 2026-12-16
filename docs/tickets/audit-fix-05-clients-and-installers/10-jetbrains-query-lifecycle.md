@@ -14,7 +14,7 @@ check "not disposed and still the newest run", send, record the future. The
 check, the send and the record are then one step that cannot interleave
 with `dispose`.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 15 lines, and a
+**Blocked by:** none. **Status:** done. **Size:** S (about 15 lines, and a
 10-line test hook like `views`, ~:71).
 
 Files: `editors/jetbrains/src/main/java/io/github/abhishekkundu25/turtlelsp/QueryResults.java` (~:71, ~:106-135), `editors/jetbrains/src/test/java/io/github/abhishekkundu25/turtlelsp/IdeFeaturesTest.java`.

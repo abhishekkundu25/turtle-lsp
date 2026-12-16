@@ -16,8 +16,12 @@ import org.jetbrains.annotations.NotNull;
 interface ResultsView extends Disposable {
     @NotNull JComponent component();
 
-    /** Draws {@code {phase, result?, reasoning?, message?}}, {@code result} as the server answered it. */
-    void show(@NotNull JsonObject view);
+    /**
+     * Draws {@code {phase, reasoning?, message?, result?}}, given as JSON text
+     * (made off the EDT once for a result), {@code result} as the server
+     * answered it.
+     */
+    void show(@NotNull String view);
 
     /** Where the page's messages go, on the EDT. */
     void onMessage(@NotNull Consumer<JsonObject> handler);

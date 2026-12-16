@@ -24,7 +24,7 @@ this ticket edits them.
   controls of ticket 07 and the answer to open choice 05-C), Follow-ups, the
   validation table. The spec: status, the decisions as decided.
 
-**Blocked by:** 01 to 16. **Status:** todo. **Size:** documents only.
+**Blocked by:** 01 to 16. **Status:** done. **Size:** documents only.
 
 Files: `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `docs/specs/web-extension.md`, `ARCHITECTURE.md`, `AGENTS.md`, `docs/specs/audit-fix-05-clients-and-installers.md`, this README.
 

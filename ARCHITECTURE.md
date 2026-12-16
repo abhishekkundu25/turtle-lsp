@@ -391,11 +391,26 @@ client to `src/activate.ts`, which holds what they share: the commands, the
 start on the first served document and the settings sent to the server.
 `src/client.ts` holds the parts that need neither `vscode` nor Node. The
 desktop factory finds the binary (`src/server.ts`) and runs it over stdio.
+Each entry gives its document selector as a function, which a client and
+each "served" check call again, so a restart serves the folders the window
+has then. The desktop entry restarts the server when the ordered list of
+local folders changes (`restartFor`, beside `planWorkspace` in
+`src/server.ts`): the server reads its roots only at `initialize`.
 
 Both entries show the Query Results panel through
 `editors/vscode/src/query-results.ts`. It manages one panel per query file
 and handles rerun, copy and export. `editors/vscode/src/query-results-view.js`
 provides rendering, sorting, IRI shortening and CSV / JSON export.
+
+Every asynchronous answer is checked against what is on screen now. The
+graph page's requests carry a token per page load
+(`src/graph-requests.js`), and an answer replaces the page's problem marks.
+The Query Results panel closes after a failed run only when no later run
+has it, and Copy and Export carry the number of the view shown. The Node
+tests load the source through a stand-in for `vscode`
+(`editors/vscode/test/host.mjs`), whose fakes hold any asynchronous call
+until the test settles it; `editors/vscode/test/lifecycle-orders.test.mjs` runs every
+order of those completions.
 
 The browser factory starts the server worker (`src/web/worker.ts`), which
 loads the engine's `.wasm` and passes the client's JSON-RPC messages to
@@ -416,7 +431,32 @@ The handler adds what the editor's worker does not need:
   2,000 files and 50 MB) and sends them as `turtle/web/files`, which the
   handler keeps and never passes to the server. Each URI has a disk layer
   and, while the editor has it open, an editor layer; the server sees their
-  union, the editor's text winning, and a restart replays it.
+  union, the editor's text winning, and a restart replays it. A full scan
+  sends as deleted what the scan before sent and this one did not find,
+  and the sync fires `onDidSend` after each delivery, on which the graph
+  refreshes.
+
+## Neovim, JetBrains and the installers
+
+The Neovim plugin is `lsp/turtle_lsp.lua` (the config) and
+`plugin/turtle_lsp.lua`. A buffer's client is the client of the root of its
+name: the config's `root_dir` and `reuse_client` give a buffer outside any
+project a client of its own, a `BufFilePost` autocommand moves a renamed
+buffer to the client of its new root, and the plugin wraps
+`vim.lsp.enable` to start the `.owl`, `.rdf` and `.owx` buffers, which keep
+the `xml` file type. `build.lua` downloads or builds the server and
+replaces `bin/turtle-lsp` only with a binary whose `--version` ran.
+
+The JetBrains plugin (`editors/jetbrains`) runs the server through LSP4IJ.
+`ServerLocator.find` answers the path with its source (configured, bundled
+or `PATH`); only the bundled binary is made executable. `QueryResults`
+sends a query from the EDT, after the server lookup, only for an open tab
+and its newest run, and reads the answer off the EDT.
+
+`test/fixtures/release-targets.json` is the one list of the archives a
+release publishes. `test/release-targets.test.mjs` holds the release
+workflow, `build.lua`, `install.sh` and `install.ps1` to it, and
+`ServerLocatorTest` the JetBrains plugin.
 
 ## Threads
 
