@@ -155,11 +155,25 @@ pub(crate) fn completion_at(
     let mut ranked = ranking::Ranking::default();
     let mut slot = Slot::Object;
     // On the label of a `PREFIX` line: the prefix names, and no term.
-    let label = toks[..toks.partition_point(|t| t.span.end as usize <= start)]
+    // After the label, and after `BASE`, the IRI goes: nothing is offered.
+    let mut before = toks[..toks.partition_point(|t| t.span.end as usize <= start)]
         .iter()
         .rev()
-        .find(|t| t.kind != TokenKind::Comment)
-        .is_some_and(|p| keyword_of(q, p) == Some("PREFIX"));
+        .filter(|t| t.kind != TokenKind::Comment);
+    let prev = before.next();
+    let label = prev.is_some_and(|p| keyword_of(q, p) == Some("PREFIX"));
+    let iri = prev.is_some_and(|p| match keyword_of(q, p) {
+        Some("BASE") => true,
+        _ => {
+            p.kind == TokenKind::PName
+                && before
+                    .next()
+                    .is_some_and(|b| keyword_of(q, b) == Some("PREFIX"))
+        }
+    });
+    if iri && !sigil {
+        return empty();
+    }
 
     if sigil {
         variables(&mut cands, st, typed, Span::new(start as u32, end as u32));
@@ -745,6 +759,23 @@ mod tests {
             Some(CompletionResponse::Array(a)) => a,
             None => vec![],
         }
+    }
+
+    /// Oracle finding S1: in a `PREFIX` line after its label, and after
+    /// `BASE`, only the IRI fits: no keyword is offered.
+    #[test]
+    fn nothing_is_offered_where_a_prologue_iri_goes() {
+        for text in [
+            "PREFIX ex: |<http://example.org/>\nSELECT * { ?s ?p ?o }",
+            "PREFIX ex: |",
+            "BASE |<http://example.org/>\nSELECT * { ?s ?p ?o }",
+            "BASE |",
+        ] {
+            assert_eq!(offered(text), Vec::<String>::new(), "{text}");
+        }
+        // After the IRI, the prologue goes on.
+        let o = offered("PREFIX ex: <http://example.org/>\n|");
+        assert!(o.iter().any(|l| l == "SELECT"), "{o:?}");
     }
 
     #[test]
