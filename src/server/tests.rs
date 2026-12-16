@@ -208,8 +208,9 @@ fn a_client_that_does_not_return_data_gets_the_edit_at_once() {
     assert!(all.get("edit").is_some(), "{all}");
 }
 
-/// A described term: a label, a definition with Markdown in it, an IRI.
-const DESCRIBED: &str = "@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Pump a rdfs:Class ;\n  rdfs:label \"Pump\" ;\n  rdfs:comment \"Moves *water* with `power`, see [docs](http://e.org/docs).\" .\nex:p1 a ex:Pump .\n";
+/// A described term: a label, a definition with names that hold `_` and
+/// `*`, an IRI.
+const DESCRIBED: &str = "@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Pump a rdfs:Class ;\n  rdfs:label \"Pump\" ;\n  rdfs:comment \"Moves water; see my_pumps.ttl, rdf:_3 and SELECT * .\" .\nex:p1 a ex:Pump .\n";
 
 /// The hover on `ex:Pump` in `uri` and the documentation of the completion
 /// item `ex:Pump` offers there: (kind, text) each.
@@ -251,19 +252,20 @@ fn a_plaintext_client_gets_plaintext_hover_and_completion_documentation() {
         for part in [
             "Pump",
             "http://e.org/Pump",
-            "Moves water with power, see docs (http://e.org/docs).",
+            "Moves water; see my_pumps.ttl, rdf:_3 and SELECT * .",
         ] {
             assert!(text.contains(part), "{part:?} not in {text:?}");
         }
-        for mark in ["**", "`", "](", "_"] {
-            assert!(!text.contains(mark), "{mark:?} in {text:?}");
+        // The marks the builders write.
+        for mark in ["**", "`", "](", " _", "_\n"] {
+            assert!(!format!("{text}\n").contains(mark), "{mark:?} in {text:?}");
         }
     }
 }
 
 /// Hover on the start of every word of each small fixture of the nine
 /// syntaxes and of the queries, for a client that reads plain text only:
-/// each answer is plain text and holds no Markdown mark.
+/// each answer is plain text and holds no mark the builders write.
 #[test]
 fn no_plaintext_answer_holds_markdown() {
     let mut e = embedded_with(json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}));
@@ -293,7 +295,8 @@ fn no_plaintext_answer_holds_markdown() {
         }
     }
     files.sort();
-    let marks = ["**", "`", "](", "~~", " _", "_\n"];
+    // The marks the builders write (a vocabulary's own text may hold others).
+    let marks = ["**", "`", "](", "~~", "_\n"];
     let (mut syntaxes, mut answers) = (std::collections::BTreeSet::new(), 0);
     for path in &files {
         let Ok(text) = std::fs::read_to_string(path) else {
