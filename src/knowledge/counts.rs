@@ -254,13 +254,14 @@ impl Posting {
 /// Change the postings of one index of source `id` from its entries `xs`
 /// to its entries `ys`. A source is listed once under each key it has an
 /// entry under. On a swap, only the keys of the entries [`differing`] finds
-/// that the source gains or loses are looked up.
+/// that the source gains or loses are looked up. Whether the entries differ
+/// at all: in key, subject or text as written, or in their order.
 pub(super) fn repost(
     postings: &mut FxHashMap<u64, Posting>,
     id: DocId,
     xs: &[Keyed],
     ys: &[Keyed],
-) {
+) -> bool {
     if xs.is_empty() {
         for k in ys {
             // After an earlier entry with the same key, it is listed last.
@@ -269,7 +270,7 @@ pub(super) fn repost(
                 .and_modify(|docs| docs.add(id))
                 .or_insert(Posting::One(id));
         }
-        return;
+        return !ys.is_empty();
     }
     if ys.is_empty() {
         for k in xs {
@@ -280,11 +281,14 @@ pub(super) fn repost(
                 postings.remove(&k.key);
             }
         }
-        return;
+        return true;
     }
-    let (gone, came) = differing(xs, ys, |p, q| p.key == q.key);
+    // An entry that differs in subject or text alone keeps its key: listed
+    // as gone and as come, it changes no posting below.
+    let same = |p: &Keyed, q: &Keyed| (p.key, p.subject, p.exact) == (q.key, q.subject, q.exact);
+    let (gone, came) = differing(xs, ys, same);
     if gone.is_empty() && came.is_empty() {
-        return;
+        return false;
     }
     // Per key of a differing entry: (key, gone, came).
     let mut keys: Vec<(u64, bool, bool)> = gone
@@ -303,7 +307,7 @@ pub(super) fn repost(
     });
     keys.retain(|k| k.1 != k.2);
     if keys.is_empty() {
-        return;
+        return true;
     }
     // A key of an entry both versions have stays.
     let mut gone = gone.into_iter().peekable();
@@ -332,6 +336,7 @@ pub(super) fn repost(
                 .or_insert(Posting::One(id));
         }
     }
+    true
 }
 
 pub(super) fn entry(entries: &mut IriMap<Entry>, iri: Iri) -> &mut Entry {

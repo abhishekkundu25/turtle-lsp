@@ -47,7 +47,12 @@ before(async () => {
   nativeRoot = uriOf(dir)
   native = await startServer({ cwd: dir })
   wasm = new EmbeddedServer(await createEngine(fs.readFileSync(path.join(here, "..", "app", "engine.wasm"))))
-  await wasm.initialize({ processId: null, rootUri: null, capabilities: {} })
+  // As the Toolbox (app/editor.js) and the test client declare.
+  const textDocument = {
+    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "refactor.rewrite", "source", "source.organizeImports"] } } },
+    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+  }
+  await wasm.initialize({ processId: null, rootUri: null, capabilities: { textDocument } })
   for (const f of files) {
     native.open(`${nativeRoot}/${f.name}`, f.text, lang(f.name))
     wasm.notify("textDocument/didOpen", { textDocument: { uri: `${WORK}/${f.name}`, languageId: lang(f.name), version: 1, text: f.text } })

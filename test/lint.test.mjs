@@ -293,3 +293,28 @@ test("1,000 undescribed terms against a 30,000-term namespace: each is flagged, 
     fs.rmSync(ws, { recursive: true, force: true })
   }
 })
+
+// `skos-orphan-concept` reads which concepts another document places in a
+// hierarchy: a link added there, to a concept it mentions already, is
+// published here (pushed diagnostics).
+test("a skos:broader added in another file clears skos-orphan-concept here", async () => {
+  const ws = tempDir("turtle-lint-skos-")
+  const pre = "@prefix ex: <http://example.org/> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+  const s = await startServer({ cwd: ws, initializationOptions: { lint: { enable: ["skos-orphan-concept"] }, reasoning: { rules: "off" } } })
+  try {
+    const [a, b] = ["a.ttl", "b.ttl"].map((f) => uriOf(path.join(ws, f)))
+    const orphans = () => (s.publications.filter((p) => p.uri === a).at(-1)?.diagnostics ?? []).filter((d) => d.code === "skos-orphan-concept")
+    s.open(a, `${pre}ex:C a skos:Concept .\n`)
+    s.open(b, `${pre}ex:C skos:related ex:D .\n`)
+    await until(async () => orphans(), (found) => found.length === 1, "the orphan is reported")
+    await sleep(700)
+    s.change(b, `${pre}ex:C skos:broader ex:D .\n`)
+    await until(async () => orphans(), (found) => found.length === 0, "the orphan finding stays after another file placed the concept")
+    // And back: taken out of the hierarchy, it is an orphan again.
+    s.change(b, `${pre}ex:C skos:related ex:D .\n`)
+    await until(async () => orphans(), (found) => found.length === 1, "the concept is an orphan again")
+  } finally {
+    await s.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})

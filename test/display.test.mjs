@@ -5,7 +5,7 @@ import { test, describe, before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { startServer, uriOf, fixtures, positionOf } from "./lsp-client.mjs"
+import { startServer, uriOf, fixtures, positionOf, tempDir } from "./lsp-client.mjs"
 
 const dir = path.join(fixtures, "display")
 const dataPath = path.join(dir, "data.ttl")
@@ -172,5 +172,89 @@ describe("display (UTF-8 positions, initializationOptions)", () => {
     for (let i = 0; i < 40 && !s.serverRequests.length; i++) await new Promise((r) => setTimeout(r, 25))
     assert.ok(s.serverRequests.some((r) => r.method === "workspace/inlayHint/refresh"))
     assert.ok(s.serverRequests.some((r) => r.method === "workspace/codeLens/refresh"))
+  })
+})
+
+// What another open document shows of a file: its labels (inlay hints) and
+// whether it uses a term as a predicate (semantic tokens). Neither changes
+// a diagnostic, so each has only the display refreshes to follow it.
+describe("display follows an edit of another file", () => {
+  // The first server request of `method` after `since` requests, within 3 s.
+  const refreshed = async (s, method, since) => {
+    for (let i = 0; i < 120; i++) {
+      if (s.serverRequests.slice(since).some((r) => r.method === method)) return true
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    return false
+  }
+  // Until the refreshes of the opens went out.
+  const settled = (s) => new Promise((r) => setTimeout(r, 700))
+
+  for (const pull of [false, true]) {
+    test(`a label edited in one file refreshes the hints of another (${pull ? "pulled" : "pushed"} diagnostics)`, async () => {
+      const cwd = tempDir("turtle-display-label-")
+      const [a, b] = ["a.ttl", "b.ttl"].map((f) => uriOf(path.join(cwd, f)))
+      const label = (v) => `<http://example.org/A> <http://www.w3.org/2000/01/rdf-schema#label> "${v}" .`
+      const workspace = { inlayHint: { refreshSupport: true }, ...(pull ? { diagnostics: { refreshSupport: true } } : {}) }
+      const s = await startServer({
+        cwd,
+        capabilities: { workspace, textDocument: pull ? { diagnostic: {} } : {} },
+        initializationOptions: { "inlayHints.labels": "all" },
+      })
+      try {
+        const hints = async () =>
+          (await s.request("textDocument/inlayHint", { textDocument: { uri: b }, range: wholeFile })).map((h) => h.label)
+        const report = (previousResultId) => s.request("textDocument/diagnostic", { textDocument: { uri: b }, previousResultId })
+        s.open(a, label("Apple"))
+        s.open(b, "<urn:b> <urn:p> <http://example.org/A> .")
+        assert.deepEqual(await hints(), ["Apple"])
+        await settled(s)
+        const first = pull ? await report() : null
+        const [requests, publications] = [s.serverRequests.length, s.publications.length]
+
+        s.change(a, label("Pear"))
+        assert.ok(await refreshed(s, "workspace/inlayHint/refresh", requests), `new refreshes ${s.serverRequests.length - requests}`)
+        assert.deepEqual(await hints(), ["Pear"])
+        // A change of what is displayed is no change of any diagnostic.
+        assert.deepEqual(s.serverRequests.slice(requests).map((r) => r.method), ["workspace/inlayHint/refresh"])
+        assert.deepEqual(s.publications.slice(publications).filter((p) => p.uri === b), [])
+        if (pull) assert.equal((await report(first.resultId)).kind, "unchanged")
+
+        // A change of letter case only is a change of the label too.
+        const before = s.serverRequests.length
+        s.change(a, label("pear"))
+        assert.ok(await refreshed(s, "workspace/inlayHint/refresh", before))
+        assert.deepEqual(await hints(), ["pear"])
+      } finally {
+        await s.stop()
+        fs.rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+  }
+
+  test("an IRI first used as a predicate in one file is a property in another", async () => {
+    const cwd = tempDir("turtle-display-predicate-")
+    const [a, b] = ["a.ttl", "b.ttl"].map((f) => uriOf(path.join(cwd, f)))
+    const s = await startServer({ cwd, capabilities: { workspace: { semanticTokens: { refreshSupport: true } } } })
+    try {
+      const legend = s.init.capabilities.semanticTokensProvider.legend
+      const aText = "<urn:a> <urn:q> <urn:x> ."
+      const kind = async () => {
+        const t = decode(await s.request("textDocument/semanticTokens/full", { textDocument: { uri: a } }), legend, aText)
+        return t.find((x) => x.text === "<urn:x>").type
+      }
+      s.open(a, aText)
+      s.open(b, "<urn:s> <urn:p> <urn:y> .")
+      await s.diagnosticsFor(b)
+      await settled(s)
+      assert.equal(await kind(), "enumMember")
+      const requests = s.serverRequests.length
+      s.change(b, "<urn:s> <urn:x> <urn:y> .")
+      assert.ok(await refreshed(s, "workspace/semanticTokens/refresh", requests), `new refreshes ${s.serverRequests.length - requests}`)
+      assert.equal(await kind(), "property")
+    } finally {
+      await s.stop()
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })

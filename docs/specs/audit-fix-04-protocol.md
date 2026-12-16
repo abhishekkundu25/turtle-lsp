@@ -1,6 +1,10 @@
 # Audit fix PR 04: protocol
 
-Status: planned. Tickets:
+Status: tickets 01-18, 20, 21 and the close-out (23) done; all 24 findings
+closed. Ticket 19 (`worker::Latest`) moved to PR 12 (decision 04-D); ticket
+22 (in-round cancel) moved to PR 12, where its ticket 20 waits for the
+release of turbowl#22. The `bench/perf.mjs` run against `main` is the
+maintainer's. Tickets, departures, follow-ups and validation:
 [../tickets/audit-fix-04-protocol/](../tickets/audit-fix-04-protocol/README.md).
 PR 04 of the 12 audit-fix PRs (issue #228), PR wave B: it is built at the
 same time as PR 03 (`text-and-workspace`) and PR 05
@@ -90,7 +94,9 @@ document shows what a fresh server shows.
 Beside the findings, the PR carries four items of the plan that have no
 TSV row: one "newest job wins" worker for three copied loops, one index
 mirror for two copies, two small main-loop costs, and the reasoning cancel
-inside a round, which waits for TurbOWL and can move to PR 12.
+inside a round, which waits for TurbOWL and can move to PR 12. The mirror
+and the main-loop costs are done here; the worker and the cancel moved to
+PR 12.
 
 ## User Stories
 
@@ -158,7 +164,8 @@ inside a round, which waits for TurbOWL and can move to PR 12.
   the manifest.
 - **The browser's file.** `Layers::set_file`, reached through a new public
   `Embedded::set_settings_file` and one engine export. The web extension
-  sends the parsed file as it is and serialises reloads. `settingsFile`,
+  sends the file's text, which the server parses with its own reader, and
+  serialises reloads. `settingsFile`,
   `FILE_LIMITS` and the file half of `layered` are deleted (open choice
   04-B).
 
@@ -187,30 +194,40 @@ inside a round, which waits for TurbOWL and can move to PR 12.
 - **Lens channel.** Open, change and close of a SPARQL document, and a
   SPARQL file changed on disk, mark the lenses stale; one debounced
   `workspace/codeLens/refresh` follows.
-- **Lint channel.** `Changes.iris` also lists a subject whose `sh:path`,
-  types or SKOS links changed (a diff that is not limited to terms), and
-  `Changes.prefixes` lists a prefix whose most used namespace changed.
+- **Lint channel.** A list of its own, `Changes.links`, names a subject
+  whose `sh:path`, types, super terms or SKOS links changed (a diff that is
+  not limited to terms; not `Changes.iris`, which would rerun the label
+  checks kept between edits on every keystroke), and `Changes.prefixes`
+  lists a prefix whose most used namespace, or its number of files,
+  changed.
 - **Result IDs.** The `disk` part of a closed RDF file's ID carries the
   index's change counter. A closed query is not in the index and has no
   result ID (PR 03, ticket 14, sets that).
-- **Stored results.** Each SHACL or reasoning result set keeps the
-  analysis it was computed on; the server keeps the edit composed since
-  then per URI and maps the stored ranges through it; a range the edit
-  touches is left out (open choice 04-A).
+- **Stored results.** Each document's SHACL or reasoning results keep the
+  text they are placed on and their bytes in it (`server::results`). When
+  the document is diagnosed on another text, they move by the difference of
+  the two texts (what both start and end with), not through an edit
+  composed in the workspace; a result the difference touches is left out
+  (open choice 04-A). The cost is one comparison of the two texts per
+  change of a document with results, about 23 µs per MB; the maintainer
+  accepted it.
 
 ### Items with no TSV row
 
 - **`worker::Latest<Job, Outcome>`** in `src/worker.rs` replaces the three
   copied loops (SHACL, reasoning, workspace diagnostics) and their
   generation, feed and `gone` bookkeeping; `panic_text` has one copy. The
-  imports worker stays (open choice 04-D).
+  imports worker stays (open choice 04-D). Moved to PR 12 (ticket 19, not
+  started here), to be built after PR 10 is merged.
 - **Main loop.** The threaded server passes a zero wait to the hover's
   proof lookup; the SHACL typing timer is set only for documents that feed
   the data.
 - **`knowledge::Mirror`**, moved from the workspace-diagnostics worker, is
-  the one way to copy the index for a thread; the graph request keeps one.
-- **In-round cancel.** The TurbOWL pin moves when turbowl#22 is released;
-  its ticket can move to PR 12.
+  the one way to copy the index for a thread; the graph request syncs a
+  new one per request (no mirror is kept: the copy is under 2% of a
+  default request on `main`).
+- **In-round cancel.** The TurbOWL pin moves when turbowl#22 is released.
+  Moved to PR 12 (its ticket 20): turbowl#22 is not released.
 
 ## Seams under test
 
@@ -231,7 +248,7 @@ The maintainer confirms these when approving the plan.
    module's own: `Layers` (push, answer, file), `Settings::from_layers`,
    `Knowledge` (`change` and its counters, as `src/knowledge/tests.rs`
    reads them), `run_query::State` (`start`, `on_done`, `cancel_all`),
-   `worker::Latest`.
+   `worker::Latest` (moved to PR 12 with ticket 19).
 5. **The VS Code harnesses**: `editors/vscode/test/*.test.mjs` (manifest,
    configuration) and the browser suite (`test/web/suite.mjs`,
    `npm run test:web`); the built engine in `web/test/engine.test.mjs`.
@@ -260,7 +277,7 @@ The maintainer confirms these when approving the plan.
     case per finding and two recorded controls.
 - Expected values are literals or come from an independent path (a fresh
   server, the native server for the browser's settings).
-- The refactor tickets (19, 21) change no behaviour: the state-machine
+- The refactor tickets (19, moved to PR 12, and 21) change no behaviour: the state-machine
   test of `worker::Latest` is written first, each caller moves in its own
   commit, and the existing tests of that caller stay green without edits.
 - Prior art the new tests sit beside:
@@ -315,35 +332,37 @@ Pass or fail, checked in the tickets and again in the close-out.
 - A second `turtle/graph` request on an unchanged workspace of 20,000
   triples takes at most half the time of the first (ticket 21; if `main`
   shows no gap outside the noise, the kept mirror is dropped and the
-  numbers are reported).
+  numbers are reported). Dropped: on `main` the copy is under 2% of a
+  default request (the numbers are in the ticket README's Departures).
 - With in-round cancel (ticket 22): a run of one long round ends within
   150 ms of a 100 ms limit and within 50 ms of a cancel; the reasoning rows
-  of the bench stay inside its gate.
+  of the bench stay inside its gate. Moved to PR 12 with ticket 22.
 - `worker::Latest` (ticket 19): fewer source lines after than before, and
-  no bench row moves.
+  no bench row moves. Moved to PR 12 with ticket 19.
 - Every test run stays under 120 s; the refresh oracle's default run under
   60 s in release.
 
 ## Decisions this spec depends on
 
-Of the eight open decisions of ROOT-CAUSE-PLAN.md section 6 (not yet
-approved):
+Of the eight open decisions of ROOT-CAUSE-PLAN.md section 6, as decided
+(each took its recommended answer):
 
-- **D4 (`maxTriples: 0`)**, ticket 04. Recommended: `0` is no limit. If
+- **D4 (`maxTriples: 0`)**, ticket 04. Decided: `0` is no limit. If
   the maintainer chooses "0 skips", no code changes; the three documents
   are corrected in the close-out and the tests' expectation is turned
   round. Ticket 06's file table follows the same answer.
-- **D5 (VS Code settings scope)**, ticket 05. Recommended: `window`. If
+- **D5 (VS Code settings scope)**, ticket 05. Decided: `window`. If
   the maintainer wants per-folder settings, ticket 05 is not built and the
   finding stays open for a spec on per-root settings.
 - **turbowl#22** (not a section 6 decision, but an outside dependency):
-  only ticket 22, which can move to PR 12.
+  only ticket 22, which moved to PR 12: turbowl#22 is not released.
 - D1 to D3 and D6 to D8: none.
 
-Open choices that are local to this PR: 04-A (stored results move with
-edits; ticket 17), 04-B (the engine reads the browser's settings file;
+Open choices that are local to this PR, as decided: 04-A (stored results
+move with edits; ticket 17; by the difference of two texts, which the
+maintainer accepted), 04-B (the engine reads the browser's settings file;
 ticket 06), 04-C (no code actions without literal support; ticket 08), 04-D
-(`worker::Latest` here or in PR 12; ticket 19).
+(`worker::Latest` here or in PR 12; ticket 19: moved to PR 12).
 
 ## Principles
 
@@ -359,8 +378,8 @@ ticket 06), 04-C (no code actions without literal support; ticket 08), 04-D
   already reads them, because their movement is that module's contract.
 - **subtract-before-you-add:** deleted here: the batch-wide cancel set, two
   copied cancelled-response builders, the web lens filter, the TypeScript
-  settings reader, three worker loops and two `panic_text` copies, the
-  graph's `rebuild`. Not added: the three-state layer, numbered
+  settings reader, three worker loops and two `panic_text` copies (these
+  two with ticket 19, now in PR 12), the graph's `rebuild`. Not added: the three-state layer, numbered
   configuration requests, `Option<u64>` limits, a `published` state group.
 - **foundational-thinking, model-the-domain:** `ClientCaps` is the typed
   model of what the client declared; the change channels are named by what
@@ -372,8 +391,8 @@ ticket 06), 04-C (no code actions without literal support; ticket 08), 04-D
 - **type-system-discipline:** `ClientCaps` replaces loose booleans passed
   by position; the two "stale" kinds in `Refresh` are separate fields, so a
   display change cannot mark diagnostics due by accident.
-- **migrate-callers-then-delete-legacy-apis:** `worker::Latest` and
-  `knowledge::Mirror` move every caller and delete the old code in the same
+- **migrate-callers-then-delete-legacy-apis:** `worker::Latest` (in PR 12
+  now) and `knowledge::Mirror` move every caller and delete the old code in the same
   ticket; `settingsFile` and `layered`'s file half go with their one caller.
 - **make-operations-idempotent:** a query result is written to a run's own
   temporary file and renamed into place; a stale or failed run leaves
@@ -430,11 +449,12 @@ duplicate rows.
   `B2/T5/b2-T5-3`, `B2/T6/b2-T6-2`, `B2/T6/b2-T6-14`, `B1/S10/S10b-5` (+dup
   `B1/S7/B1-S7-10`), `B2/T4/b2-T4-K1`.
 
-Also delivered, with no TSV row: plan items O2 and O7 (`worker::Latest`,
-one cancelled-response builder, one `panic_text`), P8 (the hover wait), the
-open half of P6 (SHACL after a query edit), issue #71 (the mirror), CI gap 8
-(the browser's settings against the native reader), and the turbowl#22
-follow-through.
+Also delivered, with no TSV row: of plan items O2 and O7, one
+cancelled-response builder (`worker::Latest` and one `panic_text` moved to
+PR 12 with ticket 19), P8 (the hover wait), the open half of P6 (SHACL
+after a query edit), issue #71 (the mirror), and CI gap 8 (the browser's
+settings against the native reader). The turbowl#22 follow-through moved
+to PR 12 with ticket 22.
 
 ## Further Notes
 

@@ -13,7 +13,7 @@ its command returns, so no Cancel lens shows. The manifest's
 longer lists Run query as off.
 
 **Blocked by:** none. `editors/vscode/src/web/extension.ts` is shared with
-06 (`settingsFileLayer`, ~:85-147; separate hunks). **Status:** todo.
+06 (`settingsFileLayer`, ~:85-147; separate hunks). **Status:** done (f0df0f16).
 **Size:** S (about 15 lines deleted).
 
 Files: `editors/vscode/src/web/extension.ts` (~:1-6, ~:17-19, ~:164-171), `editors/vscode/package.json` (~:84), `editors/vscode/test/manifest.test.mjs` (~:210-220), `editors/vscode/test/web/suite.mjs` (~:225-233).

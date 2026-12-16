@@ -13,8 +13,8 @@ use crate::features::{hierarchy, hover, inlay, lens, semantic, symbols};
 use crate::sparql::features as sparql_features;
 use crate::workspace::{SparqlFreshness, normalize_uri};
 use lsp_types::{
-    CodeLens, DocumentSymbol, FoldingRange, Hover, InlayHint, Position, Range, SemanticTokens,
-    SemanticTokensLegend, SymbolInformation, TypeHierarchyItem,
+    CodeLens, DocumentSymbol, FoldingRange, Hover, HoverContents, InlayHint, Location, Position,
+    Range, SemanticTokens, SemanticTokensLegend, SymbolInformation, TypeHierarchyItem, Uri,
 };
 use std::sync::Arc;
 
@@ -24,15 +24,17 @@ impl Session<'_> {
     /// project's. The server asks [`Session::hover_or_wait`].
     #[cfg(test)]
     pub(crate) fn hover(&mut self, uri: &str, pos: Position) -> Option<Hover> {
-        self.hover_or_wait(uri, pos).0
+        self.hover_or_wait(uri, pos, crate::reasoning::HOVER_WAIT).0
     }
 
     /// [`Session::hover`], and when its proofs are still being searched
-    /// for, what ends when that search does: hovering again then has them.
+    /// for after `patience`, what ends when that search does: hovering
+    /// again then has them.
     pub(crate) fn hover_or_wait(
         &mut self,
         uri: &str,
         pos: Position,
+        patience: std::time::Duration,
     ) -> (Option<Hover>, Option<crossbeam_channel::Receiver<()>>) {
         let Some(doc) = self.doc(uri) else {
             return (None, None);
@@ -42,10 +44,19 @@ impl Session<'_> {
             _ => None,
         };
         let k = self.ws.knowledge();
-        match doc {
-            Doc::Rdf(a) => hover::hover_or_wait(&a, k, self.enc, pos, reasoning),
+        let (mut hover, wait) = match doc {
+            Doc::Rdf(a) => hover::hover_or_wait(&a, k, self.enc, pos, reasoning, patience),
             Doc::Sparql(q) => (sparql_features::hover(&q, k, self.enc, pos), None),
+        };
+        if let Some(Hover {
+            contents: HoverContents::Markup(m),
+            ..
+        }) = &mut hover
+            && self.plain_hover
+        {
+            super::plain::plain(m);
         }
+        (hover, wait)
     }
 
     /// `textDocument/documentSymbol`, nested.
@@ -54,6 +65,36 @@ impl Session<'_> {
             Doc::Rdf(a) => symbols::document_symbols(&a, self.enc),
             Doc::Sparql(q) => sparql_features::document_symbols(&q, self.enc),
         })
+    }
+
+    /// `textDocument/documentSymbol` for a client that takes them flat: the
+    /// symbols of [`Session::document_symbols`] depth first, each located in
+    /// `uri` (as the client spells it) and named in its parent's.
+    pub(crate) fn flat_document_symbols(&mut self, uri: &Uri) -> Option<Vec<SymbolInformation>> {
+        #[allow(deprecated)]
+        fn walk(
+            symbols: Vec<DocumentSymbol>,
+            parent: Option<&str>,
+            uri: &Uri,
+            out: &mut Vec<SymbolInformation>,
+        ) {
+            for s in symbols {
+                out.push(SymbolInformation {
+                    name: s.name.clone(),
+                    kind: s.kind,
+                    tags: s.tags,
+                    deprecated: None,
+                    location: Location::new(uri.clone(), s.range),
+                    container_name: parent.map(str::to_owned),
+                });
+                if let Some(children) = s.children {
+                    walk(children, Some(&s.name), uri, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.document_symbols(uri.as_str())?, None, uri, &mut out);
+        Some(out)
     }
 
     /// `workspace/symbol`: the workspace's terms that match `query`.

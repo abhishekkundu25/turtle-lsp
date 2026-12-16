@@ -71,7 +71,8 @@ Inside the larger modules, these files hold one part each:
 
 | Path | What it holds |
 |---|---|
-| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename; what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics) |
+| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename; what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics). Symbols are flattened (`SymbolInformation`) here for a client that takes no tree |
+| `src/ide/plain.rs` | Markdown as plain text, for a client that does not read Markdown: the session removes the marks the hover and completion builders write where it hands their documentation out; the builders write Markdown only |
 | `src/layout/doc.rs` | The token document: the tokens a formatter lays out, and each comment attached to a token |
 | `src/layout/terms.rs` | The triple terms (`Term`, `Obj`, `Po`) and their widths on one line |
 | `src/layout/printer.rs` | `Printer`, which both formatters write through; `Style` holds the two places where their triple layouts differ |
@@ -85,7 +86,8 @@ Inside the larger modules, these files hold one part each:
 | `src/features/kept.rs` | `Kept`: the findings an open document keeps between edits, for the checks that keep them, and what each update checks again |
 | `src/oracle.rs` | The incremental oracle: a document edited through the workspace must give what a fresh workspace opened on the final text gives (public, hidden from the docs, for the tests) |
 | `src/workspace/{uri,contexts,sparql_files,prefixes,disk,document}.rs` | The workspace in parts: `file:` URIs and the paths they name; the JSON-LD contexts each document asked for and the documents a context change reaches; the SPARQL files under the roots; the prefixes a document gets from the settings and the nearest `prefixes.ttl`; the disk index (the scan of the roots and the files that change on disk); an open document and its analysis through the statement splice |
-| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder; the per-item counts and the sorted walks that diff them; the sources and their update, which records the change set (`Changes`); the read side, what the index says about an IRI |
+| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder; the per-item counts and the sorted walks that diff them; the sources and their update, which records the change set (`Changes`) and moves the described and display generations; the read side, what the index says about an IRI |
+| `src/knowledge/mirror.rs` | `Mirror`: the one way to copy the index for a thread. The main loop hands over the sources, whose analyses are shared, not copied; the workspace-diagnostics worker keeps one mirror and sets only the sources that changed since it last looked, and the graph request syncs a new one |
 | `src/imports/ntriples.rs` | A fetched RDF/XML, OWL Functional or OWL/XML import as N-Triples text, for the import cache |
 | `src/workspace/kinds.rs` | The file-kind table (`ROWS`): which extensions and file names are RDF (`.ofn` among them, OWL Functional syntax, and `.owx`, OWL/XML), RDF whose syntax its content gives (`.owl`, `.rdf`), SPARQL, catalogs or JSON, and in which letter case |
 | `src/ofn/{lexer,grammar,signature,tree,rdf,expected}.rs` | OWL Functional syntax: the tokens and their spans; the productions, the checks the specification states, and recovery at the next axiom; the signature table (each construct's argument slots, the kind of entity an IRI slot names, which keywords are axioms, the kinds the reserved vocabulary and an `rdf:type` give an IRI), which the grammar and the OWL/XML reader both read; the flat tree in preorder, each node's span and the index past its subtree, and the items not read whole; the mapping to RDF (the operator T of OWL 2 Mapping to RDF Graphs, section 2), with references, statements and definitions, which asks a `Source` (one per syntax) for each term's value, form and span; what completion reads at the cursor (the keywords and the kinds of IRI the grammar takes there, from the tokens before it) and where a new `Prefix( … )` declaration goes, and the slot machine behind it, which `owx::expected` drives with child elements |
@@ -101,14 +103,16 @@ Inside the larger modules, these files hold one part each:
 | `src/reasoning/state.rs` | `Shared`: the result of the run whose findings the server shows (the reasoner, its base and proof cache), and a finished run's result until the server shows or drops it; hover reads the result shown without waiting for a run |
 | `src/reasoning/proof.rs` | A TurbOWL proof as hover markdown, each base triple a link to its line |
 | `src/reasoning/turtle.rs` | How hover and diagnostics write a proof: short names, `[]` for a blank node, an RDF list as one `( … )` item |
-| `src/server/{client,progress,shacl,reasoning,hovers,refresh,layers,index}.rs` | The server's state groups (see [Threads](#threads)) |
+| `src/server/{client,caps,progress,shacl,reasoning,hovers,refresh,layers,index}.rs` | The server's state groups (see [Threads](#threads)) |
+| `src/server/caps.rs` | `ClientCaps`: what the client declared it accepts, read once from `initialize` (code-action literals, lazy edits with `dataSupport`, snippets, change annotations, hierarchical symbols, Markdown in hover and completion, dynamic watchers) and the state of the watcher registration. Every answer asks it, never the params |
+| `src/server/results.rs` | `Stored`: the SHACL results and reasoning findings of one document, kept with the text they are placed on. When the document is diagnosed on another text they move by the difference of the two texts (what both start and end with); a result inside the difference is left out until the next run |
 | `src/server/embedded.rs` | `server::Embedded`: the server driven one step at a time by its host instead of its own loop (the browser entry) |
 | `src/worker.rs` | `Spawn`, `spawn_guarded` and `Feed`: how jobs start and how their answers come back |
 | `src/server/wire.rs` | The stdio transport and the `initialize` handshake. The reader takes each frame by its `Content-Length`: a lone UTF-16 surrogate escape becomes U+FFFD at the same position, and a body that is still no message is answered with an error (`Out::Rejected`) |
 | `src/server/client_process.rs` | The watcher of the client's process (`processId` of `initialize`): the session ends when the process is gone. Unix only (`kill(pid, 0)`) |
 | `src/server/timers.rs` | The server's one-shot timers, keyed by what they are for |
 | `src/server/workspace_diagnostics.rs` | The diagnostics of files that are not open |
-| `src/server/registrations.rs` | Formatting, rename, completion and code actions: static capabilities, or, for a client that opts in (`registerOutsideRdfXml` in `initializationOptions`, as VS Code does) and registers them itself, registered for a selector that leaves `.owl`, `.rdf`, `.owx` (all three in the editor's XML language) and the `ofn` language (`.ofn`) out; completion's and rename's selectors take all four in |
+| `src/server/registrations.rs` | Formatting, rename, completion and code actions (only for a client that takes code-action literals): static capabilities, or, for a client that opts in (`registerOutsideRdfXml` in `initializationOptions`, as VS Code does) and registers them itself, registered for a selector that leaves `.owl`, `.rdf`, `.owx` (all three in the editor's XML language) and the `ofn` language (`.ofn`) out; completion's and rename's selectors take all four in |
 | `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason) |
 | `src/features/navigation/owl.rs` | The same for an OWL Functional or OWL/XML document, from the shared parse and the text: the edits at the spans its frontend records for each use (`Parsed::refs`), written by the Functional writer or the OWL/XML one (`navigation/owl/owx.rs`), checked by parsing the edited text again with the same frontend, or why the rename is refused; what a rename started at an offset renames (`owl::at`) |
 
@@ -232,8 +236,26 @@ workspace: a document of the workspace, a cached copy of an import, or a
 view of a file (a `file:` URI with a query or a fragment, such as a
 revision in a diff). A view is analyzed and diagnosed, and is not
 registered with the knowledge index. Each change leaves a change set (`knowledge::Changes`): the IRIs,
-label and definition texts and namespaces whose entries other documents'
-checks read.
+label and definition texts, namespaces and prefixes whose entries other
+documents' checks read, and the subjects whose links the shape lint and the
+SKOS checks read (`links`: a `sh:path`, the types, the super terms, the
+SKOS hierarchy links). A change set that is not empty moves the described
+generation. A second counter, the display generation, moves when only what
+other documents display can change: a label or definition text of any
+subject, letter case and outer space included, or an IRI used as a
+predicate for the first or the last time. No lint reads those.
+
+What an edit of one document changes for the others goes out on three
+channels, once typing pauses (`server::refresh`): a move of the described
+generation diagnoses the other documents again and moves the pull result
+IDs (the lint channel); a move of the display generation alone asks for the
+inlay hint, semantic token and code lens refreshes and nothing else (the
+display channel); a query opened, edited, closed or changed on disk asks
+for the code lens refresh alone, since only reference lenses count queries
+(the lens channel). A new fact that another document reads goes on one of
+them. The refresh oracle (`tests/refresh_oracle.rs`) checks all three: a
+seeded edit of each fact the channels carry, then every open document's
+answers against a fresh server's, the result IDs, and the refresh requests.
 
 ## Edits between analyses
 
@@ -426,7 +448,7 @@ stops it. The thread holds only the map of runs, not the server's state, so
 and changes nothing: the query, the filters, the cap and the Barnes-Hut
 layout. The client passes back the positions it has, so the server keeps
 no graph state. The native server answers it on a thread of its own over
-a copy of the index; the browser engine answers inline. The drawing is
+a copy of the index (`knowledge::Mirror`); the browser engine answers inline. The drawing is
 `web/app/graph/`, one module the browser editor mounts and the VS Code
 extension bundles into its webview (`editors/vscode/src/graph.ts`).
 
@@ -435,7 +457,12 @@ extension bundles into its webview (`editors/vscode/src/graph.ts`).
 instead of writing and opening a Markdown document. Other clients keep
 the Markdown document. Every client can pass an optional second argument
 `{"reasoning": "off"|"default"|"complete"}` to override reasoning for one run.
-A `$/cancelRequest` answers RequestCanceled.
+A `$/cancelRequest` answers RequestCanceled. The Markdown document is
+written to a temporary file of the run's own (`<stem>.<pid>.<n>.md.tmp`),
+which `on_done` renames onto `<stem>.md` only when it accepts the run and
+removes otherwise, so a replaced or cancelled run never writes over a newer
+result. `shutdown` stops each running query and answers it before it
+answers itself.
 
 ## The VS Code extension's two entries
 
@@ -490,6 +517,12 @@ The handler adds what the editor's worker does not need:
   sends as deleted what the scan before sent and this one did not find,
   and the sync fires `onDidSend` after each delivery, on which the graph
   refreshes.
+- **Settings file**: the browser entry sends the bytes of `turtle-lsp.json`
+  to the worker, which hands it to the engine (`lsp_settings_file`,
+  `server::Embedded::set_settings_file`): the server reads it as the native
+  server reads the file on disk, with the same limits, merges and warnings.
+  Reloads run one at a time, and on a start the file goes before the
+  workspace's files.
 
 ## Neovim, JetBrains and the installers
 
@@ -517,25 +550,32 @@ workflow, `build.lua`, `install.sh` and `install.ps1` to it, and
 
 The server's main loop owns all state and runs on a thread with a 64 MiB
 stack (`server::MAIN_STACK`). Its state is in groups, each a struct that the
-server drives: `progress` (work-done progress), `shacl` (validation
+server drives: `caps` (what the client declared it accepts, read once in
+`configure`), `progress` (work-done progress), `shacl` (validation
 scheduling and results), `reasoning` (reasoning runs and their findings),
-`refresh` (pulled-diagnostics result ids and refresh requests), `layers`
-(the settings and their layers) and `index` (the workspace index as it
-arrives, and the prefix reparses in flight). The groups send to the client
-through `client::Client`, never through the server. One piece of state is
-shared with a thread: the reasoner after a run (`reasoning::Shared`). A run
-reasons on a reasoner of its own and hands its result over only when it
-finishes; the server shows it with the run's findings, or drops it with
-them. A hover reads only the result shown, without waiting for a run: an
-edit supersedes the run going on, which stops at its next check (as at its
-time limit), and neither its findings nor its result are shown.
+`refresh` (pulled-diagnostics result ids and the refresh requests of the
+three change channels), `layers` (the settings and their layers: a push
+from the client discards a configuration request still pending, and an
+answer of `null` clears the client's section) and `index` (the workspace
+index as it arrives, and the prefix reparses in flight). The SHACL results and reasoning findings of each
+document are kept with the text a run placed them on (`server::results`)
+and move with the edits made since. The groups send to the client through `client::Client`, never
+through the server. One piece of state is shared with a thread: the
+reasoner after a run (`reasoning::Shared`). A run reasons on a reasoner of
+its own and hands its result over only when it finishes; the server shows
+it with the run's findings, or drops it with them. A hover reads only the
+result shown, without waiting for a run: an edit supersedes the run going
+on, which stops at its next check (as at its time limit), and neither its
+findings nor its result are shown.
 
 Long work runs on worker threads and comes back as messages: the initial
 index, imports (`imports::worker`), JSON-LD context fetches, SHACL
 validation, reasoning (`reasoning::Worker`), workspace diagnostics,
 query runs, and the end of a proof search a hover is held for
 (`server::hovers`: a `hover-wait` thread wakes the main loop, which answers
-the hover again). `worker::Spawn` says how a job runs: `Spawn::Thread` on a
+the hover again). On threads the main loop never waits for proofs: a hover
+whose proofs are still being searched for is held at once, and the
+requests sent with it are answered meanwhile. `worker::Spawn` says how a job runs: `Spawn::Thread` on a
 thread of its own in the stdio server, `Spawn::Inline` on the caller's
 thread when the server is embedded in a host with no threads. Threads start
 through `worker::spawn_guarded`, which turns a panic into a
@@ -546,8 +586,10 @@ jobs. Every handler and every phase runs under a guard that turns a panic
 into an error report.
 
 Two more threads carry the connection (`server::wire`). One reads stdin and
-queues the messages, so the server takes them a batch at a time. It reads
-each frame by its `Content-Length`, so one bad body fails one message and
+queues the messages, so the server takes them a batch at a time. A
+`$/cancelRequest` queued behind a request cancels it before it is
+answered; it never reaches a later request that reuses the ID. It
+reads each frame by its `Content-Length`, so one bad body fails one message and
 not the session. The other writes stdout, in the order the server sent. A
 request's result goes out as JSON text, never as a `serde_json::Value`
 tree, with the bytes lsp-server would write. Embedded, the host gets

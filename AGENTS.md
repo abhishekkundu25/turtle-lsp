@@ -26,8 +26,21 @@ them; each file's `//!` doc says what it owns.
 - A workspace change: the `Workspace` method returns `Effects`, and
   `Server::apply` acts on them. A request that reads other files calls
   `Server::settle_cross_file` first.
-- Server state: the groups in `src/server/{client,progress,shacl,reasoning,hovers,refresh,layers,index}.rs`;
+- Server state: the groups in `src/server/{client,caps,progress,shacl,reasoning,hovers,refresh,layers,index}.rs`;
   what goes out on stdio, written as JSON text, in `src/server/wire.rs`.
+  What the client declared it accepts is `ClientCaps` (`src/server/caps.rs`),
+  read once from `initialize`: an answer whose shape depends on it asks
+  it, never the params. Hover and completion documentation is written in
+  Markdown only; `src/ide/plain.rs` turns it into plain text where
+  `ide::Session` hands it out. SHACL results and reasoning findings move
+  with the text in `src/server/results.rs`. A thread that reads the
+  knowledge index works on a `knowledge::Mirror` (`src/knowledge/mirror.rs`).
+- What an edit of one document changes for the others: a change channel,
+  acted on in `src/server/refresh.rs`. Lints: `knowledge::Changes` and the
+  described generation. Display (inlay hints, semantic tokens, lenses):
+  the display generation. Reference lenses of queries:
+  `Refresh::query_changed`. A new cross-file fact goes on one of them, and
+  `tests/refresh_oracle.rs` gets a case for it.
   How jobs run (`Spawn::Thread`, `Spawn::Inline`): `src/worker.rs`, which
   every module that starts a job uses.
 - SHACL shapes and IRIs: `src/shacl/model.rs` and `src/shacl/vocab.rs`,
@@ -120,7 +133,10 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
   test that fetches serves the document from a local listener; the servers
   that `test/lsp-client.mjs` starts get `TURTLE_LSP_ALLOW_PRIVATE_HOSTS=1`
   (loopback is refused otherwise) and a private `TURTLE_LSP_CACHE_DIR`, so
-  no test writes the user's cache. Start servers through it.
+  no test writes the user's cache. Start servers through it. It declares
+  code-action literals and document symbols as a tree, as VS Code and
+  Neovim do; a test of a client without them sets its own
+  `textDocument` entries.
 - A pending (`todo`) test that starts passing fails `npm run test:node`,
   which names it; promote it by removing its `todo`.
 - Run the benchmark (`node bench/perf.mjs`) only on a quiet machine (load

@@ -142,6 +142,10 @@ pub(super) struct Curated {
     pub(super) commented: bool,
     /// Bit `i`: gives it a property of group `i` of [`header_properties`].
     pub(super) header: u8,
+    /// A sum over its types, its super terms, its `sh:path` and its SKOS
+    /// hierarchy links ([`link_hash`]): what the shape lint and the SKOS checks
+    /// of other documents read of it, whatever it is.
+    pub(super) links: u32,
 }
 
 impl Curated {
@@ -154,6 +158,7 @@ impl Curated {
         self.labelled |= other.labelled;
         self.commented |= other.commented;
         self.header |= other.header;
+        self.links = self.links.wrapping_add(other.links);
     }
 }
 
@@ -236,6 +241,10 @@ struct Curation {
     concept: Iri,
     ontology: Iri,
     header: [[Iri; 3]; 3],
+    /// `sh:path` and the SKOS properties that place a concept in a
+    /// hierarchy or a scheme: with the types and the super terms, the
+    /// links of [`Curated::links`].
+    linking: [Iri; 9],
     /// Every predicate [`DocFacts::curation`] and [`curate`] read: a triple
     /// with another one says nothing to them.
     read: FxHashSet<Iri>,
@@ -288,6 +297,17 @@ fn curation() -> &'static Curation {
                     i("http://web.resource.org/cc/license"),
                 ],
             ],
+            linking: [
+                vocab::get().path,
+                skos("broader"),
+                skos("narrower"),
+                skos("broaderTransitive"),
+                skos("narrowerTransitive"),
+                skos("broadMatch"),
+                skos("narrowMatch"),
+                skos("topConceptOf"),
+                skos("hasTopConcept"),
+            ],
             read: FxHashSet::default(),
         };
         let v = vocab::get();
@@ -296,6 +316,7 @@ fn curation() -> &'static Curation {
             .chain(c.labels)
             .chain([c.definition, c.comment, c.deprecated])
             .chain(c.header.into_iter().flatten())
+            .chain(c.linking)
             .chain(crate::analysis::indexed_predicates().iter().map(|p| p.0))
             .collect();
         c
@@ -330,6 +351,14 @@ pub(crate) fn text_key(text: &str, lang: Option<&str>) -> u64 {
     }
     lang.hash(&mut h);
     h.finish()
+}
+
+/// A hash of a literal's text as it is written: [`text_key`] is the same for
+/// texts that differ in letter case or in the space around them.
+fn exact(text: &str) -> u32 {
+    let mut h = FxHasher::default();
+    h.write(text.as_bytes());
+    h.finish() as u32
 }
 
 /// The text and language of the literal `k`, an entry of source `s`, was
@@ -561,6 +590,8 @@ impl DocFacts {
                 into.push(Keyed {
                     key: text_key(value, lang.as_ref().map(|l| l.as_str())),
                     subject: s,
+                    // No other document shows a comment as it is written.
+                    exact: if t.p == c.comment { 0 } else { exact(value) },
                     statement: t.statement,
                     offset,
                 });
@@ -762,7 +793,8 @@ fn summaries(mut runs: Vec<(Iri, Curated)>, a: &Analysis) -> Vec<(Iri, Curated)>
 /// analysis is what they hold ([`crate::analysis::feeds`]).
 fn curate(c: &mut Curated, t: &syntax::Triple) {
     use crate::analysis::Index as Feeds;
-    match (crate::analysis::feeds(t.p), &t.o) {
+    let feeds = crate::analysis::feeds(t.p);
+    match (feeds, &t.o) {
         (Some(Feeds::Type | Feeds::Super), Node::Iri(_)) => c.declares = true,
         (Some(Feeds::Label), Node::Literal { .. }) => c.labelled = true,
         (Some(Feeds::Comment), Node::Literal { .. }) => c.commented = true,
@@ -770,6 +802,11 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
     }
     let v = vocab::get();
     let k = curation();
+    for (bit, group) in k.header.iter().enumerate() {
+        if group.contains(&t.p) {
+            c.header |= 1 << bit;
+        }
+    }
     if t.p == v.rdf_type {
         if let Node::Iri(o) = &t.o {
             if k.class_types.contains(o) {
@@ -786,10 +823,19 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
         c.kind |= TERM_CLASS;
     } else if t.p == v.sub_property_of {
         c.kind |= TERM_PROPERTY;
+    } else if feeds.is_some() || !k.linking.contains(&t.p) {
+        // A label or a comment, most often: no link.
+        return;
     }
-    for (bit, group) in k.header.iter().enumerate() {
-        if group.contains(&t.p) {
-            c.header |= 1 << bit;
-        }
-    }
+    c.links = c.links.wrapping_add(link_hash(t));
+}
+
+/// One link of [`Curated::links`]: a hash of the predicate of `t` and of
+/// its object when that is an IRI. Their sum does not depend on their order.
+fn link_hash(t: &syntax::Triple) -> u32 {
+    let o = match &t.o {
+        Node::Iri(o) => o.id(),
+        _ => 0,
+    };
+    (t.p.id() ^ o.rotate_left(16)).wrapping_mul(0x9E37_79B1)
 }

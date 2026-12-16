@@ -1660,6 +1660,9 @@ function startServer() {
       textDocument: {
         hover: { contentFormat: ["markdown", "plaintext"] },
         rename: { prepareSupport: true },
+        // Quick fixes as literals; the outline as a tree.
+        codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "refactor.rewrite", "source", "source.organizeImports"] } } },
+        documentSymbol: { hierarchicalDocumentSymbolSupport: true },
         publishDiagnostics: { relatedInformation: false },
       },
       workspace: { inlayHint: { refreshSupport: true }, semanticTokens: { refreshSupport: true } },

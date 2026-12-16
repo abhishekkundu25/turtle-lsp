@@ -40,6 +40,8 @@ pub(crate) use facts::{
     DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY,
     header_properties, text_key,
 };
+mod mirror;
+pub(crate) use mirror::Mirror;
 mod read;
 pub(crate) use read::Description;
 mod update;
@@ -64,6 +66,9 @@ struct Keyed {
     /// [`text_key`] of the literal.
     key: u64,
     subject: Iri,
+    /// A hash of the literal's text as written, which the key folds: of a
+    /// label or a definition, which other documents show; 0 for a comment.
+    exact: u32,
     /// Where its triple is: the statement, and how many triples after the
     /// statement's first ([`DocFacts::firsts`]). An edit before the
     /// statement that adds no statement leaves it as it was.
@@ -201,8 +206,14 @@ pub(crate) struct Changes {
     /// ([`Knowledge::is_own_namespace`]). Sorted by [`Iri::id`].
     pub(crate) namespaces: Vec<Iri>,
     /// Prefix names a namespace was bound to for the first time, or for the
-    /// last ([`Knowledge::bindings`]). Sorted by [`Iri::id`].
+    /// last, or whose most used namespace or its number of files changed
+    /// ([`Knowledge::bindings`]). Sorted by [`Iri::id`].
     pub(crate) prefixes: Vec<Iri>,
+    /// Subjects, terms or not, of which a source changed what the shape
+    /// lint and the SKOS checks of other documents read: whether it has a
+    /// `sh:path`, its types, its super terms and its SKOS hierarchy links.
+    /// No check kept between edits reads them. Sorted by [`Iri::id`].
+    pub(crate) links: Vec<Iri>,
 }
 
 impl Changes {
@@ -211,6 +222,7 @@ impl Changes {
         self.texts.clear();
         self.namespaces.clear();
         self.prefixes.clear();
+        self.links.clear();
     }
 
     fn is_empty(&self) -> bool {
@@ -218,11 +230,19 @@ impl Changes {
             && self.texts.is_empty()
             && self.namespaces.is_empty()
             && self.prefixes.is_empty()
+            && self.links.is_empty()
     }
 
     /// Sort and dedup each list.
     fn settle(&mut self) {
-        for v in [&mut self.iris, &mut self.namespaces, &mut self.prefixes] {
+        let Changes {
+            iris,
+            namespaces,
+            prefixes,
+            links,
+            ..
+        } = self;
+        for v in [iris, namespaces, prefixes, links] {
             // Stable: each step of a change notes its IRIs in order, which
             // it finds as runs.
             v.sort_by_key(|i| i.id());
@@ -252,6 +272,8 @@ pub struct Knowledge {
     generation: u64,
     /// See [`Knowledge::described_generation`].
     described_generation: u64,
+    /// See [`Knowledge::display_generation`].
+    display_generation: u64,
     /// What the last change changed: see [`Changes`].
     changes: Changes,
     /// Text key -> workspace sources with an entry under it, per [`Index`].

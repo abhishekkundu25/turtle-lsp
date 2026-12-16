@@ -35,7 +35,9 @@
 use super::{Answer, ErrorCode, Json, Out, Request, Runs, Sender, Session, Spawn, on_thread};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::hover::short;
-use crate::knowledge::{Knowledge, Source, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, namespace_of};
+use crate::knowledge::{
+    Knowledge, Mirror, Source, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, namespace_of,
+};
 use crate::syntax::{BlankId, Iri, Node, PrefixMap, Span, XSD};
 use crate::vocab::{TermKind, VOCABS};
 use lsp_types::Range;
@@ -72,26 +74,12 @@ pub(super) fn request(
         .map(|(key, s, a)| (key.to_string(), s, a.clone()))
         .collect();
     on_thread(runs, out, req.id, "graph", move |stop| {
-        let answer = graph_until(&rebuild(sources), enc, params, &stop);
+        let answer = graph_until(Mirror::default().sync(sources), enc, params, &stop);
         if stop.load(Ordering::Relaxed) {
             return Err((ErrorCode::RequestCanceled, "cancelled".into()));
         }
         json(answer)
     })
-}
-
-/// A knowledge index rebuilt from its sources (in order, analyses shared):
-/// equal to the original (`Knowledge`'s `incremental_updates_match_a_rebuild`).
-fn rebuild(sources: Vec<(String, Source, std::sync::Arc<Analysis>)>) -> Knowledge {
-    let mut k = Knowledge::default();
-    for (key, source, a) in sources {
-        if source == Source::External {
-            k.add_external(&key, a);
-        } else {
-            k.set(&key, source, a);
-        }
-    }
-    k
 }
 
 /// A `turtle/graph` answer as JSON text; parameters it cannot answer are
@@ -1345,36 +1333,75 @@ mod tests {
         k
     }
 
+    /// The graph a thread draws is the index's: after each change of the
+    /// index (a source added, replaced, removed; an import added, removed),
+    /// the thread's copy, synced, answers what the index answers.
     #[test]
-    fn a_rebuilt_index_answers_what_the_index_answers() {
-        // One document open, one indexed from disk.
+    fn a_synced_mirror_answers_what_the_index_answers() {
+        let doc = |name: &str, body: &str| {
+            let uri = format!("file:///w/{name}.ttl");
+            let a = Analysis::new(uri.clone(), &format!("{HEAD}{body}"), Arc::default(), false);
+            (uri, Arc::new(a))
+        };
+        // One document indexed from disk.
         let mut k = knowledge(&[("b", "ex:p2 a ex:Pump ; rdfs:subClassOf ex:Device .\n")]);
-        let a = format!(
-            "{HEAD}ex:Pump a rdfs:Class ; rdfs:label \"Pump\" .\n\
-             ex:p1 a ex:Pump ; ex:feeds ex:p2 ; ex:part [ ex:size 3 ] .\n"
-        );
-        let uri = "file:///w/a.ttl";
-        let a = Analysis::new(uri.to_string(), &a, Arc::default(), false);
-        k.set(uri, Source::Open, Arc::new(a));
-        let copy = rebuild(
-            k.sources()
-                .map(|(key, s, a)| (key.to_string(), s, a.clone()))
-                .collect(),
-        );
+        let mut copy = Mirror::default();
         let params = serde_json::json!({
             "types": true,
             "literals": true,
             "layout": { "iterations": 40 }
         });
-        let here = run(&k, params.clone());
-        assert!(here.nodes.len() >= 5, "{:?}", here.nodes);
-        assert!(here.nodes.iter().any(|n| n.uri.ends_with("/b.ttl")));
-        assert_eq!(run(&copy, params), here);
-        // Invalid parameters fail the same way.
-        let bad: GraphParams = serde_json::from_value(serde_json::json!({ "focus": "" })).unwrap();
-        assert_eq!(
-            graph(&copy, Encoding::Utf16, bad.clone()),
-            graph(&k, Encoding::Utf16, bad)
+        let pump = "ex:Pump a rdfs:Class ; rdfs:label \"Pump\" .\n";
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut Knowledge));
+        let steps: [Step; 6] = [
+            ("a document opened", &|k| {
+                let (uri, a) = doc("a", &format!("{pump}ex:p1 a ex:Pump ; ex:feeds ex:p2 .\n"));
+                k.set(&uri, Source::Open, a);
+            }),
+            ("its text replaced", &|k| {
+                let (uri, a) = doc("a", &format!("{pump}ex:p1 ex:part [ ex:size 3 ] .\n"));
+                k.set(&uri, Source::Open, a);
+            }),
+            ("an import added", &|k| {
+                let (_, a) = doc(
+                    "imported",
+                    "ex:Device a owl:Class ; rdfs:label \"Device\" .\n",
+                );
+                k.add_external("import:device", a);
+            }),
+            ("a file removed", &|k| k.remove("file:///w/b.ttl")),
+            ("the import removed", &|k| {
+                k.remove_external("import:device")
+            }),
+            ("the last document removed", &|k| {
+                k.remove("file:///w/a.ttl")
+            }),
+        ];
+        let mut sizes = Vec::new();
+        for (what, step) in steps {
+            step(&mut k);
+            let sources = k
+                .sources()
+                .map(|(key, s, a)| (key.to_string(), s, a.clone()));
+            let copy = copy.sync(sources.collect());
+            let here = run(&k, params.clone());
+            assert_eq!(run(copy, params.clone()), here, "{what}");
+            let device = "http://example.org/Device";
+            assert_eq!(copy.is_described(device), k.is_described(device), "{what}");
+            assert_eq!(copy.label(device), k.label(device), "{what}");
+            sizes.push(here.nodes.len());
+            // Invalid parameters fail the same way.
+            let bad: GraphParams =
+                serde_json::from_value(serde_json::json!({ "focus": "" })).unwrap();
+            assert_eq!(
+                graph(copy, Encoding::Utf16, bad.clone()),
+                graph(&k, Encoding::Utf16, bad),
+                "{what}"
+            );
+        }
+        assert!(
+            sizes[0] >= 5 && sizes[5] == 0,
+            "the steps change the graph: {sizes:?}"
         );
     }
 

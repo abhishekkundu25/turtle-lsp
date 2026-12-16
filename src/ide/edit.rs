@@ -14,7 +14,7 @@ use crate::layout;
 use crate::sparql::features as sparql_features;
 use lsp_types::{
     CodeAction, CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionParams,
-    CompletionResponse, Diagnostic, FormattingOptions, TextEdit,
+    CompletionResponse, Diagnostic, Documentation, FormattingOptions, TextEdit,
 };
 
 impl Session<'_> {
@@ -54,11 +54,17 @@ impl Session<'_> {
     pub(crate) fn resolve_completion(&mut self, item: CompletionItem) -> CompletionItem {
         let sparql = item.data.as_ref().is_some_and(|d| d["sparql"] == true);
         let k = self.ws.knowledge();
-        if sparql {
+        let mut item = if sparql {
             sparql_features::resolve_completion(item, k)
         } else {
             completion::resolve(item, k)
+        };
+        if let Some(Documentation::MarkupContent(m)) = &mut item.documentation
+            && self.plain_documentation
+        {
+            super::plain::plain(m);
         }
+        item
     }
 
     /// `textDocument/codeAction`. An RDF document's actions are its quick

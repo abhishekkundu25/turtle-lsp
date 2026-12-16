@@ -15,7 +15,7 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(sender: Sender<Out>) -> Client {
+    pub(crate) fn new(sender: Sender<Out>) -> Client {
         Client { sender, next_id: 0 }
     }
 

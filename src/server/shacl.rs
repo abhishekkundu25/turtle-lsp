@@ -6,6 +6,7 @@
 //! starts when the workspace first has shapes. Embedded (no threads), a job
 //! runs at once with a time limit of its own ([`run_inline`]).
 
+use super::results::Stored;
 #[cfg(not(target_arch = "wasm32"))]
 use super::worker::Fed;
 use super::worker::Feed;
@@ -31,13 +32,13 @@ pub(super) struct Shacl {
     /// The latest validation job; older results are dropped.
     generation: u64,
     /// The latest validation results per document.
-    diagnostics: shacl_validate::ByUri,
+    pub(super) results: Stored,
 }
 
 impl Shacl {
     /// The latest validation results per document.
     pub(super) fn diagnostics(&self) -> &shacl_validate::ByUri {
-        &self.diagnostics
+        self.results.by_uri()
     }
 
     /// The thread's outcomes, for the main loop to select on.
@@ -113,25 +114,6 @@ impl Shacl {
         o.generation == self.generation
     }
 
-    /// Show `diagnostics` as the latest results: whether they differ from
-    /// those shown.
-    pub(super) fn set_results(&mut self, diagnostics: shacl_validate::ByUri) -> bool {
-        if diagnostics == self.diagnostics {
-            return false;
-        }
-        self.diagnostics = diagnostics;
-        true
-    }
-
-    /// Clear the results shown: whether there were any.
-    pub(super) fn clear(&mut self) -> bool {
-        if self.diagnostics.is_empty() {
-            return false;
-        }
-        self.diagnostics.clear();
-        true
-    }
-
     /// The validation thread is gone, or could not start; the next job
     /// starts another.
     pub(super) fn gone(&mut self) {
@@ -141,13 +123,14 @@ impl Shacl {
 
 /// Validate `job` here and now. Nothing else runs meanwhile, so the run is
 /// held to a time limit of its own, besides the budget every validation has.
-pub(super) fn run_inline(job: &shacl_validate::Job) -> shacl_validate::Outcome {
+pub(super) fn run_inline(job: shacl_validate::Job) -> shacl_validate::Outcome {
     let deadline = Instant::now() + INLINE_SHACL_LIMIT;
-    let diagnostics = shacl_validate::run(job, &move || Instant::now() >= deadline)
-        .unwrap_or_else(|| shacl_stopped(job));
+    let diagnostics = shacl_validate::run(&job, &move || Instant::now() >= deadline)
+        .unwrap_or_else(|| shacl_stopped(&job));
     shacl_validate::Outcome {
         generation: job.generation,
         diagnostics,
+        docs: job.docs,
     }
 }
 

@@ -51,7 +51,7 @@ use {
     crate::diagnose::{self, DiagnosticInputs, Doc},
     crate::features::shacl_validate,
     crate::imports::Status,
-    crate::knowledge::{Knowledge, Source},
+    crate::knowledge::{Knowledge, Mirror, Source},
     crate::settings::Settings,
     crate::workspace::{Workspace, is_sparql_path, scan_roots_matching},
     crossbeam_channel::{Receiver, Sender, never, unbounded},
@@ -281,8 +281,8 @@ impl Worker {
                     if cancelled() {
                         continue;
                     }
-                    k.sync(std::mem::take(&mut job.sources));
-                    if run(&job, &k.knowledge, &cancelled, &out).is_err() {
+                    let k = k.sync(std::mem::take(&mut job.sources));
+                    if run(&job, k, &cancelled, &out).is_err() {
                         break;
                     }
                 }
@@ -292,40 +292,6 @@ impl Worker {
             |_| {},
         )?;
         Ok((Worker { jobs, latest }, out_rx))
-    }
-}
-
-/// The thread's copy of the knowledge index.
-#[derive(Default)]
-#[cfg(not(target_arch = "wasm32"))]
-struct Mirror {
-    knowledge: Knowledge,
-    /// (external, key) of every source registered.
-    keys: FxHashSet<(bool, String)>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Mirror {
-    /// Make the copy hold exactly `sources`. A source registered with the
-    /// same analysis is left alone.
-    fn sync(&mut self, sources: Vec<(String, Source, Arc<crate::analysis::Analysis>)>) {
-        let mut keys = FxHashSet::default();
-        for (key, source, a) in sources {
-            if source == Source::External {
-                self.knowledge.add_external(&key, a);
-            } else {
-                self.knowledge.set(&key, source, a);
-            }
-            keys.insert((source == Source::External, key));
-        }
-        for (external, key) in self.keys.difference(&keys) {
-            if *external {
-                self.knowledge.remove_external(key);
-            } else {
-                self.knowledge.remove(key);
-            }
-        }
-        self.keys = keys;
     }
 }
 

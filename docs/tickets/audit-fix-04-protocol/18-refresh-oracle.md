@@ -19,7 +19,7 @@ resolved reference lenses. It also checks the refresh requests: one was
 sent for each kind whose answer changed. In "busy" mode an unrelated
 request is sent between every two steps (ticket 12).
 
-**Blocked by:** 12, 13, 14, 15, 16, 17. **Status:** todo. **Size:** source
+**Blocked by:** 12, 13, 14, 15, 16, 17. **Status:** done (c32f279e, 183e3ddb, 524a9993). **Size:** source
 0; the test is large (about 350 lines).
 
 Files: `tests/refresh_oracle.rs` (new).

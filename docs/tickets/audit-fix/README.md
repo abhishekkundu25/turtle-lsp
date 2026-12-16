@@ -115,8 +115,11 @@ Tickets that can leave their PR, and what then holds:
   each can move to PR 12 as its own file. No ticket of any PR needs either.
   A moved 04/19 edits `src/features/shacl_validate.rs`,
   `src/server/shacl.rs` and `src/reasoning/worker.rs`, which PR 10 edits:
-  it is then built after PR 10 is merged, with 12/19.
-- **04/22** (turbowl#22): see below.
+  it is then built after PR 10 is merged, with 12/19. PR 04's close-out
+  moved 04/19 to PR 12 (decision 04-D; a carried row in its README) and
+  built 04/21 in PR 04.
+- **04/22** (turbowl#22): see below. PR 04's close-out moved it to PR 12,
+  where 12/20 holds it.
 
 ## turbowl#22
 

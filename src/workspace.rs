@@ -300,9 +300,10 @@ impl Workspace {
         }
     }
 
-    /// Settle the one choice the server makes when it starts: with
-    /// `rescan`, [`Workspace::sparql_documents`] lists the folders again on
-    /// each call, because no one reports file changes.
+    /// With `rescan`, [`Workspace::sparql_documents`] lists the folders
+    /// again on each call, because no one reports file changes. The server
+    /// sets it when it starts, until the client confirms its file watchers
+    /// ([`Workspace::stop_rescanning_sparql`]).
     pub(crate) fn set_rescan_sparql(&mut self, rescan: bool) {
         self.rescan_sparql = rescan;
     }

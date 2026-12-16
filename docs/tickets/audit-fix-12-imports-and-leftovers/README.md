@@ -34,6 +34,17 @@ waves move some of them.
 | 19 | [Clean-ups that wait for PRs 10 and 11](19-hygiene-after-merge.md) | — (plan 3C) | todo | the merge of PR 10 and PR 11; 18 | `src/lib.rs`, `src/sparql/mod.rs`, `src/jsonld/mod.rs`, `src/features/refactor.rs`, **`src/cli/mod.rs`**, `src/features/shacl_validate.rs`, `src/shacl/sparql.rs`, `src/features/shacl_lint/sparql.rs`, **`src/batch.rs`**, `src/cli/check.rs`, `src/cli/output.rs`, `src/cli/format.rs`, `src/cli/query.rs`, `src/cli/codes.rs`, `src/main.rs`, `web/engine/src/api.rs`, `src/ofn/mod.rs`, `src/owx/mod.rs`, **`test/cli.test.mjs`** |
 | 20 | [Placeholder: a reasoning run stops inside a round](20-in-round-cancel.md) | — (PR 04's ticket 22, if it moves; needs turbowl#22) | todo (placeholder) | the release of turbowl#22; PR 04's close-out | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, `src/reasoning/worker.rs` (tests), `test/query-lsp.test.mjs` |
 | 21 | [Close-out, PR 12](21-close-out.md) | — | todo | 01-20 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
+| 04/19 | [One "newest job wins" worker](../audit-fix-04-protocol/19-worker-latest.md) (carried from PR 04) | — (plan items O2, O7) | todo | the merge of PR 10 | `src/worker.rs`, `src/features/shacl_validate.rs`, `src/server/shacl.rs`, `src/reasoning/worker.rs`, `src/reasoning/diagnostics.rs`, `src/server/reasoning.rs`, `src/server/workspace_diagnostics.rs` |
+
+**Carried from PR 04.** PR 04's close-out moved two of its tickets here.
+Its ticket 19 (`worker::Latest`, row `04/19` above) closes no finding and
+was not started (decision 04-D). Its file stays in PR 04's folder,
+unchanged, and keeps its number; it is built after PR 10 is merged, beside
+ticket 19 here, because it edits `src/features/shacl_validate.rs`,
+`src/server/shacl.rs` and `src/reasoning/worker.rs`, which PR 10 edits. The
+import worker of ticket 06 can then move onto it (a follow-up of PR 04).
+Its ticket 22 (in-round cancel) waits for the release of turbowl#22: ticket
+20 here holds it.
 
 Sizes (changed source lines, tests not counted): S: 01, 02, 05 (net
 deletion of about 35 lines), 06, 08, 09, 10, 11, 12, 13, 14 (one line),

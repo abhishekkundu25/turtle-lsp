@@ -75,7 +75,7 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
         "formatting": {"dynamicRegistration": true},
         "rename": {"dynamicRegistration": true},
         "completion": {"dynamicRegistration": true},
-        "codeAction": {"dynamicRegistration": true},
+        "codeAction": {"dynamicRegistration": true, "codeActionLiteralSupport": {"codeActionKind": {"valueSet": []}}},
     });
     let params = |options: Value| {
         json!({
@@ -148,8 +148,12 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
     assert!(registrations(&plain.handle(vec![notify("initialized", json!({}))])).is_empty());
 
     // Dynamic registration without the opt-in: the static result.
-    let (_, plain_sent) =
-        Embedded::start(json!({"processId": null, "rootUri": null, "capabilities": {}})).unwrap();
+    let literals =
+        json!({"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": []}}}});
+    let (_, plain_sent) = Embedded::start(
+        json!({"processId": null, "rootUri": null, "capabilities": {"textDocument": literals}}),
+    )
+    .unwrap();
     let (mut quiet, sent) = Embedded::start(params(json!({}))).unwrap();
     assert_eq!(result_of(&sent), result_of(&plain_sent));
     assert_eq!(
@@ -158,6 +162,432 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
     );
     let sent = [sent, quiet.handle(vec![notify("initialized", json!({}))])].concat();
     assert!(registrations(&sent).is_empty());
+}
+
+/// An embedded server for a client that declares `capabilities`.
+fn embedded_with(capabilities: Value) -> Embedded {
+    Embedded::start(json!({"processId": null, "rootUri": null, "capabilities": capabilities}))
+        .unwrap()
+        .0
+}
+
+/// A document whose full IRIs its prefixes shorten.
+const IRIS: &str =
+    "@prefix ex: <http://ex.example/> .\n<http://ex.example/a> ex:p <http://ex.example/b> .\n";
+
+/// The code action titled `title` at the start of `uri`.
+fn action(e: &mut Embedded, id: i32, uri: &str, title: &str) -> Value {
+    let pos = Position::new(1, 2);
+    let actions = ask(
+        e,
+        id,
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": uri}, "range": Range::new(pos, pos), "context": {"diagnostics": []}}),
+    );
+    actions
+        .as_array()
+        .unwrap_or_else(|| panic!("{actions}"))
+        .iter()
+        .find(|a| a["title"] == title)
+        .unwrap_or_else(|| panic!("no {title}: {actions}"))
+        .clone()
+}
+
+/// A client that resolves edits lazily but does not send an action's
+/// `data` back could not resolve one: it gets the edit at once.
+#[test]
+fn a_client_that_does_not_return_data_gets_the_edit_at_once() {
+    let mut e = embedded_with(json!({"textDocument": {"codeAction": {
+        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}},
+        "resolveSupport": {"properties": ["edit"]},
+        "dataSupport": false,
+    }}}));
+    let uri = "file:///w/iris.ttl";
+    open(&mut e, uri, IRIS);
+    let all = action(&mut e, 2, uri, "Shorten all IRIs in file");
+    assert!(all.get("edit").is_some(), "{all}");
+}
+
+/// A described term: a label, a definition with names that hold `_` and
+/// `*`, an IRI.
+const DESCRIBED: &str = "@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Pump a rdfs:Class ;\n  rdfs:label \"Pump\" ;\n  rdfs:comment \"Moves water; see my_pumps.ttl, rdf:_3 and SELECT * .\" .\nex:p1 a ex:Pump .\n";
+
+/// The hover on `ex:Pump` in `uri` and the documentation of the completion
+/// item `ex:Pump` offers there: (kind, text) each.
+fn documentation(e: &mut Embedded, uri: &str) -> [(String, String); 2] {
+    open(e, uri, DESCRIBED);
+    let at = json!({"textDocument": {"uri": uri}, "position": Position::new(5, 12)});
+    let hover = ask(e, 2, "textDocument/hover", at.clone());
+    let list = ask(e, 3, "textDocument/completion", at);
+    let items = list
+        .get("items")
+        .unwrap_or(&list)
+        .as_array()
+        .unwrap()
+        .clone();
+    let item = items
+        .into_iter()
+        .find(|i| i["label"] == "ex:Pump" || i["label"] == "Pump")
+        .unwrap_or_else(|| panic!("no ex:Pump in {list}"));
+    let resolved = ask(e, 4, "completionItem/resolve", item);
+    let pair = |v: &Value| {
+        (
+            v["kind"].as_str().unwrap_or_default().to_owned(),
+            v["value"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    [pair(&hover["contents"]), pair(&resolved["documentation"])]
+}
+
+/// A client that reads only plain text gets plain text: the label, the IRI
+/// and the definition, without Markdown's marks.
+#[test]
+fn a_plaintext_client_gets_plaintext_hover_and_completion_documentation() {
+    let mut e = embedded_with(json!({"textDocument": {
+        "hover": {"contentFormat": ["plaintext"]},
+        "completion": {"completionItem": {"documentationFormat": ["plaintext"]}},
+    }}));
+    for (kind, text) in documentation(&mut e, "file:///w/d.ttl") {
+        assert_eq!(kind, "plaintext", "{text}");
+        for part in [
+            "Pump",
+            "http://e.org/Pump",
+            "Moves water; see my_pumps.ttl, rdf:_3 and SELECT * .",
+        ] {
+            assert!(text.contains(part), "{part:?} not in {text:?}");
+        }
+        // The marks the builders write.
+        for mark in ["**", "`", "](", " _", "_\n"] {
+            assert!(!format!("{text}\n").contains(mark), "{mark:?} in {text:?}");
+        }
+    }
+}
+
+/// Hover on the start of every word of each small fixture of the nine
+/// syntaxes and of the queries, for a client that reads plain text only:
+/// each answer is plain text and holds no mark the builders write.
+#[test]
+fn no_plaintext_answer_holds_markdown() {
+    let mut e = embedded_with(json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut dirs = vec![
+        root.join("test/fixtures"),
+        root.join("editors/vscode/test/fixtures/web"),
+    ];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_none_or(|n| n != "real") {
+                    dirs.push(path);
+                }
+            } else if path.metadata().unwrap().len() < 8 << 10
+                && path.extension().is_some_and(|x| {
+                    [
+                        "ttl", "trig", "nt", "nq", "jsonld", "rdf", "owl", "owx", "ofn", "rq",
+                    ]
+                    .contains(&x.to_str().unwrap())
+                })
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut opened = Vec::new();
+    for path in &files {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let uri = path_to_uri(path).unwrap();
+        e.handle(vec![notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "", "version": 1, "text": text}}),
+        )]);
+        opened.push((path, uri, text));
+    }
+    // Reason over them all, so the answers hold what reasoning adds too.
+    e.handle(vec![notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"turtle": {"reasoning": {"rules": "complete"}}}}),
+    )]);
+    // The marks the builders write (a vocabulary's own text may hold others),
+    // and the `_` of their emphasis: at a line's start, after a list's `- `
+    // or a `· `, and after a label's `:`.
+    let marks = ["**", "`", "](", "~~", "_\n", "\n_", "- _", "· _", ":_ "];
+    let (mut syntaxes, mut answers, mut inferred) = (std::collections::BTreeSet::new(), 0, 0);
+    for (path, uri, text) in &opened {
+        for (line, l) in text.lines().enumerate() {
+            // Each word, and each quoted value (XML attributes).
+            let starts = l.char_indices().filter(|&(i, c)| {
+                !c.is_whitespace()
+                    && (i == 0 || l[..i].ends_with(char::is_whitespace) || l[..i].ends_with('"'))
+            });
+            for (i, _) in starts {
+                let character = l[..i].encode_utf16().count() as u32 + 1;
+                let at = json!({"textDocument": {"uri": uri}, "position": Position::new(line as u32, character)});
+                let hover = ask(&mut e, 2, "textDocument/hover", at);
+                if hover.is_null() {
+                    continue;
+                }
+                let (kind, value) = (
+                    &hover["contents"]["kind"],
+                    hover["contents"]["value"].as_str().unwrap(),
+                );
+                assert_eq!(kind, "plaintext", "{uri}:{line}:{character}: {hover}");
+                for mark in marks {
+                    assert!(
+                        !format!("\n{value}\n").contains(mark),
+                        "{mark:?} at {uri}:{line}:{character}: {value}"
+                    );
+                }
+                syntaxes.insert(path.extension().unwrap().to_owned());
+                answers += 1;
+                inferred += usize::from(value.contains("From the built-in vocabulary"));
+            }
+        }
+    }
+    assert_eq!(syntaxes.len(), 10, "{syntaxes:?}");
+    assert!(answers > 500, "{answers} answers");
+    assert!(
+        inferred > 0,
+        "no answer names a type of the built-in vocabulary"
+    );
+}
+
+/// A client without code-action literal support runs commands only: it is
+/// offered no code actions, statically or by registration, and the request
+/// answers none (open choice 04-C).
+#[test]
+fn a_client_without_code_action_literals_is_offered_no_code_actions() {
+    let params = json!({
+        "processId": null,
+        "rootUri": null,
+        "capabilities": {"textDocument": {"codeAction": {"dynamicRegistration": true}}},
+        "initializationOptions": {registrations::OPT_IN: true},
+    });
+    let (mut e, sent) = Embedded::start(params).unwrap();
+    let result = sent
+        .iter()
+        .find_map(|m| match m {
+            Message::Response(r) => r.response_result.clone().ok(),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        result["capabilities"].get("codeActionProvider").is_none(),
+        "{result}"
+    );
+    let sent = e.handle(vec![notify("initialized", json!({}))]);
+    let registered = sent.iter().any(|m| {
+        matches!(m, Message::Request(r) if r.method == "client/registerCapability"
+            && r.params.to_string().contains("textDocument/codeAction"))
+    });
+    assert!(!registered, "{sent:?}");
+    let uri = "file:///w/iris.ttl";
+    open(&mut e, uri, IRIS);
+    let pos = Position::new(1, 2);
+    let actions = ask(
+        &mut e,
+        2,
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": uri}, "range": Range::new(pos, pos), "context": {"diagnostics": []}}),
+    );
+    assert_eq!(actions, json!([]));
+}
+
+/// Documents with symbols nested in others, one per syntax that has some.
+const NESTED: [(&str, &str, &str); 4] = [
+    (
+        "file:///w/n.ttl",
+        "turtle",
+        "@prefix ex: <http://e.org/> .\nex:A a ex:B ;\n  ex:p [ ex:q 1 ] .\n",
+    ),
+    (
+        "file:///w/n.trig",
+        "trig",
+        "@prefix ex: <http://e.org/> .\nex:g { ex:A ex:p 1 . }\n",
+    ),
+    (
+        "file:///w/n.rq",
+        "sparql",
+        "PREFIX ex: <http://e.org/>\nSELECT ?s WHERE { ?s ex:p ?o . OPTIONAL { ?o ex:q 1 } }\n",
+    ),
+    (
+        "file:///w/n.rdf",
+        "xml",
+        "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://e.org/\">\n  <rdf:Description rdf:about=\"http://e.org/A\"><ex:p><rdf:Description rdf:about=\"http://e.org/B\"><ex:q>1</ex:q></rdf:Description></ex:p></rdf:Description>\n</rdf:RDF>\n",
+    ),
+];
+
+/// The symbols of `uri`, depth first: (name, kind, range, parent's name).
+fn walked(
+    symbols: &Value,
+    parent: Option<&str>,
+    out: &mut Vec<(Value, Value, Value, Option<String>)>,
+) {
+    for s in symbols.as_array().unwrap() {
+        out.push((
+            s["name"].clone(),
+            s["kind"].clone(),
+            s["range"].clone(),
+            parent.map(str::to_owned),
+        ));
+        if let Some(children) = s.get("children") {
+            walked(children, s["name"].as_str(), out);
+        }
+    }
+}
+
+/// A client that does not declare hierarchical document symbols gets them
+/// flat, each with its location and its parent's name: the same symbols in
+/// the order of a depth-first walk of the tree another client gets.
+#[test]
+fn a_client_without_hierarchical_symbols_gets_flat_ones_with_locations() {
+    let mut flat = embedded();
+    let mut nested = embedded_with(
+        json!({"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}}),
+    );
+    for (uri, language, text) in NESTED {
+        let open = notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": language, "version": 1, "text": text}}),
+        );
+        flat.handle(vec![open.clone()]);
+        nested.handle(vec![open]);
+        let params = json!({"textDocument": {"uri": uri}});
+        let tree = ask(
+            &mut nested,
+            2,
+            "textDocument/documentSymbol",
+            params.clone(),
+        );
+        let list = ask(&mut flat, 2, "textDocument/documentSymbol", params);
+        let mut expected = Vec::new();
+        walked(&tree, None, &mut expected);
+        // RDF/XML has no nested symbols; the others do.
+        assert_eq!(
+            expected.iter().any(|e| e.3.is_some()),
+            language != "xml",
+            "{uri}: {tree}"
+        );
+        let items = list.as_array().unwrap();
+        let with_location = items
+            .iter()
+            .filter(|s| s["location"]["uri"] == uri && s["location"]["range"].is_object())
+            .count();
+        assert_eq!(
+            with_location,
+            items.len(),
+            "{uri}: with location {with_location} of {list}"
+        );
+        assert!(items.iter().all(|s| s.get("children").is_none()), "{list}");
+        let got: Vec<_> = items
+            .iter()
+            .map(|s| {
+                let container = s["containerName"].as_str().map(str::to_owned);
+                (
+                    s["name"].clone(),
+                    s["kind"].clone(),
+                    s["location"]["range"].clone(),
+                    container,
+                )
+            })
+            .collect();
+        assert_eq!(got, expected, "{uri}");
+    }
+}
+
+/// The capability matrix: for each set of capabilities a client declares,
+/// each answer uses only the shapes the client said it accepts. Each row
+/// names the capabilities; each check is written by hand for its request.
+#[test]
+fn every_answer_fits_what_the_client_said_it_accepts() {
+    /// `b` merged into `a`, objects key by key.
+    fn merge(a: &mut Value, b: &Value) {
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                for (k, v) in b {
+                    merge(a.entry(k.clone()).or_insert(Value::Null), v);
+                }
+            }
+            (a, b) => *a = b.clone(),
+        }
+    }
+    // Each capability the answers below depend on, by name.
+    let parts = [
+        (
+            "resolveSupport",
+            json!({"textDocument": {"codeAction": {"resolveSupport": {"properties": ["edit"]}}}}),
+        ),
+        (
+            "dataSupport",
+            json!({"textDocument": {"codeAction": {"dataSupport": true}}}),
+        ),
+        (
+            "plaintext hover",
+            json!({"textDocument": {"hover": {"contentFormat": ["plaintext"]}}}),
+        ),
+        (
+            "hierarchicalDocumentSymbolSupport",
+            json!({"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}}),
+        ),
+        (
+            "plaintext documentation",
+            json!({"textDocument": {"completion": {"completionItem": {"documentationFormat": ["plaintext"]}}}}),
+        ),
+    ];
+    let names: Vec<&str> = parts.iter().map(|(n, _)| *n).collect();
+    // Nothing; each alone; the two of lazy edits; all.
+    let mut rows: Vec<Vec<&str>> = vec![Vec::new()];
+    rows.extend(names.iter().map(|n| vec![*n]));
+    rows.push(vec!["resolveSupport", "dataSupport"]);
+    rows.push(names.clone());
+    let uri = "file:///w/iris.ttl";
+    for row in rows {
+        let mut capabilities = json!({"textDocument": {"codeAction": {
+            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}}
+        }}});
+        for (name, part) in &parts {
+            if row.contains(name) {
+                merge(&mut capabilities, part);
+            }
+        }
+        let has = |name: &str| row.contains(&name);
+        let mut e = embedded_with(capabilities);
+        open(&mut e, uri, IRIS);
+        // Code action: an edit the client cannot resolve comes with the action.
+        let all = action(&mut e, 2, uri, "Shorten all IRIs in file");
+        let lazy = has("resolveSupport") && has("dataSupport");
+        assert_eq!(all.get("edit").is_none(), lazy, "{row:?}: {all}");
+        // Code action resolve: the action comes back with its edit.
+        let resolved = ask(&mut e, 3, "codeAction/resolve", all);
+        assert!(resolved["edit"].is_object(), "{row:?}: {resolved}");
+        // Hover and completion resolve: Markdown unless the client reads
+        // plain text only.
+        let [(hover, _), (documentation, _)] = documentation(&mut e, "file:///w/d.ttl");
+        let kind = |plain: bool| if plain { "plaintext" } else { "markdown" };
+        assert_eq!(hover, kind(has("plaintext hover")), "{row:?}");
+        assert_eq!(
+            documentation,
+            kind(has("plaintext documentation")),
+            "{row:?}"
+        );
+        // Document symbol: a tree only for a client that shows one, else
+        // located items.
+        let symbols = ask(
+            &mut e,
+            5,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        for s in symbols.as_array().unwrap() {
+            let tree = has("hierarchicalDocumentSymbolSupport");
+            assert_eq!(s.get("selectionRange").is_some(), tree, "{row:?}: {s}");
+            assert_eq!(s.get("location").is_some(), !tree, "{row:?}: {s}");
+        }
+    }
 }
 
 fn symbols(e: &mut Embedded, id: i32, uri: &str) -> usize {
@@ -386,6 +816,33 @@ fn a_sparql_document_does_not_rerun_reasoning() {
     assert!(e.server.timers.is_set(Timer::ReasoningTyping));
 }
 
+/// A SPARQL document adds no triples to validate either: with
+/// `shacl.onType` on (the default), editing one schedules no validation
+/// and starts none. An RDF document does.
+#[test]
+fn a_sparql_edit_does_not_validate_again() {
+    let mut e = embedded();
+    open(&mut e, "file:///w/a.ttl", TTL);
+    let q = "file:///w/q.rq";
+    e.handle(vec![notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": q, "languageId": "sparql", "version": 1, "text": "SELECT * { ?s ?p ?o }"}}),
+    )]);
+    e.server.timers.clear(Timer::ShaclTyping);
+    let before = e.server.shacl.generation();
+    e.handle(vec![notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": q, "version": 2}, "contentChanges": [{"text": "ASK { ?s ?p ?o }"}]}),
+    )]);
+    assert!(!e.server.timers.is_set(Timer::ShaclTyping));
+    assert_eq!(e.server.shacl.generation(), before);
+    e.handle(vec![notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": "file:///w/a.ttl", "version": 2}, "contentChanges": [{"text": TTL}]}),
+    )]);
+    assert!(e.server.timers.is_set(Timer::ShaclTyping));
+}
+
 /// A server on threads, with progress, and its client's end.
 fn threaded() -> (Server, wire::Outbox) {
     let (here, host) = wire::memory();
@@ -422,6 +879,7 @@ fn outcome(
     crate::reasoning::Outcome {
         generation,
         diagnostics: Default::default(),
+        docs: Vec::new(),
         stopped,
     }
 }
@@ -644,6 +1102,251 @@ fn a_pulled_report_after_close_and_reopen_is_full() {
     );
     assert_eq!(again["kind"], "full", "{again}");
     assert_eq!(again["items"], json!([]), "{again}");
+}
+
+/// A folder of files with an embedded server that pulls diagnostics over
+/// it. Embedded, a file enters the index when the watcher reports it.
+struct Pulled {
+    dir: std::path::PathBuf,
+    e: Embedded,
+    id: i32,
+}
+
+impl Pulled {
+    fn new(dir: &std::path::Path) -> Pulled {
+        let root = path_to_uri(dir).unwrap();
+        let e = Embedded::start(json!({
+            "capabilities": {"textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": true}}},
+            "workspaceFolders": [{"uri": root, "name": "w"}],
+        }))
+        .unwrap()
+        .0;
+        Pulled {
+            dir: dir.to_path_buf(),
+            e,
+            id: 1,
+        }
+    }
+
+    fn uri(&self, name: &str) -> String {
+        path_to_uri(&self.dir.join(name)).unwrap()
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.e.handle(vec![notify(method, params)]);
+    }
+
+    /// Write `name` and report it as the watcher does.
+    fn write(&mut self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": self.uri(name), "type": 2}]}),
+        );
+    }
+
+    fn open(&mut self, name: &str, text: &str) {
+        let language = if name.ends_with(".rq") {
+            "sparql"
+        } else {
+            "turtle"
+        };
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": self.uri(name), "languageId": language, "version": 1, "text": text}}),
+        );
+    }
+
+    fn change(&mut self, name: &str, version: i32, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": self.uri(name), "version": version}, "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    fn on(&mut self, method: &str, name: &str) {
+        self.notify(method, json!({"textDocument": {"uri": self.uri(name)}}));
+    }
+
+    fn pull(&mut self, name: &str, previous: Option<&Value>) -> Value {
+        self.id += 1;
+        let params = json!({"textDocument": {"uri": self.uri(name)}, "previousResultId": previous});
+        ask(&mut self.e, self.id, "textDocument/diagnostic", params)
+    }
+}
+
+/// A temp folder for a test, made empty; the caller removes it.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("turtle-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::workspace::real(&dir)
+}
+
+/// A file opened, changed, saved and closed is another text on disk, and
+/// the watcher's event for it came while it was open (and was skipped): the
+/// result id of the closed file before all that does not match.
+#[test]
+fn a_closed_file_saved_with_new_errors_is_not_reported_unchanged() {
+    let dir = temp_dir("disk-id");
+    let mut p = Pulled::new(&dir);
+    // Neither text describes a term: nothing another document reads moves.
+    p.write("a.ttl", "# good\n");
+    let first = p.pull("a.ttl", None);
+    assert_eq!(first["kind"], "full", "{first}");
+    assert_eq!(first["items"], json!([]), "{first}");
+    // With nothing changed, the id still stands.
+    let same = p.pull("a.ttl", Some(&first["resultId"]));
+    assert_eq!(same["kind"], "unchanged", "{same}");
+
+    p.open("a.ttl", "# good\n");
+    p.change("a.ttl", 2, "bad");
+    p.write("a.ttl", "bad");
+    p.on("textDocument/didSave", "a.ttl");
+    p.on("textDocument/didClose", "a.ttl");
+    let again = p.pull("a.ttl", Some(&first["resultId"]));
+    assert_eq!(again["kind"], "full", "{again}");
+    assert!(!again["items"].as_array().unwrap().is_empty(), "{again}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Between two pulls of one document, whatever happens: the second is
+/// `unchanged` only when a fresh server reports what the first pull did,
+/// and a full report is the fresh server's. `a.ttl` is the document, open
+/// or closed; its one finding is a term that `b.ttl` can describe.
+#[test]
+fn unchanged_is_answered_only_for_the_text_and_knowledge_the_id_was_made_for() {
+    const PRE: &str = "@prefix ex: <http://e.org/> .\n";
+    let a = format!("{PRE}ex:a ex:p ex:missing .\n");
+    let a2 = format!("{PRE}ex:a ex:p ex:other .\n");
+    let b = format!("{PRE}ex:b ex:p 1 . ex:c ex:p 1 . ex:p ex:p 1 .\n");
+    let b_fixes = format!("{b}ex:missing ex:p 2 .\n");
+    let b_comment = format!("{b}# a comment\n");
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Nothing,
+        Edit,
+        EditAndUndo,
+        Save,
+        Close,
+        Reopen,
+        OtherFixesIt,
+        OtherChangesNothing,
+    }
+    use Step::*;
+    // Per step, whether the second pull is `unchanged` for the open and
+    // for the closed document. `false` beside a report that did not
+    // change is the price of an id that names versions, not texts: an
+    // undone edit is a new version, and any change of the index is a new
+    // counter for every closed file.
+    let table = [
+        (Nothing, true, true),
+        (Edit, false, false),
+        (EditAndUndo, false, false),
+        (Save, true, false),
+        (Close, false, false),
+        (Reopen, false, false),
+        (OtherFixesIt, false, false),
+        (OtherChangesNothing, true, false),
+    ];
+    for (step, open_unchanged, closed_unchanged) in table {
+        for (is_open, unchanged) in [(true, open_unchanged), (false, closed_unchanged)] {
+            let dir = temp_dir("result-id");
+            let mut p = Pulled::new(&dir);
+            // What a fresh server is given at the end: the open documents.
+            let mut open: Vec<(&str, String)> = Vec::new();
+            p.write("a.ttl", &a);
+            p.write("b.ttl", &b);
+            if is_open {
+                p.open("a.ttl", &a);
+                p.open("b.ttl", &b);
+                open = vec![("a.ttl", a.clone()), ("b.ttl", b.clone())];
+            }
+            let first = p.pull("a.ttl", None);
+            let what = format!("{step:?}, open: {is_open}");
+            assert_eq!(
+                first["items"].as_array().unwrap().len(),
+                1,
+                "{what}: {first}"
+            );
+            let other = |p: &mut Pulled, open: &mut Vec<(&str, String)>, text: &str| {
+                if is_open {
+                    p.change("b.ttl", 2, text);
+                    open[1].1 = text.to_string();
+                } else {
+                    p.write("b.ttl", text);
+                }
+            };
+            match (step, is_open) {
+                (Nothing, _) => {}
+                (Edit, true) => {
+                    p.change("a.ttl", 2, &a2);
+                    open[0].1 = a2.clone();
+                }
+                (Edit, false) => p.write("a.ttl", &a2),
+                (EditAndUndo, true) => {
+                    p.change("a.ttl", 2, &a2);
+                    p.change("a.ttl", 3, &a);
+                }
+                (EditAndUndo, false) => {
+                    p.write("a.ttl", &a2);
+                    p.write("a.ttl", &a);
+                }
+                (Save, true) => {
+                    p.write("a.ttl", &a);
+                    p.on("textDocument/didSave", "a.ttl");
+                }
+                // Opened, changed, saved and closed: the watcher's event
+                // comes while the file is open.
+                (Save, false) => {
+                    p.open("a.ttl", &a);
+                    p.change("a.ttl", 2, &a2);
+                    p.write("a.ttl", &a2);
+                    p.on("textDocument/didSave", "a.ttl");
+                    p.on("textDocument/didClose", "a.ttl");
+                }
+                (Close, true) => {
+                    p.on("textDocument/didClose", "a.ttl");
+                    open.remove(0);
+                }
+                // Closed already: opened and closed with no edit.
+                (Close, false) => {
+                    p.open("a.ttl", &a);
+                    p.on("textDocument/didClose", "a.ttl");
+                }
+                (Reopen, true) => {
+                    p.on("textDocument/didClose", "a.ttl");
+                    p.open("a.ttl", &a);
+                }
+                (Reopen, false) => {
+                    p.open("a.ttl", &a);
+                    open.push(("a.ttl", a.clone()));
+                }
+                (OtherFixesIt, _) => other(&mut p, &mut open, &b_fixes),
+                (OtherChangesNothing, _) => other(&mut p, &mut open, &b_comment),
+            }
+            let second = p.pull("a.ttl", Some(&first["resultId"]));
+            let mut fresh = Pulled::new(&dir);
+            for name in ["a.ttl", "b.ttl"] {
+                let text = std::fs::read_to_string(dir.join(name)).unwrap();
+                fresh.write(name, &text);
+            }
+            for (name, text) in open {
+                fresh.open(name, &text);
+            }
+            let fresh = fresh.pull("a.ttl", None);
+            if second["kind"] == "unchanged" {
+                assert_eq!(
+                    first["items"], fresh["items"],
+                    "{what}: unchanged, but it changed"
+                );
+            } else {
+                assert_eq!(second["items"], fresh["items"], "{what}");
+            }
+            assert_eq!(second["kind"] == "unchanged", unchanged, "{what}: {second}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -916,6 +1619,127 @@ fn an_embedded_open_or_close_validates_once_the_host_pauses() {
     waits(&mut e);
 }
 
+/// Two nodes that break a shape, `ex:a` on line 3 and `ex:b` on line 4.
+const BROKEN: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://e.org/> .\n\
+    ex:S a sh:NodeShape ; sh:targetClass ex:T ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\n\
+    ex:a a ex:T .\nex:b a ex:T .\n";
+
+/// The lines of the SHACL results last published for `uri` in `sent`.
+fn shacl_lines(sent: &[Message], uri: &str) -> Option<Vec<u64>> {
+    sent.iter().rev().find_map(|m| match m {
+        Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+        {
+            let all = n.params["diagnostics"].as_array().unwrap().iter();
+            let shacl = all.filter(|d| d["code"] == "shacl-violation");
+            Some(
+                shacl
+                    .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+                    .collect(),
+            )
+        }
+        _ => None,
+    })
+}
+
+fn change(uri: &str, version: i32, change: Value) -> Message {
+    notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [change]}),
+    )
+}
+
+/// One line, `text`, inserted before line `line`.
+fn line_inserted(line: u32, text: &str) -> Value {
+    let at = json!({"line": line, "character": 0});
+    json!({"range": {"start": at, "end": at}, "text": text})
+}
+
+/// The results of the last validation stay on their statements while the
+/// text changes, edit after edit; one whose text an edit changed is left
+/// out, and the next validation brings it back.
+#[test]
+fn shacl_results_move_with_the_text_until_the_next_validation() {
+    let mut e = embedded();
+    let uri = "file:///w/a.ttl";
+    open(&mut e, uri, BROKEN);
+    e.server.validate_shacl();
+    assert_eq!(shacl_lines(&e.handle(vec![]), uri), Some(vec![3, 4]));
+    e.server.timers.clear(Timer::ShaclTyping);
+
+    // A line above, then a line below, in two steps far apart: the
+    // results between them stay.
+    let sent = e.handle(vec![change(uri, 2, line_inserted(0, "# above\n"))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![4, 5]));
+    let sent = e.handle(vec![change(uri, 3, line_inserted(6, "# below\n"))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![4, 5]));
+    // A client that sends the whole text: what it changed is found. One
+    // more line above, and `ex:a` renamed.
+    let text = format!("# first\n# above\n{BROKEN}# below\n").replace("ex:a a", "ex:aa a");
+    let sent = e.handle(vec![change(uri, 4, json!({"text": text}))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![6]), "ex:b alone");
+    // The same text again changes nothing.
+    let sent = e.handle(vec![change(uri, 5, json!({"text": text}))]);
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![6]));
+    // No validation ran meanwhile; the next one has both again.
+    e.server.validate_shacl();
+    assert_eq!(shacl_lines(&e.handle(vec![]), uri), Some(vec![5, 6]));
+}
+
+/// A validation reads the text as it is when it starts. Its results land
+/// after an edit made while it ran: they are shown on the text as it is now.
+#[test]
+fn results_that_land_after_an_edit_are_shown_where_the_text_is_now() {
+    let (here, host) = wire::memory();
+    let (mut server, _, _) =
+        Server::configure(here, json!({"capabilities": {}}), Spawn::Thread).unwrap();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/a.ttl";
+    let open =
+        json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": BROKEN}});
+    server.handle(notify("textDocument/didOpen", open)).unwrap();
+    // The validation that the open scheduled, as it would run on its thread.
+    let docs: Vec<_> = (server.ws.knowledge().docs())
+        .map(|(_, s, a)| (s, a.clone()))
+        .collect();
+    let job = (server.shacl)
+        .job(docs, server.layers.settings(), server.enc, Vec::new)
+        .expect("shapes to validate");
+    server
+        .handle(change(uri, 2, line_inserted(0, "# above\n# above\n")))
+        .unwrap();
+    server.shacl_outcome(shacl::run_inline(job));
+    server.step(None).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert_eq!(shacl_lines(&sent, uri), Some(vec![5, 6]));
+}
+
+/// Results for a file that is not open are placed on the text on disk. The
+/// file is opened with another text: they are shown where that text has
+/// their statements.
+#[test]
+fn results_of_a_closed_file_move_to_the_text_it_is_opened_with() {
+    let dir = temp_dir("results-open");
+    let root = path_to_uri(&dir).unwrap();
+    let mut e = Embedded::start(json!({
+        "capabilities": {},
+        "workspaceFolders": [{"uri": root, "name": "w"}],
+    }))
+    .unwrap()
+    .0;
+    std::fs::write(dir.join("a.ttl"), BROKEN).unwrap();
+    let uri = path_to_uri(&dir.join("a.ttl")).unwrap();
+    e.handle(vec![notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 1}]}),
+    )]);
+    e.server.validate_shacl();
+    assert_eq!(e.server.shacl.diagnostics()[&uri].len(), 2);
+    let sent = open(&mut e, &uri, &format!("# unsaved\n{BROKEN}"));
+    assert_eq!(shacl_lines(&sent, &uri), Some(vec![4, 5]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn shutdown_waits_for_exit_and_says_how_it_ended() {
     let ended = |messages: Vec<Message>, wait_ms: u64, drop_inbox: bool| {
@@ -957,6 +1781,195 @@ fn shutdown_waits_for_exit_and_says_how_it_ended() {
         Ended::ShutdownTimedOut,
     ] {
         assert!(!not.clean());
+    }
+}
+
+/// The responses in `sent`, by request id, in order: `Ok` or the error code.
+fn responses(sent: &[Message]) -> Vec<(RequestId, Result<(), i32>)> {
+    sent.iter()
+        .filter_map(|m| match m {
+            Message::Response(r) => Some((
+                r.id.clone(),
+                r.response_result.as_ref().map(|_| ()).map_err(|e| e.code),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn request(id: i32, method: &str, params: Value) -> Message {
+    Message::Request(Request::new(id.into(), method.into(), params))
+}
+
+fn cancel(id: i32) -> Message {
+    notify("$/cancelRequest", json!({ "id": id }))
+}
+
+/// A cancel for a request already answered does not cancel a later request
+/// that takes the same id: a cancel reaches only the requests before it.
+#[test]
+fn a_cancel_does_not_reach_a_later_request_with_the_same_id() {
+    let (mut server, host) = threaded();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/a.ttl";
+    server
+        .handle(notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": TTL}}),
+        ))
+        .unwrap();
+    let _ = host.try_iter().count();
+    let (tx, rx) = unbounded();
+    server.inbox = rx;
+    // Answered in one batch; its cancel comes in the next, before the id is
+    // used again.
+    tx.send(request(7, "workspace/symbol", json!({"query": ""})))
+        .unwrap();
+    server.step(None).unwrap();
+    for m in [
+        cancel(7),
+        request(
+            7,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+    ] {
+        tx.send(m).unwrap();
+    }
+    server.step(None).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    assert_eq!(
+        responses(&sent),
+        [(7.into(), Ok(())), (7.into(), Ok(()))],
+        "{sent:?}"
+    );
+}
+
+/// Each request of a batch gets exactly one response, cancelled only where
+/// a cancel for its id follows it; a shutdown answers the running query and
+/// the held hover before itself.
+#[test]
+fn every_request_in_a_batch_gets_exactly_one_response() {
+    const CANCELLED: i32 = ErrorCode::RequestCanceled as i32;
+    const INTERNAL: i32 = ErrorCode::InternalError as i32;
+    let q = "file:///w/q.rq";
+    let symbols = |id: i32| request(id, "workspace/symbol", json!({"query": ""}));
+    let command = |id: i32, command: &str| {
+        request(
+            id,
+            "workspace/executeCommand",
+            json!({"command": command, "arguments": [q]}),
+        )
+    };
+    let shutdown = |id: i32| request(id, "shutdown", Value::Null);
+    let exit = || notify("exit", Value::Null);
+    // (what, the batch, a hover held before it, thread starts fail, the
+    // responses in order)
+    #[allow(clippy::type_complexity)]
+    let table: Vec<(
+        &str,
+        Vec<Message>,
+        Option<i32>,
+        bool,
+        Vec<(i32, Result<(), i32>)>,
+    )> = vec![
+        (
+            "a cancel after",
+            vec![symbols(1), cancel(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED))],
+        ),
+        (
+            "a cancel before",
+            vec![cancel(1), symbols(1)],
+            None,
+            false,
+            vec![(1, Ok(()))],
+        ),
+        (
+            "a cancel between two uses of an id",
+            vec![symbols(1), cancel(1), symbols(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED)), (1, Ok(()))],
+        ),
+        (
+            "a cancel after two uses of an id",
+            vec![symbols(1), symbols(1), cancel(1)],
+            None,
+            false,
+            vec![(1, Err(CANCELLED)), (1, Err(CANCELLED))],
+        ),
+        (
+            "a cancel for an unknown id",
+            vec![cancel(9), symbols(1)],
+            None,
+            false,
+            vec![(1, Ok(()))],
+        ),
+        (
+            "a running query, then shutdown",
+            vec![command(1, run_query::RUN_QUERY), shutdown(2), exit()],
+            None,
+            false,
+            vec![(1, Ok(())), (2, Ok(()))],
+        ),
+        (
+            "a held hover, then shutdown",
+            vec![shutdown(2), exit()],
+            Some(3),
+            false,
+            vec![(3, Err(CANCELLED)), (2, Ok(()))],
+        ),
+        (
+            "a query whose thread cannot start, then its cancel",
+            vec![
+                command(1, run_query::RUN_QUERY),
+                command(2, run_query::CANCEL_QUERY),
+            ],
+            None,
+            true,
+            vec![(1, Err(INTERNAL)), (2, Ok(()))],
+        ),
+    ];
+    for (what, batch, held, failing, expected) in table {
+        let (here, host) = wire::memory();
+        // Results as an object: no results document is written.
+        let caps = json!({"capabilities": {"experimental": {"turtle/queryResults": true}}});
+        let (mut server, _, _) = Server::configure(here, caps, Spawn::Thread).unwrap();
+        server.merge_index(Ok(Vec::new()));
+        server
+            .handle(notify(
+                "textDocument/didOpen",
+                json!({"textDocument": {"uri": q, "languageId": "sparql", "version": 1, "text": "ASK {}"}}),
+            ))
+            .unwrap();
+        // A hover held until its search ends, which it does not here.
+        let (searching, ended) = crossbeam_channel::bounded::<()>(0);
+        if let Some(id) = held {
+            let held = hovers::Held {
+                uri: q.into(),
+                pos: Position::default(),
+                deadline: Instant::now() + Duration::from_secs(5),
+            };
+            assert!(server.hovers.hold(id.into(), held, ended));
+        }
+        let _ = host.try_iter().count();
+        let (tx, rx) = unbounded();
+        server.inbox = rx;
+        for m in batch {
+            tx.send(m).unwrap();
+        }
+        if failing {
+            worker::failing_starts(|| server.step(None)).unwrap();
+        } else {
+            server.step(None).unwrap();
+        }
+        drop(searching);
+        let expected: Vec<_> = expected.into_iter().map(|(id, r)| (id.into(), r)).collect();
+        let sent: Vec<Message> = host.try_iter().collect();
+        assert_eq!(responses(&sent), expected, "{what}: {sent:?}");
     }
 }
 
@@ -1038,6 +2051,180 @@ fn a_shacl_thread_that_cannot_start_stops_the_validation_and_says_why() {
     assert!(server.shacl.is_current(&outcome));
 }
 
+/// A query run whose thread cannot start is answered once, with the
+/// error: its progress ends, its lens runs the query again, and a cancel
+/// after it answers nothing more.
+#[test]
+fn a_query_thread_that_cannot_start_answers_its_request_once() {
+    let (here, host) = wire::memory();
+    let (mut server, _, _) = Server::configure(
+        here,
+        json!({"capabilities": {
+            "window": {"workDoneProgress": true},
+            "workspace": {"codeLens": {"refreshSupport": true}}
+        }}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/q.rq";
+    server
+        .handle(notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sparql", "version": 1, "text": "ASK {}"}}),
+        ))
+        .unwrap();
+    let command = |id: i32, command: &str| {
+        Message::Request(Request::new(
+            id.into(),
+            "workspace/executeCommand".into(),
+            json!({"command": command, "arguments": [uri]}),
+        ))
+    };
+    worker::failing_starts(|| server.handle(command(1, run_query::RUN_QUERY))).unwrap();
+    server.handle(command(2, run_query::CANCEL_QUERY)).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    let answers = sent
+        .iter()
+        .filter(|m| matches!(m, Message::Response(r) if r.id == 1.into()))
+        .count();
+    assert_eq!(answers, 1, "{sent:?}");
+    let mut lenses = [CodeLens {
+        range: Range::default(),
+        command: Some(lsp_types::Command::new(
+            run_query::RUN_QUERY_TITLE.into(),
+            run_query::RUN_QUERY.into(),
+            None,
+        )),
+        data: None,
+    }];
+    server.queries.lenses(uri, &mut lenses);
+    assert_eq!(
+        lenses[0].command.as_ref().unwrap().command,
+        run_query::RUN_QUERY
+    );
+}
+
+/// What a client sees of `server`'s settings: the diagnostics of `uri`
+/// (code: message), its formatted text, and the warnings shown, from
+/// `sent` and a formatting request. `root` is cut from the warnings.
+fn seen(
+    server: &mut Server,
+    sent: &[Message],
+    uri: &str,
+    root: &str,
+) -> (Vec<String>, String, Vec<String>) {
+    let diagnostics = published(sent, uri).unwrap_or_default();
+    let codes = sent
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::Notification(n)
+                if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+            {
+                Some(n.params["diagnostics"].as_array().unwrap().clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+        .iter()
+        .map(|d| {
+            format!(
+                "{}: {}",
+                d["code"].as_str().unwrap_or_default(),
+                d["message"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(codes.len(), diagnostics.len());
+    let warnings = sent
+        .iter()
+        .filter_map(|m| match m {
+            Message::Notification(n) if n.method == "window/showMessage" => {
+                Some(n.params["message"].as_str().unwrap().replace(root, ""))
+            }
+            _ => None,
+        })
+        .collect();
+    let params =
+        json!({"textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": true}});
+    let req = Request::new(99.into(), "textDocument/formatting".into(), params);
+    let formatted = server.request(req).unwrap().unwrap_or_default();
+    (codes, formatted, warnings)
+}
+
+/// The browser's `turtle-lsp.json`, handed to an embedded server, reads as
+/// the file on disk reads for a server on threads: for each file, the same
+/// diagnostics on one probe, the same formatting and the same warnings.
+#[test]
+fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
+    let probe = "@prefix un: <http://example.org/unused#> .\n@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:a rdfs:label \"A\" ; ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7 .\nex:b rdfs:label \"A\" ; rdfs:labl \"B\" .\n";
+    let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(1 << 20));
+    let files: Vec<Option<Vec<u8>>> = [
+        None,
+        Some(r#"{"lint": {"ignore": ["unused-prefix"]}}"#),
+        Some(r#"{"lint.ignore": ["unused-prefix"]}"#),
+        Some(r#"{"turtle": {"lint": {"ignore": ["unused-prefix"]}}}"#),
+        Some(r#"{"turtle.lint.ignore": ["unused-prefix"]}"#),
+        Some(r#"{"lint": {"ignore": ["unused-prefix"]}, "lint.ignore": ["unknown-term"]}"#),
+        Some(r#"{"lint": {"enable": ["missing-definition"], "undescribedTerms": false}}"#),
+        Some(r#"{"format": {"lineWidth": 30}}"#),
+        Some(r#"{"format.lineWidth": 30, "prefixes": {"zz": "http://zz.example/"}}"#),
+        Some(r#"{"shacl": {"maxTriples": 0}, "reasoning": {"maxTriples": 0}}"#),
+        Some(r#"{"query": {"maxRows": 0, "maxBufferedRows": 0, "timeoutSeconds": 0}}"#),
+        Some(r#"{"shacl.maxTriples": 99999999999, "query.maxRows": -1}"#),
+        Some(r#"{"query": {"timeoutSeconds": 1e300}, "imports": {"network": true}}"#),
+        Some("\u{feff}{\"format.lineWidth\": 30}"),
+        Some("[1, 2]"),
+        Some("{ broken"),
+    ]
+    .into_iter()
+    .map(|f| f.map(|f| f.as_bytes().to_vec()))
+    .chain([Some(big.into_bytes()), Some(b"{\"x\": \"\xff\"}".to_vec())])
+    .collect();
+    for (row, file) in files.into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "turtle-lsp-settings-file-{}-{row}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = &file {
+            std::fs::write(dir.join("turtle-lsp.json"), text).unwrap();
+        }
+        let root = path_to_uri(&dir).unwrap();
+        let uri = format!("{root}/probe.ttl");
+        let open = notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": probe}}),
+        );
+
+        // On threads, the file on disk at the root.
+        let (here, host) = wire::memory();
+        let params = json!({"processId": null, "rootUri": root, "capabilities": {}});
+        let (mut threaded, _, _) = Server::configure(here, params, Spawn::Thread).unwrap();
+        threaded.merge_index(Ok(Vec::new()));
+        threaded.start();
+        threaded.handle(open.clone()).unwrap();
+        threaded.step(None).unwrap();
+        let sent: Vec<Message> = host.try_iter().collect();
+        let on_disk = seen(
+            &mut threaded,
+            &sent,
+            &uri,
+            &format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR),
+        );
+
+        // Embedded, the file handed over.
+        let mut e = embedded();
+        let mut sent = e.set_settings_file(file.clone());
+        sent.extend(e.handle(vec![open]));
+        let handed = seen(&mut e.server, &sent, &uri, "");
+        assert_eq!(handed, on_disk, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// Each answer is the text of the `Value` the same result makes (what
 /// lsp-server wrote): the result itself, not wrapped or reordered.
 #[test]
@@ -1067,7 +2254,9 @@ fn an_answer_is_the_text_of_its_result_as_a_value() {
             "textDocument/documentSymbol",
             doc.clone(),
             value(serde_json::to_value(
-                s.document_symbols(uri).map(DocumentSymbolResponse::Nested),
+                // Flat: the client does not take a tree.
+                s.flat_document_symbols(&uri.parse().unwrap())
+                    .map(DocumentSymbolResponse::Flat),
             )),
         ),
         (
@@ -1153,7 +2342,7 @@ fn run_query_commands_take_a_uri_and_options() {
     let cancelled = run(&mut e, run_query::CANCEL_QUERY, json!(["file:///w/q.rq"]));
     assert!(matches!(cancelled, Ok(Some(n)) if n == "null"));
     let commands =
-        capabilities(Encoding::Utf16, false, Default::default()).execute_command_provider;
+        capabilities(Encoding::Utf16, false, Default::default(), true).execute_command_provider;
     assert_eq!(
         commands.unwrap().commands,
         [
@@ -1181,7 +2370,7 @@ fn the_initialize_result_is_the_text_its_value_gave() {
             (false, all),
         ] {
             let result = InitializeResult {
-                capabilities: capabilities(enc, pull, dynamic),
+                capabilities: capabilities(enc, pull, dynamic, true),
                 server_info: Some(ServerInfo {
                     name: "turtle-lsp".into(),
                     version: Some(crate::VERSION.into()),
@@ -1189,7 +2378,8 @@ fn the_initialize_result_is_the_text_its_value_gave() {
             };
             let mut value = serde_json::to_value(result).unwrap();
             value["capabilities"]["typeHierarchyProvider"] = Value::Bool(true);
-            let ours = wire::encode(&Initialized::new(capabilities(enc, pull, dynamic))).unwrap();
+            let ours =
+                wire::encode(&Initialized::new(capabilities(enc, pull, dynamic, true))).unwrap();
             assert_eq!(ours, value.to_string());
         }
     }

@@ -18,7 +18,7 @@ in the server and a scoped configuration request in the client (a new spec),
 and the finding stays open with that note.
 
 **Blocked by:** 04 (lock only: adjacent lines of `package.json`).
-**Status:** todo. **Size:** S (13 manifest lines).
+**Status:** done (43bc0169). **Size:** S (13 manifest lines).
 
 Files: `editors/vscode/package.json` (the 13 `scope` lines), `editors/vscode/test/manifest.test.mjs` (~:75-91 and one new test near ~:235).
 

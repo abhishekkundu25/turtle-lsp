@@ -204,3 +204,41 @@ test("a hover whose proofs take long is answered once they are found, not told t
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// The main loop does not wait for a proof: the hover is held from the start,
+// and what the client sent with it is answered meanwhile.
+test("a request sent with a hover on a term still being proved is answered at once", async () => {
+  const dir = tempDir("turtle-reasoning-hover-held-")
+  const text = slowChain(200)
+  fs.writeFileSync(path.join(dir, "chain.ttl"), text)
+  const uri = uriOf(path.join(dir, "chain.ttl"))
+  const s = await startServer({ cwd: dir, initializationOptions: { reasoning: { rules: "default" } } })
+  const hoverOn = (needle) =>
+    s.request("textDocument/hover", { textDocument: { uri }, position: positionOf(text, needle, 3) })
+  try {
+    await s.request("workspace/symbol", { query: "" })
+    s.open(uri, text)
+    await s.diagnosticsFor(uri)
+    for (const end = Date.now() + 20000; ; ) {
+      const md = (await hoverOn("ex:z a")).contents.value
+      if (md.includes("**Inferred**\n\n- ")) break
+      if (Date.now() > end) throw new Error(`no run shown:\n${md}`)
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    // Each hover starts a search of its own: the one before was another term's.
+    let best = Infinity
+    for (const term of ["x", "y", "w", "v", "x"]) {
+      const start = performance.now()
+      const held = hoverOn(`ex:${term} a`)
+      await s.request("textDocument/documentSymbol", { textDocument: { uri } })
+      best = Math.min(best, performance.now() - start)
+      const md = (await held).contents.value
+      assert.ok(performance.now() - start > 200, "the proofs were not slow")
+      assert.ok(md.includes("**Inferred**\n\n- ") && !md.includes("still being worked out"), md)
+    }
+    assert.ok(best < 20, `documentSymbol beside a hover being proved took ${best.toFixed(1)} ms`)
+  } finally {
+    await s.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

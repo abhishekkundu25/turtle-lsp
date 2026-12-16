@@ -145,6 +145,29 @@ test("an edit updates the findings once typing pauses; editing back clears them"
   }
 })
 
+test("after an edit above it, a finding is published on its own line, and none past the end of the text", async () => {
+  const w = await session({ "a.ttl": CALM }, { initializationOptions: ON })
+  const a = w.uri("a.ttl")
+  try {
+    w.s.open(a, CLASH)
+    const [first] = turbowl(await until(w.s, a, (d) => turbowl(d).length > 0))
+    assert.equal(first.range.start.line, 3)
+    // The first publication after each edit, before the next run: a line
+    // above moves the finding down with its statement.
+    w.s.edit(a, { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, "# one more line\n")
+    const moved = turbowl(await w.s.diagnosticsFor(a))
+    assert.deepEqual(
+      moved.map((d) => d.range),
+      [{ start: { ...first.range.start, line: 4 }, end: { ...first.range.end, line: 4 } }],
+    )
+    // Its statement deleted: the finding goes with it.
+    w.s.edit(a, { start: { line: 4, character: 0 }, end: { line: 5, character: 0 } }, "")
+    assert.deepEqual(turbowl(await w.s.diagnosticsFor(a)), [])
+  } finally {
+    await w.end()
+  }
+})
+
 test("findings in a file that is not open show in workspace diagnostics", async () => {
   const w = await session(
     { "a.ttl": CALM, "b.ttl": `${HEAD}ex:rex a ex:Cat , ex:Dog .\n` },

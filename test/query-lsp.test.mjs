@@ -177,6 +177,22 @@ test("a slow query stops at the time limit, and typing is answered meanwhile", a
   }
 })
 
+test("shutdown answers a running query before it answers itself", async () => {
+  const s = await startServer({ cwd: ws, initializationOptions: { query: { timeoutSeconds: 20 } } })
+  try {
+    const order = []
+    const slow = run(s, at("slow.rq")).then((answer) => order.push(["query", answer]))
+    // Let the query start (no assertion rides on this pause).
+    await new Promise((r) => setTimeout(r, 100))
+    await s.request("shutdown").then(() => order.push(["shutdown"]))
+    await Promise.race([slow, new Promise((r) => setTimeout(r, 100))])
+    assert.deepEqual(order, [["query", "cancelled"], ["shutdown"]])
+    s.notify("exit")
+  } finally {
+    await s.stop()
+  }
+})
+
 test("a second run replaces the first; $/cancelRequest stops a run", async () => {
   const s = await startServer({ cwd: ws, initializationOptions: { query: { timeoutSeconds: 20 } } })
   try {
