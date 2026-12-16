@@ -415,6 +415,79 @@ fn rdf12_constructs() {
 }
 
 #[test]
+fn an_anonymous_reifier_formats() {
+    let o = Options::default();
+    let once = fmt("ex:s ex:p ex:o~[]{|ex:a ex:b|}.", &o).unwrap();
+    assert_eq!(once, "ex:s ex:p ex:o ~ [] {| ex:a ex:b |} .\n");
+    assert_eq!(fmt(&once, &o).unwrap(), once);
+}
+
+/// One line per alternative of the RDF 1.2 Turtle rules for reified
+/// triples, triple terms, reifiers and annotations: each parses, formats,
+/// and keeps its triples (counted by oxttl too).
+#[test]
+fn every_rdf12_turtle_form_parses_and_formats() {
+    const HEAD: &str = "@prefix ex: <http://e/> .\n";
+    let forms = [
+        "<< ex:s ex:p ex:o >> ex:q ex:z .",
+        "<< _:b ex:p ex:o >> ex:q ex:z .",
+        "<< [] ex:p ex:o >> ex:q ex:z .",
+        "<< << ex:a ex:b ex:c >> ex:p ex:o >> ex:q ex:z .",
+        "<< ex:s ex:p \"lit\" >> ex:q ex:z .",
+        "<< ex:s ex:p _:o >> ex:q ex:z .",
+        "<< ex:s ex:p [] >> ex:q ex:z .",
+        "<< ex:s ex:p <<( ex:a ex:b ex:c )>> >> ex:q ex:z .",
+        "<< ex:s ex:p << ex:a ex:b ex:c >> >> ex:q ex:z .",
+        "<< ex:s ex:p ex:o ~ >> ex:q ex:z .",
+        "<< ex:s ex:p ex:o ~ ex:r >> ex:q ex:z .",
+        "<< ex:s ex:p ex:o ~ _:r >> ex:q ex:z .",
+        "<< ex:s ex:p ex:o ~ [] >> ex:q ex:z .",
+        "ex:x ex:y << ex:s ex:p ex:o ~ ex:r >> .",
+        "ex:x ex:y <<( ex:s ex:p ex:o )>> .",
+        "ex:x ex:y <<( _:s ex:p ex:o )>> .",
+        "ex:x ex:y <<( [] ex:p ex:o )>> .",
+        "ex:x ex:y <<( ex:s ex:p \"lit\"@en )>> .",
+        "ex:x ex:y <<( ex:s ex:p 1 )>> .",
+        "ex:x ex:y <<( ex:s ex:p <<( ex:a ex:b ex:c )>> )>> .",
+        "ex:s ex:p ex:o ~ .",
+        "ex:s ex:p ex:o ~ ex:r .",
+        "ex:s ex:p ex:o ~ _:r .",
+        "ex:s ex:p ex:o ~ [] .",
+        "ex:s ex:p ex:o {| ex:a ex:b |} .",
+        "ex:s ex:p ex:o ~ ex:r {| ex:a ex:b |} .",
+        "ex:s ex:p ex:o ~ {| ex:a ex:b |} .",
+        "ex:s ex:p ex:o ~ [] {| ex:a ex:b |} ~ ex:r2 {| ex:c ex:d |} .",
+    ];
+    let count = |src: &str| -> (usize, usize) {
+        let ours = parse(src, &PrefixMap::default(), Syntax::Turtle);
+        assert!(
+            ours.errors.iter().all(|e| e.severity != Severity::Error),
+            "{src}: {:?}",
+            ours.errors
+        );
+        // oxttl 0.2 reads no `~ []`; a labelled blank node is the same
+        // triples.
+        let theirs = oxttl::TurtleParser::new()
+            .for_slice(&src.replace("~ []", "~ _:anon"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|e| panic!("{src}: oxttl: {e}"));
+        (ours.triples.len(), theirs.len())
+    };
+    for form in forms {
+        let src = format!("{HEAD}{form}\n");
+        let (ours, theirs) = count(&src);
+        assert_eq!(ours, theirs, "{form}");
+        let formatted =
+            fmt(&src, &Options::default()).unwrap_or_else(|| panic!("{form} is not formatted"));
+        assert_eq!(
+            count(&formatted),
+            (ours, theirs),
+            "{form} formatted: {formatted}"
+        );
+    }
+}
+
+#[test]
 fn crlf_documents_stay_crlf() {
     let src = "ex:a ex:p ex:o ;\r\n  ex:q ex:r .\r\n";
     assert_eq!(

@@ -1734,6 +1734,11 @@ impl<'a> P<'a> {
                 Ok((Node::Iri(iri), bad))
             }
             Some(Kind::BNode) => Ok((self.labelled_bnode(), false)),
+            Some(Kind::LBracket) if self.kind_ahead(1) == Some(Kind::RBracket) => {
+                self.advance();
+                self.advance();
+                Ok((self.fresh_bnode(), false))
+            }
             _ => Ok((self.fresh_bnode(), false)),
         }
     }
