@@ -95,8 +95,7 @@ pub(super) fn complete(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
-    let paren_follows = text[e.word.end as usize..].trim_start().starts_with('(');
-    if snippets && !paren_follows {
+    if snippets && !expected::paren_follows(text, e.word.end) {
         for item in &mut items {
             snippet(item);
         }
@@ -508,7 +507,8 @@ mod tests {
 
     #[test]
     fn the_keywords_follow_the_grammar() {
-        // Before the ontology, its header; inside it, its items.
+        // Before the ontology, its header; inside it, its items: after the
+        // axioms, axioms only.
         let labels = at("Prefix(:=<http://example.org/o#>)\n|", &[]).labels();
         assert_eq!(labels, ["Prefix", "Ontology"]);
         let text = onto("|");
@@ -517,13 +517,19 @@ mod tests {
             "Declaration",
             "SubClassOf",
             "EquivalentClasses",
-            "Import",
-            "Annotation",
             "DLSafeRule",
         ] {
             assert!(labels.iter().any(|l| l == want), "{want} not in {labels:?}");
         }
-        for not in ["ObjectSomeValuesFrom", "Class", "Prefix", ":Pump", "skos:"] {
+        for not in [
+            "ObjectSomeValuesFrom",
+            "Class",
+            "Prefix",
+            ":Pump",
+            "skos:",
+            "Import",
+            "Annotation",
+        ] {
             assert!(!labels.iter().any(|l| l == not), "{not} in {labels:?}");
         }
         // After a declaration among the items (an error), still the items.
@@ -576,6 +582,61 @@ mod tests {
             let items = at.list(true).items;
             let sub = items.iter().find(|i| i.label == "SubClassOf").unwrap();
             assert_eq!(text(sub), "SubClassOf", "{written}");
+        }
+    }
+
+    /// Story 18: a `(` after a comment is the keyword's too.
+    #[test]
+    fn a_snippet_sees_the_paren_after_a_comment() {
+        let at = at_doc(&onto("SubCl| # the pump\n(:Pump owl:Thing)"));
+        let items = at.list(true).items;
+        let sub = items.iter().find(|i| i.label == "SubClassOf").unwrap();
+        let Some(CompletionTextEdit::Edit(e)) = &sub.text_edit else {
+            panic!("no edit")
+        };
+        assert_eq!(e.new_text, "SubClassOf");
+        assert_eq!(sub.insert_text_format, None);
+    }
+
+    /// Story 15: each item offered among the ontology's items, written with
+    /// operands, is read where it stands: no item out of its phase.
+    #[test]
+    fn an_offered_item_is_read_in_its_phase() {
+        let operand = |_: usize, name: &str| {
+            match name {
+                "literal" | "value" => "\"x\"",
+                "n" => "1",
+                "entity" => "Class(<urn:C>)",
+                "(objectProperties)" | "(dataProperties)" => "()",
+                "Body()" => "Body()",
+                "Head()" => "Head()",
+                _ => "<urn:x>",
+            }
+            .to_string()
+        };
+        let label = "<http://www.w3.org/2000/01/rdf-schema#label>";
+        for items in [
+            String::new(),
+            "Import(<urn:i>)\n".into(),
+            format!("Annotation({label} \"x\")\n"),
+            "Declaration(Class(<urn:X>))\n".into(),
+        ] {
+            let marked = format!("Ontology(<urn:o>\n{items}|\n)\n");
+            let offered = at_doc(&marked).labels();
+            for kw in offered
+                .iter()
+                .filter_map(|l| crate::ofn::tree::Keyword::of(l))
+            {
+                let text = marked.replace('|', &super::written(kw, &operand));
+                let parsed = crate::ofn::parse(&text, None);
+                let out_of_phase: Vec<_> = parsed
+                    .errors
+                    .iter()
+                    .filter(|e| e.message().contains("comes before"))
+                    .map(|e| e.message())
+                    .collect();
+                assert_eq!(out_of_phase, Vec::<&str>::new(), "{text}");
+            }
         }
     }
 

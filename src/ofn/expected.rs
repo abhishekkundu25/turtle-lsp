@@ -20,7 +20,7 @@
 //! `HasKey`'s key lists ([`Keys`]), the items of the ontology ([`items`])
 //! and of the document ([`DOCUMENT`]) say theirs.
 
-use super::grammar::STRAY_PREFIX;
+use super::grammar::{Phase, STRAY_PREFIX};
 use super::lexer::{Kind, Lexer, Token};
 use super::signature::{Cat, Entity, Rep, is_axiom, keyword_in, signature};
 use super::tree::{Keyword, NodeKind};
@@ -243,7 +243,8 @@ enum Frame {
     /// Outside `Ontology( … )`.
     Document,
     Prefix,
-    Ontology,
+    /// Inside `Ontology( … )`, at the phase of the items read so far.
+    Ontology(Phase),
     Construct(Construct),
     /// The `( … )` of a `HasKey`.
     Group(Keys),
@@ -297,21 +298,54 @@ pub(crate) fn items() -> Vec<Keyword> {
     Keyword::ALL
         .iter()
         .copied()
-        .filter(|&k| is_axiom(k) || matches!(k, Keyword::Import | Keyword::Annotation))
+        .filter(|&k| phase(k).is_some())
         .collect()
+}
+
+/// The phase of the ontology an item of keyword `k` belongs to, if `k`
+/// starts an item: imports, then annotations, then axioms.
+fn phase(k: Keyword) -> Option<Phase> {
+    match k {
+        Keyword::Import => Some(Phase::Imports),
+        Keyword::Annotation => Some(Phase::Annotations),
+        k if is_axiom(k) => Some(Phase::Axioms),
+        _ => None,
+    }
+}
+
+/// Whether an `Ontology( … )` header starts after `at`: the document's one.
+fn ontology_follows(text: &str, parsed: &Parsed, at: u32) -> bool {
+    let st = &parsed.statements;
+    st.get(st.partition_point(|s| s.span.start < at))
+        .is_some_and(|s| text[s.span.start as usize..].starts_with("Ontology"))
+}
+
+/// Whether the next token after `at` is a `(`, comments skipped.
+pub(crate) fn paren_follows(text: &str, at: u32) -> bool {
+    let mut lexer = Lexer::new(text);
+    lexer.seek(at as usize);
+    lexer.next(&mut Errors::default()).kind == Kind::LParen
 }
 
 /// Where the tokens before `before` are read from: the end of the last
 /// item mapped whole, or of the last prefix declaration, that ends by
-/// then, and whether that is inside `Ontology( … )`.
-fn restart(text: &str, parsed: &Parsed, before: u32) -> (u32, bool) {
+/// then, and the phase of the ontology there when that is inside
+/// `Ontology( … )`: the item's.
+fn restart(text: &str, parsed: &Parsed, before: u32) -> (u32, Option<Phase>) {
     let statements = &parsed.statements;
     let item = statements[..statements.partition_point(|s| s.span.end <= before)]
         .iter()
         .rev()
         // The header is not an item: it may end before its `(`.
         .find(|s| !text[s.span.start as usize..].starts_with("Ontology"))
-        .map(|s| s.span.end);
+        .map(|s| {
+            let word = &text[s.span.start as usize..];
+            let word = &word[..word
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(word.len())];
+            let item = Keyword::of(word).and_then(phase);
+            (s.span.end, item.unwrap_or(Phase::Axioms))
+        });
     // A declaration among the items is no restart outside the ontology.
     let prefix = parsed
         .prefixes
@@ -320,10 +354,10 @@ fn restart(text: &str, parsed: &Parsed, before: u32) -> (u32, bool) {
         .find(|p| p.span.end <= before && !stray(parsed, p.span.start))
         .map(|p| p.span.end);
     match (item, prefix) {
-        (Some(i), Some(p)) if p > i => (p, false),
-        (Some(i), _) => (i, true),
-        (None, Some(p)) => (p, false),
-        (None, None) => (0, false),
+        (Some((i, _)), Some(p)) if p > i => (p, None),
+        (Some((i, phase)), _) => (i, Some(phase)),
+        (None, Some(p)) => (p, None),
+        (None, None) => (0, None),
     }
 }
 
@@ -356,9 +390,9 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
     lexer.seek(from as usize);
     let mut errors = Errors::default();
     let mut stack = vec![Frame::Document];
-    if in_ontology {
-        stack.push(Frame::Ontology);
-    }
+    stack.extend(in_ontology.map(Frame::Ontology));
+    // The ontology was closed; the last token read.
+    let (mut closed, mut last) = (false, None);
     // A keyword read, waiting for its `(`.
     let mut keyword: Option<Option<Keyword>> = None;
     // After a literal's string, and after its `^^`.
@@ -372,6 +406,7 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
             // The word is inside this token.
             return None;
         }
+        last = Some(t);
         let waiting = keyword.take();
         let was_literal = std::mem::take(&mut literal);
         if std::mem::take(&mut carets) && matches!(t.kind, Kind::FullIri | Kind::PName) {
@@ -386,7 +421,7 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
                 Some(Some(Keyword::Prefix)) => stack.push(Frame::Prefix),
                 Some(Some(Keyword::Ontology)) => {
                     stack.truncate(1);
-                    stack.push(Frame::Ontology);
+                    stack.push(Frame::Ontology(Phase::Imports));
                 }
                 Some(Some(k)) => {
                     // An item starts: what is open was broken off.
@@ -397,6 +432,9 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
                         ) {
                             stack.pop();
                         }
+                    }
+                    if let (Some(Frame::Ontology(at)), Some(item)) = (stack.last_mut(), phase(k)) {
+                        *at = (*at).max(item);
                     }
                     stack.push(Frame::Construct(Construct::new(k)));
                 }
@@ -415,6 +453,10 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
                         Some(Frame::Construct(c)) => Some(Operand::Construct(c.keyword())),
                         Some(Frame::Group(_)) => Some(Operand::Group),
                         Some(Frame::Unknown) => Some(Operand::Reported),
+                        Some(Frame::Ontology(_)) => {
+                            closed = true;
+                            None
+                        }
                         _ => None,
                     };
                 }
@@ -446,15 +488,26 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
     {
         return None;
     }
-    if keyword.is_some() {
+    // Right after a `<`: a full IRI being typed.
+    let lt = |t: Token| t.kind == Kind::Bad && text.as_bytes()[t.start as usize] == b'<';
+    if keyword.is_some() || last.is_some_and(|t| lt(t) && t.end == word.start) {
         return None;
     }
     let (keywords, iris) = if carets {
         (Vec::new(), Iris::Of(vec![Entity::Datatype]))
     } else {
         match stack.last().expect("the document") {
+            // After the ontology nothing; before it, no second one.
+            Frame::Document if closed => return None,
+            Frame::Document if ontology_follows(text, parsed, word.end) => {
+                (vec![Keyword::Prefix], Iris::None)
+            }
             Frame::Document => (DOCUMENT.to_vec(), Iris::None),
-            Frame::Ontology => (items(), Iris::None),
+            Frame::Ontology(at) => {
+                let mut items = items();
+                items.retain(|&k| phase(k).is_some_and(|p| p >= *at));
+                (items, Iris::None)
+            }
             Frame::Construct(c) => c.expects(),
             Frame::Group(keys) => keys.expects(),
             Frame::Prefix | Frame::Unknown => return None,
@@ -817,5 +870,90 @@ mod tests {
             assert!(!items.contains(&k), "{k:?}");
         }
         assert_eq!(DOCUMENT, [K::Prefix, K::Ontology]);
+    }
+
+    /// The keywords offered at the `|` of `marked`; `None` where nothing is.
+    fn keywords_at(marked: &str) -> Option<Vec<Keyword>> {
+        let cursor = marked.find('|').expect("a cursor");
+        let text = marked.replacen('|', "", 1);
+        let parsed = super::super::parse(&text, None);
+        super::at(&text, &parsed, cursor as u32).map(|e| e.keywords)
+    }
+
+    /// Story 15: imports come before the ontology's annotations, and both
+    /// before the axioms, as the grammar reads them.
+    #[test]
+    fn the_ontology_s_items_follow_its_phase() {
+        let label = "<http://www.w3.org/2000/01/rdf-schema#label>";
+        for (items, want, not) in [
+            ("", &[K::Import, K::Annotation, K::Declaration][..], &[][..]),
+            (
+                "Import(<urn:i>)\n",
+                &[K::Import, K::Annotation, K::Declaration],
+                &[],
+            ),
+            (
+                &*format!("Import(<urn:i>)\nAnnotation({label} \"x\")\n"),
+                &[K::Annotation, K::Declaration],
+                &[K::Import],
+            ),
+            (
+                "Declaration(Class(<urn:X>))\n",
+                &[K::Declaration],
+                &[K::Import, K::Annotation],
+            ),
+            // An axiom in error is no restart: the walk reads it.
+            (
+                "SubClassOf(<urn:X>)\n",
+                &[K::Declaration],
+                &[K::Import, K::Annotation],
+            ),
+            (
+                "Declaration(Class(<urn:X>))\nSubClassOf(<urn:X> ObjectSomeValuesFrom(<urn:p>))\n",
+                &[K::Declaration],
+                &[K::Import, K::Annotation],
+            ),
+        ] {
+            let marked = format!("Ontology(<urn:o>\n{items}|)\n");
+            let got = keywords_at(&marked).unwrap_or_default();
+            for k in want {
+                assert!(got.contains(k), "{marked:?}: no {k:?}");
+            }
+            for k in not {
+                assert!(!got.contains(k), "{marked:?}: {k:?}");
+            }
+        }
+    }
+
+    /// Story 16: nothing after the `)` that closes the ontology.
+    #[test]
+    fn nothing_after_the_ontology_is_closed() {
+        for marked in [
+            "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\nDeclaration(Class(:Pump))\n)\n|",
+            "Ontology(<http://example.org/o>\n)\n|",
+            "Ontology(<http://example.org/o>\n)\nPre|",
+        ] {
+            assert_eq!(keywords_at(marked).unwrap_or_default(), [], "{marked:?}");
+        }
+    }
+
+    /// Story 16: before the ontology, no second one.
+    #[test]
+    fn no_second_ontology() {
+        let marked = "Prefix(:=<http://example.org/o#>)\n|\nOntology(<http://example.org/o>\n)\n";
+        assert_eq!(keywords_at(marked), Some(vec![K::Prefix]));
+        let marked = "Prefix(:=<http://example.org/o#>)\n|\n";
+        assert_eq!(keywords_at(marked), Some(DOCUMENT.to_vec()));
+    }
+
+    /// Story 17: right after a `<` a full IRI is being typed.
+    #[test]
+    fn nothing_right_after_a_bare_lt() {
+        for marked in [
+            "Ontology(<urn:o> Declaration(Class(<|",
+            "Ontology(<urn:o> SubClassOf(<http://example.org/#|",
+        ] {
+            assert_eq!(keywords_at(marked), None, "{marked:?}");
+        }
     }
 }
