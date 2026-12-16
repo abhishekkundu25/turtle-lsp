@@ -11,7 +11,7 @@ use crate::syntax::names::{
 use crate::syntax::{PrefixDecl, PrefixMap, Severity, Span, Syntax};
 use lsp_types::{Range, TextEdit};
 use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -22,17 +22,25 @@ pub(crate) struct Scope(
     /// In JSON-LD, the active context there, whose terms hold names that
     /// are no prefixes too.
     Option<ActiveContext>,
-    /// The prefixes by namespace, made at the first [`Scope::shorten`]
-    /// and dropped when a prefix changes, so that a pass with many uses
-    /// after the declarations makes it once.
+    /// The prefixes by namespace, made at the second [`Scope::shorten`]
+    /// (a scope asked once, as JSON-LD's per use, tries its prefixes) and
+    /// dropped when a prefix changes, so that a pass with many uses after
+    /// the declarations makes it once.
     OnceCell<Shortener<String>>,
+    /// Whether [`Scope::shorten`] was asked.
+    Cell<bool>,
 );
 
 impl Scope {
     /// The external prefixes (prefixes.ttl and settings) alone, before any
     /// declaration of the document.
     fn outside(a: &Analysis) -> Scope {
-        Scope((*a.external).clone(), None, OnceCell::new())
+        Scope(
+            (*a.external).clone(),
+            None,
+            OnceCell::new(),
+            Cell::new(false),
+        )
     }
 
     /// Prefixes in scope at `offset`: the external ones, then the
@@ -74,7 +82,12 @@ impl Scope {
     /// Prefixes in scope at `offset` of a query: the external ones, then
     /// the `PREFIX` lines that end before it.
     pub(crate) fn in_query(q: &SparqlAnalysis, offset: u32) -> Scope {
-        let mut scope = Scope((*q.external).clone(), None, OnceCell::new());
+        let mut scope = Scope(
+            (*q.external).clone(),
+            None,
+            OnceCell::new(),
+            Cell::new(false),
+        );
         for p in q
             .doc
             .structure()
@@ -103,6 +116,9 @@ impl Scope {
     /// `iri` as a prefixed name of this scope ([`shorten`]'s choice), if
     /// one writes it.
     pub(crate) fn shorten(&self, iri: &str) -> Option<String> {
+        if self.2.get().is_none() && !self.3.replace(true) {
+            return shorten(iri, &self.0);
+        }
         let names = self.2.get_or_init(|| {
             Shortener::from_pairs(self.0.iter().map(|(p, ns)| (p.clone(), ns.clone())))
         });
@@ -148,7 +164,12 @@ impl<'a> Sweep<'a> {
     pub(crate) fn query(q: &'a SparqlAnalysis) -> Sweep<'a> {
         Sweep {
             of: Swept::Query(q),
-            scope: Scope((*q.external).clone(), None, OnceCell::new()),
+            scope: Scope(
+                (*q.external).clone(),
+                None,
+                OnceCell::new(),
+                Cell::new(false),
+            ),
             applied: 0,
         }
     }
