@@ -187,14 +187,15 @@
   <!-- A1/S10/S10-2 -->
 - **`check --fix` with many fixes takes time in proportion to the file.**
   Each fix was compared with every other fix of its round, and each edit
-  moved the rest of the file. `check --fix --unsafe-fixes` on 40,000
-  labels with spaces at the ends took about 3.3 s, and now takes about
-  0.4 s.
+  moved the rest of the file. On 40,000 labels with spaces at the ends,
+  `check --fix --unsafe-fixes` runs a sixth of the instructions it ran,
+  and takes 0.2 to 0.5 s in place of 1.5 to 5.3 s.
   <!-- B2/T3/b2-T3-12 -->
 - **SPARQL quick fixes cost the same for each diagnostic.** The fixes of a
   query rebuilt the query's findings and "Add all missing prefixes" for
-  each diagnostic. `check --format json` on a query with 20,000 findings
-  took about 14 s, and now takes about 0.3 s.
+  each diagnostic. On a query with 20,000 findings, `check --format json`
+  runs a thirty-fifth of the instructions it ran, and takes 0.3 to 0.5 s
+  in place of 5 to 18 s.
   <!-- B2/T3/b2-T3-10 -->
 - **The import quick fixes of a document take time in proportion to its
   imports.** Each unresolved import searched the triples from the start.

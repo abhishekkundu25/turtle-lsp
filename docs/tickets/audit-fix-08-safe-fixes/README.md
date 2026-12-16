@@ -273,10 +273,14 @@ One implementer can take 01, 02, 03 in order; the others are independent.
 
 ## Validation (17 December 2026)
 
-The checks ran on the merge of `main` into this branch (`4cc3169e`) with
-the close-out's one source change (a `cfg_attr` on `FixOutcome::left` and
-doc comments in `src/batch.rs`). They ran one at a time, each test run
-under `timeout 120`. Native test builds were release builds without LTO,
+The checks ran on the merge of `main` into this branch (`4cc3169e`).
+The close-out changes one source file: a `cfg_attr` on
+`FixOutcome::left` and doc comments in `src/batch.rs`. Format, Clippy,
+the library unit tests, `--doc`, the web build and engine test, the VS
+Code tests, `test:latency` and the tests that read the documents ran
+again after that change; the `timing_` tests, the files of `tests/` and
+the other Node files ran before it. The checks ran one at a time, each
+test run under `timeout 120`. Native test builds were release builds without LTO,
 as in CI's test jobs. Other agents' builds loaded the machine: the load
 average was 21 to 55 on 12 cores.
 
@@ -284,7 +288,7 @@ average was 21 to 55 on 12 cores.
 |---|---|
 | `cargo fmt --check`, Clippy on all targets with warnings denied | Passed, again after the source change |
 | Library unit tests (`--skip timing_`) | 1,814 passed, again after the source change. Among them `a_clean_check_looks_at_each_file_once`, which `main` brought in the merge |
-| `timing_` tests, one thread | 73 passed, `timing_a_clean_check_of_40000_files_is_quick` of `main` among them. Run alone three times later, at load 35, `timing_independent_label_fixes_scale_linearly` failed twice (ratios 4.27 and 2.84 against 2.2) and passed once. See "Timing under load" below |
+| `timing_` tests, one thread | 73 passed, `timing_a_clean_check_of_40000_files_is_quick` of `main` among them. Alone, `timing_independent_label_fixes_scale_linearly` was over its bound in 4 of 5 runs: see "Timing under load" below |
 | Public interface (`--doc`) | 1 passed, again after the source change |
 | The 25 files of `tests/`, one at a time | 161 passed, 1 failed: `chaos` 71 (with the "fix twice" assertion), `fix_oracle` 3, `corpus_edits` 4, `refresh_oracle` 10, `server_lifecycle` 11, `format` 19, and the others. `vocabulary::three_corpus_files_get_only_the_listed_unknown_terms` fails the same way on `main`: the local `test/corpus/brick.ttl` is of 18 October, and the list in the test is of Brick 1.5.0 (9 December). It reports `rdf:Class`, `unit:CentiM_H20_4DEG_C` and `unit:Kilo-FT3`, which the list does not have. `check --select unknown-term` gives the same output for that file from both binaries |
 | The 69 Node files of `npm run test:node`, one at a time | 1,021 passed, 3 skipped (`real`: no private fixtures; `versions`: no `RELEASE_TAG`; a Windows-only `nvim-plugin` case), and the one pending (`todo`) test of `invalid-literal` still pending |
@@ -295,21 +299,27 @@ average was 21 to 55 on 12 cores.
 | The tests that read these documents, on the final files: `test/versions.test.mjs`, `test/release-targets.test.mjs` | 16 passed, 1 skipped (`RELEASE_TAG` not set) |
 | Processes and files after the runs | No server of these runs left running, no tracked file changed by a run |
 
-**Timing under load.** The fix round itself is linear: in a release build
-with LTO, `check --fix --unsafe-fixes` on 20,000, 40,000 and 80,000
-labels with spaces took 130, 240 and 910 ms (median of three). A plain
-`--fix` on the same files, which analyses them once and has no safe fix
-to apply, took 120, 240 and 780 ms. So the growth above 40,000 labels (1.6 MB) is in
-the analysis, as the 01 departure says, not in the fixer.
-`timing_independent_label_fixes_scale_linearly` has no counterpart on
-`main` (ticket 01 added it).
+**Timing under load.** `timing_independent_label_fixes_scale_linearly`
+(ticket 01; `main` has no such test) passed in the full `timing_` run.
+Alone at load 35 to 45 its ratio was over the 2.2 bound in 4 of 5 runs:
+20,000 labels took 2.8 to 4.3 times as long as 10,000 in wall time. The work is linear. The instructions that
+`check --fix --unsafe-fixes` retires (`/usr/bin/time -l`), which load
+does not change, on 10,000, 20,000 and 40,000 labels with spaces: 656,
+1,281 and 2,538 million on this branch (1.95 per doubling), against
+1,403, 4,429 and 15,439 million on `main`. A plain `--fix` on the same
+files, which analyses them once and has no safe fix to apply: 578, 1,132
+and 2,242 million. The ratio in the test is wall time under load
+(scheduling and memory), not the fixer. The test's 5 ms allowance is
+small at those sizes; the maintainer may want a quiet-machine run of it.
 
 **Before and after** (the figures of the CHANGELOG lines). Labels and
 SPARQL: the release binaries with LTO of `main` and of this branch,
-alternated, five runs each, median, at load 40 to 50.
-`check --fix --unsafe-fixes` on 40,000 labels with spaces: `main` 3,252
-ms, this branch 416 ms. `check --format json` on a query with 20,000
-findings (10,000 lines): `main` 13,989 ms, this branch 332 ms. Import
+alternated, five runs each, at load 40 to 50; the wall times are the
+range of the runs. `check --fix --unsafe-fixes` on 40,000 labels with
+spaces: `main` 1,521 to 5,270 ms, this branch 219 to 533 ms; 15,439 and
+2,538 million instructions. `check --format json` on a query with 20,000
+findings (10,000 lines): `main` 5,196 to 17,990 ms, this branch 285 to
+539 ms; 78,440 and 2,179 million instructions. Import
 quick fixes and JSON-LD rename: "before" is the red run of tickets 08 and
 07 on the base (a release build without LTO of `int/wave-b`, load above
 40); "after" is the same `timing_` test on this branch, which prints its
@@ -343,8 +353,13 @@ rounds' p50, in ms. Load average 43 to 55.
 | `check-prefix` | 72.9 / 88.8 | 76.8 / 89.5 | 78.5 / 91.9 | 1.01 | 1.03 |
 
 No row is a regression: in each, the gap between the branch and `main` is
-no bigger than the gap between the control and `main`. The first
-`prefix-open` figure was noise: with 12 rounds it is 1.00.
+not clearly bigger than the gap between the control and `main`. The first
+`prefix-open` figure was noise: with 12 rounds it is 1.00. The control
+was up to 1.38 times `main` with the same binary, so this machine cannot
+show a regression smaller than that. One figure to watch on a quiet
+machine: the minimum of `prefix-keystroke` is the branch's highest in
+both runs (224 and 221 ms, against 191 and 160 for `main` and 216 and
+194 for the control).
 
 ## Open points for the maintainer
 
@@ -375,6 +390,15 @@ is done as a follow-up yet.
   (called from `batch::Input::fixes`). The choices: keep the hook; or
   delete the test and the hook, and let the fix oracle and the chaos
   assertion cover the rule.
+
+Also seen, outside this PR's files and not changed here:
+
+- `check --help` (`src/cli/mod.rs`) says `--unsafe-fixes` applies "did
+  you mean" renames. It does not name the trim of a label's whitespace
+  (already so on `main`) nor the JSON-LD prefix fix of D3(b).
+- The local `test/corpus/brick.ttl` is older than the list in
+  `tests/vocabulary.rs` (see Validation). CI downloads the corpus, so
+  only a local run fails.
 
 ## Coverage
 

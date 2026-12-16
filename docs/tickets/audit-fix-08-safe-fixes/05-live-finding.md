@@ -24,7 +24,7 @@
   collision neither use gets a fix.
 
 **Blocked by:** `jsonld::json::path_to` from PR 01 (its ticket 06) (decoded sibling keys of
-the object at an offset). **Status:** todo. **Size:** M.
+the object at an offset). **Status:** done. **Size:** M.
 
 Files: **`src/features/quickfix.rs`** (~:243-290, ~:505-533 and tests), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836 and tests; PR 07 edits ~:652), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs`.
 

@@ -22,7 +22,7 @@ taken in a round is remembered by (file, code, message, replaced text) and
 skipped when a later round offers it again; a round that takes nothing new
 ends the run (spec decision 1, "Progress").
 
-**Blocked by:** 01 (same function). **Status:** todo. **Size:** S.
+**Blocked by:** 01 (same function). **Status:** done. **Size:** S.
 
 Files: **`src/batch.rs`** (`fix_all_in`, the round's end only), `src/jsonld/lint.rs` (`undefined_prefixes` ~:128 and its tests), **`src/jsonld/source.rs`** (one field of `SourceIndex`, if that carrier is taken; PR 09 edits `UseKind` and `finish`), `test/cli.test.mjs`.
 
