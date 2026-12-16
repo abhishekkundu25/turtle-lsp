@@ -24,7 +24,14 @@ pub fn inlay_hints(
     let from = a.offset(enc, range.start).unwrap_or(0);
     let to = a.offset(enc, range.end).unwrap_or(u32::MAX).max(from);
     let refs = &a.parsed.refs;
-    let first = refs.partition_point(|r| r.span.end < from);
+    let mut first = refs.partition_point(|r| r.span.end < from);
+    // A hint may sit past its term (a closing quote, an end tag), before
+    // the next term: those of the terms just before `from` may be in range.
+    while first > 0
+        && placed(a.parsed.syntax, &a.text, &refs[first - 1]).is_some_and(|(at, _)| at >= from)
+    {
+        first -= 1;
+    }
     let mut out = Vec::new();
     for r in refs[first..].iter().take_while(|r| r.span.start <= to) {
         let Some((at, local)) = placed(a.parsed.syntax, &a.text, r) else {
@@ -525,6 +532,43 @@ mod tests {
             ],
         );
         assert_eq!(got, want);
+    }
+
+    /// A hint past its term's end (after a JSON-LD closing quote, after an
+    /// OWL/XML end tag on the next line) is shown when the range starts at
+    /// the hint, with the term before the range.
+    #[test]
+    fn a_hint_past_its_term_is_in_a_range_that_starts_at_it() {
+        let text = r#"{"@context": {"ex": "http://example.org/", "rdfs": "http://www.w3.org/2000/01/rdf-schema#"},
+"@graph": [{"@id": "ex:Person", "rdfs:label": "A person"},
+{"@id": "ex:a", "@type": "ex:Person"}]}"#;
+        let uri = "file:///w/onto";
+        let a = Arc::new(Analysis::with_syntax(
+            uri.into(),
+            text,
+            Arc::default(),
+            true,
+            Syntax::JsonLd,
+        ));
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a.clone());
+        let (line, character) = after(text, "\"@type\": \"ex:Person\"");
+        let range = Range::new(Position::new(line, character), Position::new(9, 0));
+        let got: Vec<Position> = inlay_hints(&a, &k, Encoding::Utf16, range, InlayLabels::All)
+            .into_iter()
+            .map(|h| h.position)
+            .collect();
+        assert_eq!(got, [Position::new(line, character)]);
+        let text = "<?xml version=\"1.0\"?>\n\
+            <Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n\
+            <Prefix name=\"ex\" IRI=\"http://example.org/\"/>\n\
+            <Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n\
+            <AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><AbbreviatedIRI>\n  ex:P0043\n\n</AbbreviatedIRI><Literal>flow rate</Literal></AnnotationAssertion>\n\
+            </Ontology>\n";
+        assert_eq!(
+            shown(text, Syntax::OwlXml, InlayLabels::All, 7, 8),
+            hints_after(text, &[("ex:P0043\n\n</AbbreviatedIRI>", "flow rate")])
+        );
     }
 
     /// A4-14: a reference that overlaps the range asked for gets no hint
