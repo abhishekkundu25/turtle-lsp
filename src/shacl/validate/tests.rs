@@ -2261,6 +2261,21 @@ fn recursive_results_do_not_depend_on_statement_order() {
         ]
         .map(String::from),
     );
+    // ex:A is checked through sh:property, so its results are ex:R's: it
+    // is relied on and fails below the root check.
+    let below_the_root: Vec<String> = [
+        "ex:R sh:targetNode ex:x .",
+        "ex:R sh:property ex:A .",
+        "ex:A sh:property [ sh:path ex:p ; sh:node ex:B ] .",
+        "ex:A sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
+        "ex:B sh:property [ sh:path ex:q ; sh:node ex:A ] .",
+        "ex:C sh:targetNode ex:y .",
+        "ex:C sh:node ex:B .",
+        "ex:x ex:p ex:y .",
+        "ex:y ex:q ex:x .",
+    ]
+    .map(String::from)
+    .to_vec();
     // A chain short enough for the depth limit whichever constraint comes
     // first; ex:n12 has no ex:ok.
     let mut chain: Vec<String> = vec![
@@ -2294,9 +2309,13 @@ fn recursive_results_do_not_depend_on_statement_order() {
             persons.push(format!("ex:p{i} ex:name \"P{i}\" ."));
         }
     }
+    // A contradiction (ex:x conforms to ex:N when it does not conform to
+    // ex:M, which asks for ex:N) has no right answer: it is not in the
+    // list, and its results do depend on the order.
     for (input, lines) in [
         ("rec1", REC1.map(String::from).to_vec()),
         ("read inside", read_inside),
+        ("below the root", below_the_root),
         ("chain", chain),
         ("ring", persons),
     ] {

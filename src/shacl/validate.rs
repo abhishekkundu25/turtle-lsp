@@ -23,8 +23,9 @@
 //! - a recursive shape reference (the same shape on the same focus node
 //!   while it is being checked) conforms. An answer that rested on one is
 //!   provisional: when the check it took to conform does not, the answer is
-//!   dropped, and a root focus node is then checked again, so the results
-//!   do not depend on the order of the shapes. A nesting deeper than 64
+//!   dropped, and where that check's results are the root focus node's, the
+//!   root focus node is checked again, so the results do not depend on the
+//!   order of the shapes. A nesting deeper than 64
 //!   shapes is cut short and reported as a [`Failure`], and is unknown;
 //! - a shape whose `sh:path` is ill-formed (including one nested deeper than
 //!   64 levels, one that contains itself, and one too large: see
@@ -989,8 +990,12 @@ struct Run<'r, 'g, 'a> {
     relied: u128,
     /// Times an answer rested on such a reference, or on a provisional one.
     assumed: u64,
-    /// The root check violated after it relied on itself: what it found
-    /// while it was taken to conform is not all.
+    /// The [`Run::conforms`] calls running: at 0, a check's results are
+    /// the root focus node's.
+    asked: u32,
+    /// A check whose results are the root focus node's violated after it
+    /// was relied on: what was found while it was taken to conform is not
+    /// all.
     again: bool,
     /// The root shape being validated: steps spent outside its checks
     /// (finding its focus nodes) count for it.
@@ -1255,7 +1260,10 @@ impl Run<'_, '_, '_> {
         let mut tmp = Vec::new();
         let recursive = self.stack.contains(&key);
         let assumed = self.assumed;
-        let answer = match self.check(si, focus, &mut Sink::new(&mut tmp, 1)) {
+        self.asked += 1;
+        let verdict = self.check(si, focus, &mut Sink::new(&mut tmp, 1));
+        self.asked -= 1;
+        let answer = match verdict {
             Verdict::Conforms => Some(true),
             Verdict::Violates => Some(false),
             Verdict::Unknown => None,
@@ -1408,6 +1416,12 @@ impl Run<'_, '_, '_> {
             for key in self.provisional.drain(logged..) {
                 self.conforms.remove(&key);
             }
+            // It does not conform, whoever asks. Where that is new, the
+            // root focus node is checked again with it known.
+            if verdict == Verdict::Violates && self.asked == 0 {
+                let known = self.conforms.insert((si, focus), (false, false));
+                self.again |= known != Some((false, false));
+            }
         }
         if self.stack.is_empty() {
             // The checks the others rested on conform: they stay.
@@ -1416,7 +1430,6 @@ impl Run<'_, '_, '_> {
                     answer.1 = false;
                 }
             }
-            self.again = relied && verdict == Verdict::Violates;
         }
         verdict
     }
@@ -1433,15 +1446,15 @@ impl Run<'_, '_, '_> {
         known: Option<&dyn Fn(&ValidationResult) -> bool>,
     ) -> bool {
         crate::rdf::graph::clear_small(&mut self.unknown);
+        self.again = false;
         let before = out.len();
         let mut sink = Sink::new(out, room).known(known);
         self.check(si, focus, &mut sink);
         if !self.again {
             return sink.full();
         }
-        // It does not conform, whoever asks: with that known, the checks
-        // that asked give their true answers.
-        self.conforms.insert((si, focus), (false, false));
+        // A check that was relied on does not conform: with that known, the
+        // checks that asked give their true answers.
         out.truncate(before);
         let mut sink = Sink::new(out, room).known(known);
         self.check(si, focus, &mut sink);
@@ -2260,6 +2273,7 @@ fn report_known(
         stack: Vec::new(),
         relied: 0,
         assumed: 0,
+        asked: 0,
         again: false,
         root: 0,
         subclasses: FxHashMap::default(),

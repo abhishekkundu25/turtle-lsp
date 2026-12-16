@@ -210,7 +210,14 @@ Each has a recommendation the ticket is written for.
   depth failure, no "steps" failure with 1,000 steps. The class test uses
   a chain and a ring inside the depth limit: at the limit the results
   still depend on which constraint comes first (as before; the pinned
-  `the_depth_limit_is_reported_and_never_cached` says so).
+  `the_depth_limit_is_reported_and_never_cached` says so). A check that
+  was relied on and violates below the root check (entered through
+  `sh:property`, so its results are the root focus node's) also makes the
+  root focus node be checked again (the "below the root" input of the
+  class test). A contradiction through `sh:not` has no right answer and
+  still depends on the order: `ex:A sh:targetNode ex:x ; sh:not ex:B .
+  ex:B sh:targetNode ex:x ; sh:node ex:A .` gives 1 result with `ex:A`
+  first and 0 with `ex:B` first; the class test leaves it out.
 - **09:** with several `sh:path` on one property shape, the stored path
   is the first one, as the model and the validator read it; it was the
   last one that is an IRI. A sequence of one member is no path (ticket
