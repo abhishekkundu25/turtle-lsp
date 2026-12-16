@@ -1174,7 +1174,8 @@ fn place_at(a: &Analysis, offset: u32) -> Option<Place> {
         let level = levels.last_mut().expect("the statement's level");
         // The reifier after `~` is optional: what may follow it ends it.
         let ends = matches!(t.kind, Kind::Semicolon | Kind::Comma | Kind::LAnnotation)
-            || matches!(t.kind, Kind::RParen | Kind::RTriple | Kind::RTripleTerm);
+            || matches!(t.kind, Kind::RParen | Kind::RTriple | Kind::RTripleTerm)
+            || matches!(t.kind, Kind::RBracket | Kind::RAnnotation);
         if ends && aside == Some(Kind::Tilde) {
             aside = None;
         }
@@ -1928,6 +1929,7 @@ pub(crate) mod tests {
                 &["ex:"],
                 &["true", "false", "a", "@prefix"],
             ),
+            (format!("{ex}[ ex:q ex:o ~ ] ex:p ‸"), &["true"], &["a"]),
         ];
         let mut wrong = Vec::new();
         for (marked, want, not) in rows {
@@ -1942,6 +1944,14 @@ pub(crate) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Past an object closed with its reifier left out, nothing.
+        for marked in [
+            format!("{ex}ex:s ex:p [ ex:q ex:o ~ ] ‸"),
+            format!("{ex}ex:s ex:p ex:o {{| ex:q ex:r ~ |}} ‸"),
+            format!("{ex}ex:s ex:p ex:o ~ [] ‸"),
+        ] {
+            assert_eq!(labels_in(ttl, &marked), Vec::<String>::new(), "{marked}");
+        }
         // The reader refuses a boolean as a reifier.
         let a = Analysis::new(
             ttl.into(),
