@@ -417,7 +417,7 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
         || prev.is_some_and(|p| matches!(keyword_of(q, p), Some("FILTER" | "HAVING" | "BY")))
     {
         return Context::Expression {
-            aggregates: lexed.in_clause(),
+            aggregates: lexed.in_clause() && !in_aggregate(q, before),
         };
     }
 
@@ -470,6 +470,34 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
         },
     };
     Context::Group(slot, words)
+}
+
+/// Whether the place after the tokens `before` is inside an aggregate's
+/// parentheses, which hold no aggregate. The walk stops at a brace, a
+/// triple's `.` or `SELECT`.
+fn in_aggregate(q: &SparqlAnalysis, before: &[Token]) -> bool {
+    let mut depth = 0u32;
+    for (i, t) in before.iter().enumerate().rev() {
+        match (t.kind, t.text(q.text())) {
+            (TokenKind::Punct, ")") => depth += 1,
+            (TokenKind::Punct, "(") if depth > 0 => depth -= 1,
+            (TokenKind::Punct, "(") => {
+                let f = i.checked_sub(1).map(|j| &before[j]);
+                if f.is_some_and(|f| {
+                    f.kind == TokenKind::Function
+                        && AGGREGATES
+                            .iter()
+                            .any(|a| a.eq_ignore_ascii_case(f.text(q.text())))
+                }) {
+                    return true;
+                }
+            }
+            (TokenKind::Punct, "{" | "}" | ".") => return false,
+            _ if keyword_of(q, t) == Some("SELECT") => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn top_keywords(
@@ -868,6 +896,24 @@ mod tests {
         assert!(o.iter().any(|l| l == "NOT IN"), "{o:?}");
         let o = offered("SELECT * WHERE { ?s ?p ?o FILTER NOT| EXISTS { ?s ?p ?o } }");
         assert!(o.iter().any(|l| l == "NOT EXISTS"), "{o:?}");
+    }
+
+    /// Oracle finding S3: an aggregate holds no aggregate.
+    #[test]
+    fn an_aggregate_holds_no_aggregate() {
+        for text in [
+            "SELECT (COUNT(|?o) AS ?n) WHERE { ?s ?p ?o }",
+            "SELECT (COUNT(STR(|?o)) AS ?n) WHERE { ?s ?p ?o }",
+        ] {
+            let o = offered(text);
+            assert!(
+                !o.iter().any(|l| l == "SUM" || l == "COUNT"),
+                "{text}: {o:?}"
+            );
+            assert!(o.iter().any(|l| l == "STR"), "{text}: {o:?}");
+        }
+        let o = offered("SELECT (STR(|?o) AS ?n) WHERE { ?s ?p ?o }");
+        assert!(o.iter().any(|l| l == "SUM"), "{o:?}");
     }
 
     #[test]
