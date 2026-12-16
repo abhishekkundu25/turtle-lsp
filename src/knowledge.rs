@@ -2,6 +2,11 @@
 //! IRI, merged from every source (open documents, files on disk, and
 //! read-only external sources such as imported ontologies).
 //!
+//! Of one file the index reads one source. An external source whose
+//! analysis has the URI of a workspace source (an import that the resolver
+//! read from a file of the workspace) is held, not read, while that source
+//! is registered: the open buffer wins, else the disk copy, else the import.
+//!
 //! Each source's contribution ([`DocFacts`]) is computed once from its
 //! analysis and kept, so replacing or removing a source subtracts exactly what
 //! it added. Replacing a source walks its old and new contributions side by
@@ -43,8 +48,9 @@ mod update;
 pub(crate) type DocId = u32;
 
 /// Where a source comes from. Open documents win over their disk copy (the
-/// workspace registers one or the other per URI); external sources contribute
-/// facts but are never diagnosed or edited.
+/// workspace registers one or the other per URI), and both over an external
+/// source of the same file; external sources contribute facts but are never
+/// diagnosed or edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
     Open,
@@ -257,6 +263,12 @@ pub struct Knowledge {
     deprecations: u32,
     /// IRIs [`Knowledge::is_term`] is true of.
     terms: u32,
+    /// The keys of the external sources, read and held, by the URI of their
+    /// analysis.
+    externals: FxHashMap<String, Vec<String>>,
+    /// The external sources that are not read, by key: a workspace source
+    /// has the URI of each one's analysis.
+    held: FxHashMap<String, (Arc<Analysis>, DocFacts)>,
 }
 
 pub(crate) const OWL_ONTOLOGY: &str = "http://www.w3.org/2002/07/owl#Ontology";

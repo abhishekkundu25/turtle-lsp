@@ -253,6 +253,46 @@ test("an import mapped by a local catalog makes its terms (and its imports') kno
   }
 })
 
+// S9-1: an import that the resolver reads from a file of the workspace (a
+// relative IRI, or a catalog target) is the file the index holds. It is one
+// source: the workspace's.
+for (const [how, imported, catalog] of [
+  ["a relative IRI", "<core.ttl> , <node_modules/extra.ttl>", null],
+  [
+    "a catalog",
+    "<http://example.org/core/1.0> , <http://example.org/extra/1.0>",
+    '<uri name="http://example.org/core/1.0" uri="core.ttl"/><uri name="http://example.org/extra/1.0" uri="node_modules/extra.ttl"/>',
+  ],
+]) {
+  test(`a workspace file that is also an import (by ${how}) is one source`, async () => {
+    const root = tempDir("own-file")
+    const ws = path.join(root, "ws")
+    const head = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+    const core = `${head}@prefix ex: <http://example.org/core#> .\n<http://example.org/core> a owl:Ontology .\nex:Thing a owl:Class ; rdfs:label "Thing" .\n`
+    // In a folder the index skips: known only once the imports are loaded.
+    const extra = `${head}@prefix extra: <http://example.org/extra#> .\nextra:Widget a owl:Class ; rdfs:label "Widget thing" .\n`
+    const app = `${head}@prefix ex: <http://example.org/core#> .\n@prefix extra: <http://example.org/extra#> .\n<http://example.org/app> a owl:Ontology ; owl:imports ${imported} .\n<http://example.org/app#x> a ex:Thing , extra:Widget .\n`
+    fs.mkdirSync(path.join(ws, "node_modules"), { recursive: true })
+    fs.writeFileSync(path.join(ws, "core.ttl"), core)
+    fs.writeFileSync(path.join(ws, "node_modules", "extra.ttl"), extra)
+    fs.writeFileSync(path.join(ws, "app.ttl"), app)
+    if (catalog) fs.writeFileSync(path.join(ws, "catalog-v001.xml"), `<?xml version="1.0"?>\n<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">${catalog}</catalog>\n`)
+    const s = await start(ws, path.join(root, "cache"))
+    try {
+      const uri = uriOf(path.join(ws, "app.ttl"))
+      s.open(uri, app)
+      await hoverUntil(s, uri, positionOf(app, "extra:Widget .", 8), "Widget thing")
+      const position = positionOf(app, "a ex:Thing", 6)
+      const def = await s.request("textDocument/definition", { textDocument: { uri }, position })
+      assert.deepEqual(def.map((l) => [path.basename(l.uri), l.range.start.line]), [["core.ttl", 4]], JSON.stringify(def))
+      const hover = await hoverText(s, uri, position)
+      assert.equal(hover.match(/core\.ttl:5/g)?.length, 1, hover)
+    } finally {
+      await s.stop()
+    }
+  })
+}
+
 test("an unresolved import gets an information diagnostic, and nothing is fetched with the setting off", async () => {
   const before = hits.length
   const w = remoteWorkspace("off", `${base}/onto.ttl`)

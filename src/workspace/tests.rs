@@ -521,6 +521,49 @@ fn sparql_documents_are_recognised_and_never_feed_the_index() {
     ws.close_doc(&rq);
     assert_eq!(ws.knowledge().docs().count(), 1);
     assert!(ws.sparql_documents().is_empty());
+
+    // An open buffer is the one source of its file, whatever its kind: a
+    // SPARQL buffer at the URI of an indexed RDF file masks the copy from
+    // disk (its offsets are not the buffer's), and closing it restores it.
+    let root = TempDir::new("sparql-mask");
+    let saved = uri(&write(&root.0, "saved.ttl", TTL));
+    let query = uri(&write(&root.0, "q.rq", QUERY));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(Workspace::scan_roots(&ws.roots.clone()));
+    assert_eq!(ws.indexed_count(), 1);
+    assert!(ws.knowledge().is_described("http://e.org/A"));
+    // A query file, which the index never held: no data comes or goes.
+    assert!(!ws.open_doc(query.clone(), QUERY.into(), 1).data);
+    assert!(!ws.close_doc(&query).data);
+    assert_eq!(ws.knowledge().docs().count(), 1);
+
+    let fx = ws.open_doc_in(saved.clone(), TTL.into(), 1, Some("sparql"));
+    assert!(fx.data, "the file's triples left the workspace");
+    assert!(ws.is_sparql(&saved) && ws.analysis(&saved).is_none());
+    assert_eq!(ws.indexed_count(), 0);
+    assert_eq!(ws.knowledge().docs().count(), 0);
+    assert!(!ws.knowledge().is_described("http://e.org/A"));
+    let fx = ws.change_doc(&saved, 2, vec![full(QUERY)], Encoding::Utf16);
+    assert!(!fx.data);
+    assert_eq!(ws.knowledge().docs().count(), 0);
+
+    let fx = ws.close_doc(&saved);
+    assert!(fx.data, "the file's triples are back");
+    let restored = ws.indexed_analysis(&saved).unwrap().clone();
+    assert_eq!(&*restored.text, TTL);
+    assert!(Arc::ptr_eq(ws.knowledge().get(&saved).unwrap(), &restored));
+    assert!(ws.knowledge().is_described("http://e.org/A"));
+
+    // An RDF buffer opened again as SPARQL, with no close between.
+    ws.open_doc(saved.clone(), TTL.into(), 1);
+    assert!(ws.knowledge().get(&saved).is_some());
+    assert!(
+        ws.open_doc_in(saved.clone(), QUERY.into(), 2, Some("sparql"))
+            .data
+    );
+    assert_eq!(ws.knowledge().docs().count(), 0);
+    assert!(ws.close_doc(&saved).data);
+    assert_eq!(ws.knowledge().docs().count(), 1);
 }
 
 const TTL: &str = "@prefix ex: <http://e.org/> .\nex:A a ex:B .\n";

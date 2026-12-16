@@ -1285,3 +1285,136 @@ fn a_revision_is_answered_under_the_clients_spelling() {
     let errors = published(&sent, uri).expect("diagnostics under the client's URI");
     assert!(!errors.is_empty());
 }
+
+/// b2-T1-11: a file the index holds as RDF is opened as SPARQL, and a
+/// query is typed into it. The buffer is the file's one source: a rename
+/// elsewhere plans no edit at the offsets of the saved triples, which would
+/// land in the query. Its triples leave the workspace (one validation and
+/// one reasoning run) and are back when the buffer closes.
+#[test]
+fn a_file_open_as_sparql_gets_no_edits_of_its_saved_rdf() {
+    let dir =
+        std::env::temp_dir().join(format!("turtle-lsp-open-as-sparql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::workspace::real(&dir);
+    let disk = "<urn:A> <urn:p> <urn:o> .\n";
+    std::fs::write(dir.join("saved.ttl"), disk).unwrap();
+    std::fs::write(dir.join("other.ttl"), "<urn:s> a <urn:A> .\n").unwrap();
+    std::fs::write(dir.join("q.rq"), "SELECT * { ?s ?p ?o }").unwrap();
+    let uri = |name: &str| path_to_uri(&dir.join(name)).unwrap();
+    let (saved, other, query) = (uri("saved.ttl"), uri("other.ttl"), uri("q.rq"));
+    let (here, _host) = wire::memory();
+    let root = path_to_uri(&dir).unwrap();
+    let (mut server, _, roots) = Server::configure(
+        here,
+        json!({"capabilities": {}, "workspaceFolders": [{"uri": root, "name": "w"}]}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    server.notification(Notification::new(
+        "workspace/didChangeConfiguration".into(),
+        json!({"settings": {"turtle": {"reasoning": {"rules": "default"}}}}),
+    ));
+    let mut reader = Workspace::new(roots.clone(), Default::default());
+    server.merge_index(Ok(reader.parse_paths(Workspace::scan_roots(&roots))));
+
+    let ask = |server: &mut Server, method: &str, more: Value| -> Value {
+        let mut params =
+            json!({"textDocument": {"uri": other}, "position": {"line": 0, "character": 13}});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let answer = server.request(Request::new(1.into(), method.into(), params));
+        serde_json::from_str(&answer.unwrap().unwrap()).unwrap()
+    };
+    // The files a rename of `urn:A` in other.ttl edits, and those its references are in.
+    let renamed = |server: &mut Server| {
+        let edit = ask(server, "textDocument/rename", json!({"newName": "Long"}));
+        let mut files: Vec<String> = edit["changes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        files.sort();
+        files
+    };
+    let referenced = |server: &mut Server| {
+        let context = json!({"context": {"includeDeclaration": true}});
+        let found = ask(server, "textDocument/references", context);
+        let mut files: Vec<String> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["uri"].as_str().unwrap().to_string())
+            .collect();
+        files.sort();
+        files
+    };
+    let notify = |server: &mut Server, method: &str, text_document: Value, more: Value| {
+        let mut params = json!({ "textDocument": text_document });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        server.notification(Notification::new(method.into(), params));
+    };
+    let generations = |server: &Server| {
+        (
+            server.shacl.generation(),
+            server.reasoning_runs.generation(),
+        )
+    };
+    let both = [other.clone(), saved.clone()];
+    assert_eq!(renamed(&mut server), both);
+    assert_eq!(referenced(&mut server), both);
+
+    let before = generations(&server);
+    let opened = json!({"uri": saved, "languageId": "sparql", "version": 1, "text": disk});
+    notify(&mut server, "textDocument/didOpen", opened, json!({}));
+    assert_eq!(
+        generations(&server),
+        (before.0 + 1, before.1 + 1),
+        "the triples left"
+    );
+    let typed =
+        json!({"contentChanges": [{"text": "SELECT ?person WHERE { ?person <urn:name> ?name }"}]});
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"uri": saved, "version": 2}),
+        typed,
+    );
+    assert_eq!(renamed(&mut server), std::slice::from_ref(&other));
+    assert_eq!(referenced(&mut server), std::slice::from_ref(&other));
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+
+    // A query file the index never held: no data comes or goes.
+    let opened =
+        json!({"uri": query, "languageId": "sparql", "version": 1, "text": "ASK { ?s ?p ?o }"});
+    notify(&mut server, "textDocument/didOpen", opened, json!({}));
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"uri": query}),
+        json!({}),
+    );
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"uri": saved}),
+        json!({}),
+    );
+    assert_eq!(
+        generations(&server),
+        (before.0 + 2, before.1 + 2),
+        "the triples are back"
+    );
+    assert_eq!(renamed(&mut server), both);
+    assert_eq!(referenced(&mut server), both);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
