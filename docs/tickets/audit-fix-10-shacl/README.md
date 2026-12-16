@@ -33,7 +33,7 @@ earlier waves move some of them.
 | 20 | [An embedded query's prefixes: declared ones win, found by subject](20-embedded-prefixes.md) | `A1/A1/A1-08`, `B2/T4/b2-T4-6` | done | 17 (lock) | `src/features/embedded.rs` (~:125-289), **`src/features/shacl_lint/sparql.rs`** (~:71), `test/shacl-sparql-editor.test.mjs` |
 | 21 | [Dates, times and durations compare as XSD says](21-xsd-literals.md) | `A1/S7/S7-16`, `A1/A4/A4-18`, `A1/A4/A4-19`, `B1/S7/B1-S7-9` | done | — | **`src/shacl/literal.rs`** (~:189-258, ~:359-381, ~:417-462), `test/invalid-literal.test.mjs` |
 | 22 | [`sh:pattern` reads a character class as XSD reads it](22-pattern-classes.md) | `A1/S7/S7-8` | done | 01 (lock) | **`src/shacl/validate.rs`** (`regex` ~:488-528), **`src/shacl/validate/tests.rs`** |
-| 23 | [The SHACL oracles that span tickets](23-oracles.md) | — | todo | 05, 07, 12, 16, 19 | **`src/shacl/validate/tests.rs`**, **`tests/diagnostics_agree.rs`**, `test/shacl-validate.test.mjs`, **`src/features/shacl_validate.rs`** (tests) |
+| 23 | [The SHACL oracles that span tickets](23-oracles.md) | — | done | 05, 07, 12, 16, 19 | **`src/shacl/validate/tests.rs`**, **`tests/diagnostics_agree.rs`**, `test/shacl-validate.test.mjs`, **`src/features/shacl_validate.rs`** (tests) |
 | 24 | [Close-out, PR 10](24-close-out.md) | — | todo | 01-23 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): S: 02, 04, 08, 09, 10,
@@ -322,6 +322,29 @@ Each has a recommendation the ticket is written for.
   calls per size (1,000 and 2,000 queries, alternated) with no slack: a
   call takes well under 20 ms, and a 20 ms sample of many calls was
   preempted more often for the larger size on a loaded machine.
+- **23:** the order oracle writes each input one triple a line and
+  shuffles the lines, so the statements and the values of each parameter
+  move together; a blank node is compared as `_`. The settings oracle
+  allows three differences that are by design: `check` shows a skipped
+  run as a warning, it shows a file it only reads for its skipped runs
+  only, and the editor tells a skipped reasoning run on each open
+  document. It found one bug, fixed in its own commit: `check` kept the
+  `reasoning-skipped` note on the first file of its input, so `check
+  shapes.ttl` and `check .` told it on different files; the file with
+  the smallest URI keeps it now (`check b.ttl` can show it on `a.ttl`,
+  as context). The cost oracle keeps the recursive shape and the custom
+  component on 20 fixed persons: a shape whose reads have no bound makes
+  each dataset validate all its focus nodes again, so N persons under it
+  and N datasets cost N x N, on the base too (`check .` at N = 200: base
+  7.80e9, head 7.75e9 instructions; the component alone 3.7x per
+  doubling, recursion alone 2.5x). Its N items, N datasets and N nested
+  shapes, each heavy to compile, grow linearly. Each oracle fails with
+  its ticket's fix reverted: ticket 05's settle call (order, `rec1` at
+  seed 8), ticket 11's context filter (settings), ticket 15's writer in
+  `term_name` (message), ticket 07's reuse (cost, 3.3x to 3.9x). The cost
+  test and the timing tests of 04 and 06 time the median of alternating
+  rounds; at load 50 they fail some runs, and a run on a quiet machine
+  is needed before merge.
 
 ## Follow-ups
 
@@ -359,6 +382,10 @@ Each has a recommendation the ticket is written for.
 - `Graph::overlay` copies the base's `blank_base` for each overlay: one
   entry per shared document, so N documents and N datasets cost N times N
   (ticket 07 measured it).
+- A shape whose reads have no bound (recursion through `sh:node`, a
+  SPARQL constraint or component) makes each dataset validate all its
+  focus nodes again: N focus nodes and N datasets cost N x N (ticket 23
+  measured it; the same on the base).
 
 ## Coverage
 
