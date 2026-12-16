@@ -668,6 +668,29 @@ test("format and check --fix: CRLF files stay CRLF", (t) => {
   assert.ok(out.includes("\r\n") && !/[^\r]\n/.test(out), JSON.stringify(out))
 })
 
+// A `.rdf` or `.owl` file is read as its content says. Without its only
+// `@prefix` line this Turtle starts with `<s> <p>`, which reads as XML: the
+// next check reported 7 rdfxml-syntax errors.
+test("check --fix: removing the last prefix of Turtle in a .rdf file keeps it Turtle", (t) => {
+  const text = "@prefix ex: <http://example.org/> .\n<s> <p> <o> .\n"
+  const ws = workspace(t, { "a.rdf": text, "a.owl": text, "a.ttl": text })
+  const r = run(ws, ["check", "--fix"])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(ws, "a.rdf"), text)
+  assert.equal(read(ws, "a.owl"), text)
+  assert.equal(read(ws, "a.ttl"), "<s> <p> <o> .\n", "the name fixes the syntax: the unused prefix goes")
+  const again = run(ws, ["check"])
+  assert.equal(again.code, 0, again.out)
+  assert.deepEqual(again.lines.map((l) => l.replace(/:.*?(\w+)\[/, " $1[").split("]")[0]), ["a.owl hint[unused-prefix", "a.rdf hint[unused-prefix"])
+  // Two unused prefixes with a blank line between them: each removal alone
+  // keeps the start Turtle, the two together would not. One goes.
+  const two = workspace(t, { "b.rdf": "@prefix a: <http://a/> .\n\n@prefix b: <http://b/> .\n<s> <p> <o> .\n" })
+  assert.match(run(two, ["check", "--fix"]).err, /Applied 1 fix in 1 file/)
+  assert.equal(read(two, "b.rdf"), "\n@prefix b: <http://b/> .\n<s> <p> <o> .\n")
+  assert.equal(run(two, ["check", "--min-severity", "warning"]).out, "")
+})
+
 test("check: a scan that stops at its cap says so and exits 2; what it checks is the first files in path order", (t) => {
   const ws = workspace(t, { "prefixes.ttl": PREFIXES })
   // The bad files are in the last folders: filesystem order must not matter.

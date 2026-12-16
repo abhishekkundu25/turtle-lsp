@@ -25,6 +25,7 @@ use crate::layout;
 use crate::query::{self, Answer, Inference, Inferred, Limits, QueryError};
 use crate::settings::Settings;
 use crate::sparql::features as sparql_features;
+use crate::syntax::sniff::SNIFF_BYTES;
 use crate::syntax::{PrefixMap, Severity, Syntax};
 use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
@@ -537,7 +538,8 @@ enum Added {
 /// The edits of one round of [`fix_all`]: per file, the edits taken, by
 /// start. A fix goes in whole or not at all. Two edits of different fixes
 /// never overlap or touch, with one exception: whole lines inserted at one
-/// offset, which stay in the order they came in.
+/// offset, which stay in the order they came in. In a file whose syntax its
+/// content gives, one fix a round edits the start that decides it.
 struct EditTransaction<'a> {
     files: &'a [BatchFile],
     taken: Vec<FileEdits>,
@@ -566,6 +568,14 @@ impl<'a> EditTransaction<'a> {
             t.strip_suffix('\n')
                 .is_some_and(|line| !line.trim_end_matches('\r').contains(['\n', '\r']))
         };
+        // A `.owl` or `.rdf` file is read as its start says. Each fix was
+        // checked alone to keep that (`refactor::keeps_kind`), two together
+        // were not: there, one fix a round edits the start the sniff reads.
+        let alone = |i: usize, s: usize| {
+            s < SNIFF_BYTES
+                && Syntax::by_content(&self.files[i].uri)
+                && self.taken[i].range(..SNIFF_BYTES).next().is_some()
+        };
         let mut new = Vec::new();
         for (i, s, e, text) in edits {
             if self.files[i].text.get(s..e) == Some(text.as_str()) {
@@ -575,23 +585,21 @@ impl<'a> EditTransaction<'a> {
             // starts last at or before this one's end is the only one that
             // can meet it.
             let near = self.taken[i].range(..=e).next_back();
-            let Some((_, there)) = near.filter(|(_, there)| there.iter().any(|(te, _)| *te >= s))
-            else {
-                new.push((i, s, e, text));
-                continue;
-            };
-            let at_start = near.is_some_and(|(ts, _)| *ts == s);
+            let met = near.filter(|(_, there)| there.iter().any(|(te, _)| *te >= s));
+            let at_start = met.is_some_and(|(ts, _)| *ts == s);
+            let there = met.map_or(&[][..], |(_, there)| there);
             if at_start && there.iter().any(|(te, t)| *te == e && *t == text) {
                 // Another fix makes this edit already.
-            } else if at_start
+                continue;
+            }
+            let stacks = at_start
                 && s == e
                 && whole_line(&text)
-                && there.iter().all(|(te, t)| *te == e && whole_line(t))
-            {
-                new.push((i, s, e, text));
-            } else {
+                && there.iter().all(|(te, t)| *te == e && whole_line(t));
+            if (met.is_some() && !stacks) || alone(i, s) {
                 return Added::Waits;
             }
+            new.push((i, s, e, text));
         }
         if new.is_empty() {
             return Added::Nothing;
@@ -1764,6 +1772,36 @@ mod tests {
         assert_eq!(
             (out.applied, out.files[0].text.as_str()),
             (2, "<http://x/a> <http://schema.org/name> \"a\" .\n")
+        );
+    }
+
+    /// B2/T3/b2-T3-6: Turtle in a `.rdf` or `.owl` file is Turtle by its
+    /// start. Each removal of an unused prefix keeps that start alone; the
+    /// two together leave `<s> <p> <o> .`, which reads as XML. One goes,
+    /// the other stays as a hint, and the file still reads as Turtle.
+    #[test]
+    fn fixes_never_change_what_a_sniffed_file_is_read_as() {
+        let text = "@prefix a: <http://a/> .\n\n@prefix b: <http://b/> .\n<s> <p> <o> .\n";
+        let settings = Settings::default();
+        for name in ["a.rdf", "a.owl"] {
+            let out = fix_all(&[file(name, text)], &settings, false);
+            assert_eq!(
+                (out.applied, out.files[0].text.as_str(), out.left),
+                (1, "\n@prefix b: <http://b/> .\n<s> <p> <o> .\n", 0),
+                "{name}"
+            );
+            let r = report(&out.files, &Options::default());
+            let codes: Vec<_> = r.files[0].problems.iter().map(code).collect();
+            assert_eq!(
+                (r.files[0].kind, codes),
+                ("turtle", vec![Some("unused-prefix")])
+            );
+        }
+        // A name that fixes the syntax: both go.
+        let out = fix_all(&[file("a.ttl", text)], &settings, false);
+        assert_eq!(
+            (out.applied, out.files[0].text.as_str()),
+            (2, "\n<s> <p> <o> .\n")
         );
     }
 

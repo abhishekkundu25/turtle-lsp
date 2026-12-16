@@ -8,6 +8,7 @@ use crate::syntax::lines::line_start;
 use crate::syntax::names::{
     declarable_namespace, is_pn_local, is_pn_prefix, newline, shorten, turtle_token_edits,
 };
+use crate::syntax::sniff::SNIFF_BYTES;
 use crate::syntax::{Form, PrefixDecl, Ref, Span, Syntax};
 use crate::vocab::VOCABS;
 use crate::workspace::{PREFIX_FILE, file_uri_name};
@@ -135,7 +136,9 @@ pub fn code_actions(
 /// Fill in the edit of a file-wide action returned without one; none in a
 /// document without prefixes ([`Syntax::has_prefixes`]: these actions are
 /// offered in Turtle and TriG only), which an action offered before the
-/// document's syntax changed can name.
+/// document's syntax changed can name; none either when the document has
+/// nothing left to rewrite, or the edit would change what the file is read
+/// as ([`keeps_kind`]).
 pub(crate) fn resolve(a: &Analysis, enc: Encoding, mut action: CodeAction) -> CodeAction {
     if !a.parsed.syntax.has_prefixes() {
         return action;
@@ -160,7 +163,9 @@ pub(crate) fn resolve(a: &Analysis, enc: Encoding, mut action: CodeAction) -> Co
         }
         _ => return action,
     };
-    action.edit = Some(workspace_edit(&uri, edits));
+    if !edits.is_empty() && keeps_kind(a, enc, &edits) {
+        action.edit = Some(workspace_edit(&uri, edits));
+    }
     action
 }
 
@@ -322,6 +327,10 @@ fn extract_edits(a: &Analysis, enc: Encoding, ns: &str, name: &str) -> Vec<TextE
             reps.push((r.span, format!("{name}:{}", &iri[ns.len()..])));
         }
     }
+    // No IRI left to write with the prefix: no declaration either.
+    if reps.is_empty() {
+        return Vec::new();
+    }
     let mut edits = vec![declaration_edit(a, enc, name, ns, u32::MAX)];
     edits.extend(text_edits(a, enc, reps));
     edits
@@ -428,7 +437,8 @@ pub(crate) struct Directive<'a> {
 }
 
 /// The edit that sorts the leading prefix block and drops duplicate and unused
-/// declarations, or None when that is unsafe or would change nothing.
+/// declarations, or None when that is unsafe, would change nothing, or
+/// would change what the file is read as ([`keeps_kind`]).
 fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
     let text: &str = &a.text;
     let block = leading_block(a)?;
@@ -469,10 +479,11 @@ fn organise(a: &Analysis, enc: Encoding) -> Option<TextEdit> {
         |name| keep_unused || used.contains(name),
         after_header,
     )?;
-    Some(TextEdit {
+    let edit = TextEdit {
         range: a.range(enc, span),
         new_text,
-    })
+    };
+    keeps_kind(a, enc, std::slice::from_ref(&edit)).then_some(edit)
 }
 
 /// The span to replace and its new text that sort a leading block of
@@ -635,6 +646,47 @@ pub fn apply(a: &Analysis, enc: Encoding, edits: &[TextEdit]) -> String {
         out.replace_range(s as usize..e as usize, t);
     }
     out
+}
+
+/// Whether `a` is read as the same syntax after `edits`. An edit can
+/// change that only where the content decided ([`Syntax::of`]): a file
+/// named `.owl` or `.rdf` ([`Syntax::by_content`]) whose text reads as the
+/// syntax it has. Turtle that loses its last `@prefix` line there can start
+/// with `<s> <p>`, which reads as XML. The sniff reads the start of the
+/// text ([`SNIFF_BYTES`]): only that much of the edited text is built, and
+/// nothing for edits past it.
+pub(crate) fn keeps_kind(a: &Analysis, enc: Encoding, edits: &[TextEdit]) -> bool {
+    let syntax = a.parsed.syntax;
+    if !Syntax::by_content(&a.uri) || Syntax::of_content(&a.text) != syntax {
+        return true;
+    }
+    let offset = |p| a.offset(enc, p).unwrap_or(0) as usize;
+    let mut spans: Vec<(usize, usize, &str)> = edits
+        .iter()
+        .map(|e| (offset(e.range.start), offset(e.range.end), &*e.new_text))
+        .collect();
+    spans.sort_by_key(|s| (s.0, s.1));
+    let (mut head, mut at) = (String::new(), 0);
+    for (start, end, new_text) in spans {
+        if start < at || head.len() + (start - at) >= SNIFF_BYTES {
+            break;
+        }
+        head.push_str(&a.text[at..start]);
+        head.push_str(new_text);
+        at = end.max(start);
+    }
+    if at == 0 && head.is_empty() {
+        return true;
+    }
+    let mut end = a
+        .text
+        .len()
+        .min(at + SNIFF_BYTES.saturating_sub(head.len()));
+    while !a.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    head.push_str(&a.text[at..end.max(at)]);
+    Syntax::of_content(&head) == syntax
 }
 
 /// All edits of an action for `uri`, resolving it first if needed.
@@ -807,6 +859,33 @@ mod tests {
                 "{syntax:?}"
             );
         }
+    }
+
+    /// B2/T3/b2-T3-7: Extract prefix offered while the document had an IRI
+    /// of the namespace, resolved after that IRI went away: no edit. It
+    /// once inserted the declaration alone, an unused prefix.
+    #[test]
+    fn an_extract_with_no_iri_left_resolves_to_nothing() {
+        let uri = "file:///t/doc.ttl";
+        let offered_on = "<http://example.org/x> <urn:p> <urn:o> .\n";
+        let before = analysis(uri, offered_on);
+        let at = params(&before, offered_on.find("example").unwrap());
+        let lazy = code_actions(&before, Encoding::Utf16, &at, true)
+            .into_iter()
+            .find_map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) if c.title.starts_with("Extract prefix") => {
+                    Some(c)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            resolve(&before, Encoding::Utf16, lazy.clone())
+                .edit
+                .is_some()
+        );
+        let now = analysis(uri, "<urn:s> <urn:p> <urn:o> .\n");
+        assert_eq!(resolve(&now, Encoding::Utf16, lazy.clone()), lazy);
     }
 
     #[test]
@@ -989,6 +1068,33 @@ mod tests {
             format!(
                 "@prefix a: <http://a/> .\n@prefix b: <http://b/> . # bee\nPREFIX c: <http://c/>\n{use_all}"
             )
+        );
+    }
+
+    /// B2/T3/b2-T3-6: a `.owl` or `.rdf` file is read as its content says.
+    /// Turtle that loses its only `@prefix` line there starts with
+    /// `<s> <p>`, which reads as XML: Organise prefixes is not offered. With
+    /// a name that fixes the syntax, or a start that still reads as Turtle,
+    /// it is.
+    #[test]
+    fn organise_keeps_the_syntax_a_sniffed_file_is_read_as() {
+        let unused = "@prefix ex: <http://example.org/> .\n<s> <p> <o> .\n";
+        let organised = |uri: &str, text: &str| {
+            let a = analysis(uri, text);
+            let edit = organise(&a, Encoding::Utf16)?;
+            Some(apply(&a, Encoding::Utf16, &[edit]))
+        };
+        for uri in ["file:///t/a.rdf", "file:///t/a.owl", "file:///t/A.OWL"] {
+            assert_eq!(organised(uri, unused), None, "{uri}");
+        }
+        assert_eq!(
+            organised("file:///t/a.ttl", unused).as_deref(),
+            Some("\n<s> <p> <o> .\n")
+        );
+        let absolute = "@prefix ex: <http://example.org/> .\n<urn:s> <urn:p> <urn:o> .\n";
+        assert_eq!(
+            organised("file:///t/a.rdf", absolute).as_deref(),
+            Some("\n<urn:s> <urn:p> <urn:o> .\n")
         );
     }
 

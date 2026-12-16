@@ -11,7 +11,7 @@ use super::diagnostics::{self, Found, SOURCE};
 use super::prefixes::{declaration_edit, declaration_keyword, declarations_edit};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::curation::{self, LABEL_WHITESPACE};
-use crate::features::refactor::text_edits_in;
+use crate::features::refactor::{keeps_kind, text_edits_in};
 use crate::jsonld;
 use crate::jsonld::context_edit::Tokens;
 use crate::knowledge::Knowledge;
@@ -436,21 +436,23 @@ impl<'a> Fixer<'a> {
         })
     }
 
+    /// The quick fix `title` for `d`; none when its edits would change what
+    /// the file is read as ([`keeps_kind`]).
     fn quick(
         &self,
         title: String,
         d: &Diagnostic,
         edits: Vec<TextEdit>,
         preferred: bool,
-    ) -> CodeAction {
-        CodeAction {
+    ) -> Option<CodeAction> {
+        keeps_kind(self.a, self.enc, &edits).then(|| CodeAction {
             title,
             kind: Some(CodeActionKind::QUICKFIX),
             diagnostics: Some(vec![d.clone()]),
             edit: self.edit(edits),
             is_preferred: Some(preferred),
             ..Default::default()
-        }
+        })
     }
 
     /// The quick fixes for `d` alone, preferred first among them as the
@@ -484,7 +486,7 @@ impl<'a> Fixer<'a> {
                 let mut out = Vec::new();
                 for (i, c) in candidates.iter().enumerate() {
                     let edit = self.declaration(&prefix, &c.namespace, at);
-                    out.push(self.quick(
+                    out.extend(self.quick(
                         candidate_title(&prefix, c, keyword),
                         d,
                         vec![edit],
@@ -496,7 +498,7 @@ impl<'a> Fixer<'a> {
                         continue;
                     };
                     let edit = self.declaration(&prefix, &c.namespace, at);
-                    out.push(self.quick(
+                    out.extend(self.quick(
                         format!("Add prefix '{prefix}:' and import <{onto}>"),
                         d,
                         vec![edit, insert],
@@ -523,7 +525,12 @@ impl<'a> Fixer<'a> {
                     range: a.range(enc, Span::new(at as u32, (at + del) as u32)),
                     new_text,
                 };
-                vec![self.quick(format!("Add {member} to the @context"), d, vec![edit], true)]
+                Vec::from_iter(self.quick(
+                    format!("Add {member} to the @context"),
+                    d,
+                    vec![edit],
+                    true,
+                ))
             }
             "unused-prefix" | "duplicate-prefix" => {
                 let title = if code == "unused-prefix" {
@@ -541,7 +548,7 @@ impl<'a> Fixer<'a> {
                 };
                 let span = removal(&a.text, span);
                 let edits = self.text_edits(vec![(span, String::new())]);
-                vec![self.quick(title.to_string(), d, edits, true)]
+                Vec::from_iter(self.quick(title.to_string(), d, edits, true))
             }
             "unknown-term" | crate::features::lint::CODE => {
                 let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
@@ -552,7 +559,7 @@ impl<'a> Fixer<'a> {
                     return Vec::new();
                 };
                 let edits = self.text_edits(vec![(span, replace.clone())]);
-                vec![self.quick(format!("Change to '{replace}'"), d, edits, true)]
+                Vec::from_iter(self.quick(format!("Change to '{replace}'"), d, edits, true))
             }
             LABEL_WHITESPACE => {
                 let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
@@ -572,7 +579,12 @@ impl<'a> Fixer<'a> {
                     // no quick fix writes OWL Functional syntax or OWL/XML.
                     Family::ReadOnly => return Vec::new(),
                 };
-                vec![self.quick("Trim the label's whitespace".to_string(), d, edits, true)]
+                Vec::from_iter(self.quick(
+                    "Trim the label's whitespace".to_string(),
+                    d,
+                    edits,
+                    true,
+                ))
             }
             _ => Vec::new(),
         }
