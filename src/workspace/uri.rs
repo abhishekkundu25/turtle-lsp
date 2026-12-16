@@ -80,15 +80,20 @@ fn normalize_drive(path: PathBuf) -> PathBuf {
 /// stay as written: `a.ttl?revision=1` is a document of its own, a view of
 /// the file ([`is_view`]), and not `a.ttl`.
 pub(crate) fn normalize_uri(uri: &str) -> String {
-    let (file, view) = uri.split_at(uri.find(['?', '#']).unwrap_or(uri.len()));
-    file_key(file) + view
+    let file = file_part(uri);
+    file_key(file) + &uri[file.len()..]
+}
+
+/// `uri` up to its query and its fragment: for a `file:` URI, the file.
+pub(super) fn file_part(uri: &str) -> &str {
+    &uri[..uri.find(['?', '#']).unwrap_or(uri.len())]
 }
 
 /// Whether the document key `key` names a view of a file and not the file:
 /// a `file:` URI with a query or a fragment, as an editor gives a revision
 /// it shows in a diff.
 pub(super) fn is_view(key: &str) -> bool {
-    key.starts_with("file:") && key.contains(['?', '#'])
+    key.starts_with("file:") && file_part(key).len() < key.len()
 }
 
 /// The file a `file:` URI names, in the one spelling of [`normalize_uri`]:

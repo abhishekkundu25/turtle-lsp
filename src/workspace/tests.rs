@@ -343,6 +343,36 @@ fn a_view_of_a_file_is_diagnosed_but_not_registered() {
     }
 }
 
+/// A view is of the kind its file's name gives: the name ends before the
+/// query and the fragment.
+#[test]
+fn a_view_has_the_kind_of_its_file() {
+    for (view, kind) in [
+        (
+            "file:///w/a.jsonld?revision=1",
+            DocKind::Rdf(Syntax::JsonLd),
+        ),
+        ("file:///w/a.trig#top", DocKind::Rdf(Syntax::TriG)),
+        ("file:///w/q.rq?revision=1", DocKind::Sparql),
+        ("file:///w/q.rq#L3", DocKind::Sparql),
+        ("file:///w/a.ttl?name=q.rq", DocKind::Rdf(Syntax::Turtle)),
+        (
+            "file:///w/a.ttl?at=x/y.jsonld",
+            DocKind::Rdf(Syntax::Turtle),
+        ),
+    ] {
+        for id in [None, Some("turtle"), Some("plaintext")] {
+            assert_eq!(DocKind::of(id, view, ""), kind, "{view} {id:?}");
+        }
+    }
+    let mut ws = Workspace::default();
+    let view = "file:///w/ctx.jsonld?revision=1";
+    ws.open_doc(view.into(), CTX.into(), 1);
+    let a = ws.analysis(view).unwrap();
+    assert_eq!(a.parsed.syntax, Syntax::JsonLd);
+    assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
+}
+
 #[test]
 fn jsonld_documents_are_rdf_and_parse_without_turtle_errors() {
     assert_eq!(
@@ -2076,6 +2106,19 @@ fn a_context_reference_with_a_fragment_is_its_file() {
     assert_eq!(fx.dirty, Dirty::AllOpen);
     assert_eq!(triples(&mut ws), 1);
     ws.close_doc(&ctx);
+    assert_eq!(triples(&mut ws), 1);
+
+    // A view of the context file is not the file: no document reads it,
+    // and its edits, its save and its close are no change of the context.
+    let view = format!("{ctx}?revision=1");
+    let fx = ws.open_doc(view.clone(), r#"{"@context": {"name": null}}"#.into(), 1);
+    assert_eq!(fx.dirty, Dirty::One(view.clone()));
+    assert_eq!(triples(&mut ws), 1);
+    let fx = ws.change_doc(&view, 2, vec![full("{}")], Encoding::Utf16);
+    assert_eq!(fx.dirty, Dirty::One(view.clone()));
+    for fx in [ws.save_doc(&view), ws.close_doc(&view)] {
+        assert!(!fx.knowledge && fx.reparse.is_empty(), "{fx:?}");
+    }
     assert_eq!(triples(&mut ws), 1);
 }
 

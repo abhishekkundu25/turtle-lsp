@@ -4,7 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::Effects;
-use super::{Doc, DocKind, Workspace, canonical, file_key, path_to_uri, uri_to_path};
+use super::{Doc, DocKind, Workspace, canonical, file_key, is_view, path_to_uri, uri_to_path};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -236,6 +236,10 @@ impl Workspace {
     /// documents that use it are analyzed again, and, with `disk`, the
     /// indexed ones are parsed again. Whether any document uses it.
     pub(crate) fn context_changed(&mut self, url: &str, disk: bool) -> bool {
+        // A view of a context file is not the file: no document reads it.
+        if is_view(url) {
+            return false;
+        }
         if disk {
             self.context_changes += 1;
         }

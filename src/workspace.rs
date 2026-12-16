@@ -72,13 +72,13 @@ use prefixes::{PrefixEntry, is_prefix_uri};
 pub(crate) use sparql_files::SPARQL_REFRESHES;
 use sparql_files::SparqlFile;
 pub(crate) use sparql_files::SparqlFreshness;
-use uri::is_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use uri::real;
 pub(crate) use uri::{
     as_uri, canonical, file_key, file_path_of, file_uri_name, file_url_of, normalize_uri,
     path_to_uri, uri_to_path,
 };
+use uri::{file_part, is_view};
 
 pub(crate) const PREFIX_FILE: &str = "prefixes.ttl";
 pub(crate) const SKIP_DIRS: &[&str] = &[
@@ -114,8 +114,11 @@ impl DocKind {
     /// SPARQL when the client says `sparql`, or when it sends no language id,
     /// one this server does not know, or the generic `turtle`, and the name
     /// is a SPARQL file's ([`is_sparql_name`]). Otherwise RDF, as
-    /// [`Syntax::of`] decides from the language id, the name and `text`.
+    /// [`Syntax::of`] decides from the language id, the name and `text`. A
+    /// view of a file has the file's name: it ends before the query and the
+    /// fragment.
     pub(crate) fn of(language_id: Option<&str>, uri: &str, text: &str) -> DocKind {
+        let uri = if is_view(uri) { file_part(uri) } else { uri };
         if language_id.is_some_and(|id| id.eq_ignore_ascii_case("sparql")) {
             return DocKind::Sparql;
         }

@@ -10,7 +10,7 @@ use crate::jsonld::rename;
 use crate::jsonld::source::{DefId, Definition, Origin, UseKind};
 use crate::knowledge::{Knowledge, Source};
 use crate::syntax::{Span, Syntax};
-use crate::workspace::{file_key, uri_to_path};
+use crate::workspace::{file_key, normalize_uri, uri_to_path};
 use lsp_types::{Location, TextEdit, Uri};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -262,7 +262,8 @@ pub(crate) fn term_rename(
                 Some(d.key),
             )?;
             out.push_spans(&a.uri, &a.text, enc, edits)?;
-            (file_key(&a.uri), Vec::new())
+            // The document's own key: a view of a file is not the file.
+            (normalize_uri(&a.uri), Vec::new())
         }
         Origin::File(url) => {
             let (file_uri, file_text) =
@@ -279,7 +280,7 @@ pub(crate) fn term_rename(
         if src != Source::External
             && other.parsed.syntax == Syntax::JsonLd
             && other.uri != a.uri
-            && file_key(&other.uri) != file_uri
+            && normalize_uri(&other.uri) != file_uri
         {
             docs.push(other);
         }
@@ -473,5 +474,32 @@ mod tests {
         for (i, (name, _)) in files.iter().enumerate() {
             assert_eq!(triples(&mut ws, name), before[i], "{name}");
         }
+    }
+
+    /// A view of a context file (a revision in a diff) is not the file: a
+    /// term renamed in the view is renamed there alone. The documents that
+    /// use the file keep the term the file still defines.
+    #[test]
+    fn a_rename_in_a_view_of_a_context_file_edits_the_view_alone() {
+        let dir = TempDir::new("view-rename");
+        let ctx = r#"{"@context": {"name": "http://ex.org/name"}}"#;
+        let user = r#"{"@context": "ctx.jsonld", "@id": "http://ex.org/a", "name": "A"}"#;
+        let mut ws = Workspace::new(vec![dir.0.clone()], PrefixMap::default());
+        let uri = |name: &str| path_to_uri(&dir.0.join(name)).unwrap();
+        std::fs::write(dir.0.join("ctx.jsonld"), ctx).unwrap();
+        std::fs::write(dir.0.join("a.jsonld"), user).unwrap();
+        ws.index_paths(Workspace::scan_roots(std::slice::from_ref(&dir.0)));
+        ws.open_doc(uri("a.jsonld"), user.into(), 1);
+        let view = format!("{}?revision=1", uri("ctx.jsonld"));
+        ws.open_doc(view.clone(), ctx.into(), 1);
+        let a = ws.analysis(&view).unwrap();
+        let t = term_at(&a, ctx.find("name").unwrap() as u32 + 1).expect("the term");
+        let changes = term_rename(&a, ws.knowledge(), Encoding::Utf16, t, "label").unwrap();
+        let edited: Vec<&str> = changes.keys().map(|u| u.as_str()).collect();
+        assert_eq!(edited, [view.as_str()]);
+        assert_eq!(
+            apply(ctx, &changes.values().next().unwrap()[..]),
+            r#"{"@context": {"label": "http://ex.org/name"}}"#
+        );
     }
 }
