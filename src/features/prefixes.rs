@@ -386,13 +386,13 @@ impl DerefMut for Scope {
 
 /// The keyword a declaration added to `a` starts with, in the style the
 /// document already uses: `PREFIX` when its last declaration is SPARQL-style,
-/// else `@prefix`.
+/// else `@prefix`. A Turtle or TriG declaration starts with its keyword,
+/// and only `@prefix` with `@`: no token is read.
 pub(crate) fn declaration_keyword(a: &Analysis) -> &'static str {
-    let sparql = a.parsed.prefixes.last().is_some_and(|p: &PrefixDecl| {
-        a.tokens()
-            .iter()
-            .any(|t| t.start == p.span.start && t.kind == Kind::SparqlPrefix)
-    });
+    let sparql = a.parsed.syntax.has_prefixes()
+        && a.parsed.prefixes.last().is_some_and(|p: &PrefixDecl| {
+            a.text.as_bytes().get(p.span.start as usize) != Some(&b'@')
+        });
     if sparql { "PREFIX" } else { "@prefix" }
 }
 
@@ -782,6 +782,46 @@ mod tests {
             true,
         );
         assert_eq!(declaration_point(&a, u32::MAX), (25, false));
+    }
+
+    /// A1/S1/S1-5: the keyword of each fix's title is found from the last
+    /// declaration alone, not by a scan of the tokens per fix: N and 2N
+    /// undeclared uses (N = 1,500) after an `@prefix` declaration, checked
+    /// with fixes, take about twice the time. Short runs, the best of 15
+    /// each, so that one the loaded machine does not interrupt is among
+    /// them; at most 2.2 times plus half a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_fixes_for_many_undeclared_uses_after_an_at_prefix_are_linear() {
+        use crate::batch::{BatchFile, Options, analyse};
+        let time = |n: usize| {
+            let mut text = String::from("@prefix ex: <http://example.org/> .\n");
+            for i in 0..n {
+                text.push_str(&format!("ex:s{i} foaf:name \"n{i}\" .\n"));
+            }
+            let files = [BatchFile::named("a.ttl", text, false)];
+            let opts = Options {
+                fixes: true,
+                ..Options::default()
+            };
+            let run = || {
+                let start = std::time::Instant::now();
+                let r = analyse(&files, &Default::default(), &opts);
+                assert_eq!(r.files[0].problems.len(), n);
+                assert!(
+                    r.files[0].problems[0].fixes[0]
+                        .title
+                        .starts_with("Add @prefix foaf:")
+                );
+                start.elapsed()
+            };
+            (0..15).map(|_| run()).min().unwrap().as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_500), time(3_000));
+        assert!(
+            large <= 2.2 * small + 0.5,
+            "1,500 uses {small:.2} ms, 3,000 {large:.2} ms"
+        );
     }
 
     #[test]

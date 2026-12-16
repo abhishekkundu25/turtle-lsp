@@ -649,7 +649,12 @@ fn undeclared_prefixes(a: &Analysis, k: &Knowledge, mk: &Mk, out: &mut Vec<Diagn
         let cands = candidates
             .entry(u.name.as_str())
             .or_insert_with(|| prefix_candidates(&u.name, k));
-        add_prefix_note(&mut d, &u.name, cands, "@prefix");
+        add_prefix_note(
+            &mut d,
+            &u.name,
+            cands,
+            super::prefixes::declaration_keyword(a),
+        );
         out.push(d);
     }
 }
@@ -883,6 +888,24 @@ mod tests {
             at.to_string(),
             replace.map(str::to_string),
         )
+    }
+
+    /// A1/S8/S8-10: the `undeclared-prefix` message suggests the line in
+    /// the style of the document's declarations.
+    #[test]
+    fn the_undeclared_prefix_note_uses_the_documents_keyword() {
+        let message = |text: &str| {
+            let a = Analysis::new("file:///x/a.ttl".into(), text, Arc::default(), false);
+            diagnostics(&a, &Knowledge::default(), Encoding::Utf8)
+                .into_iter()
+                .find(|d| d.message.starts_with("Undeclared prefix"))
+                .unwrap()
+                .message
+        };
+        let sparql = message("PREFIX ex: <urn:ex:>\nfoaf:a ex:p 1 .\n");
+        assert!(sparql.contains("(add PREFIX foaf: <"), "{sparql}");
+        let turtle = message("@prefix ex: <urn:ex:> .\nfoaf:a ex:p 1 .\n");
+        assert!(turtle.contains("(add @prefix foaf: <"), "{turtle}");
     }
 
     #[test]
