@@ -187,7 +187,9 @@ enum C {
     Property(ShapeIx),
     Qualified {
         shape: ShapeIx,
-        siblings: Rc<Vec<ShapeIx>>,
+        /// The qualified value shapes of the parents' property shapes,
+        /// `shape` among them.
+        siblings: Rc<[ShapeIx]>,
         count: u64,
         max: bool,
     },
@@ -572,6 +574,8 @@ struct Compiler<'g, 'a> {
     pending: Vec<(Id, ShapeIx)>,
     components: Vec<Component>,
     failures: Vec<Failure>,
+    /// The qualified value shapes of each parent's property shapes.
+    qualified: FxHashMap<Id, Rc<[ShapeIx]>>,
 }
 
 impl Compiler<'_, '_> {
@@ -921,6 +925,23 @@ impl Compiler<'_, '_> {
         }
     }
 
+    /// The qualified value shapes of the property shapes of `parent`, found
+    /// once for all its children.
+    fn qualified_of(&mut self, parent: Id) -> Rc<[ShapeIx]> {
+        if let Some(found) = self.qualified.get(&parent) {
+            return found.clone();
+        }
+        let (g, v) = (self.g, vocab::get());
+        let mut nodes: Vec<Id> = g
+            .objects(parent, v.property)
+            .flat_map(|ps| g.objects(ps, v.qualified_value_shape))
+            .collect();
+        dedup(&mut nodes);
+        let found: Rc<[ShapeIx]> = self.shapes(nodes).into();
+        self.qualified.insert(parent, found.clone());
+        found
+    }
+
     /// `sh:qualifiedValueShape` with its counts and, when asked, the sibling
     /// shapes its conforming values must not conform to.
     fn qualified(&mut self, node: Id, q: Id, own: &[(u32, Iri, Id)], shape: &mut Shape) {
@@ -929,21 +950,23 @@ impl Compiler<'_, '_> {
         let disjoint = own
             .iter()
             .any(|t| t.1 == v.qualified_disjoint && self.is_true(t.2));
-        let mut siblings = Vec::new();
-        if disjoint {
+        let siblings: Rc<[ShapeIx]> = if !disjoint {
+            Rc::from([])
+        } else {
             let parents: Vec<Id> = g.subjects(v.property, node).collect();
-            for parent in parents {
-                let props: Vec<Id> = g.objects(parent, v.property).collect();
-                for ps in props {
-                    for sib in g.objects(ps, v.qualified_value_shape).collect::<Vec<_>>() {
-                        if sib != q && !siblings.contains(&sib) {
-                            siblings.push(sib);
-                        }
+            match parents.as_slice() {
+                &[parent] => self.qualified_of(parent),
+                _ => {
+                    let mut all: Vec<ShapeIx> = Vec::new();
+                    for parent in parents {
+                        all.extend(self.qualified_of(parent).iter());
                     }
+                    all.sort_unstable();
+                    all.dedup();
+                    all.into()
                 }
             }
-        }
-        let siblings = Rc::new(self.shapes(siblings));
+        };
         let qs = self.shape(q);
         for &(ti, p, o) in own {
             let max = if p == v.qualified_min_count {
@@ -1351,10 +1374,11 @@ impl Run<'_, '_, '_> {
         answer
     }
 
-    /// Whether `x` conforms to any of `shapes`; stops at one it conforms to.
-    fn conforms_to_any(&mut self, shapes: &[ShapeIx], x: Id) -> Option<bool> {
+    /// Whether `x` conforms to any of `shapes` but `but`; stops at one it
+    /// conforms to.
+    fn conforms_to_any(&mut self, shapes: &[ShapeIx], but: Option<ShapeIx>, x: Id) -> Option<bool> {
         let mut answer = Some(false);
-        for &s in shapes {
+        for &s in shapes.iter().filter(|&&s| Some(s) != but) {
             match self.conforms(s, x) {
                 Some(true) => return Some(true),
                 Some(false) => {}
@@ -1649,7 +1673,9 @@ impl Run<'_, '_, '_> {
                 }
             }),
             C::And(ss) => combined(self, sink, ss, Self::conforms_to_all),
-            C::Or(ss) => combined(self, sink, ss, Self::conforms_to_any),
+            C::Or(ss) => combined(self, sink, ss, |run, ss, x| {
+                run.conforms_to_any(ss, None, x)
+            }),
             C::Xone(ss) => combined(self, sink, ss, Self::conforms_to_one),
             C::Node(s) => self.each(values, sink, |run, x, sink| {
                 if let Some(false) = run.conforms(*s, x) {
@@ -1675,7 +1701,7 @@ impl Run<'_, '_, '_> {
                         if shape == Some(false) {
                             return shape;
                         }
-                        match run.conforms_to_any(siblings, x) {
+                        match run.conforms_to_any(siblings, Some(*q), x) {
                             Some(true) => Some(false),
                             Some(false) => shape,
                             None => None,
@@ -2293,6 +2319,7 @@ fn report_known(
         pending: Vec::new(),
         components: components(g),
         failures: Vec::new(),
+        qualified: FxHashMap::default(),
     };
     let roots: Vec<(ShapeIx, &model::Shape)> = roots(g, &model)
         .into_iter()

@@ -12,7 +12,7 @@ when it asks `conforms_to_any`. The per-child list and the `contains` scan
 are deleted.
 
 **Blocked by:** 01 (lock: `Compiler`); runs beside 03 (separate hunks).
-**Status:** todo. **Size:** S.
+**Status:** done. **Size:** S.
 
 Files: **`src/shacl/validate.rs`** (`Compiler` ~:537-548 and its two initialisers, `qualified` ~:847-891, `C::Qualified` ~:1500), **`src/shacl/validate/tests.rs`** (the `Compiler { .. }` literal of `every_constraint_loop_is_metered` ~:1604).
 

@@ -1670,6 +1670,89 @@ fn timing_equals_over_large_value_sets_is_linear() {
     }
 }
 
+/// `n` property shapes under one node shape, each with its own qualified
+/// value shape and `sh:qualifiedValueShapesDisjoint true`: each has the
+/// other `n - 1` as siblings.
+fn disjoint_siblings(n: usize) -> String {
+    let mut body = String::from("ex:S sh:targetNode ex:x .\n");
+    for k in 0..n {
+        body.push_str(&format!(
+            "ex:S sh:property ex:P{k} .\nex:P{k} sh:path ex:p{k} ; sh:qualifiedValueShape ex:Q{k} ; sh:qualifiedMinCount 0 ; sh:qualifiedValueShapesDisjoint true .\nex:Q{k} sh:nodeKind sh:IRI .\n"
+        ));
+    }
+    body
+}
+
+/// The median times of `small` and `large`: one run of each to warm up,
+/// then seven rounds that alternate them, so that the one run first in
+/// the process gets no head start on a loaded machine, and one fast or
+/// slow round does not decide.
+fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> (f64, f64) {
+    let time = |f: &mut dyn FnMut()| {
+        let start = Instant::now();
+        f();
+        start.elapsed().as_secs_f64()
+    };
+    time(small);
+    time(large);
+    let (mut s, mut l): (Vec<f64>, Vec<f64>) = (0..7).map(|_| (time(small), time(large))).unzip();
+    s.sort_by(f64::total_cmp);
+    l.sort_by(f64::total_cmp);
+    (s[3], l[3])
+}
+
+/// A4-12: the siblings were found again for each child, with a scan of a
+/// growing list: cubic in the children (base, best of three with the
+/// parse: 0.137 s for 1,600 children, 0.851 s for 3,200). Now twice the
+/// children take at most 2.2 times the time (median of seven rounds);
+/// N = 80,000, as 1,600 take about 2 ms.
+#[test]
+fn timing_disjoint_qualified_siblings_compile_in_linear_time() {
+    let graph = |n: usize| {
+        let p = parse(
+            &format!("{HEAD}{}", disjoint_siblings(n)),
+            &PrefixMap::default(),
+            Syntax::Turtle,
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        p
+    };
+    let (small, large) = (graph(80_000), graph(160_000));
+    let (small, large) = (Graph::new(&[&small.triples]), Graph::new(&[&large.triples]));
+    let validate = |g: &Graph| {
+        let r = report_over(
+            g,
+            Arc::new(|| false),
+            None,
+            MIN_BATCH,
+            Budget::default(),
+            |_| true,
+            now,
+        )
+        .unwrap();
+        assert_eq!((r.results.len(), r.failures.len()), (0, 0));
+    };
+    let (n, two_n) = median_alternating(&mut || validate(&small), &mut || validate(&large));
+    assert!(n >= 0.02, "{n}");
+    assert!(two_n <= 2.2 * n, "{n} {two_n}");
+}
+
+/// A child of two parents has the qualified value shapes of both as
+/// siblings: ex:a conforms to ex:QA (a sibling through ex:A), ex:b to
+/// ex:QB (through ex:B), so neither counts for ex:P under either root.
+#[test]
+fn a_qualified_child_of_two_parents_has_the_siblings_of_both() {
+    let shapes = "ex:A sh:targetNode ex:x ; sh:property ex:P , ex:PA .\nex:B sh:targetNode ex:x ; sh:property ex:P , ex:PB .\nex:P sh:path ex:p ; sh:qualifiedValueShape ex:QP ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true .\nex:PA sh:path ex:p ; sh:qualifiedValueShape ex:QA .\nex:QP sh:nodeKind sh:IRI .\nex:QA sh:hasValue ex:a .\nex:QB sh:hasValue ex:b .\nex:x ex:p ex:a , ex:b .\n";
+    let (found, failures) = named(&format!(
+        "{shapes}ex:PB sh:path ex:p ; sh:qualifiedValueShape ex:QB ."
+    ));
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(found, ["x None QualifiedMinCountConstraintComponent"; 2]);
+    // Without ex:QB as a sibling, ex:b counts.
+    let (found, _) = named(&format!("{shapes}ex:PB sh:path ex:p ."));
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// A SELECT whose solutions are every pair of triples: 25 million over
 /// 5,000. It used to collect them all (11.7 GB) before the cap.
 #[test]
@@ -1971,6 +2054,7 @@ fn every_constraint_loop_is_metered() {
         pending: Vec::new(),
         components: components(&g),
         failures: Vec::new(),
+        qualified: FxHashMap::default(),
     };
     for s in roots(&g, &model) {
         comp.shape(s.node);

@@ -14,7 +14,7 @@ earlier waves move some of them.
 | 01 | [A malformed shape parameter is a failure](01-malformed-parameters.md) | `A1/A4/A4-11` (+dup `A1/S7/S7-9`), `B1/S7/B1-S7-2`, `B1/S7/B1-S7-3`, `A1/A4/A4-03` | done | — | **`src/shacl/validate.rs`** (`number` ~:530, `Compiler::build` ~:645-726), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (one visibility), **`src/shacl/validate/tests.rs`** |
 | 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | done | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
 | 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | done | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
-| 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
+| 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | done | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
 | 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | done | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
 | 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | done | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
 | 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
@@ -264,6 +264,20 @@ Each has a recommendation the ticket is written for.
   98 cases pass on the base, 98 with the fix. The doc comment of
   `ValidationResult::messages` ("for SPARQL, the constraint's or
   validator's") is now short of the order; that hunk is ticket 19's.
+- **04:** the timing test uses N = 80,000 children, not the ticket's
+  1,600: with the fix 1,600 take about 2 ms, below the 20 ms floor. The
+  red was seen at the ticket's N (best of three with the parse: 0.137 s
+  for 1,600, 0.851 s for 3,200, 6.2x); the base is cubic and cannot finish
+  80,000 in 120 s. The test builds both graphs first, times only the
+  validation, runs each size once to warm up, then alternates the two
+  sizes for seven rounds and compares the medians: the size timed first
+  in a process ran about two times faster on the loaded machine, and the
+  minimum picked a lone fast round. At load 24 the rounds give 2.0 to 2.1
+  times; at load 50 the larger size loses more to cache contention (2.4
+  to 2.6 times) and the test fails. The work is linear: the SHACL part of
+  `check` (`check` minus `check --no-shacl`) retires 0.27e9, 0.49e9 and
+  0.99e9 instructions for 20,000, 40,000 and 80,000 children. One run on a
+  quiet machine is needed before merge.
 
 ## Follow-ups
 
@@ -293,6 +307,8 @@ Each has a recommendation the ticket is written for.
 - A year past `i64` is refused as ill formed; XSD years have no bound.
 - TurbOWL exports no list of its rule codes; an export would let `codes`
   list them without a copy (10-D).
+- A qualified child of several parents builds its own union of their
+  sibling lists (ticket 04); only a child of one parent shares the list.
 
 ## Coverage
 
