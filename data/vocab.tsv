@@ -12042,7 +12042,7 @@ term	List_of_Float	C
 term	Valarm	C			Provide a grouping of component properties that define an alarm.
 term	Value_CAL-ADDRESS	C			
 term	Value_DATE	C			
-term	Value_DATE-TIME	C			
+term	Value_DATE-TIME	D			
 term	Value_DURATION	C			
 term	Value_PERIOD	C			
 term	Value_RECUR	C			
@@ -12077,7 +12077,7 @@ term	contact	P			The property is used to represent contact information or altern
 term	count	P		COUNT	
 term	created	P			This property specifies the date and time that the calendar information was created by the calendar user agent in the calendar store. Note: This is analogous to the creation date and time for a file in the file system.			Value_DATE-TIME
 term	cutype	P			To specify the type of calendar user specified by the property.
-term	dateTime	C			
+term	dateTime	D			
 term	daylight	P		DAYLIGHT	
 term	delegatedFrom	P			To specify the calendar users that have delegated their participation to the calendar user specified by the property.
 term	delegatedTo	P			To specify the calendar users to whom the calendar user specified by the property has delegated participation.
