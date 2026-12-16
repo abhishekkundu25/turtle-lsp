@@ -968,12 +968,10 @@ impl Placer<'_, '_, '_> {
                 let cell = |t: &(u32, &crate::rdf::graph::GTriple)| {
                     t.1.p.strip_prefix(RDF) == Some("first")
                 };
-                let (t, _) = self
-                    .g
-                    .incoming(node)
-                    .filter(ws)
-                    .filter(data)
-                    .min_by_key(cell)?;
+                let stated = || self.g.incoming(node).filter(ws).filter(data);
+                let (t, _) = stated()
+                    .find(|t| !cell(t))
+                    .or_else(|| stated().find(cell))?;
                 let (d, tr) = self.origin(t);
                 Some((d, tr.o_span))
             }
@@ -1579,6 +1577,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(covered(&out, "file:///w/data.ttl", &data), ["\"BAD1\""]);
+    }
+
+    /// Neon re-check of review fix 5: a result on a literal looks at the
+    /// triples that state it until the first data triple, not at all of
+    /// them. N shapes each fail on "x", which N triples state: twice of
+    /// both take at most 2.2 times the time plus 5 ms (median of seven
+    /// alternating rounds); reading all of them is N times N.
+    #[test]
+    fn timing_a_literal_result_reads_the_first_triple_that_states_it() {
+        let docs = |n: usize| {
+            let mut shapes = HEAD.to_string();
+            for k in 0..n {
+                shapes.push_str(&format!(
+                    "ex:S{k} sh:targetNode \"x\" ; sh:pattern \"^y{k}$\" .\n"
+                ));
+            }
+            let data: String = (0..n)
+                .map(|i| format!("<http://example.com/n{i}> <http://example.com/p> \"x\" .\n"))
+                .collect();
+            vec![
+                analysis("file:///w/shapes.ttl", &shapes),
+                analysis("file:///w/data.ttl", &data),
+            ]
+        };
+        let (small, large) = (docs(2_000), docs(4_000));
+        let shown = |docs: &[(Source, Arc<Analysis>)]| {
+            let out = run(&job(docs.to_vec(), 100_000_000), &|| false).unwrap();
+            assert!(!out.contains_key("file:///w/shapes.ttl"));
+        };
+        let (small, large) =
+            crate::shacl::validate::tests::median_alternating(&mut || shown(&small), &mut || {
+                shown(&large)
+            });
+        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
     }
 
     /// The class of S7-13, over the fixture workspaces: with a shape that
