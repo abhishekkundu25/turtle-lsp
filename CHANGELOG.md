@@ -4,6 +4,16 @@
 
 ### Changed
 
+- **`format` and `check --fix` no longer sync each file to disk** before
+  they rename the new text over it. The rename still replaces a file in
+  one step, so a reader sees the old text or the new; only a power loss
+  just after the run can lose the new text. Rewriting many files is much
+  faster.
+- **A `file:` URI with a query or a fragment is a view of its file**, such
+  as the `a.ttl?revision=1` an editor opens for a diff. A view gets its own
+  diagnostics, hover and formatting from its own text, and adds nothing to
+  the workspace: rename, references, reasoning and SHACL read the file, not
+  the view. A rename started in a view edits only the view.
 - **JSON-LD parses faster.** On a 30,000-line document a parse takes about
   15% less time and makes 18% fewer allocations, and a keystroke about 11%
   less time. An object with no duplicate key is read without a copy of its
@@ -13,6 +23,115 @@
 
 ### Fixed
 
+- **`format` and `check --fix` keep a save made while they write.** They
+  compared the file with the text they had read only before they wrote
+  their temporary file, so a save in the editor during the write was
+  overwritten without a word. They now compare as the last step before the
+  rename, and leave and report a file that changed after it was read.
+  <!-- B2/T3/b2-T3-5 -->
+- **Accepting a JSON-LD key completion keeps the member's value.** A key
+  typed without quotes before its value (`na:123`, `na:true`) was read as
+  one word with the value, and the item replaced both.
+  <!-- B2/T2/T2-01 -->
+- **One message the server cannot read no longer ends the server.** A lone
+  UTF-16 surrogate escape, such as half of an emoji in pasted text, made
+  the message invalid, and the server exited with every language feature.
+  The server now reads such an escape as U+FFFD at the same position, so
+  the text keeps its length. Any other body that is not a message gets an
+  error answer (`-32700` or `-32600`, with a null id), and the server reads
+  the next message.
+  <!-- B1/S3/X-1, B1/S8/X1 -->
+- **Two revisions of one file are two documents.** An editor that opens
+  `a.ttl?revision=1` and `a.ttl?revision=2` side by side got one document
+  for both: formatting one could replace its whole text with the other's,
+  and closing one closed both.
+  <!-- B2/T6/b2-T6-7 -->
+- **A rename no longer writes into a file open as SPARQL.** When the
+  language of a `.ttl` file was set to SPARQL and a query typed into it,
+  the workspace kept the file's saved triples, and a rename elsewhere put
+  edits at their offsets into the query. The open buffer is now the one
+  source of its file, whatever its language; closing it brings the saved
+  triples back.
+  <!-- B2/T1/b2-T1-11 -->
+- **A failed `format` leaves a file it did not make.** When a file already
+  had the name of the temporary file, the error path deleted it. Only a
+  temporary file the run made is removed.
+  <!-- A1/A5/A5-1 -->
+- **Run query runs a closed query file that starts with a UTF-8 byte order
+  mark**, as it does when the file is open.
+  <!-- A1/S2/S2-7 -->
+- **A `turtle-lsp.json` that starts with a byte order mark is read.** All
+  its settings were dropped, in the editor and in `check`.
+  <!-- A1/S9/S9-2 -->
+- **Completion of the first word of an OWL Functional file** works when the
+  file starts with a byte order mark.
+  <!-- A1/S5/S5-5 -->
+- **`check - --stdin-filename` through a symbolic link** checks the text
+  from standard input in place of the file the link points at. The old text
+  of the file was validated beside the new.
+  <!-- A1/A5/A5-12 -->
+- **Reasoning reads the unsaved text of a file that another file imports**
+  by its `file:` IRI, and not also the saved one. It reported
+  contradictions between the two versions of one file.
+  <!-- A1/A5/A5-10 -->
+- **An import that is a workspace file is listed once.** Go-to-definition
+  gave the same place twice, and hover named the file twice.
+  <!-- A1/S9/S9-1 -->
+- **SHACL gives the same violations whether a data file is open or
+  closed.** With `shacl.maxTriples` set, which files fitted in the limit
+  depended on which were open, so saving one file could hide a violation
+  in another.
+  <!-- B2/T5/b2-T5-8 -->
+- **A JSON-LD document that names its context file in another letter
+  case** follows that file's changes, on a file system that ignores case.
+  <!-- B1/S3/X-2 -->
+- **A notification between the `initialize` answer and `initialized`**
+  (such as `$/setTrace`) no longer ends the server: it is dropped. A
+  request there gets an error answer (`ServerNotInitialized`).
+  <!-- B2/T6/b2-T6-11 -->
+- **The server exits when the client process is gone** (Linux and macOS).
+  It checks every three seconds for the process that `initialize` names in
+  `processId`. Behind a bridge that keeps the server's input open, such as
+  a remote shell or a container, the server stayed up for ever after the
+  editor ended.
+  <!-- B2/T6/b2-T6-16 -->
+- **JSON-LD completion offers no key that the object already has**, so
+  accepting an item can no longer hide a value under a duplicate key.
+  <!-- B2/T2/T2-10 -->
+- **No completion inside a `@json` literal.** Accepting an item there
+  could add a prefix declaration inside the JSON data.
+  <!-- A1/A2/A2-12 -->
+- **A JSON-LD value object is offered only the keys it can have**:
+  `@type`, `@language`, `@direction`, `@index` and their aliases. It was
+  offered properties, which make it invalid.
+  <!-- B2/T2/T2-11 -->
+- **JSON-LD key completion on the line after a member with no comma.** It
+  offered nothing there, and after `@type` it offered classes for the key.
+  <!-- A1/S3/S3-09 -->
+- **JSON-LD key completion for a compact IRI typed without quotes**
+  (`foaf:na`). It offered nothing; the item is written in quotes.
+  <!-- A1/S3/S3-14 -->
+- **JSON-LD key completion in a key that holds a JSON escape** offers what
+  it offers for the same key without the escape.
+  <!-- B1/S3/S3-N4 -->
+- **The prefix that a JSON-LD completion adds goes to the `@context` in
+  force.** A `@context` key written with an escape (`"@context"`) was
+  not found, and a second `@context` was added.
+  <!-- A1/A2/A2-11 -->
+- **With two `@context` members in one object,** the prefix goes to the
+  last one, which JSON-LD reads, not the first.
+  <!-- A1/S3/S3-15 -->
+- **A prefix completed in a child object** goes to a context that reaches
+  it. When the parent's context does not propagate, the prefix went to the
+  parent, and the child stayed unbound.
+  <!-- B2/T2/T2-07 -->
+- **One quick fix for each place a JSON-LD prefix is missing.** When two
+  sibling contexts lacked the same prefix, one fix hid the other.
+  <!-- B2/T3/b2-T3-8 -->
+- **Trimming a JSON-LD label's whitespace edits its `@value`**, not an
+  `@index` or another string with the same text. The trim is still an
+  unsafe fix: `check --fix --unsafe-fixes`, or the quick fix in the editor.
+  <!-- B2/T3/b2-T3-4 -->
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.

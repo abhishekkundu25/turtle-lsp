@@ -34,6 +34,26 @@ of the tickets' own figures; where a ticket gives only a class, S counts
 ticket 06 is 150 new and 190 deleted; PR 04 ticket 19 is 130 new and 200
 deleted). It is an order of size, not a budget.
 
+### PR 13, after PR 12: coverage report
+
+One more PR, outside the counts above: it closes no bug. It adds a
+line-coverage report, `cargo llvm-cov` for the Rust code, and for the Node
+and browser tests too if that is cheap. CI reports the figures; they are
+not a gate. It is built after PR 12 and after the performance run of all
+PRs (below).
+
+## Rules for every PR
+
+- **No performance regression against `main` is accepted.** A budget
+  that allows a ratio above 1 against `main` is read as parity: the changed
+  path is no slower than `main` within the run-to-run spread. Each PR runs
+  its smallest relevant rows of `bench/perf.mjs` against `main`, `main` and
+  the branch alternately, in the same conditions, without waiting for a
+  quiet machine. After all PRs, a full benchmark runs on an integration
+  branch with every PR merged, against the pre-audit `main` 8d0766c5.
+- **Models:** Fable implements the hard lanes, Opus the rest, and Neon
+  reviews.
+
 ## Waves
 
 PRs of one wave are built at the same time, each on its own branch
