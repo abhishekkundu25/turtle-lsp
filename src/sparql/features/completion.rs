@@ -418,11 +418,12 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
         },
         _ => match slot {
             // A pattern starts after `{`, `.`, `}`, a `FILTER( )` or a
-            // triple; not after `GRAPH` or `SERVICE`, nor in a bracket.
+            // triple; not after `GRAPH`, `SERVICE` or another keyword, nor
+            // as the first term of a bracket.
             Slot::Subject
                 if prev.is_none_or(|p| match p.kind {
                     TokenKind::Keyword => false,
-                    TokenKind::Punct => closed_expr || matches!(p.text(q.text()), "{" | "." | "}"),
+                    TokenKind::Punct => !matches!(p.text(q.text()), "(" | "<<(" | "<<"),
                     _ => true,
                 }) =>
             {
@@ -993,8 +994,18 @@ mod tests {
             "SELECT * WHERE { { ?s ex:p ?o } | }",
             "SELECT * WHERE { ?s ex:p ?o FILTER(?o > 1) | }",
             "SELECT * WHERE { ?s ex:p ?o | }",
+            "SELECT * WHERE { ?s ex:p [ ex:q ?o ] | }",
+            "SELECT * WHERE { ?s ex:p ( 1 2 ) | }",
+            "SELECT * WHERE { ?s ex:p <<( ?a ex:q ?b )>> | }",
+            "SELECT * WHERE { ?s ex:p ?o {¦ ex:q ?r ¦} | }",
         ] {
-            has(&offered(&format!("{EX}{text}")), &["OPTIONAL", "FILTER"]);
+            let text = text.replace('¦', "|");
+            let marked = format!("{EX}{text}").replacen(" | }", " § }", 1);
+            let got: Vec<String> = items_at(&marked, "§")
+                .into_iter()
+                .map(|i| i.label)
+                .collect();
+            has(&got, &["OPTIONAL", "FILTER"]);
         }
     }
 
