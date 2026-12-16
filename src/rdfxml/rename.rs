@@ -22,7 +22,7 @@
 
 use super::grammar::{self, Base, Use, UseKind, Want, read_iri};
 use super::xml::{Refs, is_nc_name};
-use crate::syntax::{Iri, Node, Parsed, PrefixMap, Span, Triple, has_scheme};
+use crate::syntax::{Iri, Node, Parsed, PrefixMap, Span, Triple, has_scheme, lines};
 use std::cmp::Reverse;
 
 /// Why a rename cannot edit a document, and the line (from 1) of the use
@@ -48,8 +48,7 @@ impl Refusal {
 /// The column (from 1, in characters) of `offset` in `text`.
 fn column(text: &str, offset: u32) -> u32 {
     let end = (offset as usize).min(text.len());
-    let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
-    text[start..end].chars().count() as u32 + 1
+    text[lines::line_start(text, end)..end].chars().count() as u32 + 1
 }
 
 /// `start..end`, or the whole attribute when it is an attribute's value
@@ -99,11 +98,7 @@ fn unedited_offset(edits: &[(Span, String)], at: u32) -> u32 {
 /// so a line of the edited text is the same line of the text.
 pub(crate) fn line(text: &str, offset: u32) -> u32 {
     let end = (offset as usize).min(text.len());
-    text.as_bytes()[..end]
-        .iter()
-        .filter(|&&c| c == b'\n')
-        .count() as u32
-        + 1
+    lines::count(&text[..end]) as u32 + 1
 }
 
 const FROM_ENTITY: &str = "the IRI is read from an entity's replacement text: editing the declaration would change every use of the entity";
@@ -1462,6 +1457,12 @@ mod tests {
         let r = refused(&text, None, &format!("{RDF}nil"), "urn:ex:z");
         assert_eq!((r.line, r.column), (4, Some(37)), "{r:?}");
         assert!(r.reason.contains("at `</ex:list>`"), "{r:?}");
+        // The same place whatever ends the lines.
+        for end in ["\r\n", "\r"] {
+            let text = text.replace('\n', end);
+            let r = refused(&text, None, &format!("{RDF}nil"), "urn:ex:z");
+            assert_eq!((r.line, r.column), (4, Some(37)), "{end:?}: {r:?}");
+        }
         // An edit earlier on the line does not move the column: the column
         // is the file's.
         let text = doc(

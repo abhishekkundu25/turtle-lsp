@@ -309,6 +309,15 @@ From lane 03b (06 to 11, 13, 14):
   not in the table of `every_request_that_reads_other_files_settles_first`
   and do not call `settle_cross_file` (09). A graph or a query sent while a
   prefix reparse is in flight reads the closed files as they were.
+- A JSON-LD context file counts wherever it is, also in a hidden or a
+  skipped folder (`.ctx/`, `node_modules/`). `files_changed`
+  (`src/workspace/disk.rs` ~:465) tries a deleted path as a folder only in
+  the watched area, so one `Deleted` event for such a folder does not
+  reach the documents that use a context below it (07 handles the folders
+  the scan looks into).
+- The replay oracle reaches review finding 3 about once in 15,000
+  sequences; its default run has 2,000. The nightly run of `ci.yml` could
+  set `REPLAY_ITERS`, as it sets `CHAOS_ITERS`.
 
 From lane 03c (12, 15 to 17):
 
