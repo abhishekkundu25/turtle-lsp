@@ -211,7 +211,9 @@ pub(crate) fn complete_in(
     if let Some(d) = directive_at(text, t, start as u32) {
         return declaration(d, typed, k, &prefixes, replace);
     }
-    let place = place_at(a, start as u32);
+    let Some(place) = place_at(a, start as u32) else {
+        return CompletionResponse::Array(vec![]);
+    };
     let slot = place.slot;
 
     let ranked = match slot {
@@ -1114,8 +1116,9 @@ struct Level {
 /// The place at `offset`, from one walk over the tokens of the statement
 /// that holds it: from its start (after a `.`, a `{` or `}`, or a
 /// directive and its operands), with a level for each `[ ]`, `( )`,
-/// `<< >>`, `<<( )>>` and `{| |}` open at the cursor.
-fn place_at(a: &Analysis, offset: u32) -> Place {
+/// `<< >>`, `<<( )>>` and `{| |}` open at the cursor. `None` where no term
+/// can come: past an object, or past a TriG graph name before its `{`.
+fn place_at(a: &Analysis, offset: u32) -> Option<Place> {
     let toks = a.tokens();
     let end = toks.partition_point(|t| t.end <= offset);
     let boundary = toks[..end].iter().rposition(|t| {
@@ -1188,21 +1191,29 @@ fn place_at(a: &Analysis, offset: u32) -> Place {
         (Some(Kind::Caret2), ..) => Slot::Datatype,
         (Some(Kind::Graph), ..) => Slot::Subject,
         (Some(_), ..) | (_, Kind::LParen, _) => Slot::Object,
+        (_, _, 3) => return None,
         (_, _, 0) => Slot::Subject,
         (_, _, 2) if level.predicate.is_some_and(|p| is_rdf_type(a, p)) => Slot::Class,
         (_, _, 2) => Slot::Object,
         _ => Slot::Predicate,
     };
-    Place {
+    Some(Place {
         slot,
         directive: slot == Slot::Subject && aside.is_none() && levels.len() == 1 && !in_graph,
-    }
+    })
 }
 
 /// A term `t` read on `level`: the next place, or the datatype, reifier or
 /// graph name `aside` waits for.
 fn term(level: &mut Level, t: Token, aside: &mut Option<Kind>) {
-    if aside.take().is_some() || level.open == Kind::LParen {
+    if let Some(kind) = aside.take() {
+        // A graph name: its `{` comes next.
+        if kind == Kind::Graph {
+            level.at = 3;
+        }
+        return;
+    }
+    if level.open == Kind::LParen {
         return;
     }
     if level.at == 1 {
@@ -1539,8 +1550,8 @@ pub(crate) mod tests {
                 "{name}"
             );
         }
-        let text = format!("{prefix}<s> a foaf:Per .\n");
-        let got = complete_at(&text, "foaf:Per ");
+        let text = format!("{prefix}<s> a .\n");
+        let got = complete_at(&text, "<s> a ");
         assert!(!got.is_empty());
         for (label, r) in got {
             assert_eq!(r.start, r.end, "{label}");
@@ -1713,6 +1724,40 @@ pub(crate) mod tests {
         .into_iter()
         .map(|i| i.label)
         .collect()
+    }
+
+    /// Oracle finding T1 and T3: after a complete object, and after a
+    /// TriG graph name before its `{`, no term or keyword can come (only
+    /// `,`, `;`, `.`, `~`, `{|`, or the `{`): nothing is offered.
+    #[test]
+    fn nothing_is_offered_where_only_punctuation_can_come() {
+        let head = "@prefix ex: <http://example.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Pump a rdfs:Class .\n";
+        for (uri, marked) in [
+            (
+                "file:///w/a.ttl",
+                "ex:Pump a rdfs:Class |;\n  rdfs:label \"p\" .",
+            ),
+            ("file:///w/a.ttl", "ex:Pump rdfs:label \"pump\"|@en ."),
+            ("file:///w/a.ttl", "ex:Pump ex:parts ( ex:a ex:b ) |."),
+            (
+                "file:///w/a.ttl",
+                "<< ex:Pump ex:feeds ex:Hose |>> ex:since 2020 .",
+            ),
+            ("file:///w/a.trig", "GRAPH ex:h |{ ex:Hose ex:p ex:o . }"),
+        ] {
+            let labels = labels_in(uri, &format!("{head}{marked}"));
+            assert!(labels.is_empty(), "{marked}: {labels:?}");
+        }
+        // Where a term can come, still offered: a predicate after `;`, an
+        // object after the predicate, a graph name after `GRAPH`.
+        for (uri, marked, label) in [
+            ("file:///w/a.ttl", "ex:Pump a rdfs:Class ; |", "a"),
+            ("file:///w/a.ttl", "ex:Pump rdfs:label |", "true"),
+            ("file:///w/a.trig", "GRAPH |", "ex:"),
+        ] {
+            let labels = labels_in(uri, &format!("{head}{marked}"));
+            assert!(labels.iter().any(|l| l == label), "{marked}: {labels:?}");
+        }
     }
 
     /// Stories 27 to 32: the slot at the cursor is read from the statement
