@@ -141,6 +141,24 @@ test("N-Triples gets no prefix help: no completions, no add-prefix fix", async (
   assert.deepEqual(items, [])
 })
 
+test("no directive is offered inside a graph block", async () => {
+  const uri = uriOf(path.join(dir, "__block.trig"))
+  const text = "@prefix ex: <http://example.org/> .\nex:g { ex:a ex:b ex:c . \n}\n"
+  await openAs(uri, text, "trig")
+  try {
+    const labels = async (position) => {
+      const res = await s.request("textDocument/completion", { textDocument: { uri }, position })
+      return (Array.isArray(res) ? res : res.items).map((i) => i.label)
+    }
+    const inside = await labels(positionOf(text, "ex:c . "))
+    for (const d of ["@prefix", "@base", "PREFIX", "BASE"]) assert.ok(!inside.includes(d), `${d} in ${inside}`)
+    const after = await labels({ line: 3, character: 0 })
+    assert.ok(after.includes("@prefix"), `${after}`)
+  } finally {
+    s.close(uri)
+  }
+})
+
 test("the outline of a TriG file with 20,000 graphs lists each graph with its subject", async () => {
   let text = ""
   for (let i = 0; i < 20_000; i++) text += `GRAPH <http://e.org/g${i}> { <http://e.org/s${i}> <http://e.org/p> <http://e.org/o> . }\n`

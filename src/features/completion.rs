@@ -40,7 +40,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::Knowledge;
 use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{Shortener, is_pn_chars, is_pn_local};
-use crate::syntax::{Iri, PrefixMap, RDF_TYPE, Role, Span, Syntax};
+use crate::syntax::{Iri, PrefixMap, RDF_TYPE, Span, Syntax};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -211,7 +211,8 @@ pub(crate) fn complete_in(
     if let Some(d) = directive_at(text, t, start as u32) {
         return declaration(d, typed, k, &prefixes, replace);
     }
-    let slot = slot_at(a, start as u32);
+    let place = place_at(a, start as u32);
+    let slot = place.slot;
 
     let ranked = match slot {
         Slot::Predicate => ranking::predicates(a, k, start as u32, &prefixes),
@@ -247,14 +248,15 @@ pub(crate) fn complete_in(
         incomplete = true;
         prefix_candidates(&mut cands, typed, &prefixes, "@prefix", false);
         let keywords: &[(&str, &str)] = match slot {
-            Slot::Subject => &[
+            Slot::Subject if place.directive => &[
                 ("@prefix", "@prefix ex: <http://example.org/> ."),
                 ("@base", "@base <> ."),
                 ("PREFIX", "PREFIX"),
                 ("BASE", "BASE"),
             ],
             Slot::Predicate => &[("a", "rdf:type")],
-            _ => &[("true", "xsd:boolean"), ("false", "xsd:boolean")],
+            Slot::Subject | Slot::Datatype => &[],
+            Slot::Object | Slot::Class => &[("true", "xsd:boolean"), ("false", "xsd:boolean")],
         };
         for (k, d) in keywords {
             if typed.is_empty() || k.starts_with(typed) {
@@ -1073,47 +1075,148 @@ fn guess_kind(k: &Knowledge, iri: &crate::syntax::Iri) -> TermKind {
     }
 }
 
-/// What kind of term belongs at `offset`, from the tokens before it.
-fn slot_at(a: &Analysis, offset: u32) -> Slot {
+/// What belongs at the cursor: the kind of term, and whether a directive
+/// may start there (a statement's start, outside a TriG graph block).
+#[derive(Clone, Copy)]
+struct Place {
+    slot: Slot,
+    directive: bool,
+}
+
+/// A bracket open before the cursor, and what it takes next.
+struct Level {
+    open: Kind,
+    /// Terms written since the start, the `;` or the `,`: 0 subject,
+    /// 1 predicate, 2 object, 3 past the object. A collection reads none.
+    at: u8,
+    /// The last predicate's token.
+    predicate: Option<Token>,
+}
+
+/// The place at `offset`, from one walk over the tokens of the statement
+/// that holds it: from its start (after a `.`, a `{` or `}`, or a
+/// directive and its operands), with a level for each `[ ]`, `( )`,
+/// `<< >>`, `<<( )>>` and `{| |}` open at the cursor.
+fn place_at(a: &Analysis, offset: u32) -> Place {
     let toks = a.tokens();
-    let i = toks.partition_point(|t| t.end <= offset);
-    let prev = toks[..i].iter().rev().find(|t| t.kind != Kind::Comment);
-    let Some(prev) = prev else {
-        return Slot::Subject;
-    };
-    match prev.kind {
-        // TriG: `{` and `}` delimit graph blocks; `GRAPH` precedes a graph name.
-        Kind::Dot | Kind::LBrace | Kind::RBrace | Kind::Graph => Slot::Subject,
-        Kind::Semicolon | Kind::LBracket | Kind::LAnnotation => Slot::Predicate,
-        Kind::A => Slot::Class,
-        Kind::Caret2 => Slot::Datatype,
-        Kind::Comma | Kind::LParen => {
-            // Object list continues: class if the predicate was rdf:type.
-            let pred = a
-                .parsed
-                .refs
-                .iter()
-                .rev()
-                .find(|r| r.span.end <= prev.start && r.role == Role::Predicate);
-            if pred.is_some_and(|p| p.iri == RDF_TYPE) {
-                Slot::Class
-            } else {
-                Slot::Object
+    let end = toks.partition_point(|t| t.end <= offset);
+    let boundary = toks[..end].iter().rposition(|t| {
+        matches!(t.kind, Kind::Dot | Kind::LBrace | Kind::RBrace) || is_directive(t.kind)
+    });
+    let in_graph = boundary.is_some_and(|i| match toks[i].kind {
+        Kind::LBrace => true,
+        Kind::Dot => in_graph_block(a, offset),
+        _ => false,
+    });
+    let mut walk = boundary.map_or(0, |i| i + 1)..end;
+    // A directive's operands: SPARQL's forms end with no `.`.
+    if let Some(i) = boundary.filter(|&i| is_directive(toks[i].kind)) {
+        let operands = match toks[i].kind {
+            Kind::PrefixDirective | Kind::SparqlPrefix => 2,
+            _ => 1,
+        };
+        for _ in 0..operands {
+            if let Some(j) = walk.clone().find(|&j| toks[j].kind != Kind::Comment)
+                && matches!(
+                    toks[j].kind,
+                    Kind::PName | Kind::Iri | Kind::String | Kind::Error
+                )
+            {
+                walk.start = j + 1;
             }
         }
-        Kind::Iri | Kind::PName => match a.ref_at(prev.start).map(|r| r.role) {
-            Some(Role::Subject) => Slot::Predicate,
-            Some(Role::Predicate) => {
-                if a.ref_at(prev.start).is_some_and(|r| r.iri == RDF_TYPE) {
-                    Slot::Class
-                } else {
-                    Slot::Object
+    }
+    let top = |open| Level {
+        open,
+        at: 0,
+        predicate: None,
+    };
+    let mut levels = vec![top(Kind::Dot)];
+    // After `^^`, `~` or `GRAPH` the next term is no term of the triple.
+    let mut aside: Option<Kind> = None;
+    for t in &toks[walk] {
+        let level = levels.last_mut().expect("the statement's level");
+        match t.kind {
+            Kind::Comment | Kind::LangTag => {}
+            Kind::Caret2 | Kind::Tilde | Kind::Graph => aside = Some(t.kind),
+            Kind::Semicolon => level.at = 1,
+            Kind::Comma => level.at = 2,
+            Kind::LBracket | Kind::LAnnotation => levels.push(Level {
+                at: 1,
+                ..top(t.kind)
+            }),
+            Kind::LParen | Kind::LTriple | Kind::LTripleTerm => levels.push(top(t.kind)),
+            Kind::RBracket
+            | Kind::RParen
+            | Kind::RTriple
+            | Kind::RTripleTerm
+            | Kind::RAnnotation => {
+                if levels.len() > 1 {
+                    levels.pop();
+                }
+                if t.kind != Kind::RAnnotation {
+                    term(
+                        levels.last_mut().expect("the statement's level"),
+                        *t,
+                        &mut aside,
+                    );
                 }
             }
-            _ => Slot::Predicate,
-        },
-        Kind::BNode | Kind::RBracket | Kind::RParen => Slot::Predicate,
-        _ => Slot::Object,
+            _ => term(level, *t, &mut aside),
+        }
+    }
+    let level = levels.last().expect("the statement's level");
+    let slot = match (aside, level.open, level.at) {
+        (Some(Kind::Caret2), ..) => Slot::Datatype,
+        (Some(Kind::Graph), ..) => Slot::Subject,
+        (Some(_), ..) | (_, Kind::LParen, _) => Slot::Object,
+        (_, _, 0) => Slot::Subject,
+        (_, _, 2) if level.predicate.is_some_and(|p| is_rdf_type(a, p)) => Slot::Class,
+        (_, _, 2) => Slot::Object,
+        _ => Slot::Predicate,
+    };
+    Place {
+        slot,
+        directive: slot == Slot::Subject && aside.is_none() && levels.len() == 1 && !in_graph,
+    }
+}
+
+/// A term `t` read on `level`: the next place, or the datatype, reifier or
+/// graph name `aside` waits for.
+fn term(level: &mut Level, t: Token, aside: &mut Option<Kind>) {
+    if aside.take().is_some() || level.open == Kind::LParen {
+        return;
+    }
+    if level.at == 1 {
+        level.predicate = Some(t);
+    }
+    level.at = (level.at + 1).min(3);
+}
+
+/// Whether the predicate token `p` is `a` or names `rdf:type`.
+fn is_rdf_type(a: &Analysis, p: Token) -> bool {
+    p.kind == Kind::A || a.ref_at(p.start).is_some_and(|r| r.iri == RDF_TYPE)
+}
+
+fn is_directive(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::PrefixDirective
+            | Kind::BaseDirective
+            | Kind::VersionDirective
+            | Kind::SparqlPrefix
+            | Kind::SparqlBase
+            | Kind::SparqlVersion
+    )
+}
+
+/// Whether `offset` is in a TriG graph block, closed or not.
+fn in_graph_block(a: &Analysis, offset: u32) -> bool {
+    let graphs = &a.parsed.graphs;
+    let i = graphs.partition_point(|g| g.span.start < offset);
+    i > 0 && {
+        let g = &graphs[i - 1].span;
+        offset < g.end || a.text.as_bytes()[g.end as usize - 1] != b'}'
     }
 }
 
@@ -1552,6 +1655,176 @@ pub(crate) mod tests {
             "{labels:?}"
         );
         assert!(!labels.contains(&"OPTIONAL"), "{labels:?}");
+    }
+
+    /// The labels offered at the `|` of `marked`, a document at `uri`.
+    fn labels_in(uri: &str, marked: &str) -> Vec<String> {
+        let at = marked.find('|').expect("a cursor");
+        let text = marked.replacen('|', "", 1);
+        let a = Arc::new(Analysis::new(uri.into(), &text, Arc::default(), true));
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a.clone());
+        let pos = a.position(Encoding::Utf16, at as u32);
+        match complete(&a, &k, Encoding::Utf16, pos) {
+            CompletionResponse::Array(items) => items,
+            CompletionResponse::List(l) => l.items,
+        }
+        .into_iter()
+        .map(|i| i.label)
+        .collect()
+    }
+
+    /// Stories 27 to 32: the slot at the cursor is read from the statement
+    /// that holds it, whatever is or is not resolved in it. Each row: the
+    /// document, the labels that prove the slot, those it must not offer.
+    #[test]
+    fn the_slot_follows_the_statement() {
+        let ex = "@prefix ex: <http://example.org/> .\n";
+        let xsd = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        let ttl = "file:///w/doc.ttl";
+        let trig = "file:///w/doc.trig";
+        let subject: &[&str] = &["@prefix", "PREFIX"];
+        let rows: &[(&str, String, &[&str], &[&str])] = &[
+            // S8-1: after a SPARQL-style directive line, a subject.
+            (
+                ttl,
+                "PREFIX ex: <http://example.org/>\n|".into(),
+                subject,
+                &["a", "true"],
+            ),
+            (
+                ttl,
+                "PREFIX ex: <http://example.org/>\nPRE|".into(),
+                &["PREFIX"],
+                &[],
+            ),
+            (
+                ttl,
+                "BASE <http://example.org/>\n|".into(),
+                subject,
+                &["a", "true"],
+            ),
+            (ttl, "VERSION \"1.2\"\n|".into(), subject, &["a", "true"]),
+            // S8-5: later items of a collection, and the object after a
+            // predicate whose prefix is not declared, are objects.
+            (
+                ttl,
+                format!("{ex}ex:a ex:hasPart ( ex:item1 |"),
+                &["true"],
+                &["a"],
+            ),
+            (
+                ttl,
+                format!("{ex}ex:a ex:hasPart ( ex:item1 ex:item2 |"),
+                &["true"],
+                &["a"],
+            ),
+            (ttl, format!("{ex}ex:a nope:knows |"), &["true"], &["a"]),
+            // B5: inside `<< … >>` subject, predicate, object; after `>>` a
+            // predicate.
+            (
+                ttl,
+                format!("{ex}<< ex:a ex:b ex:c >> |"),
+                &["a"],
+                &["true"],
+            ),
+            (ttl, format!("{ex}<< ex:a |"), &["a"], &["true"]),
+            (ttl, format!("{ex}<< ex:a ex:b |"), &["true"], &["a"]),
+            (
+                ttl,
+                format!("{ex}ex:s ex:p << ex:a ex:b |"),
+                &["true"],
+                &["a"],
+            ),
+            (
+                ttl,
+                format!("{ex}ex:s ex:p << ex:a ex:b ex:c >> ; |"),
+                &["a"],
+                &["true"],
+            ),
+            // T2-18: the first term in a graph block is a subject, with no
+            // directive.
+            (
+                trig,
+                format!("{ex}ex:g {{ |"),
+                &[],
+                &["@prefix", "PREFIX", "@base", "BASE", "a", "true"],
+            ),
+            (
+                trig,
+                format!("{ex}ex:g {{ ex:a ex:b ex:c . |"),
+                &[],
+                &["@prefix", "PREFIX", "a", "true"],
+            ),
+            (
+                trig,
+                format!("{ex}ex:g {{ ex:a ex:b ex:c . }}\n|"),
+                subject,
+                &["a", "true"],
+            ),
+            // T2-03: after `^^` a datatype, never a boolean.
+            (
+                ttl,
+                format!("{ex}{xsd}ex:s ex:p \"x\"^^|"),
+                &[],
+                &["true", "false", "a"],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (uri, marked, want, not) in rows {
+            let labels = labels_in(uri, marked);
+            let has = |w: &&&str| labels.iter().any(|l| l == **w);
+            let missing: Vec<_> = want.iter().filter(|w| !has(w)).collect();
+            let offered: Vec<_> = not.iter().filter(has).collect();
+            if !missing.is_empty() || !offered.is_empty() {
+                wrong.push(format!(
+                    "{marked:?}: missing {missing:?}, offered {offered:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The slot is read from the statement that holds the cursor: twice
+    /// the objects in it cost about twice the time, not more.
+    #[test]
+    fn timing_completion_at_the_end_of_a_long_statement_scales_linearly() {
+        const ROUNDS: usize = 9;
+        let time = |n: usize| {
+            let objects: Vec<String> = (0..n).map(|i| format!("ex:o{i}")).collect();
+            let text = format!(
+                "@prefix ex: <http://example.org/> .\nex:s ex:p {}, ",
+                objects.join(", ")
+            );
+            let a = Arc::new(Analysis::new(
+                "file:///w/doc.ttl".into(),
+                &text,
+                Arc::default(),
+                true,
+            ));
+            let mut k = Knowledge::default();
+            k.set("file:///w/doc.ttl", Source::Open, a.clone());
+            let pos = a.position(Encoding::Utf16, text.len() as u32);
+            let mut times: Vec<f64> = (0..ROUNDS)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    let got = complete(&a, &k, Encoding::Utf16, pos);
+                    let took = t.elapsed().as_secs_f64();
+                    let CompletionResponse::List(l) = got else {
+                        panic!("a list")
+                    };
+                    assert!(l.items.iter().any(|i| i.label == "true"));
+                    took
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times[ROUNDS / 2]
+        };
+        let (one, two) = (time(20_000), time(40_000));
+        assert!(
+            two <= 2.2 * one,
+            "20,000 objects: {one:.6}s, 40,000: {two:.6}s"
+        );
     }
 
     #[test]
