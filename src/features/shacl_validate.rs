@@ -2519,7 +2519,8 @@ mod tests {
     /// shape and a custom component (a fixed part: a shape whose reads have
     /// no bound makes each dataset validate all its focus nodes again), `n`
     /// documents of items under a bounded shape, `n` datasets that each add
-    /// an item, and a root with `n` nested shapes (compile work that grows).
+    /// an item, and a root with `n` nested shapes (compile work that grows,
+    /// which a compile per dataset would make `n` times `n`).
     fn cost_input(n: usize) -> Vec<(Source, Arc<Analysis>)> {
         let mut shapes = format!(
             "{HEAD}ex:Limit a sh:ConstraintComponent ; sh:parameter [ sh:path ex:limit ] ;\n  sh:validator [ sh:ask \"ASK {{ FILTER ($value < $limit) }}\" ] .\n\
@@ -2527,9 +2528,12 @@ mod tests {
              ex:ItemShape a sh:NodeShape ; sh:targetClass ex:Item ;\n  sh:property [ sh:path ex:part ; sh:class ex:Item ] ;\n  sh:property [ sh:path ex:code ; sh:maxCount 1 ] .\n\
              ex:R sh:targetClass ex:Rare .\n"
         );
+        // Each nested shape costs a regular expression and a list to
+        // compile; ex:r has no value for them to check.
+        let list: String = (0..50).map(|v| format!(" {v}")).collect();
         for k in 0..n {
             shapes.push_str(&format!(
-                "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:c{k} ; sh:maxCount 1 ] .\n"
+                "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:c{k} ; sh:maxCount 1 ; sh:pattern \"^C{k}[a-z]+$\" ; sh:in ({list} ) ] .\n"
             ));
         }
         let mut persons = format!("{HEAD}ex:r a ex:Rare .\n");
