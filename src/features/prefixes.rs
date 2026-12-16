@@ -5,10 +5,13 @@ use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::jsonld::context::ActiveContext;
 use crate::jsonld::source::{DefId, UseKind};
 use crate::syntax::lexer::{Kind, Token};
-use crate::syntax::names::{header_end, insertion_point, newline, shorten, turtle_token_edits};
+use crate::syntax::names::{
+    Shortener, header_end, insertion_point, newline, shorten, turtle_token_edits,
+};
 use crate::syntax::{PrefixDecl, PrefixMap, Severity, Span, Syntax};
 use lsp_types::{Range, TextEdit};
 use rustc_hash::FxHashSet;
+use std::cell::OnceCell;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -19,13 +22,17 @@ pub(crate) struct Scope(
     /// In JSON-LD, the active context there, whose terms hold names that
     /// are no prefixes too.
     Option<ActiveContext>,
+    /// The prefixes by namespace, made at the first [`Scope::shorten`]
+    /// and dropped when a prefix changes, so that a pass with many uses
+    /// after the declarations makes it once.
+    OnceCell<Shortener<String>>,
 );
 
 impl Scope {
     /// The external prefixes (prefixes.ttl and settings) alone, before any
     /// declaration of the document.
     fn outside(a: &Analysis) -> Scope {
-        Scope((*a.external).clone(), None)
+        Scope((*a.external).clone(), None, OnceCell::new())
     }
 
     /// Prefixes in scope at `offset`: the external ones, then the
@@ -67,7 +74,7 @@ impl Scope {
     /// Prefixes in scope at `offset` of a query: the external ones, then
     /// the `PREFIX` lines that end before it.
     pub(crate) fn in_query(q: &SparqlAnalysis, offset: u32) -> Scope {
-        let mut scope = Scope((*q.external).clone(), None);
+        let mut scope = Scope((*q.external).clone(), None, OnceCell::new());
         for p in q
             .doc
             .structure()
@@ -93,36 +100,75 @@ impl Scope {
         self.0.contains_key(name) || self.1.as_ref().is_some_and(|c| c.term(name).is_some())
     }
 
+    /// `iri` as a prefixed name of this scope ([`shorten`]'s choice), if
+    /// one writes it.
+    pub(crate) fn shorten(&self, iri: &str) -> Option<String> {
+        let names = self.2.get_or_init(|| {
+            Shortener::from_pairs(self.0.iter().map(|(p, ns)| (p.clone(), ns.clone())))
+        });
+        let (name, local) = names.split(iri)?;
+        Some(format!("{name}:{local}"))
+    }
+
     /// `iri` as a prefixed name of this scope, else `<iri>`. Does not escape:
     /// callers hold valid IRIs.
     pub(crate) fn write(&self, iri: &str) -> String {
-        shorten(iri, &self.0).unwrap_or_else(|| format!("<{iri}>"))
+        self.shorten(iri).unwrap_or_else(|| format!("<{iri}>"))
     }
 }
 
-/// [`Scope::at`] for a pass over a document in text order: the scope at
-/// each offset asked, for offsets that never decrease, kept up to date
-/// rather than built anew.
+/// [`Scope::at`] for a pass over a document in text order, or
+/// [`Scope::in_query`] for one over a query: the scope at each offset
+/// asked, for offsets that never decrease, kept up to date rather than
+/// built anew.
 pub(crate) struct Sweep<'a> {
-    a: &'a Analysis,
+    of: Swept<'a>,
     scope: Scope,
     /// The declarations applied so far.
     applied: usize,
 }
 
+/// What a [`Sweep`] goes over.
+enum Swept<'a> {
+    Document(&'a Analysis),
+    Query(&'a SparqlAnalysis),
+}
+
 impl<'a> Sweep<'a> {
     pub(crate) fn new(a: &'a Analysis) -> Sweep<'a> {
         Sweep {
-            a,
+            of: Swept::Document(a),
             scope: Scope::outside(a),
+            applied: 0,
+        }
+    }
+
+    /// The sweep of a query: its `PREFIX` lines applied as the offsets
+    /// pass them.
+    pub(crate) fn query(q: &'a SparqlAnalysis) -> Sweep<'a> {
+        Sweep {
+            of: Swept::Query(q),
+            scope: Scope((*q.external).clone(), None, OnceCell::new()),
             applied: 0,
         }
     }
 
     /// The scope at `offset`, no less than the offset asked before.
     pub(crate) fn at(&mut self, offset: u32) -> &Scope {
-        match self.a.parsed.syntax {
-            Syntax::JsonLd => self.scope = Scope::at(self.a, offset),
+        let a = match self.of {
+            Swept::Query(q) => {
+                let decls = &q.doc.structure().prefixes;
+                while let Some(p) = decls.get(self.applied).filter(|p| p.span.end <= offset) {
+                    let iri = p.resolved.clone().unwrap_or_else(|| p.iri.clone());
+                    self.scope.insert(p.name.clone(), iri);
+                    self.applied += 1;
+                }
+                return &self.scope;
+            }
+            Swept::Document(a) => a,
+        };
+        match a.parsed.syntax {
+            Syntax::JsonLd => self.scope = Scope::at(a, offset),
             Syntax::Turtle
             | Syntax::TriG
             | Syntax::NTriples
@@ -130,9 +176,9 @@ impl<'a> Sweep<'a> {
             | Syntax::RdfXml
             | Syntax::OwlFunctional
             | Syntax::OwlXml => {
-                let decls = &self.a.parsed.prefixes;
+                let decls = &a.parsed.prefixes;
                 while let Some(p) = decls.get(self.applied).filter(|p| p.span.end <= offset) {
-                    self.scope.0.insert(p.name.clone(), p.iri.to_string());
+                    self.scope.insert(p.name.clone(), p.iri.to_string());
                     self.applied += 1;
                 }
             }
@@ -389,7 +435,9 @@ impl Deref for Scope {
 }
 
 impl DerefMut for Scope {
+    /// The prefixes, to change: the names by namespace go.
     fn deref_mut(&mut self) -> &mut PrefixMap {
+        self.2.take();
         &mut self.0
     }
 }
@@ -630,6 +678,62 @@ mod tests {
         for o in [0, at("a:x"), at("a:y"), u32::MAX] {
             assert_eq!(**sweep.at(o), *Scope::at(&a, o), "{o}");
         }
+        // And in a query: a use between two `PREFIX ex:` lines is written
+        // with the first.
+        let text = "PREFIX ex: <http://one/>\nINSERT DATA { ex:a ex:b 0 } ;\nPREFIX ex: <http://two/>\nPREFIX b: <http://b/>\nINSERT DATA { ex:a ex:b 1 }\n";
+        let q = SparqlAnalysis::new("file:///t/u.ru".into(), text, Arc::default());
+        let at = |needle: &str| text.find(needle).unwrap() as u32;
+        let mut sweep = Sweep::query(&q);
+        for o in [0, at("ex:a ex:b 0"), at("ex:a ex:b 1"), u32::MAX] {
+            assert_eq!(**sweep.at(o), *Scope::in_query(&q, o), "{o}");
+        }
+        let mut sweep = Sweep::query(&q);
+        assert_eq!(sweep.at(at("ex:a ex:b 0")).write("http://one/x"), "ex:x");
+        assert_eq!(
+            sweep.at(at("ex:a ex:b 0")).write("http://two/x"),
+            "<http://two/x>"
+        );
+        assert_eq!(
+            sweep.at(at("ex:a ex:b 1")).write("http://one/x"),
+            "<http://one/x>"
+        );
+        assert_eq!(sweep.at(at("ex:a ex:b 1")).write("http://two/x"), "ex:x");
+    }
+
+    /// B2/T1/b2-T1-7, Turtle half: N declarations, then N uses written
+    /// through one sweep (as a term rename writes them) take time in
+    /// proportion to N: the scope's names are looked up, not scanned per
+    /// use. N = 2,000 and 4,000; short runs, the best of seven each; at
+    /// most 2.2 times plus half a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_writing_many_uses_through_a_sweep_is_linear() {
+        let time = |n: usize| {
+            let mut text: String = (0..n)
+                .map(|i| format!("@prefix p{i}: <http://example.org/p{i}/> .\n"))
+                .collect();
+            let start = text.len();
+            text.push_str(&"p0:s p0:p p0:o .\n".repeat(n));
+            let a = analysis(&text);
+            let uses: Vec<u32> = (0..n).map(|i| (start + i * 17) as u32).collect();
+            let run = || {
+                let t = std::time::Instant::now();
+                let mut sweep = Sweep::new(&a);
+                let written: usize = uses
+                    .iter()
+                    .map(|&o| sweep.at(o).write("http://example.org/p0/q").len())
+                    .sum();
+                (t.elapsed(), written)
+            };
+            let (took, written) = (0..7).map(|_| run()).min().unwrap();
+            assert_eq!(written, n * "p0:q".len());
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(2_000), time(4_000));
+        assert!(
+            large <= 2.2 * small + 0.5,
+            "2,000 uses {small:.2} ms, 4,000 {large:.2} ms"
+        );
     }
 
     #[test]

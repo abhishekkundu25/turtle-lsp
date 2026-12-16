@@ -7,7 +7,7 @@
 use crate::analysis::{Encoding, SparqlAnalysis};
 use crate::features::diagnostics::{Options, SOURCE, TermUse, own_deprecations, vocabulary_terms};
 use crate::features::lint;
-use crate::features::prefixes::Scope;
+use crate::features::prefixes::Sweep;
 use crate::features::quickfix::{PrefixCandidate, add_prefix_note, prefix_candidates};
 use crate::knowledge::Knowledge;
 use crate::sparql::{Form, Level};
@@ -95,23 +95,24 @@ pub(crate) fn diagnostics(
     if opts.lint_undescribed_terms {
         // The uses between two `PREFIX` lines share their scope (an update
         // has a prologue per operation): each run of them is checked with
-        // the prefixes in scope there.
+        // the prefixes in scope there, in one walk in text order.
         let prefixes = &q.doc.structure().prefixes;
         let run = |s: Span| prefixes.partition_point(|p| p.span.end <= s.start);
-        let mut runs: Vec<(usize, u32)> =
-            refs.iter().map(|r| (run(r.span), r.span.start)).collect();
-        runs.sort_unstable();
-        runs.dedup_by_key(|(i, _)| *i);
-        for (i, at) in runs {
-            let scope = Scope::in_query(q, at);
+        let mut sweep = Sweep::query(q);
+        let mut uses = uses().peekable();
+        while let Some(at) = uses.peek().map(|u| u.span) {
+            let i = run(at);
+            let scope = sweep.at(at.start);
             out.extend(lint::undescribed(
-                uses().filter(|u| run(u.span) == i),
+                std::iter::from_fn(|| uses.next_if(|u| run(u.span) == i)),
                 text,
                 k,
                 |_| false,
                 |name| scope.get(name).cloned(),
                 |span| q.range(enc, span),
             ));
+            // The run's uses are behind, also those the lint did not read.
+            while uses.next_if(|u| run(u.span) == i).is_some() {}
         }
     }
     out
@@ -149,6 +150,41 @@ mod tests {
             got[0].message.ends_with("Did you mean 'ex:alpha'?"),
             "{}",
             got[0].message
+        );
+    }
+
+    /// A1/S2/S2-1: an update with its own `PREFIX` line before each
+    /// operation is checked in one walk: N and 2N operations (N = 1,000)
+    /// take about twice the time. Short runs, the best of seven each; at
+    /// most 2.2 times plus half a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_an_update_with_a_prologue_per_operation_is_linear() {
+        let time = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| {
+                    format!("PREFIX ex: <http://example.org/>\nINSERT DATA {{ ex:a ex:b {i} }} ;\n")
+                })
+                .collect();
+            let q = SparqlAnalysis::new("file:///w/u.ru".into(), &text, Arc::default());
+            let k = Knowledge::default();
+            let run = || {
+                let t = std::time::Instant::now();
+                let got = diagnostics(&q, &k, Encoding::Utf8, &Options::default());
+                (t.elapsed(), got.len())
+            };
+            let (took, found) = (0..7).map(|_| run()).min().unwrap();
+            assert_eq!(
+                found,
+                n - 1,
+                "a duplicate-prefix hint per line but the first"
+            );
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_000), time(2_000));
+        assert!(
+            large <= 2.2 * small + 0.5,
+            "1,000 operations {small:.2} ms, 2,000 {large:.2} ms"
         );
     }
 

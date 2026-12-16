@@ -118,10 +118,12 @@ fn shorten_order(a: &(&str, &str), b: &(&str, &str)) -> std::cmp::Ordering {
 /// found by looking up its heads, not by trying every prefix; the split is
 /// borrowed, so that a label is built only when one is wanted. `S` is
 /// `&str` over a borrowed scope, `String` where the shortener is kept.
+#[derive(Clone, Debug)]
 pub(crate) struct Shortener<S> {
     index: Index<S>,
 }
 
+#[derive(Clone, Debug)]
 enum Index<S> {
     /// Up to [`FEW`] (namespace, name), the longest namespace first: trying
     /// each is faster than looking up the heads of an IRI.
@@ -145,7 +147,7 @@ impl<'a> Shortener<&'a str> {
 
 impl<S: Borrow<str> + Eq + Hash> Shortener<S> {
     /// The shortener of the (name, namespace) `pairs`, each name once.
-    fn from_pairs(pairs: impl IntoIterator<Item = (S, S)>) -> Shortener<S> {
+    pub(crate) fn from_pairs(pairs: impl IntoIterator<Item = (S, S)>) -> Shortener<S> {
         let mut names: FxHashMap<S, S> = FxHashMap::default();
         for (name, ns) in pairs {
             if ns.borrow().is_empty() || !is_pn_prefix(name.borrow()) {
