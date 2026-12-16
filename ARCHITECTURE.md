@@ -462,13 +462,13 @@ The handler adds what the editor's worker does not need:
   sends as deleted what the scan before sent and this one did not find,
   and the sync fires `onDidSend` after each delivery, on which the graph
   refreshes.
-
 - **Settings file**: the browser entry sends the bytes of `turtle-lsp.json`
   to the worker, which hands it to the engine (`lsp_settings_file`,
   `server::Embedded::set_settings_file`): the server reads it as the native
   server reads the file on disk, with the same limits, merges and warnings.
   Reloads run one at a time, and on a start the file goes before the
   workspace's files.
+
 ## Neovim, JetBrains and the installers
 
 The Neovim plugin is `lsp/turtle_lsp.lua` (the config) and

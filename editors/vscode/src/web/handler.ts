@@ -9,7 +9,7 @@
 // - Document notifications and the extension's `turtle/web/files` go through
 //   the disk and editor layers (layers.ts); `turtle/web/files` never reaches
 //   the server. `turtle/web/settingsFile` hands the engine `turtle-lsp.json`'s
-//   text, which the server reads as its file layer; it is handed again to a
+//   bytes, which the server reads as its file layer; it is handed again to a
 //   new or restarted server.
 // - Every URI is mapped both ways (uris.ts), the `initialize` params' and
 //   error messages' too.

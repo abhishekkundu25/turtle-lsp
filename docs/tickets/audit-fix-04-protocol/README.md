@@ -332,6 +332,9 @@ Open choices that are local to this PR, as the tickets were written:
 - `placed` in `src/features/skos_structure.rs` and a SKOS scheme whose
   subject is a blank node (raised in review).
 
+- A query run that finishes while the server waits for `exit` after `shutdown` (or whose result is still buffered when the main loop ends) leaves its `<stem>.<pid>.<n>.md.tmp` in the cache folder: `hand_back` removes the file only when the send fails. Fix: remove an un-renamed run file when it is dropped (a guard in `Results::File` or `Drop` on `Done`). Found by the review of the fixes; recorded, not fixed (a stray cache file, no lost or wrong result).
+- `plain_text` takes the first `_` after a space on a line as emphasis: a proof step whose literal holds a word starting with `_` (`"a _b"`) would lose that `_`. No current builder form or fixture does this.
+
 ## Validation (16 December 2026)
 
 The checks ran on `31103809` (the last code commit; the close-out changes

@@ -1,6 +1,6 @@
 // The browser entry (vscode.dev, github.dev): the server is turtle-lsp's
 // engine in a web worker (worker.ts). It has no disk, so this side sends it
-// the workspace's files (files.ts) and `turtle-lsp.json`'s text, which the
+// the workspace's files (files.ts) and `turtle-lsp.json`'s bytes, which the
 // engine reads as the server on the desktop reads the file.
 // What the extension does with the client is in src/activate.ts, shared with
 // the desktop entry.
