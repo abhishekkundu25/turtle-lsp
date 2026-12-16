@@ -618,3 +618,14 @@ fn an_index_value_written_as_a_term_stays_the_term() {
         ],
     );
 }
+
+/// Review 09, 9: `_` is no name for a prefix, used or not.
+#[test]
+fn an_unused_prefix_is_not_renamed_to_underscore() {
+    let ctx = r#"{"@context":{"ex":"http://example.org/","name":"http://example.org/name"}}"#;
+    let mut w = Workspace::new("underscore-unused", &[("ctx.jsonld", ctx)]);
+    let message = w
+        .rename("ctx.jsonld", "\"ex\":", 1, "_")
+        .refusal("a prefix renamed to `_`");
+    assert!(message.contains("'_'"), "{message}");
+}

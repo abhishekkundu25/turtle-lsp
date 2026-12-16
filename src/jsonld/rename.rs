@@ -634,7 +634,7 @@ pub(crate) fn term_edits(
     let mut edits: Vec<(Span, String)> = Vec::new();
     let changed = |what: &str| format!("'{}' is written differently {what}", r.term);
     let new = r.new.to_string();
-    if r.new == "_" && id.is_some_and(|id| is_namespace(ix, id)) {
+    if r.new == "_" && (r.prefix || id.is_some_and(|id| is_namespace(ix, id))) {
         return Err(format!(
             "'_' can't name the prefix '{}': `_:` starts a blank node identifier",
             r.term
