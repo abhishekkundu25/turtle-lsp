@@ -219,3 +219,53 @@ fn a_variable_private_to_a_subquery_keeps_its_name() {
     );
     assert_eq!(w.query("q.rq"), rows);
 }
+
+const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// b2-T1-10: a broken RDF/XML file that spells the IRI through an entity
+/// of its DOCTYPE, where the grammar read no use: the rename is refused,
+/// not done in the Turtle file alone.
+#[test]
+fn a_broken_rdfxml_file_that_builds_the_name_with_an_entity_refuses_the_rename() {
+    let rdf = |value: &str| {
+        format!(
+            "<!DOCTYPE rdf:RDF [<!ENTITY last \"o\">]>\n<rdf:RDF xmlns:rdf=\"{RDF_NS}\"><rdf:Description rdf:ab'out=\"{value}\"/></rdf:RDF>\n"
+        )
+    };
+    let ttl = "<urn:Foo> a <urn:Class> .\n";
+    for value in ["urn:Fo&last;", "urn:Fo&#00000000111;"] {
+        let mut w = Workspace::new("rdfxml-entity", &[("a.ttl", ttl), ("b.rdf", &rdf(value))]);
+        let outcome = w.rename("a.ttl", "urn:Foo", 3, "Bar");
+        names_file_and_line(&outcome.refusal(value), "b.rdf");
+    }
+    // The same broken file about another IRI blocks nothing.
+    let mut w = Workspace::new(
+        "rdfxml-entity-other",
+        &[("a.ttl", ttl), ("b.rdf", &rdf("urn:Other"))],
+    );
+    assert_eq!(
+        w.rename("a.ttl", "urn:Foo", 3, "Bar").edited("no use"),
+        ["a.ttl"]
+    );
+    w.assert_graph("a.ttl", &[&format!("<urn:Bar> {RDF_TYPE} <urn:Class> .")]);
+}
+
+/// A2-13: an `<!ATTLIST …>` shown in a comment declares nothing, and the
+/// file is renamed with the others.
+#[test]
+fn an_attlist_example_in_a_comment_blocks_no_rename() {
+    let rdf = format!(
+        "<?xml version=\"1.0\"?>\n<!-- no default: <!ATTLIST ex:p rdf:type CDATA \"urn:Foo\"> -->\n<rdf:RDF xmlns:rdf=\"{RDF_NS}\"><rdf:Description rdf:about=\"urn:Foo\"/><rdf:Description rdf:about=\"urn:s\"><rdf:type rdf:resource=\"urn:Foo\"/></rdf:Description></rdf:RDF>\n"
+    );
+    let mut w = Workspace::new(
+        "rdfxml-attlist",
+        &[("a.ttl", "<urn:Foo> a <urn:Class> .\n"), ("b.rdf", &rdf)],
+    );
+    let outcome = w.rename("a.ttl", "urn:Foo", 3, "Bar");
+    assert_eq!(
+        outcome.edited("an ATTLIST in a comment"),
+        ["a.ttl", "b.rdf"]
+    );
+    w.assert_graph("b.rdf", &[&format!("<urn:s> {RDF_TYPE} <urn:Bar> .")]);
+    w.assert_graph("a.ttl", &[&format!("<urn:Bar> {RDF_TYPE} <urn:Class> .")]);
+}

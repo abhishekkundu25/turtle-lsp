@@ -252,6 +252,8 @@ pub(crate) struct Prolog {
     /// [`Scanner::faults`] at the root element.
     faults: usize,
     comments: Vec<Span>,
+    /// Where the DOCTYPE first declares an attribute with a default value.
+    attlist_default: Option<u32>,
 }
 
 impl Prolog {
@@ -273,7 +275,27 @@ impl Prolog {
             dropped: s.dropped,
             faults: s.faults,
             comments: s.comments,
+            attlist_default: s.attlist_default,
         }
+    }
+
+    /// `text`, the document this is the prolog of, with every reference
+    /// expanded as the scanner expands the references of character data: a
+    /// character reference, a predefined entity, a declared entity by its
+    /// replacement text. The text is not read as markup: this also gives
+    /// what a broken tag holds, which the scanner's events leave out.
+    pub(crate) fn expanded<'a>(&'a self, text: &'a str) -> String {
+        let mut scanner = Scanner::start(text, &self.entities, self.markup);
+        let (mut out, mut refs) = (String::with_capacity(text.len()), Refs::None);
+        scanner.expand(text, Origin::Input(0), Mode::Text, &mut out, &mut refs);
+        out
+    }
+
+    /// Where the DOCTYPE first declares an attribute list that gives a
+    /// default value (a quoted one; `#IMPLIED` and `#REQUIRED` give none),
+    /// which this reader does not add to the elements.
+    pub(crate) fn attlist_default(&self) -> Option<u32> {
+        self.attlist_default
     }
 
     /// Some entity of the DOCTYPE holds markup: content may hold elements
@@ -337,6 +359,8 @@ pub(crate) struct Scanner<'a> {
     /// undeclared (Namespaces in XML 1.1).
     xml11: bool,
     doctypes: usize,
+    /// [`Prolog::attlist_default`], while reading the prolog.
+    attlist_default: Option<u32>,
     /// The entity declarations read, in order: name, its span, replacement
     /// text.
     declared: Vec<(&'a str, Span, Box<str>)>,
@@ -571,7 +595,9 @@ fn char_ref(num: &str) -> Option<char> {
     .filter(|&c| is_xml_char(c))
 }
 
-fn predefined(name: &str) -> Option<char> {
+/// The character a predefined entity (`amp`, `lt`, `gt`, `apos`, `quot`)
+/// stands for.
+pub(crate) fn predefined(name: &str) -> Option<char> {
     match name {
         "lt" => Some('<'),
         "gt" => Some('>'),
@@ -707,6 +733,7 @@ impl<'a> Scanner<'a> {
             prolog: false,
             xml11: false,
             doctypes: 0,
+            attlist_default: None,
             declared: Vec::new(),
             expanded: 0,
             budget: text.len().saturating_mul(EXPANSION_PER_BYTE) + MAX_ENTITY_BYTES,
@@ -1367,9 +1394,15 @@ impl<'a> Scanner<'a> {
                     }
                 }
             } else if rest.starts_with(b"<!") {
-                // ELEMENT, ATTLIST, NOTATION: not read.
+                // ELEMENT, ATTLIST, NOTATION: not read, but for whether an
+                // ATTLIST gives a default value.
                 self.pos += 2;
                 self.skip_decl();
+                let decl = &self.b[at..self.pos];
+                let quote = |c: &u8| matches!(c, b'"' | b'\'');
+                if decl.starts_with(b"<!ATTLIST") && decl.iter().any(quote) {
+                    self.attlist_default.get_or_insert(at as u32);
+                }
             } else if rest[0] == b'%' {
                 // A parameter entity reference: not read.
                 let end = self.b.len().min(at + 256);

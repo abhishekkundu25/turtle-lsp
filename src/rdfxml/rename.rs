@@ -21,7 +21,7 @@
 //! refused.
 
 use super::grammar::{self, Base, Use, UseKind, Want, read_iri};
-use super::xml::{Refs, is_nc_name};
+use super::xml::{Prolog, Refs, is_nc_name, predefined};
 use crate::syntax::{GraphName, Iri, Node, Parsed, PrefixMap, Span, Triple, has_scheme, lines};
 use std::cmp::Reverse;
 
@@ -124,27 +124,8 @@ fn unedited(text: &str, parsed: &Parsed) -> Option<Refusal> {
             ),
         ));
     }
-    attlist_default(text).map(|at| Refusal::at(text, at, ATTLIST.into()))
-}
-
-/// Where `text` declares an attribute list with a default value (a quoted
-/// value before the declaration's `>`); `#IMPLIED` and `#REQUIRED` add
-/// nothing.
-fn attlist_default(text: &str) -> Option<u32> {
-    let b = text.as_bytes();
-    let mut from = 0;
-    while let Some(i) = text[from..].find("<!ATTLIST") {
-        let start = from + i;
-        let mut j = start + "<!ATTLIST".len();
-        while j < b.len() && b[j] != b'>' {
-            if matches!(b[j], b'"' | b'\'') {
-                return Some(start as u32);
-            }
-            j += 1;
-        }
-        from = j;
-    }
-    None
+    let declared = Prolog::read(text).attlist_default();
+    declared.map(|at| Refusal::at(text, at, ATTLIST.into()))
 }
 
 /// Why a rename of `old` refuses an RDF/XML document that the grammar may
@@ -163,17 +144,18 @@ pub(crate) fn blocked(text: &str, parsed: &Parsed, old: &str) -> Option<Refusal>
 /// Whether `text` may spell `old`, over-counting: the IRI itself, or its
 /// local name standing alone (after the last `#`, `/` or `:`, or after a
 /// quoted namespace or entity value the text writes), in the text or in it
-/// with character references and predefined entities expanded. An IRI
-/// with no local name (a namespace) may be spelled by any relative value.
+/// with its references expanded as the scanner expands them
+/// ([`Prolog::expanded`]: every character reference, the predefined and
+/// the declared entities). An IRI with no local name (a namespace) may be
+/// spelled by any relative value.
 pub(crate) fn names(text: &str, old: &str) -> bool {
     let cut = old.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     if cut == old.len() {
         return true;
     }
-    let expanded = text.contains('&').then(|| unescaped(text));
     let spells =
         |t: &str| t.contains(old) || alone(t, &old[cut..]) || quoted_prefix_and_alone(t, old, cut);
-    spells(text) || expanded.as_deref().is_some_and(spells)
+    spells(text) || (text.contains('&') && spells(&Prolog::read(text).expanded(text)))
 }
 
 /// Whether `t` contains a quoted prefix `"{old[..i]}"` or `'{old[..i]}'`
@@ -228,56 +210,6 @@ pub(crate) fn alone(t: &str, word: &str) -> bool {
     t.match_indices(word).any(|(i, _)| {
         !t[..i].chars().next_back().is_some_and(name_char)
             && !t[i + word.len()..].chars().next().is_some_and(name_char)
-    })
-}
-
-/// `text` with its character references and predefined entities expanded.
-fn unescaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        // `;` is one byte: an offset of it is a character boundary.
-        let semi = rest.as_bytes()[..rest.len().min(12)]
-            .iter()
-            .position(|&c| c == b';');
-        let c = semi.and_then(|e| {
-            let name = &rest[1..e];
-            match name.strip_prefix('#') {
-                Some(n) => match n.strip_prefix('x') {
-                    Some(h) => u32::from_str_radix(h, 16).ok(),
-                    None => n.parse().ok(),
-                }
-                .and_then(char::from_u32),
-                None => predefined(name),
-            }
-        });
-        match (c, semi) {
-            (Some(c), Some(e)) => {
-                out.push(c);
-                rest = &rest[e + 1..];
-            }
-            _ => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The character a predefined entity (`amp`, `lt`, `gt`, `apos`, `quot`)
-/// stands for.
-fn predefined(name: &str) -> Option<char> {
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "apos" => '\'',
-        "quot" => '"',
-        _ => return None,
     })
 }
 
@@ -618,8 +550,9 @@ fn fixed(text: &str, u: &Use) -> Option<String> {
                 if let Some(why) = escapes(rest) {
                     return Some(why);
                 }
-                (value.get(n as usize..) != Some(unescaped(rest).as_str()))
-                    .then(|| ENTITY_REFS.into())
+                // The rest has the predefined entities at most.
+                let read = Prolog::default().expanded(rest);
+                (value.get(n as usize..) != Some(read.as_str())).then(|| ENTITY_REFS.into())
             }
         },
         // An `rdf:ID` with any reference is no XML name as written.
@@ -1726,13 +1659,11 @@ mod tests {
         assert_eq!(blocked(text, &p, foo), None);
     }
 
-    /// An `ATTLIST` default in the DOCTYPE gives elements attributes this
-    /// reader does not add (an `rdf:type`, an `xml:base`): a document that
-    /// declares one is not edited, and blocks a rename it names.
     /// A reference cut short before a character of more than one byte is
     /// read as text: the scan for its `;` never splits a character.
     #[test]
     fn a_broken_text_with_wide_characters_after_an_ampersand_is_read() {
+        let unescaped = |t: &str| Prolog::read(t).expanded(t);
         assert_eq!(
             unescaped("&amp;\u{e9}\u{e9}\u{e9}\u{e9}"),
             "&\u{e9}\u{e9}\u{e9}\u{e9}"
@@ -1749,6 +1680,47 @@ mod tests {
         assert!(blocked(&text, &p, "http://example.org/s").is_some());
     }
 
+    /// A broken document whose local name is built with a declared entity
+    /// or a long character reference (b2-T1-10): the scanner's expansion
+    /// finds the name, and the rename is blocked as for the plain spelling.
+    #[test]
+    fn a_broken_file_that_builds_the_name_with_an_entity_blocks_the_rename() {
+        for value in ["urn:Fo&last;", "urn:Fo&#00000000111;", "urn:Foo"] {
+            let text = format!(
+                "<!DOCTYPE rdf:RDF [<!ENTITY last \"o\">]>\n<rdf:RDF xmlns:rdf=\"{RDF}\"><rdf:Description rdf:ab'out=\"{value}\"/></rdf:RDF>\n"
+            );
+            let p = grammar::parse(&text, Some(URI));
+            assert!(!p.errors.is_empty(), "{text}");
+            let r = blocked(&text, &p, "urn:Foo").unwrap_or_else(|| panic!("{value}"));
+            assert_eq!(r.line, 2, "{value}");
+            assert_eq!(blocked(&text, &p, "urn:Other"), None, "{value}");
+        }
+    }
+
+    /// A2-13: an `<!ATTLIST` written in a comment, outside or inside the
+    /// DOCTYPE, declares nothing: the document is renamed.
+    #[test]
+    fn an_attlist_example_in_a_comment_does_not_block_a_rename() {
+        let foo = "http://example.org/Foo";
+        let attlist = format!("<!ATTLIST ex:p rdf:type CDATA \"{foo}\">");
+        for head in [
+            format!("<!-- {attlist} -->\n"),
+            format!("<!DOCTYPE rdf:RDF [ <!-- {attlist} --> ]>\n"),
+        ] {
+            let text = head + &rooted(&format!("<rdf:Description rdf:about=\"{foo}\"/>"));
+            let p = grammar::parse(&text, Some(URI));
+            assert!(p.errors.is_empty(), "{:?}", p.errors);
+            assert_eq!(blocked(&text, &p, foo), None, "{text}");
+            assert!(
+                plan(&text, &p, Iri::intern(foo), "urn:ex:z").is_ok(),
+                "{text}"
+            );
+        }
+    }
+
+    /// An `ATTLIST` default in the DOCTYPE gives elements attributes this
+    /// reader does not add (an `rdf:type`, an `xml:base`): a document that
+    /// declares one is not edited, and blocks a rename it names.
     #[test]
     fn attribute_defaults_block_a_rename() {
         let foo = "http://example.org/Foo";
