@@ -433,13 +433,10 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
         let where_done = sel
             .where_group
             .is_some_and(|w| st.groups[w as usize].close.is_some_and(|c| c.end <= at));
-        let mut words = vec!["WHERE"];
         if where_done {
-            words = MODIFIERS.to_vec();
-        } else if prev.and_then(|p| keyword_of(q, p)) == Some("SELECT") {
-            words.extend(["DISTINCT", "REDUCED"]);
+            return Context::Top(MODIFIERS.to_vec());
         }
-        return Context::Top(words);
+        return Context::Top(select_clause(prev.and_then(|p| keyword_of(q, p)), false));
     }
     // After `)`: whether it closes an expression (`FILTER(...)`).
     let closed_expr = prev
@@ -549,13 +546,7 @@ fn top_keywords(
             if where_done {
                 MODIFIERS.to_vec()
             } else if groups_after.iter().all(|g| g.close.is_some()) {
-                match prev_kw {
-                    // Before the projection; `NAMED` after `FROM`.
-                    Some("SELECT") => vec!["DISTINCT", "REDUCED"],
-                    Some("DISTINCT" | "REDUCED") => vec![],
-                    Some("FROM") => vec!["NAMED"],
-                    _ => vec!["WHERE", "FROM"],
-                }
+                select_clause(prev_kw, true)
             } else {
                 vec![]
             }
@@ -578,6 +569,20 @@ fn top_keywords(
             }
             _ => vec![],
         },
+    }
+}
+
+/// The keywords of a query's clause before its `WHERE`, after the keyword
+/// `prev_kw`: before the projection `DISTINCT` or `REDUCED`; after it
+/// `WHERE`, and with a `dataset` clause (not in a subquery) `FROM`, then
+/// `NAMED` after `FROM`.
+fn select_clause(prev_kw: Option<&str>, dataset: bool) -> Vec<&'static str> {
+    match prev_kw {
+        Some("SELECT") => vec!["DISTINCT", "REDUCED"],
+        Some("DISTINCT" | "REDUCED") => vec![],
+        Some("FROM") if dataset => vec!["NAMED"],
+        _ if dataset => vec!["WHERE", "FROM"],
+        _ => vec!["WHERE"],
     }
 }
 
@@ -906,6 +911,29 @@ mod tests {
             "DELETE { ?s ?p ?o } USING | WHERE { ?s ?p ?o }",
             &["NAMED"],
             &["WHERE"],
+        );
+        // Neon review: a subquery's SELECT clause, by the same rule, with
+        // no dataset clause.
+        let sub = |s: &str| format!("SELECT * WHERE {{ {{ {s} }} }}");
+        has(
+            &sub("SELECT | ?s WHERE { ?s ?p ?o }"),
+            &["DISTINCT", "REDUCED"],
+            &["WHERE", "FROM", "NAMED"],
+        );
+        has(
+            &sub("SELECT DISTINCT | ?s WHERE { ?s ?p ?o }"),
+            &[],
+            &["WHERE", "FROM", "NAMED"],
+        );
+        has(
+            &sub("SELECT ?s | WHERE { ?s ?p ?o }"),
+            &["WHERE"],
+            &["FROM", "NAMED", "DISTINCT"],
+        );
+        has(
+            &sub("SELECT ?s WHERE { ?s ?p ?o } |"),
+            &["LIMIT"],
+            &["WHERE", "FROM"],
         );
     }
 
