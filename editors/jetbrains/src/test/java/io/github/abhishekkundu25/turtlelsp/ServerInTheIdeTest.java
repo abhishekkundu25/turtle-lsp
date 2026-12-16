@@ -332,9 +332,17 @@ public class ServerInTheIdeTest extends UsefulTestCase {
         servers(defs);
         servers(use);
         List<HighlightInfo> highlights = List.of();
-        long end = System.nanoTime() + 15_000_000_000L;
+        long start = System.nanoTime();
+        long end = start + 15_000_000_000L;
         while (System.nanoTime() < end) {
-            highlights = fixture.doHighlighting();
+            try {
+                highlights = fixture.doHighlighting();
+            } catch (AssertionError e) {
+                // An error the IDE logged while highlighting (the test framework
+                // throws it here): say when, and what was highlighted before.
+                throw new AssertionError("highlighting failed after " + (System.nanoTime() - start) / 1_000_000
+                        + " ms; highlighted before: " + seen(highlights), e);
+            }
             boolean hasReal = highlights.stream()
                     .anyMatch(h -> "RealClass".equals(h.getText())
                             && h.forcedTextAttributesKey != null
@@ -349,10 +357,14 @@ public class ServerInTheIdeTest extends UsefulTestCase {
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
             sleep(150);
         }
-        List<String> seen = highlights.stream()
+        fail("expected OldClass and GhostClass to use DEPRECATED_ATTRIBUTES; got " + seen(highlights));
+    }
+
+    /** The highlights with forced attributes, as text->key. */
+    private static List<String> seen(List<HighlightInfo> highlights) {
+        return highlights.stream()
                 .filter(h -> h.forcedTextAttributesKey != null)
                 .map(h -> h.getText() + "->" + h.forcedTextAttributesKey.getExternalName())
                 .toList();
-        fail("expected OldClass and GhostClass to use DEPRECATED_ATTRIBUTES; got " + seen);
     }
 }

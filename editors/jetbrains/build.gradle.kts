@@ -193,6 +193,8 @@ tasks {
     }
     val testCacheDir = layout.buildDirectory.dir("tmp/turtle-lsp-cache")
     test {
+        // A failure in full, with its causes and stack: CI keeps no test reports.
+        testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
         systemProperty("turtle.lsp.test.server", testServer.get())
         // The release's archive targets, which ServerLocatorTest holds ServerLocator to.
         val releaseTargets = rootDir.resolve("../../test/fixtures/release-targets.json")
