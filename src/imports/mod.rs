@@ -620,6 +620,9 @@ pub(crate) fn fetch_actions(
         return vec![];
     }
     let p = preds();
+    // The `owl:imports` objects by range, made on the first diagnostic
+    // that needs it; the first triple at a range wins.
+    let mut imports: Option<FxHashMap<lsp_types::Range, _>> = None;
     let mut out = Vec::new();
     for d in &params.context.diagnostics {
         if d.source.as_deref() != Some(SOURCE)
@@ -627,10 +630,18 @@ pub(crate) fn fetch_actions(
         {
             continue;
         }
-        let Some(iri) = a.parsed.triples.iter().find_map(|t| match &t.o {
-            Node::Iri(o) if t.p == p.imports && a.range(enc, t.o_span) == d.range => Some(*o),
-            _ => None,
-        }) else {
+        let imports = imports.get_or_insert_with(|| {
+            let mut by_range = FxHashMap::default();
+            for t in &a.parsed.triples {
+                if let Node::Iri(o) = &t.o
+                    && t.p == p.imports
+                {
+                    by_range.entry(a.range(enc, t.o_span)).or_insert(*o);
+                }
+            }
+            by_range
+        });
+        let Some(&iri) = imports.get(&d.range) else {
             continue;
         };
         if !(iri.starts_with("http://") || iri.starts_with("https://")) {
@@ -961,6 +972,67 @@ mod tests {
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
         params.context.only = Some(vec![CodeActionKind::QUICKFIX]);
         assert_eq!(fetch_actions(&a, Encoding::Utf16, &params).len(), 1);
+        // A request with no unresolved import among its diagnostics gets nothing.
+        let mut other = params.context.diagnostics[0].clone();
+        other.code = Some(NumberOrString::String("unused-prefix".into()));
+        params.context.diagnostics = vec![other];
+        assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
+    }
+
+    /// B2/T7/b2-T7-14: one code-action request with the diagnostics of N
+    /// unresolved web imports takes time in proportion to N: each diagnostic
+    /// is looked up among the imports, not searched for from the first
+    /// triple. Double the imports, at most 2.2 times the time plus 5 ms; the
+    /// best of three runs each, taken in turn. N is 4,000, one import per
+    /// line.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_fetch_actions_scale_linearly() {
+        let missing = Status::Unresolved("nope".into());
+        let setup = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| format!("<http://ex.com/me> <{OWL_IMPORTS}> <http://ex.com/o{i}> .\n"))
+                .collect();
+            let a = Analysis::new(
+                "file:///d.ttl".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+                false,
+            );
+            let diagnostics = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing));
+            assert_eq!(diagnostics.len(), n);
+            let params = CodeActionParams {
+                text_document: lsp_types::TextDocumentIdentifier {
+                    uri: "file:///d.ttl".parse().unwrap(),
+                },
+                range: lsp_types::Range::default(),
+                context: lsp_types::CodeActionContext {
+                    diagnostics,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            (a, params)
+        };
+        let run = |(a, params): &(Analysis, CodeActionParams)| {
+            let start = std::time::Instant::now();
+            let got = fetch_actions(a, Encoding::Utf16, params);
+            let took = start.elapsed().as_secs_f64();
+            assert_eq!(got.len(), params.context.diagnostics.len());
+            took
+        };
+        let (small_input, big_input) = (setup(4_000), setup(8_000));
+        let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..3 {
+            small = small.min(run(&small_input));
+            big = big.min(run(&big_input));
+        }
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "4,000 imports: {small:.3}s, 8,000 imports: {big:.3}s, ratio {:.2}",
+            big / small
+        );
     }
 
     #[test]
