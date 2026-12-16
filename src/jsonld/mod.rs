@@ -661,6 +661,91 @@ mod tests {
         assert_eq!(got.len(), 12, "{got:?}");
     }
 
+    /// Node Map Generation, 6.9: one node (an `@id` in one graph) with two
+    /// different `@index` values is the error "conflicting indexes", at the
+    /// second value. `@index` gives no triple, so the triples stay.
+    #[test]
+    fn conflicting_indexes_for_one_node_are_an_error() {
+        const INDEXED: &str =
+            r#""@context": {"c": {"@id": "urn:c", "@container": "@index"}}, "@id": "urn:x""#;
+        let conflicts = |text: &str| -> Vec<String> {
+            let p = parse(text, None, &NoNetwork::default());
+            for e in &p.errors {
+                assert_eq!((e.code, e.severity), ("jsonld-context", Error), "{text}");
+                assert!(e.message().starts_with("conflicting indexes: "), "{e:?}");
+            }
+            assert!(!p.triples.is_empty(), "{text}");
+            p.errors
+                .iter()
+                .map(|e| at(text, e.span).to_string())
+                .collect()
+        };
+        for (text, want) in [
+            // The audit's document: two descriptions of one node.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2}]"#.to_string(),
+                vec!["b"],
+            ),
+            // The same index again, written another way; two nodes.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"\u0061","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:t","@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            // Each later value that differs from the first.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2},{"@id":"urn:s","@index":"a","urn:p":3},{"@id":"urn:s","@index":"c","urn:p":4}]"#.to_string(),
+                vec!["b", "c"],
+            ),
+            // A blank node with a label is one node; without, two.
+            (
+                r#"[{"@id":"_:n","@index":"a","urn:p":1},{"@id":"_:n","@index":"b","urn:p":2}]"#.to_string(),
+                vec!["b"],
+            ),
+            (
+                r#"[{"@index":"a","urn:p":1},{"@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            // The same `@id` in two graphs is two nodes of the node map.
+            (
+                r#"[{"@id":"urn:g","@graph":[{"@id":"urn:s","@index":"a","urn:p":1}]},{"@id":"urn:s","@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            (
+                r#"[{"@id":"urn:g","@graph":[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2}]}]"#.to_string(),
+                vec!["b"],
+            ),
+            // An index container gives each item its key, unless the item
+            // has an `@index` (the W3C flatten test e001 is the first).
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": {{"@id": "urn:s"}}, "B": {{"@id": "urn:s"}}}}}}"#),
+                vec!["B"],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": {{"@id": "urn:s"}}, "B": {{"@id": "urn:s", "@index": "A"}}}}}}"#),
+                vec![],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": [{{"@id": "urn:s"}}, {{"@id": "urn:s"}}], "B": {{"@id": "urn:t"}}}}}}"#),
+                vec![],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "@index": "x", "c": {{"x": {{"@id": "urn:x"}}, "y": {{"@id": "urn:x"}}}}}}"#),
+                vec!["y"],
+            ),
+        ] {
+            assert_eq!(conflicts(&text), want, "{text}");
+        }
+        // The errors of a document stay in the order of the text.
+        let text = r#"[{"@id":"urn:s","@index":"a","@context":{"t":5},"urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2},{"@context":{"u":5}}]"#;
+        let p = parse(text, None, &NoNetwork::default());
+        let got: Vec<_> = p.errors.iter().map(|e| at(text, e.span)).collect();
+        assert_eq!(got, ["t", "b", "u"]);
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{

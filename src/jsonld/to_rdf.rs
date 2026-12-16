@@ -33,6 +33,11 @@
 //! relative or not well-formed (with their triples), ill-formed language
 //! tags (with their literal), and blank node predicates.
 //!
+//! The one error of node map generation is reported here, as a
+//! `jsonld-context` error at the second value: "conflicting indexes", a
+//! node of a graph with two different `@index` values (written, or its
+//! keys in an index container). `@index` gives no triple.
+//!
 //! Literals use the spec's canonical forms: `true`/`false`, integers
 //! without exponent, doubles as `1.5E0`, and `@json` values in the JSON
 //! Canonicalization Scheme (RFC 8785) as `rdf:JSON`.
@@ -41,8 +46,8 @@ use super::expand::{Item, ListObject, Literal, NodeObject, ValueObject};
 use super::json::{Json, Member, Value};
 use super::{DropReason, Dropped};
 use crate::syntax::{
-    BlankId, Form, GraphBlock, GraphName, Iri, Node, Parsed, RDF, RDF_TYPE, Ref, Role, Span,
-    Statement, Triple, XSD,
+    BlankId, Form, GraphBlock, GraphName, Iri, Node, Parsed, RDF, RDF_TYPE, Ref, Role, Severity,
+    Span, Statement, SyntaxError, Triple, XSD,
 };
 use rustc_hash::FxHashMap;
 use std::fmt::Write as _;
@@ -92,6 +97,7 @@ pub(crate) fn to_rdf<'e>(items: &'e [Item<'e>], out: &mut Parsed, dropped: &mut 
         bnodes: 0,
         iris: FxHashMap::default(),
         langs: FxHashMap::default(),
+        indexes: FxHashMap::default(),
         v: vocab(),
     };
     for item in items {
@@ -151,6 +157,9 @@ struct Rdf<'e, 'o> {
     /// Language tag as written -> interned lowercase tag, `None` when not
     /// well-formed.
     langs: FxHashMap<&'e str, Option<Iri>>,
+    /// The `@index` of each node that has one, by graph and node: the node
+    /// map holds one per node (Node Map Generation, 6.9).
+    indexes: FxHashMap<(Option<GraphName>, GraphName), &'e str>,
     v: &'static Vocab,
 }
 
@@ -261,6 +270,9 @@ impl<'e> Rdf<'e, '_> {
             };
             self.reference(id.span, *i, role, id.form);
         }
+        if let Some((index, at)) = n.index {
+            self.index(&s, g, index, at);
+        }
         let mut stmt = match &s {
             Some(s) if n.described => Some(self.statement(n, s)),
             _ => None,
@@ -349,6 +361,32 @@ impl<'e> Rdf<'e, '_> {
             }
         }
         (s, stmt)
+    }
+
+    /// Node `s` of graph `g` has the `@index` `index`, written at `at`: an
+    /// error when it has another one already.
+    fn index(&mut self, s: &Option<Node>, g: G, index: &'e str, at: Span) {
+        let graph = match g {
+            G::Default => None,
+            G::Named(name) => Some(name),
+            G::Dropped => return,
+        };
+        let node = match s {
+            Some(Node::Iri(i)) => GraphName::Iri(*i),
+            Some(Node::Blank(b)) => GraphName::Blank(*b),
+            _ => return,
+        };
+        let first = *self.indexes.entry((graph, node)).or_insert(index);
+        if first != index {
+            self.out.errors.push(SyntaxError::new(
+                at,
+                format!(
+                    "conflicting indexes: this node has the @index \"{first}\" already, and a node has one @index"
+                ),
+                Severity::Error,
+                super::context::DIAGNOSTIC_CODE,
+            ));
+        }
     }
 
     /// A predicate: an IRI. A blank node is not one without generalized RDF.

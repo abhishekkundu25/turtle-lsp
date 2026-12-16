@@ -124,6 +124,9 @@ pub(crate) struct NodeObject<'a> {
     /// Written as an object with entries besides `@id` (and `@index`): it
     /// describes the node, rather than only referring to it.
     pub(crate) described: bool,
+    /// Its `@index`, or its key in an index container, and where that is
+    /// written (without quotes). It gives no triple; one node has one.
+    pub(crate) index: Option<(&'a str, Span)>,
 }
 
 impl NodeObject<'_> {
@@ -295,6 +298,7 @@ struct Map<'a> {
     included: Vec<Item<'a>>,
     /// The `@value` JSON (`null` included).
     value: Option<&'a Json>,
+    index: Option<(&'a str, Span)>,
     language: Option<(&'a str, Span)>,
     direction: Option<Direction>,
     list: Vec<Item<'a>>,
@@ -913,13 +917,14 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 r.keys |= bit;
             }
             "@index" => {
-                if v.as_str().is_none() {
+                let Some(index) = v.as_str() else {
                     return Err(self.error(
                         "invalid @index value",
                         v.span,
                         "@index must be a string",
                     ));
-                }
+                };
+                r.index = Some((index, v.inner));
                 r.keys |= bit;
             }
             "@list" => {
@@ -1180,7 +1185,10 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         }
                     }
                 } else if container.contains(Container::INDEX) {
-                    // 13.8.3.7.3: @index is not RDF.
+                    // 13.8.3.7.3: @index is not RDF, but one node has one.
+                    if let Item::Node(n) = &mut item {
+                        n.index.get_or_insert((index, ispan));
+                    }
                 } else if container.contains(Container::ID) {
                     // 13.8.3.7.4
                     if let Item::Node(n) = &mut item
@@ -1336,6 +1344,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             graph: (r.keys & K_GRAPH != 0).then_some(r.graph),
             included: r.included,
             described,
+            index: r.index,
         })))
     }
 
