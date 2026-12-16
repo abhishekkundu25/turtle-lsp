@@ -811,6 +811,26 @@ fn result_messages_come_from_the_shape_then_the_validator_then_the_component() {
     }
 }
 
+/// A1/S7/S7-4: `?PATH` is the path as `$PATH` is, and `$PATH` inside a
+/// string of the query is text.
+#[test]
+fn path_variable_has_either_sigil_and_strings_keep_their_text() {
+    let (n, messages, failures) = report(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:sparql [ sh:message \"q {?value}\" ; sh:select \"SELECT $this ?value WHERE { $this ?PATH ?value . FILTER(?value > 1) }\" ] ] .\n\
+         ex:a ex:p 1, 2 ; ex:other 3 .",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!((n, failures, messages), (1, 0, vec!["q 2".to_string()]));
+    let (n, _, failures) = report(
+        "ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:p ; sh:sparql [ sh:select 'SELECT $this ?value WHERE { $this $PATH ?value . FILTER (?value = \"$PATH\") }' ] ] .\n\
+         ex:x ex:p \"$PATH\" .",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!((n, failures), (1, 0));
+}
+
 /// Issue #165: a SPARQL constraint reads the data graph as a set, so a
 /// triple two documents have (or one has two times) counts once.
 #[test]
