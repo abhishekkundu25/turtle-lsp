@@ -431,11 +431,14 @@ impl State {
                 move || execute(&job, &stem),
                 move |report| {
                     let report = report.unwrap_or_else(|msg| panicked(&failed, msg));
-                    let _ = out.send(Done {
-                        id: run_id,
-                        uri,
-                        report,
-                    });
+                    hand_back(
+                        &out,
+                        Done {
+                            id: run_id,
+                            uri,
+                            report,
+                        },
+                    );
                 },
             )
             .map_err(|e| {
@@ -706,6 +709,17 @@ fn execute(job: &Job, stem: &str) -> Report {
     }
 }
 
+/// Hand the run that finished to the server; once it is gone (shut
+/// down), no one renames or removes the run's file, so remove it here.
+#[cfg(not(target_arch = "wasm32"))]
+fn hand_back(out: &Sender<Done>, done: Done) {
+    if let Err(lost) = out.send(done)
+        && let Results::File(run) = &lost.0.report.results
+    {
+        let _ = std::fs::remove_file(run);
+    }
+}
+
 /// The report of `job`'s run whose thread panicked with `msg`.
 #[cfg(not(target_arch = "wasm32"))]
 fn panicked(job: &Job, msg: String) -> Report {
@@ -872,6 +886,28 @@ mod tests {
             Results::File(p) => p,
             Results::Object(_) | Results::None => panic!("no results file: {}", r.summary),
         }
+    }
+
+    /// A run that finishes once the server is gone (shut down) leaves no
+    /// file of its own in the cache folder.
+    #[test]
+    fn a_run_that_finishes_after_shutdown_removes_its_file() {
+        let dir = std::env::temp_dir().join(format!("turtle-lsp-run-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = dir.join("q.1.1.md.tmp");
+        std::fs::write(&run, "rows").unwrap();
+        let (out, server) = unbounded();
+        drop(server);
+        let report = Report {
+            summary: "1 row".into(),
+            failed: false,
+            results: Results::File(run.clone()),
+        };
+        let uri = "file:///w/q.rq".into();
+        hand_back(&out, Done { id: 1, uri, report });
+        let left = run.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!left, "{} is left", run.display());
     }
 
     #[test]
