@@ -2911,6 +2911,72 @@ fn an_edit_in_one_statement_checks_only_its_window_again() {
     assert_eq!(count(&got, "invalid-literal"), 40);
 }
 
+/// B2/T5/b2-T5-9: `knowledge` reads the set of the open documents whose
+/// analysis is out of date, whatever made it so: an edit, an edit of the
+/// prefixes.ttl, a change of a context, a new context loader. Each time it
+/// analyzes those documents and no other, once, and every document then
+/// gives the diagnostics a fresh workspace gives.
+#[test]
+fn knowledge_analyses_each_stale_open_document_once_whatever_outdated_it() {
+    let at = |name: &str| format!("file:///w/{name}");
+    let (a, nt, pf) = (at("a.ttl"), at("b.nt"), at("prefixes.ttl"));
+    let (ctx, user, own) = (at("ctx.jsonld"), at("d.jsonld"), at("e.jsonld"));
+    let mut ws = Workspace::default();
+    ws.set_check_incremental(true);
+    ws.open_doc(pf.clone(), "@prefix ex: <http://e.org/> .\n".into(), 1);
+    ws.open_doc(a.clone(), "ex:a ex:p ex:b .\n".into(), 1);
+    let triple = "<http://e.org/s> <http://e.org/p> <http://e.org/o> .\n";
+    ws.open_doc(nt.clone(), triple.into(), 1);
+    ws.open_doc(ctx.clone(), named_in("c"), 1);
+    ws.open_doc(user.clone(), using("ctx.jsonld"), 1);
+    ws.open_doc(own.clone(), named_in("own"), 1);
+    let all = [&a, &nt, &pf, &ctx, &user, &own];
+    // The documents `knowledge` analyzed, and every document as fresh.
+    let analysed = |ws: &mut Workspace, step: &str| -> Vec<String> {
+        ws.knowledge();
+        let mut uris: Vec<String> = ws.take_parse_log().into_iter().map(|r| r.uri).collect();
+        uris.sort();
+        for uri in all {
+            let got = kept_diagnostics(ws, uri);
+            assert_eq!(got, fresh_diagnostics(ws, uri), "{step}: {uri}");
+        }
+        assert!(ws.take_parse_log().is_empty(), "{step}: analyzed twice");
+        uris
+    };
+    let sorted = |uris: &[&String]| {
+        let mut uris: Vec<String> = uris.iter().map(|u| u.to_string()).collect();
+        uris.sort();
+        uris
+    };
+    assert_eq!(analysed(&mut ws, "opened"), sorted(&all));
+    assert_eq!(analysed(&mut ws, "nothing"), [] as [String; 0]);
+
+    let edit = vec![full("ex:a ex:p ex:c .\n")];
+    ws.change_doc(&a, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "an edit"), sorted(&[&a]));
+
+    let edit = vec![full("@prefix other: <http://e.org/> .\n")];
+    ws.change_doc(&pf, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "a prefix edit"), sorted(&[&a, &pf]));
+    assert_eq!(
+        count(&kept_diagnostics(&mut ws, &a), "undeclared-prefix"),
+        3
+    );
+
+    let edit = vec![full(&named_in("c2"))];
+    ws.change_doc(&ctx, 2, edit, Encoding::Utf16);
+    assert_eq!(analysed(&mut ws, "a context"), sorted(&[&ctx, &user]));
+
+    ws.set_context_loader(fetching(false).0);
+    assert_eq!(analysed(&mut ws, "a loader"), sorted(&[&ctx, &user, &own]));
+
+    // A closed document is no longer looked at.
+    ws.change_doc(&a, 3, vec![full("ex:a ex:p ex:d .\n")], Encoding::Utf16);
+    ws.close_doc(&a);
+    ws.knowledge();
+    assert!(ws.take_parse_log().is_empty());
+}
+
 #[test]
 fn a_label_edit_that_makes_a_duplicate_in_another_document_refreshes_it() {
     let (a, b) = ("file:///w/a.ttl", "file:///w/b.ttl");

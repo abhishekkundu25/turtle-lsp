@@ -213,6 +213,10 @@ impl Effects {
 pub(crate) struct Workspace {
     roots: Vec<PathBuf>,
     open: FxHashMap<String, Doc>,
+    /// The open RDF documents whose analysis is out of date: what
+    /// [`Workspace::knowledge`] analyzes on its next call. Written by
+    /// [`Workspace::stale`] alone.
+    stale_open: rustc_hash::FxHashSet<String>,
     /// How many times a document was opened ([`Workspace::opened`]).
     opens: u64,
     disk: FxHashMap<String, Arc<Analysis>>,
@@ -579,6 +583,7 @@ impl Workspace {
     /// The text of `uri` (open, or not open when the client skipped the
     /// open) is new: what that means beyond the document itself.
     fn edited(&mut self, uri: &str) -> Effects {
+        self.stale(uri);
         let mut fx = Effects::one(uri);
         if is_prefix_uri(uri) {
             match uri_to_path(uri) {
@@ -628,6 +633,7 @@ impl Workspace {
     /// the file's come back.
     pub(crate) fn close_doc(&mut self, uri: &str) -> Effects {
         let gone = self.open.remove(uri);
+        self.stale_open.remove(uri);
         let mut data = false;
         if !gone.as_ref().is_some_and(|d| !d.standing.registered()) {
             // Only what the scan would index goes back to the index: an RDF file
@@ -663,6 +669,27 @@ impl Workspace {
         fx
     }
 
+    /// The open RDF document `uri` has no analysis of its text, prefixes and
+    /// contexts as they are now: [`Workspace::knowledge`] makes one on its
+    /// next call. Every place that leaves an open document without a
+    /// current analysis says so here, so that `knowledge` need not look at
+    /// every open document to find them.
+    fn stale(&mut self, uri: &str) {
+        let stale = |d: &Doc| matches!(d.kind, DocKind::Rdf(_)) && d.analyzed.current().is_none();
+        if self.open.get(uri).is_some_and(stale) && !self.stale_open.contains(uri) {
+            self.stale_open.insert(uri.to_string());
+        }
+    }
+
+    /// The prefixes or the contexts that the analysis of the open document
+    /// `uri` used changed: it is out of date.
+    fn outdate(&mut self, uri: &str) {
+        if let Some(d) = self.open.get_mut(uri) {
+            d.analyzed.outdate();
+        }
+        self.stale(uri);
+    }
+
     /// Register the winning analysis of `uri` with the knowledge index: the
     /// open document's (once analyzed; none for a SPARQL document), else the
     /// disk copy's.
@@ -686,12 +713,19 @@ impl Workspace {
     /// The knowledge index, after analyzing open documents edited since the
     /// last call. Several are analyzed in parallel.
     pub(crate) fn knowledge(&mut self) -> &Knowledge {
-        let stale: Vec<(String, Syntax)> = self
-            .open
-            .iter()
-            .filter_map(|(u, d)| match d.kind {
-                DocKind::Rdf(s) if d.analyzed.current().is_none() => Some((u.clone(), s)),
-                _ => None,
+        if self.stale_open.is_empty() {
+            return &self.knowledge;
+        }
+        // Analyzed on its own meanwhile, closed, or a query now: not stale.
+        let stale: Vec<String> = self.stale_open.drain().collect();
+        let stale: Vec<(String, Syntax)> = stale
+            .into_iter()
+            .filter_map(|u| match self.open.get(&u)? {
+                d if d.analyzed.current().is_some() => None,
+                d => match d.kind {
+                    DocKind::Rdf(s) => Some((u, s)),
+                    DocKind::Sparql => None,
+                },
             })
             .collect();
         if stale.len() < 2 {
@@ -791,6 +825,9 @@ impl Workspace {
             _ => doc.kept.drop_all(),
         }
         doc.analyzed = analyzed;
+        if !self.stale_open.is_empty() {
+            self.stale_open.remove(uri);
+        }
         current
     }
 

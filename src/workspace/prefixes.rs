@@ -252,12 +252,11 @@ impl Workspace {
             .collect();
         for (uri, syntax, was) in analyzed {
             let now = self.external_prefixes_as(&uri, syntax);
-            if !Arc::ptr_eq(&now, &was)
-                && *now != *was
-                && let Some(d) = self.open.get_mut(&uri)
-            {
-                d.analyzed.outdate();
-                d.query = None;
+            if !Arc::ptr_eq(&now, &was) && *now != *was {
+                self.outdate(&uri);
+                if let Some(d) = self.open.get_mut(&uri) {
+                    d.query = None;
+                }
             }
         }
     }

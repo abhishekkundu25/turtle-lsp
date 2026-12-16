@@ -161,10 +161,15 @@ impl Workspace {
     pub(crate) fn set_context_loader(&mut self, loader: Arc<dyn ContextLoader>) {
         self.contexts = Some(loader);
         self.context_changes += 1;
-        for d in self.open.values_mut() {
-            if d.kind == DocKind::Rdf(Syntax::JsonLd) {
-                d.analyzed.outdate();
-            }
+        let jsonld = |d: &Doc| d.kind == DocKind::Rdf(Syntax::JsonLd);
+        let open: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, d)| jsonld(d))
+            .map(|(u, _)| u.clone())
+            .collect();
+        for uri in open {
+            self.outdate(&uri);
         }
         let on_web: Vec<PathBuf> = self
             .context_users(|url| !url.starts_with("file:"))
@@ -298,8 +303,8 @@ impl Workspace {
         let users = self.context_users(wanted);
         let mut paths = Vec::new();
         for u in &users {
-            if let Some(d) = self.open.get_mut(u) {
-                d.analyzed.outdate();
+            if self.open.contains_key(u) {
+                self.outdate(u);
             } else if disk && self.disk.contains_key(u) {
                 paths.extend(uri_to_path(u));
             }

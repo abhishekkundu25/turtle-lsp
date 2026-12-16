@@ -692,6 +692,9 @@ impl<'a> Input<'a> {
     /// The quick fixes of each of `diags` in `uri`, preferred first, one
     /// list per diagnostic. Empty for a file that has no analysis.
     fn fixes(&mut self, uri: &str, diags: &[Diagnostic]) -> Vec<Vec<Fix>> {
+        if diags.is_empty() {
+            return Vec::new();
+        }
         let enc = self.enc;
         let Ok(doc_uri) = uri.parse::<Uri>() else {
             return Vec::new();
@@ -1555,6 +1558,37 @@ mod tests {
             assert_eq!(r.files[0].problems[0].fixes.is_empty(), !fixes);
             assert!(took < limit, "fixes={fixes}: {took:.2}s");
         }
+    }
+
+    /// B2/T5/b2-T5-9: a clean check of N files takes time in proportion to
+    /// N, with fixes asked for too (the JSON and SARIF outputs ask): the
+    /// knowledge index is not looked over once per file. Double the files,
+    /// at most 2.2 times the time; the best of three runs each.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_clean_check_is_linear_in_the_number_of_files() {
+        let opts = Options {
+            fixes: true,
+            ..Options::default()
+        };
+        let best = |n: usize| {
+            let files: Vec<BatchFile> = (0..n)
+                .map(|i| file(&format!("f{i}.ttl"), "# empty\n"))
+                .collect();
+            let run = || {
+                let start = std::time::Instant::now();
+                let r = report(&files, &opts);
+                assert!(r.files.len() == n && r.files.iter().all(|f| f.problems.is_empty()));
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (best(8_000), best(16_000));
+        assert!(
+            big <= 2.2 * small,
+            "8,000 files: {small:.3}s, 16,000 files: {big:.3}s, ratio {:.2}",
+            big / small
+        );
     }
 
     #[cfg(unix)]
