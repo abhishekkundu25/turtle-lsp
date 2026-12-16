@@ -83,7 +83,7 @@ test("check: every syntax error is reported, past the editor's 1,000 (text, --fo
   const json = JSON.parse(run(ws, ["check", "--format", "json"]).out)
   const problems = json.files[0].diagnostics
   assert.equal(problems.length, 1500)
-  assert.ok(problems.every((p) => p.code === "syntax" && !p.message.startsWith("More than")))
+  assert.ok(problems.every((p) => p.code === "syntax" && !p.message.endsWith("not shown")))
   assert.deepEqual(problems[1499].range.start.line, 1500)
 })
 

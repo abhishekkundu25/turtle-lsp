@@ -584,10 +584,10 @@ fn syntax_errors(a: &Analysis, opts: &Options, mk: &Mk, out: &mut Vec<Diagnostic
         | Syntax::OwlFunctional
         | Syntax::OwlXml => true,
     };
-    let cap = opts
+    let shown = opts
         .max_syntax_errors
-        .filter(|&max| errors.len() > max && capped);
-    let shown = cap.map(|max| first_in_text(errors, max));
+        .filter(|&max| errors.len() > max && capped)
+        .map(|max| first_in_text(errors, max));
     let mut last_end = 0;
     for (i, e) in errors.iter().enumerate() {
         if shown.as_ref().is_some_and(|s| !s[i]) {
@@ -601,7 +601,17 @@ fn syntax_errors(a: &Analysis, opts: &Options, mk: &Mk, out: &mut Vec<Diagnostic
             e.message().to_string(),
         ));
     }
-    if let Some(max) = cap {
+    if let Some(shown) = shown {
+        // The note is as severe as the most severe finding it hides.
+        let hidden = errors.iter().zip(&shown).filter(|(_, s)| !**s);
+        let (count, error) = hidden.fold((0, false), |(n, error), (e, _)| {
+            (n + 1, error || e.severity == Severity::Error)
+        });
+        let severity = severity_of(if error {
+            Severity::Error
+        } else {
+            Severity::Warning
+        });
         // A Functional document's errors have their own code, which hides
         // this one too.
         let code = match a.parsed.syntax {
@@ -616,9 +626,12 @@ fn syntax_errors(a: &Analysis, opts: &Options, mk: &Mk, out: &mut Vec<Diagnostic
         };
         out.push(mk(
             Span::new(last_end, last_end),
-            DiagnosticSeverity::ERROR,
+            severity,
             code,
-            format!("More than {max} syntax errors; the rest are not shown"),
+            match count {
+                1 => "1 more syntax problem is not shown".to_string(),
+                n => format!("{n} more syntax problems are not shown"),
+            },
         ));
     }
 }
@@ -1056,13 +1069,100 @@ mod tests {
             assert_eq!(e.message, "Expected an object, found '.'");
         }
         let note = &d[MAX_SYNTAX_ERRORS];
-        assert_eq!(
-            note.message,
-            "More than 1000 syntax errors; the rest are not shown"
-        );
+        assert_eq!(note.message, "500 more syntax problems are not shown");
         assert_eq!(note.severity, Some(DiagnosticSeverity::ERROR));
         let end = d[MAX_SYNTAX_ERRORS - 1].range.end;
         assert_eq!(note.range, Range::new(end, end));
+    }
+
+    /// The class of B2/T5/b2-T5-6: in each capped syntax, whatever mix of
+    /// errors and warnings is hidden, the note is as severe as the most
+    /// severe hidden one and counts them all.
+    #[test]
+    fn the_cap_note_has_the_severity_and_count_of_what_it_hides() {
+        // (syntax, uri, head, an error, a warning, tail)
+        let owx_head = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n";
+        let syntaxes = [
+            (
+                Syntax::Turtle,
+                "file:///x/a.ttl",
+                "",
+                "<http://e/t> <http://e/p> .\n",
+                "<http://e/s> <http://e/p> <http://e/[> .\n",
+                "",
+            ),
+            (
+                Syntax::OwlFunctional,
+                "file:///x/a.ofn",
+                "Prefix(:=<http://example.org/>)\nPrefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)\nPrefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\nOntology(<http://example.org/o>\n",
+                "SubClassOf(:A nope:B)\n",
+                "AnnotationAssertion(rdfs:label :A \"x\"^^rdf:PlainLiteral)\n",
+                ")\n",
+            ),
+            (
+                Syntax::OwlXml,
+                "file:///x/a.owx",
+                owx_head,
+                "<SubClassOf><Class abbreviatedIRI=\"nope:A\"/><Class abbreviatedIRI=\"nope:B\"/></SubClassOf>\n",
+                "<AnnotationAssertion><AnnotationProperty IRI=\"http://www.w3.org/2000/01/rdf-schema#label\"/><IRI>http://example.org/A</IRI><Literal datatypeIRI=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral\">x</Literal></AnnotationAssertion>\n",
+                "</Ontology>\n",
+            ),
+        ];
+        let (max, e, w) = (4, true, false);
+        // Each mix: whether each finding, in text order, is an error.
+        let mixes: [&[bool]; 4] = [
+            &[e, e, e, e, e, e],
+            &[w, w, w, w, w, w],
+            &[e, e, e, w, w, w],
+            &[w, w, w, e, e, e],
+        ];
+        for (syntax, uri, head, error, warning, tail) in syntaxes {
+            for mix in mixes {
+                let body: String = mix
+                    .iter()
+                    .map(|&e| if e { error } else { warning })
+                    .collect();
+                let text = format!("{head}{body}{tail}");
+                let a = Analysis::with_syntax(uri.into(), &text, Arc::default(), false, syntax);
+                let opts = Options {
+                    max_syntax_errors: Some(max),
+                    ..Options::default()
+                };
+                let d: Vec<Diagnostic> =
+                    diagnostics_with(&a, &Knowledge::default(), Encoding::Utf8, &opts)
+                        .into_iter()
+                        .filter(|d| {
+                            matches!(&d.code, Some(NumberOrString::String(c))
+                                if ["syntax", crate::ofn::CODE, crate::owx::CODE].contains(&c.as_str()))
+                        })
+                        .collect();
+                let at = format!("{syntax:?} {mix:?}: {d:#?}");
+                assert_eq!(d.len(), max + 1, "{at}");
+                let hidden = &mix[max..];
+                let note = &d[max];
+                let worst = if hidden.contains(&true) {
+                    DiagnosticSeverity::ERROR
+                } else {
+                    DiagnosticSeverity::WARNING
+                };
+                assert_eq!(note.severity, Some(worst), "{at}");
+                let count: usize = note.message.split(' ').next().unwrap().parse().unwrap();
+                assert_eq!(max + count, mix.len(), "{at}");
+                let shown: Vec<_> = d[..max].iter().map(|d| d.severity).collect();
+                let sev = |&e: &bool| {
+                    Some(if e {
+                        DiagnosticSeverity::ERROR
+                    } else {
+                        DiagnosticSeverity::WARNING
+                    })
+                };
+                assert_eq!(
+                    shown,
+                    mix[..max].iter().map(sev).collect::<Vec<_>>(),
+                    "{at}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1073,14 +1173,17 @@ mod tests {
         assert!(d.iter().all(|e| e.message.starts_with("Expected")));
         let (_, d) = syntax_diagnostics(&broken_lines(MAX_SYNTAX_ERRORS + 1), max);
         assert_eq!(d.len(), MAX_SYNTAX_ERRORS + 1);
-        assert!(d[MAX_SYNTAX_ERRORS].message.starts_with("More than 1000"));
+        assert_eq!(
+            d[MAX_SYNTAX_ERRORS].message,
+            "1 more syntax problem is not shown"
+        );
     }
 
     #[test]
     fn without_a_cap_every_syntax_error_is_shown() {
         let (_, d) = syntax_diagnostics(&broken_lines(1500), None);
         assert_eq!(d.len(), 1500);
-        assert!(d.iter().all(|e| !e.message.starts_with("More than")));
+        assert!(d.iter().all(|e| !e.message.ends_with("not shown")));
     }
 
     #[test]
@@ -1100,10 +1203,7 @@ mod tests {
                 .iter()
                 .all(|e| e.message == "Expected an object, found '.'")
         );
-        assert_eq!(
-            d[10].message,
-            "More than 10 syntax errors; the rest are not shown"
-        );
+        assert_eq!(d[10].message, "80 more syntax problems are not shown");
         // On a tie the first found: line 30's lexer error, not the parser's.
         let mut tied = broken_lines(30);
         tied.push_str("<http://e/u> <http://e/p> \"open\n");
