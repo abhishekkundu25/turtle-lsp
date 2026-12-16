@@ -383,7 +383,7 @@ fn jsonld_references(
         out.extend(jsonld::use_spans(a, t.definition).map(|s| here.at(enc, s)));
     }
     if let Some(iri) = d.iri.as_deref() {
-        out.extend(term_references(k, enc, iri, include_decl));
+        out.extend(term_uses(k, enc, iri, include_decl));
     }
     let mut seen = FxHashSet::default();
     out.retain(|l| {
@@ -399,9 +399,47 @@ fn jsonld_references(
     out
 }
 
+/// Where the workspace's RDF documents (imports left out) use `iri` and,
+/// with `include_decl`, describe it and write a JSON-LD term definition of
+/// it ([`term_uses`], [`written_definitions`]).
+pub(crate) fn term_references<K: IriKey + AsRef<str> + ?Sized>(
+    k: &Knowledge,
+    enc: Encoding,
+    iri: &K,
+    include_decl: bool,
+) -> Vec<Location> {
+    let mut out = term_uses(k, enc, iri, include_decl);
+    if include_decl {
+        let written = written_definitions(k, enc, iri.as_ref());
+        let new: Vec<Location> = written.into_iter().filter(|l| !out.contains(l)).collect();
+        out.extend(new);
+    }
+    out
+}
+
+/// The term definitions of IRI `iri` the workspace's JSON-LD documents
+/// write: the IRI's string, or the key where the key spells it. A context
+/// file read as its own document records no reference for them, but an
+/// IRI rename edits them there.
+fn written_definitions(k: &Knowledge, enc: Encoding, iri: &str) -> Vec<Location> {
+    let mut out = Vec::new();
+    let jsonld = (k.docs())
+        .filter(|(_, src, d)| *src != Source::External && d.parsed.syntax == Syntax::JsonLd);
+    for (_, _, d) in jsonld {
+        let written = d.source_index.definitions.iter().filter(|def| {
+            def.origin == crate::jsonld::source::Origin::Document && def.iri.as_deref() == Some(iri)
+        });
+        let spans: Vec<Span> = written.map(|def| def.iri_span.unwrap_or(def.key)).collect();
+        if let Some(here) = DocLocs::new(d).filter(|_| !spans.is_empty()) {
+            out.extend(spans.into_iter().map(|s| here.at(enc, s)));
+        }
+    }
+    out
+}
+
 /// Where the workspace's RDF documents (imports left out) use `iri`; its
 /// descriptions too with `include_decl`.
-pub(crate) fn term_references<K: IriKey + ?Sized>(
+fn term_uses<K: IriKey + ?Sized>(
     k: &Knowledge,
     enc: Encoding,
     iri: &K,
@@ -1858,6 +1896,28 @@ mod tests {
         let edits = [("<old>", "<new>")];
         let got = read_back(relative, &edits, "file:///w/old", "file:///w/new");
         assert_eq!(got, (Ok(()), false, 1));
+    }
+
+    /// Ticket 15: a JSON-LD document that writes a term definition for an
+    /// IRI (a context file read as its own document has no data, so no
+    /// reference) is where a rename edits it: references list the IRI's
+    /// string, or the key where the key spells the IRI.
+    #[test]
+    fn references_list_the_definitions_a_json_ld_document_writes() {
+        let text = r#"{"@context":{"@vocab":"http://example.org/","Pump":"http://example.org/Pump","flow":{"@type":"@id"}}}"#;
+        let mut k = Knowledge::default();
+        let a = Analysis::new("file:///w/ctx.jsonld".into(), text, Arc::default(), true);
+        k.set("file:///w/ctx.jsonld", Source::Open, Arc::new(a));
+        let at = |iri: &str| -> Vec<String> {
+            let locs = term_references(&k, Encoding::Utf8, iri, true);
+            let range = |l: &Location| (l.range.start.character, l.range.end.character);
+            let spans = locs.iter().map(range);
+            spans
+                .map(|(s, e)| text[s as usize..e as usize].to_string())
+                .collect()
+        };
+        assert_eq!(at("http://example.org/Pump"), ["http://example.org/Pump"]);
+        assert_eq!(at("http://example.org/flow"), ["flow"]);
     }
 
     /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a
