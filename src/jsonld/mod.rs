@@ -1312,25 +1312,193 @@ mod tests {
         assert!(jt <= tt * 4, "JSON-LD {jt:?} vs Turtle {tt:?}");
     }
 
-    /// The lib tests' counter (`owx::timing::work`) counts what a JSON-LD
-    /// parse allocates on this thread: more than nothing, and in proportion
-    /// to the nodes of the document.
+    /// Issue #217, the measuring device: what each stage of the JSON-LD
+    /// parse of the 30,000-line bench document allocates, and then what a
+    /// keystroke in it does besides the parse. The allocation counts are
+    /// the same on every machine (the lib tests' counter,
+    /// `owx::timing::work`); the times are this machine's, the best of
+    /// seven, and are printed only. The stages are those of
+    /// [`parse_document_with`], one after another, and they sum to the
+    /// whole: that is all this asserts. Expansion builds the source index
+    /// in the same walk, so the two are one stage. The last line is the
+    /// most a JSON reader that borrowed its strings could save: every key,
+    /// string and number of the tree allocated and freed once.
+    ///
+    /// Read it with `cargo test --release --lib the_stages_of -- --nocapture`.
     #[test]
-    fn a_parse_is_counted_by_the_shared_counter() {
-        use crate::owx::timing::work::{counted, doubles};
-        let [small, _] = doubles("nodes", 500, |n| {
-            let nodes: Vec<String> = (0..n)
-                .map(|i| format!(r#"{{"@id": "urn:s{i}", "urn:p": "o"}}"#))
-                .collect();
-            let text = format!("[{}]", nodes.join(","));
-            // A first parse interns the IRIs, so the count does not depend
-            // on what other threads interned.
-            drop(parse(&text, None, &NoNetwork::default()));
-            let (p, work) = counted(|| parse(&text, None, &NoNetwork::default()));
-            assert_eq!(p.triples.len(), n);
-            work
+    fn the_stages_of_a_30000_line_parse_are_counted() {
+        use crate::analysis::{Analysis, Encoding};
+        use crate::features::diagnostics::diagnostics;
+        use crate::knowledge::{Knowledge, Source};
+        use crate::owx::timing::work::{Work, counted};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let text = people_jsonld(30_000, "");
+        let (loader, cache) = (NoNetwork::default(), context::ContextCache::new());
+        // A first parse interns the IRIs: the counts then do not depend on
+        // what other tests interned.
+        drop(parse_document_with(&text, Some(BASE), &loader, &cache));
+        let best = |f: &mut dyn FnMut()| {
+            (0..7)
+                .map(|_| {
+                    let start = Instant::now();
+                    f();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let mut rows: Vec<(&str, Work, Duration)> = Vec::new();
+
+        // The stages of `parse_document_with`, as it runs them.
+        let (doc, work) = counted(|| json::parse(&text));
+        rows.push(("JSON reader", work, best(&mut || drop(json::parse(&text)))));
+        let root = doc.root.as_ref().expect("a root");
+        let expand = || {
+            let mut parsed = Parsed {
+                syntax: Syntax::JsonLd,
+                document_base: Some(BASE.to_string()),
+                ..Parsed::default()
+            };
+            let mut processor = context::Processor::with_cache(&loader, &cache);
+            let mut expanded = expand::expand(&text, root, Some(BASE), &mut processor);
+            parsed.errors.append(&mut expanded.errors);
+            let left_out = processor.take_errors();
+            parsed
+                .errors
+                .extend(left_out.iter().map(context::ContextError::to_syntax_error));
+            parsed.errors.extend(processor.take_warnings());
+            (parsed, expanded)
+        };
+        let ((mut parsed, mut expanded), work) = counted(expand);
+        rows.push((
+            "expansion and source index",
+            work,
+            best(&mut || drop(expand())),
+        ));
+        let mut dropped = std::mem::take(&mut expanded.dropped);
+        let ((), work) = counted(|| to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped));
+        let time = best(&mut || {
+            let (mut parsed, mut dropped) = (Parsed::default(), Vec::new());
+            to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped);
         });
-        assert!(small.allocations > 500, "{small:?}");
+        rows.push(("RDF conversion", work, time));
+        let mut used_terms = std::mem::take(&mut expanded.used_terms);
+        let ((), work) = counted(|| {
+            let mut seen = rustc_hash::FxHashSet::default();
+            parsed
+                .errors
+                .retain(|e| seen.insert((e.span, e.message().to_string())));
+            parsed.errors.sort_by_key(|e| (e.span.start, e.span.end));
+            dropped.sort_unstable_by_key(|d| (d.span.start, d.span.end, d.reason));
+            dropped.dedup();
+            used_terms.sort_unstable_by_key(|u| (u.span.start, u.span.end));
+            used_terms.dedup();
+        });
+        rows.push(("sorting what is recorded", work, Duration::ZERO));
+        let (whole, whole_work) =
+            counted(|| parse_document_with(&text, Some(BASE), &loader, &cache));
+        let whole_time =
+            best(&mut || drop(parse_document_with(&text, Some(BASE), &loader, &cache)));
+        assert_eq!(whole.parsed.triples.len(), parsed.triples.len());
+        let sum = |f: fn(&Work) -> u64| rows.iter().map(|(_, w, _)| f(w)).sum::<u64>();
+        assert_eq!(
+            (sum(|w| w.allocations), sum(|w| w.bytes)),
+            (whole_work.allocations, whole_work.bytes),
+            "{rows:?}"
+        );
+        rows.push((
+            "the parse (jsonld::parse_document_with)",
+            whole_work,
+            whole_time,
+        ));
+
+        // A keystroke: the analysis (the parse, the lines, the facts), the
+        // workspace's knowledge, the diagnostics; over the analysis of the
+        // text before the edit, as the server holds it.
+        let uri = "file:///bench/stages.jsonld";
+        let analyse = |text: &str| {
+            Arc::new(Analysis::with_loader(
+                uri.to_string(),
+                text,
+                Arc::new(crate::syntax::PrefixMap::default()),
+                true,
+                Syntax::JsonLd,
+                &loader,
+            ))
+        };
+        let mut k = Knowledge::default();
+        let before = analyse(&text);
+        k.set(uri, Source::Open, before.clone());
+        drop(diagnostics(&before, &k, Encoding::Utf16));
+        let edited = text.replacen("\"Person 7\"", "\"Person 7x\"", 1);
+        assert_ne!(edited, text);
+        let (a, work) = counted(|| analyse(&edited));
+        rows.push((
+            "keystroke: analysis",
+            work,
+            best(&mut || drop(analyse(&edited))),
+        ));
+        let ((), work) = counted(|| k.set(uri, Source::Open, a.clone()));
+        // Timed as half of a set back to the text before and a set to the
+        // edit, which do as much.
+        let time = best(&mut || {
+            k.set(uri, Source::Open, before.clone());
+            k.set(uri, Source::Open, a.clone());
+        });
+        rows.push(("keystroke: Knowledge::set", work, time / 2));
+        // The bench document's terms are described nowhere in this
+        // workspace: one information each, as in the bench.
+        let (found, work) = counted(|| diagnostics(&a, &k, Encoding::Utf16));
+        eprintln!("keystroke: {} diagnostics", found.len());
+        let time = best(&mut || drop(diagnostics(&a, &k, Encoding::Utf16)));
+        rows.push(("keystroke: diagnostics", work, time));
+
+        // What borrowed strings could save, at most.
+        fn strings<'j>(v: &'j json::Json, out: &mut Vec<&'j str>) {
+            match &v.value {
+                json::Value::String(s) | json::Value::Number(s) => out.push(s),
+                json::Value::Array(a) => a.items.iter().for_each(|i| strings(i, out)),
+                json::Value::Object(o) => o.members.iter().for_each(|m| {
+                    out.push(&m.key);
+                    strings(&m.value, out);
+                }),
+                _ => {}
+            }
+        }
+        let mut written = Vec::new();
+        strings(root, &mut written);
+        let copy = || {
+            written
+                .iter()
+                .map(|s| Box::from(*s))
+                .collect::<Vec<Box<str>>>()
+        };
+        let (copies, work) = counted(copy);
+        assert_eq!(work.allocations, copies.len() as u64 + 1);
+        rows.push((
+            "every key, string and number, copied once",
+            work,
+            best(&mut || drop(copy())),
+        ));
+
+        eprintln!(
+            "{} lines, {} bytes, {} triples",
+            text.lines().count(),
+            text.len(),
+            parsed.triples.len()
+        );
+        for (stage, work, time) in &rows {
+            let time = match time.is_zero() {
+                true => "not timed".to_string(),
+                false => format!("{time:?}"),
+            };
+            eprintln!(
+                "{stage}: {} allocations, {} bytes, {time}",
+                work.allocations, work.bytes
+            );
+        }
     }
 
     #[test]

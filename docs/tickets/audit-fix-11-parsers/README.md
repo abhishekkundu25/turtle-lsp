@@ -28,9 +28,9 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 15 | [OWL Functional: one typing mistake costs one error and loses one item](15-ofn-recovery.md) | `A1/S5/S5-1`, `B1/S5/S5b-1`, `A1/S5/S5-3`, `A1/A3/A3-9`, `A1/A3/A3-8` (+dup `A1/S5/S5-6`) | todo | — | `src/ofn/grammar.rs`, `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, `test/ofn-editor.test.mjs` |
 | 16 | [The OWL mapper: budgets in source order, a notice at the error cap, linear time](16-ofn-mapper.md) | `A1/A3/A3-5`, `A1/A3/A3-7`, `A1/A3/A3-6` | todo | 01 (lock) | **`src/ofn/rdf.rs`** (`map_with`, `Mapper`, `iri`, `declarations`, `lang_literal`), `src/ofn/mod.rs` (~:104-183), **`src/owx/reader.rs`** (`finish` ~:596-603), `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, **`src/owx/timing.rs`** |
 | 17 | [OWL literals: an unused language does not break the literal, and `rdf:langString` keeps its language](17-language-literals.md) | `B1/S6/S6-N1`, `B1/S6/S6-N2` (+dup `B1/S5/S5b-4`) | todo | 16 (lock) | **`src/owx/reader.rs`** (`literal_body` ~:1538-1552), **`src/ofn/rdf.rs`** (`literal`, `plain_literals` ~:825-913), `src/owx/annotation_tests.rs`, `src/ofn/rdf_tests.rs` |
-| 18 | [Issue #217: measure the JSON-LD keystroke on x86, and name what limits it](18-jsonld-keystroke-measure.md) | — (issue #217) | todo | 01 | **`src/jsonld/mod.rs`** (tests), this README |
-| 19 | [Issue #217: the JSON reader borrows its strings from the text](19-jsonld-borrowed-strings.md) | — (issue #217) | todo (gated by 18) | 18, 03-07 (lock) | `src/jsonld/json.rs`, **`src/jsonld/context.rs`**, **`src/jsonld/expand.rs`**, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `src/jsonld/rename.rs`, **`src/jsonld/mod.rs`**, `src/jsonld/format.rs`, `tests/format.rs` |
-| 20 | [Issue #217: re-read one `@graph` item on a keystroke](20-jsonld-graph-splice.md) | — (issue #217) | todo (gated by D8(a); not built by default) | 19 | if built: `src/analysis.rs`, `src/oracle.rs`, `src/syntax/splice.rs`, `src/jsonld/mod.rs`, `src/jsonld/expand.rs`, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `tests/chaos.rs`, `tests/jsonld_budget.rs` |
+| 18 | [Issue #217: measure the JSON-LD keystroke on x86, and name what limits it](18-jsonld-keystroke-measure.md) | — (issue #217) | done | 01 | **`src/jsonld/mod.rs`** (tests), this README |
+| 19 | [Issue #217: the JSON reader borrows its strings from the text](19-jsonld-borrowed-strings.md) | — (issue #217) | closed, not needed (gate of 18) | 18, 03-07 (lock) | `src/jsonld/json.rs`, **`src/jsonld/context.rs`**, **`src/jsonld/expand.rs`**, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `src/jsonld/rename.rs`, **`src/jsonld/mod.rs`**, `src/jsonld/format.rs`, `tests/format.rs` |
+| 20 | [Issue #217: re-read one `@graph` item on a keystroke](20-jsonld-graph-splice.md) | — (issue #217) | todo (gated by D8(a); 18's gate: over 10 ms; its own PR if built) | 19 | if built: `src/analysis.rs`, `src/oracle.rs`, `src/syntax/splice.rs`, `src/jsonld/mod.rs`, `src/jsonld/expand.rs`, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `tests/chaos.rs`, `tests/jsonld_budget.rs` |
 | 21 | [Close-out, PR 11](21-close-out.md) | — | todo | 01-19; the gate of 20 recorded | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/jsonld.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): S: 01 (moves only), 02
@@ -179,8 +179,97 @@ At most 8 slices at a time.
 
 ## Issue #217: the numbers
 
-(Ticket 18 fills this in: runner, run count, median, min-max; the
-per-stage allocation counts and x86 times; the gate result.)
+**x86, end to end.** CI job "Performance (ubuntu-latest, noisy)", row
+`jsonld-keystroke` of `bench/perf.mjs` (25 keystrokes per run, p50), the
+shipped profile (the server binary, mimalloc), 4 CPUs at a load average
+of about 1.1; 10 runs of `main` after #219, 2026-12-15 20:27 to
+2026-12-16 14:58 UTC (commits a024900d to 7d408706, two of them the
+nightly schedule):
+
+| Row (ms) | median | min | max |
+|---|---|---|---|
+| `jsonld-keystroke` p50 | 15.6 | 10.4 | 19.4 |
+| `jsonld-open` p50 | 21.4 | 14.6 | 25.9 |
+
+Per run (keystroke / open): 17.1 / 22.4, 19.4 / 25.9, 13.3 / 18.7,
+10.4 / 14.6, 16.8 / 22.7, 15.2 / 20.4, 12.2 / 15.6, 16.0 / 22.3,
+12.6 / 18.5, 17.1 / 22.4. The keystroke is over 10 ms in 9 of the 10
+runs; even the fastest run is over it.
+
+**The stages.** `jsonld::tests::the_stages_of_a_30000_line_parse_are_counted`
+on the bench document (30,009 lines, 648,825 bytes, 23,984 triples). The
+allocation counts come from the lib tests' counter (`owx::timing::work`)
+and are the same on every machine and every run; the stages of the parse
+sum to the whole, which the test asserts. The times are arm64 macOS (this
+Mac, the no-LTO test profile, mimalloc under the counter, load average 50
+to 67 from other builds): best of 7 inside a run, then the min and median
+of 10 runs.
+
+| Stage | allocations | bytes | min ms | median ms |
+|---|---|---|---|---|
+| JSON reader (`json::parse`) | 40,527 | 3,183,148 | 1.16 | 1.92 |
+| expansion and source index (one walk) | 30,182 | 7,959,229 | 1.77 | 1.98 |
+| RDF conversion | 10,544 | 4,560,646 | 0.72 | 1.17 |
+| sorting what is recorded | 0 | 0 | not timed | not timed |
+| **the parse** (`parse_document_with`) | 81,253 | 15,703,023 | 3.67 | 4.39 |
+| keystroke: analysis (the parse, lines, facts) | 85,913 | 17,142,391 | 4.01 | 4.65 |
+| keystroke: `Knowledge::set` | 42 | 240,049 | 0.14 | 0.17 |
+| keystroke: diagnostics (1,499 `undescribed-term`) | 4,606 | 1,696,639 | 0.69 | 0.96 |
+| **keystroke, in process** (sum of the three) | 90,561 | 19,079,079 | 4.84 | 5.78 |
+| every key, string and number of the tree, copied once | 33,015 | 825,996 | 0.26 | 0.31 |
+
+The last row is the most ticket 19 could save: a reader that borrowed
+every string would still read the same bytes, so it saves at most one
+allocation and one free per key, string and number. Those are 33,015 of
+the reader's 40,527 allocations, and 36% of the keystroke's allocations,
+but 0.26 to 0.31 ms of its 4.8 to 5.8 ms (5% to 6%): about 9 ns each.
+
+**The limiter.** No one stage: a keystroke parses the whole document again
+(`splice::applies` answers `Fallback::Syntax` for JSON-LD), and that parse
+is about three quarters of the in-process keystroke (3.67 of 4.84 ms, 4.39
+of 5.78), about evenly the JSON reader (apart from its string allocations)
+and expansion with the source index, then RDF conversion; diagnostics are
+most of the rest. The bench row adds the transport to it (the change, and
+1,499 diagnostics written as JSON on every publish), which this table does
+not split. The x86 runner's keystroke is about 2.9 times this Mac's
+in-process figure (15.6 ms against `tests/jsonld_budget.rs`'s best
+keystroke of 5.4 ms here).
+
+**What else the number could be measuring, ruled out:**
+- The allocator (#219): the server binary, the lib tests and
+  `tests/jsonld_budget.rs` all run mimalloc (`src/main.rs`,
+  `owx::timing`, the test's `#[global_allocator]`), and every x86 run
+  above is after #219.
+- A debug build: `bench/perf.mjs` runs the release binary of the shipped
+  profile; the lib tests and `jsonld_budget` refuse to time in a debug
+  build (`#![cfg(not(debug_assertions))]`, release-only commands).
+- A noisy runner: 10 runs, min 10.4 ms; the spread (9 ms) is wide, but
+  no run is at or under 10 ms, so noise does not make the median over.
+- The test's own generation of the document: the text is made before the
+  clock starts, in the bench (`bench/jsonld-gen.mjs` writes the file
+  first) and in the tests (`people_jsonld` before the timed closures).
+- Cached work on the second keystroke: there is none to hide. Every
+  keystroke re-reads the whole text; what is kept between keystrokes is
+  the interned IRIs and the context cache, which the first keystroke after
+  the open already has. The stage test parses once before it counts, so
+  its numbers are those of every keystroke after the open.
+
+**The gate** (criterion written before the per-stage measurement): the
+x86 median, 15.6 ms, is over 10 ms by 36%. Ticket 19 is built only if the
+reader's key and string allocations are (a) the largest single cost in the
+table, or (b) at least 36% of the keystroke, so that 19 alone could reach
+10 ms. They are neither: (a) 0.3 ms against about 2 ms for expansion and
+for the reader's other work; (b) 5% to 6%. Put in counts, which do not
+depend on the machine: to remove 36% of 15.6 ms (5.6 ms), 33,015
+allocations would have to cost about 170 ns each on x86, where they cost
+about 9 ns each here.
+
+Result: **over 10 ms, and the JSON reader's strings are not a real part
+of it (the table names another limiter): ticket 19 closes unbuilt, the
+limiter the table names is recorded as a follow-up with its numbers, and
+decision D8(a) decides ticket 20.** Ticket 20 stays gated by D8(a); if it
+is built, it is its own PR after this PR's merge (ticket 20, "Blocked
+by").
 
 ## A2-14: the memory of the audit's input (ticket 06)
 
@@ -199,18 +288,30 @@ The ticket's line is 64 bytes per input byte plus 16 MiB, 27.0 MB for this
 input. The measured 29.9 MB is over it by 2.9 MB, and so is the document
 that has no long IRI at all (28.0 MB against 26.5 MB): `check` takes about
 2 KB of resident memory per node reference, whatever its IRI, and that
-cost was not counted when the line was set. What the budget of this
-ticket bounds is the difference between the two rows, 1.9 MB (the IRIs
-kept are 3.6 MB, `text * 16 + 1 MiB`, once in the expansion cache and once
-in the interner while the parse runs). The per-reference cost of `check`
-is a follow-up, not part of A2-14.
+cost was not counted when the line was set. What this ticket bounds is the
+IRIs: at most 3.6 MB of them (`text * 16 + 1 MiB`), held once in the
+expansion cache and once in the interner while the parse runs; 449 of the
+8,000 ids fit, and the other 7,551 give no triple. The per-reference cost
+of `check` is a follow-up, not part of A2-14.
 
 ## Departures
 
-(none yet)
+- Ticket 18: there are no x86 per-stage times and no Windows x86 figure.
+  The CI test jobs run `tests/jsonld_budget.rs` without `--nocapture`, so
+  its medians are in no log, and no x86 machine was at hand; the x86
+  figure is the Linux bench row above. The per-stage split is by
+  allocation count (the same on every machine) with arm64 times.
+- Ticket 18: expansion builds the source index in the same walk, so the
+  table has them as one stage; splitting them needs a product change.
 
 ## Follow-ups
 
+- Issue #217, the limiter of ticket 18: a JSON-LD keystroke parses the
+  whole document again (about three quarters of the in-process keystroke:
+  reader 1.2 to 1.9 ms, expansion and index 1.8 to 2.0 ms, RDF conversion
+  0.7 to 1.2 ms on arm64), and the x86 bench row is 15.6 ms (10 runs, 10.4
+  to 19.4). Ticket 20 (the `@graph` splice) is the change that removes it;
+  decision D8(a) decides it.
 - Context term definitions under one long namespace expand inside
   `Processor`, which has no text length to budget against (the second
   site of `A2-14`'s shape; measure first).
