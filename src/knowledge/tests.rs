@@ -676,6 +676,36 @@ fn the_terms_of_several_namespaces_are_each_ones_terms() {
     }
 }
 
+/// A1-16: a triple whose name has an undeclared prefix describes nothing
+/// in the knowledge either: no term, label, instance, sub or domain.
+#[test]
+fn an_unresolved_triple_describes_nothing() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "zz:x rdfs:label \"Wrong label\" .\nzz:x a owl:Class .\n\
+         ex:y rdfs:subClassOf zz:C .\nex:p rdfs:domain zz:D ; rdfs:range zz:E .\n\
+         ex:z a zz:F .\n\
+         ex:w rdfs:seeAlso zz:o ; a owl:Class ; rdfs:label \"Right label\" .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         zz:S a sh:NodeShape ; sh:targetClass ex:C .\n",
+    );
+    assert!(!k.is_term("zz:x"));
+    assert_eq!(k.term_kind("zz:x"), 0);
+    assert!(k.labelled("Wrong label", None).is_empty());
+    assert_eq!(names(k.instances(&vocab::get().owl_class)), ["ex:w"]);
+    assert!(k.instances("zz:F").is_empty());
+    assert!(k.subs("zz:C").is_empty());
+    assert!(!k.is_term("http://ex.org/y"));
+    assert!(k.domains("http://ex.org/p").is_empty());
+    assert!(k.ranges("http://ex.org/p").is_empty());
+    // A resolved triple after an unresolved one of its statement counts,
+    // and a shape is read from the parse, whatever its name.
+    assert_eq!(names(k.labelled("Right label", None)), ["ex:w"]);
+    assert_eq!(k.shapes_targeting("http://ex.org/C").len(), 1);
+}
+
 #[test]
 fn a_keystroke_in_a_comment_leaves_the_index_untouched() {
     let mut k = Knowledge::default();

@@ -441,7 +441,9 @@ impl DocFacts {
             firsts[st] = firsts[st].min(i);
             let first = firsts[st];
             if let Node::Iri(s) = &t.s {
-                let reads = read.contains(&t.p);
+                // An undeclared prefix: the triple describes no IRI, as in
+                // the analysis and the graph; its subject's run stays.
+                let reads = !t.unresolved && read.contains(&t.p);
                 if reads {
                     f.curation(i - first, *s, t);
                 }
@@ -465,11 +467,14 @@ impl DocFacts {
                 continue;
             };
             let (s, o) = (*s, *o);
+            if t.p == v.rdf_type && o == v.node_shape {
+                shape_nodes.push(Subj::Iri(s));
+            }
+            if t.unresolved {
+                continue;
+            }
             if t.p == v.rdf_type {
                 links[0].push((o, s));
-                if o == v.node_shape {
-                    shape_nodes.push(Subj::Iri(s));
-                }
             } else if t.p == v.sub_class_of || t.p == v.sub_property_of {
                 links[1].push((o, s));
             } else if l.domain.contains(&t.p) {
