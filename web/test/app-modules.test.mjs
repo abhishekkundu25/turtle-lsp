@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url"
 import { esc } from "../app/dom.js"
 import { lineStarts, offsetOf, positionAt, lineAt, applyEdits, replaceSpans, work } from "../app/text.js"
 import { dirOf, nameOf, join, under, uriOf, ROOT } from "../app/paths.js"
-import { KNOWN, LIMITS, admit, refreshed, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
+import { FILE_KINDS, KNOWN, kindOf, LIMITS, admit, refreshed, picked, walkDropped, walkHandle, readTextCapped, limitsNote, readUtf8 } from "../app/files.js"
 import { languageOf, READ_ONLY, COMPLETED } from "../app/editor-lsp.js"
 import { createWorkspaceStore } from "../app/workspace-store.js"
 import { resolveIn, listen } from "./static-server.mjs"
@@ -191,9 +191,34 @@ test("one set of limits: admit leaves out unknown extensions, big files and what
 test("the toolbox's file picker accepts exactly the extensions a folder contributes", () => {
   const html = fs.readFileSync(path.join(app, "toolbox.html"), "utf8")
   const accept = html.match(/id="picker"[^>]*accept="([^"]*)"/)[1].split(",")
-  const listed = KNOWN.source.match(/\(([^)]*)\)/)[1].split("|").map((e) => `.${e}`)
-  assert.deepEqual(accept, listed)
+  const listed = FILE_KINDS.filter((row) => KNOWN.test(`x.${row.pattern}`)).map((row) => `.${row.pattern}`)
+  assert.deepEqual(accept.toSorted(), listed.toSorted())
   assert.ok(accept.includes(".owl") && accept.includes(".rdf") && accept.includes(".ofn") && accept.includes(".owx"), accept.join(","))
+})
+
+test("the browser's file kinds are the table's", () => {
+  const rows = JSON.parse(read("..", "data", "file-kinds.json"))
+  assert.deepEqual(FILE_KINDS, rows)
+  // What a folder contributes: what the server reads as RDF, an ontology or a query.
+  const served = (row) => row.kind.startsWith("rdf/") || row.kind === "ontology" || row.kind === "sparql"
+  const mixed = (s) => s[0].toUpperCase() + s.slice(1).toLowerCase()
+  for (const row of rows) {
+    for (const spell of [(s) => s.toLowerCase(), (s) => s.toUpperCase(), mixed]) {
+      const pattern = spell(row.pattern)
+      const name = row.match === "name" ? `dir/${pattern}` : `dir/File.${pattern}`
+      // A row is read in any letter case, or as it is written.
+      const read = row.case === "any" || pattern === row.pattern
+      assert.equal(kindOf(name)?.kind, read ? row.kind : undefined, name)
+      // Monaco's JSON is the Editor's language for JSON-LD; a name of no kind opens as Turtle.
+      const language = row.languageId === "jsonld" ? "json" : row.languageId
+      assert.equal(languageOf(name), read ? language : "turtle", name)
+      assert.equal(KNOWN.test(name), read && served(row), name)
+    }
+  }
+  for (const name of ["notes.md", "data.xml", "onto.omn", "ttl", "a.ttl.bak", "dir.rq/Makefile"]) {
+    assert.equal(kindOf(name), undefined, name)
+    assert.ok(!KNOWN.test(name), name)
+  }
 })
 
 test("the RDF Editor opens .owl, .rdf and .owx files as Monaco's XML and .ofn files as OWL Functional syntax, which the server's providers that read serve", () => {

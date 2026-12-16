@@ -153,6 +153,20 @@ test("a 20,000-line file draws the lines in view only, edits quickly, and draws 
   }
 })
 
+test("a query file is a query whatever the case of its extension", async (t) => {
+  const { page, close, errors } = await open()
+  t.after(close)
+  await ready(page)
+  await tab(page, "Validate").click()
+  // The same text under a Turtle name is a syntax error: the problems of both files are listed.
+  const file = (name) => ({ name, mimeType: "text/plain", buffer: Buffer.from("ASK {}") })
+  await page.locator("#picker").setInputFiles([file("q.RQ"), file("t.TTL")])
+  await page.locator('[data-loc="t.TTL"]').first().waitFor()
+  await settled(page)
+  assert.equal(await page.locator('[data-loc="q.RQ"]').count(), 0)
+  assert.deepEqual(errors, [])
+})
+
 test("one analysis runs at a time: typing while it runs waits for it, then analyses the latest text once", async () => {
   const { page, close } = await open()
   try {

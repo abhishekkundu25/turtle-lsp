@@ -25,7 +25,7 @@ PR wave B (built at the same time as PRs 04 and 05, after PRs 01 and 02).
 | 15 | [The VS Code and JetBrains manifests follow the table](15-client-manifests.md) | `B2/T8/b2-T8-18` | done | 12 | `editors/vscode/package.json` (~:433, ~:440), `editors/vscode/test/manifest.test.mjs`, `test/file-kinds.test.mjs` (new) |
 | 16 | [VS Code for the Web sends the JSON contexts its documents name](16-web-json-contexts.md) | `B2/T8/b2-T8-10` | done | — | `editors/vscode/src/web/contexts.ts` (new), `editors/vscode/src/web/files.ts`, `editors/vscode/src/web/layers.ts`, `editors/vscode/src/web/handler.ts`, `editors/vscode/test/web-files.test.mjs`, `editors/vscode/test/web-layers.test.mjs`, `editors/vscode/test/web/suite.mjs` |
 | 17 | [Neovim attaches and reads no modeline for every row](17-neovim-kinds.md) | `B2/T9/b2-T9-2`, `B2/T9/b2-T9-3` | done | 12 | `plugin/turtle_lsp.lua` (~:1-22), `test/nvim/spec.lua`, `test/nvim.test.mjs` (run only) |
-| 18 | [The Toolbox and the browser Editor give a file one kind](18-browser-kinds.md) | `B2/T10/b2-T10-15` | todo | 12 | `web/app/files.js`, `web/app/editor-lsp.js`, **`web/app/app.js`** (~:41), `web/test/app-modules.test.mjs`, **`web/test/toolbox.test.mjs`**, `web/test/editor.test.mjs` |
+| 18 | [The Toolbox and the browser Editor give a file one kind](18-browser-kinds.md) | `B2/T10/b2-T10-15` | done | 12 | `web/app/files.js`, `web/app/editor-lsp.js`, **`web/app/app.js`** (~:41), `web/test/app-modules.test.mjs`, **`web/test/toolbox.test.mjs`**, `web/test/editor.test.mjs` |
 | 19 | [Close-out, PR 03](19-close-out.md) | — | todo | 01-18 | `CHANGELOG.md`, `ARCHITECTURE.md`, `AGENTS.md`, `docs/specs/web-extension.md`, the spec, this README |
 
 Sizes (source lines only; tests may be larger): S: 01, 03, 05, 06, 12, 13,
