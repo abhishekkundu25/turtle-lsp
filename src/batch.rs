@@ -1563,7 +1563,7 @@ mod tests {
     /// B2/T5/b2-T5-9: a clean check of N files takes time in proportion to
     /// N, with fixes asked for too (the JSON and SARIF outputs ask): the
     /// knowledge index is not looked over once per file. Double the files,
-    /// at most 2.2 times the time; the best of three runs each.
+    /// at most 2.2 times the time plus 5 ms; the best of three runs each.
     #[cfg(not(debug_assertions))]
     #[test]
     fn timing_a_clean_check_is_linear_in_the_number_of_files() {
@@ -1584,8 +1584,11 @@ mod tests {
             (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
         };
         let (small, big) = (best(8_000), best(16_000));
+        // Plus 5 ms, as the PR's other short timing tests: at 30 ms a run is
+        // cache noise around 2.2. The quadratic scan this guards took 0.65 s
+        // at 16,000 files, far past the bound.
         assert!(
-            big <= 2.2 * small,
+            big <= 2.2 * small + 0.005,
             "8,000 files: {small:.3}s, 16,000 files: {big:.3}s, ratio {:.2}",
             big / small
         );
