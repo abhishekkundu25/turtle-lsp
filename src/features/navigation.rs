@@ -1602,8 +1602,9 @@ pub(crate) fn said_without_text(iri: &str) -> bool {
 
 /// Why a rename of `old` cannot edit RDF document `a` (Turtle family or
 /// JSON-LD): a triple of it says `old` with no text a rename could change,
-/// no IRI or prefixed name of it written in the predicate or in the object
-/// ([`said_without_text`]). The first such place.
+/// no IRI or prefixed name of it written in the predicate, in the object,
+/// or for the subject in its statement ([`said_without_text`]). The first
+/// such place.
 fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
     let iri = Iri::get(old).filter(|_| said_without_text(old))?;
     let written = a
@@ -1623,10 +1624,13 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
             Node::Blank(_) => false,
         }
     }
+    // A subject has no span of its own: its statement's (`()` is rdf:nil).
+    let statement = |t: &crate::syntax::Triple| a.parsed.statements.get(t.statement as usize);
     let at = (a.parsed.triples.iter())
-        .filter_map(|t| match () {
+        .filter_map(|t| match statement(t).map(|s| s.span) {
             _ if t.p == iri && !within(t.p_span) => Some(t.p_span.start),
             _ if names(&t.o, iri) && !within(t.o_span) => Some(t.o_span.start),
+            Some(span) if names(&t.s, iri) && !within(span) => Some(span.start),
             _ => None,
         })
         .min()?;

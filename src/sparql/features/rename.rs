@@ -378,9 +378,11 @@ pub(crate) fn shared_prefix_edits(
 }
 
 /// Where query `q` says IRI `old` with no text for it, for RDF's and XSD's
-/// vocabulary ([`rdf::said_without_text`]): `a` for `rdf:type`, or a
-/// literal whose datatype `old` is (a plain string, a language-tagged
-/// one, a number, a boolean, with no `^^`).
+/// vocabulary ([`rdf::said_without_text`]): `a` for `rdf:type`, a
+/// collection or a reified triple for the vocabulary they imply (any `(`,
+/// `<<` or `{|`, over-counting), or a literal whose datatype `old` is (a
+/// plain string, a language-tagged one, a number, a boolean, with no
+/// `^^`).
 fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
     use crate::sparql::lexer::{TokenKind, tokenize};
     if !rdf::said_without_text(old) {
@@ -393,6 +395,20 @@ fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
     }
     let text = q.text();
     let tokens = tokenize(text);
+    // A collection says rdf:first, rest and nil, a reified triple
+    // rdf:reifies: any `(`, `<<` or `{|` of the query may be one.
+    let rdf_ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let generated = match old.strip_prefix(rdf_ns) {
+        Some("first" | "rest" | "nil") => &["(", "()"][..],
+        Some("reifies") => &["<<", "{|"][..],
+        _ => &[][..],
+    };
+    let opens = |t: &&crate::sparql::lexer::Token| {
+        generated.contains(&&text[t.span.start as usize..t.span.end as usize])
+    };
+    if let Some(t) = tokens.iter().find(opens) {
+        return Some(t.span.start);
+    }
     let xsd = |l: &str| format!("http://www.w3.org/2001/XMLSchema#{l}");
     let rdf = |l: &str| format!("http://www.w3.org/1999/02/22-rdf-syntax-ns#{l}");
     let implied = |i: usize| -> Option<String> {

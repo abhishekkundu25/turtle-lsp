@@ -800,7 +800,7 @@ fn a_term_rename_scales_with_the_files_it_edits() {
 #[test]
 fn a_document_that_says_the_iri_with_no_text_refuses_the_rename() {
     let head = "@prefix ex: <http://example.org/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
-    let cases: [(&str, &str, &str, &str); 6] = [
+    let cases: [(&str, &str, &str, &str); 9] = [
         (
             "ex:s ex:n \"1\"^^xsd:integer .",
             "xsd:integer",
@@ -837,13 +837,35 @@ fn a_document_that_says_the_iri_with_no_text_refuses_the_rename() {
             "b.ttl",
             "@prefix ex: <http://example.org/> .\n<< ex:s ex:p ex:o >> ex:q ex:r .\n",
         ),
+        (
+            "ex:s ex:p rdf:nil .",
+            "rdf:nil",
+            "b.ttl",
+            "@prefix ex: <http://example.org/> .\n() ex:p ex:o .\n",
+        ),
+        (
+            "ex:s rdf:first ex:o .",
+            "rdf:first",
+            "q.rq",
+            "SELECT * WHERE { ?s <http://example.org/p> ( ?x ) }\n",
+        ),
+        (
+            "ex:x rdf:reifies <<( ex:s ex:p ex:o )>> .",
+            "rdf:reifies",
+            "q.rq",
+            "SELECT * WHERE { << ?s ?p ?o >> <http://example.org/q> ?r }\n",
+        ),
     ];
+    let mut wrong = Vec::new();
     for (i, (written, needle, other, text)) in cases.into_iter().enumerate() {
         let a = format!("{head}{written}\n");
         let mut w = Workspace::new(&format!("textless-{i}"), &[("a.ttl", &a), (other, text)]);
-        let message = w.rename("a.ttl", needle, 5, "ex:renamed").refusal(needle);
-        assert!(message.contains(other), "{needle} in {other}: {message}");
+        match w.rename("a.ttl", needle, 5, "ex:renamed") {
+            Outcome::Refused(message) if message.contains(other) => {}
+            outcome => wrong.push(format!("{needle} in {other}: {outcome:?}")),
+        }
     }
+    assert!(wrong.is_empty(), "not refused: {wrong:#?}");
 }
 
 /// Review finding 4: a query keeps the form of each renamed use, as an
