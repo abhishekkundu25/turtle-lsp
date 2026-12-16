@@ -36,6 +36,9 @@ pub(crate) struct Expected {
     /// The keywords that may start there, in the order of [`Keyword`].
     pub(crate) keywords: Vec<Keyword>,
     pub(crate) iris: Iris,
+    /// A `(` follows the word, comments skipped, that opens its operands:
+    /// only a keyword fits. Not `HasKey`'s key list after its class.
+    pub(crate) paren: bool,
 }
 
 /// Which IRIs may come at an offset.
@@ -214,6 +217,13 @@ impl Construct {
         c.slots().any(|(cat, t)| accepts(cat, t, Operand::Literal))
     }
 
+    /// Whether, after an IRI, a key list comes.
+    fn then_keys(&self) -> bool {
+        let mut c = self.clone();
+        c.take(Operand::Iri);
+        c.keys().is_some()
+    }
+
     /// The key list the next operand is, if its slot is one: the `( … )`
     /// of a `HasKey`.
     pub(crate) fn keys(&self) -> Option<Keys> {
@@ -325,11 +335,6 @@ fn ontology_follows(text: &str, parsed: &Parsed, at: u32) -> bool {
     let st = &parsed.statements;
     st.get(st.partition_point(|s| s.span.start < at))
         .is_some_and(|s| text[s.span.start as usize..].starts_with("Ontology"))
-}
-
-/// Whether the next token after `at` is a `(`, comments skipped.
-pub(crate) fn paren_follows(text: &str, at: u32) -> bool {
-    next(text, at) == Kind::LParen
 }
 
 /// The kind of the next token after `at`, comments skipped.
@@ -539,10 +544,15 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
             Frame::Prefix | Frame::Unknown => return None,
         }
     };
+    let keys = match stack.last() {
+        Some(Frame::Construct(c)) => c.then_keys(),
+        _ => false,
+    };
     Some(Expected {
         word,
         keywords,
         iris,
+        paren: !keys && next(text, word.end) == Kind::LParen,
     })
 }
 

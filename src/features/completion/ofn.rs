@@ -83,7 +83,7 @@ pub(super) fn complete(
     let at = super::typed_term(a, k, offset as u32);
     let (mut cands, cut) = listed(cands, extras, typed, &e.iris, k, &prefixes, at);
     // A name a `(` follows is a constructor's: only another one fits.
-    let paren = expected::paren_follows(text, e.word.end);
+    let paren = e.paren;
     if paren {
         cands.retain(|c| c.kind == CompletionItemKind::KEYWORD);
     }
@@ -443,6 +443,18 @@ mod tests {
         }
     }
 
+    /// Neon review: a `(` after `HasKey`'s class slot opens the key list,
+    /// not the operands of a name typed there: the classes are offered.
+    #[test]
+    fn a_key_list_after_the_cursor_is_no_operand_list() {
+        for axiom in ["HasKey(| (:feeds) ())", "HasKey(|(:feeds) ())"] {
+            let labels = at_doc(&onto(axiom)).labels();
+            for want in [":Pump", "ObjectUnionOf"] {
+                assert!(labels.iter().any(|l| l == want), "{axiom}: {labels:?}");
+            }
+        }
+    }
+
     /// Oracle finding: with nothing typed before a string that fills the
     /// construct's last slot, no term or keyword fits: nothing is offered
     /// (a term was one operand too many, `:Pump rdf:nil "pump"`).
@@ -476,7 +488,11 @@ mod tests {
         let ontology =
             |a: &str| format!("Prefix(:=<http://example.org/o#>)\nOntology(<urn:o> {a})\n");
         for (text, label, written) in [
-            (ontology("Annotation(|\"pump\")"), "rdfs:label", "rdfs:label "),
+            (
+                ontology("Annotation(|\"pump\")"),
+                "rdfs:label",
+                "rdfs:label ",
+            ),
             (
                 onto("SubClassOf(:Pump DataHasValue(|\"1\"^^xsd:integer))"),
                 ":power",
