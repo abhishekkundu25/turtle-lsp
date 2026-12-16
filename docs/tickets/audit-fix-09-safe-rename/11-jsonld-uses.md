@@ -22,7 +22,7 @@ Findings: `A1/S3/S3-06` (with its duplicates `A1/A2/A2-05`,
   `documentHighlight` returns a range twice. `to_rdf` drops equal
   `(span, iri, role)` references after its sort.
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: `src/jsonld/expand.rs` (~:1015-1019, ~:1108-1212), `src/jsonld/source.rs` (`UseKind`, `finish`), **`src/jsonld/to_rdf.rs`** (~:269-284 only; PR 07 edits ~:102-128 and ~:323-343), `src/jsonld/rename.rs` (tests only), **`test/jsonld.test.mjs`**.
 

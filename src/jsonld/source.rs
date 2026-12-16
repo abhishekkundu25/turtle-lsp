@@ -313,6 +313,9 @@ pub(crate) struct Builder {
     by_content: FxHashMap<u64, u32>,
     /// The strings of contexts, before the definitions they name are known.
     strings: Vec<Pending>,
+    /// The `@index` value of each term definition written in the document
+    /// that has one, by where the definition's key starts.
+    index_values: FxHashMap<u32, Span>,
 }
 
 /// A [`ContextString`] whose definitions are still being found: one written
@@ -403,6 +406,12 @@ impl Builder {
             return Some(UseKind::VocabRelative);
         }
         Some(UseKind::Relative)
+    }
+
+    /// The `@index` value (without quotes) of the term definition written
+    /// in the document with its key at `key`.
+    pub(crate) fn index_value(&self, key: Span) -> Option<Span> {
+        self.index_values.get(&key.start).copied()
     }
 
     /// The JSON at `span` is a `@json` literal.
@@ -642,7 +651,13 @@ impl<'b, 'j> Walk<'b, 'j> {
                         match &*d.key {
                             "@id" | "@reverse" => self.string(&d.value, ContextRole::Id),
                             "@type" => self.string(&d.value, ContextRole::Type),
-                            "@index" => self.string(&d.value, ContextRole::Index),
+                            "@index" => {
+                                self.string(&d.value, ContextRole::Index);
+                                if d.value.as_str().is_some() {
+                                    let at = (m.key_inner.start, d.value.inner);
+                                    self.builder.index_values.insert(at.0, at.1);
+                                }
+                            }
                             "@nest" => self.string(&d.value, ContextRole::Nest),
                             "@context" => self.context(&d.value),
                             _ => {}

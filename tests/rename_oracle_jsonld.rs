@@ -9,8 +9,20 @@
 mod rename;
 
 use rename::{Outcome, Workspace};
+use serde_json::{Value, json};
 
 const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+
+/// The params of a request at `delta` into the first `needle` of the
+/// one-line file `name`.
+fn at(w: &Workspace, name: &str, needle: &str, delta: usize) -> Value {
+    let text = w.text(name);
+    assert!(!text.trim_end().contains('\n'), "{name} is one line");
+    let i = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is not in {name}"));
+    json!({"textDocument": {"uri": w.uri(name)}, "position": {"line": 0, "character": i + delta}})
+}
 
 /// The rename gave `outcome`: an edit must leave each file of `after` with
 /// its graph there; a refusal must name `file` and a line (the harness has
@@ -207,4 +219,134 @@ fn a_datatype_from_a_coercion_is_seen() {
             w.assert_graph("v.ttl", &[&format!("<urn:u> {RDF_TYPE} <urn:Datatype> .")]);
         }
     }
+}
+
+/// A1/S3/S3-06 (A1/A2/A2-05, B1/S3/S3-K3): a key of a language, index, id,
+/// type or graph map that is an alias of `@none` is a use of the alias.
+#[test]
+fn an_alias_of_none_is_renamed_as_a_map_key() {
+    let doc = r#"{
+  "@context": {
+    "@version": 1.1,
+    "none": "@none",
+    "label": {"@id": "http://example.org/label", "@container": "@language"},
+    "by": {"@id": "http://example.org/by", "@container": "@index", "@index": "http://example.org/role"},
+    "note": {"@id": "http://example.org/note", "@container": "@index"},
+    "things": {"@id": "http://example.org/things", "@container": "@id"},
+    "kinds": {"@id": "http://example.org/kinds", "@container": "@type"},
+    "input": {"@id": "http://example.org/input", "@container": ["@graph", "@id"]}
+  },
+  "@id": "http://example.org/a",
+  "label": {"none": "plain", "en": "english"},
+  "by": {"none": {"@id": "http://example.org/x"}, "k": {"@id": "http://example.org/y"}},
+  "note": {"none": "n"},
+  "things": {"none": {"http://example.org/value": "w"}},
+  "kinds": {"none": {"@id": "http://example.org/z"}},
+  "input": {"none": {"http://example.org/value": "v"}}
+}
+"#;
+    let graph = [
+        "<http://example.org/a> <http://example.org/by> <http://example.org/x> .",
+        "<http://example.org/a> <http://example.org/by> <http://example.org/y> .",
+        "<http://example.org/a> <http://example.org/input> _:b0 .",
+        "<http://example.org/a> <http://example.org/kinds> <http://example.org/z> .",
+        "<http://example.org/a> <http://example.org/label> \"english\"@en .",
+        "<http://example.org/a> <http://example.org/label> \"plain\" .",
+        "<http://example.org/a> <http://example.org/note> \"n\" .",
+        "<http://example.org/a> <http://example.org/things> _:b1 .",
+        "<http://example.org/y> <http://example.org/role> \"k\" .",
+        "_:b1 <http://example.org/value> \"w\" .",
+        "_:b2 <http://example.org/value> \"v\" _:b0 .",
+    ];
+    let mut w = Workspace::new("none-alias", &[("a.jsonld", doc)]);
+    w.assert_graph("a.jsonld", &graph);
+    let outcome = w.rename("a.jsonld", "\"none\": \"@none\"", 2, "nolang");
+    assert_eq!(outcome, Outcome::Edited(vec!["a.jsonld".into()]));
+    w.assert_graph("a.jsonld", &graph);
+    assert_eq!(w.text("a.jsonld"), doc.replace("\"none\"", "\"nolang\""));
+    // And back: the first text, byte for byte.
+    let back = w.rename("a.jsonld", "\"nolang\": \"@none\"", 2, "none");
+    assert_eq!(back, Outcome::Edited(vec!["a.jsonld".into()]));
+    assert_eq!(w.text("a.jsonld"), doc);
+}
+
+const INDEX_DOC: &str = r#"{"@context": {"@version": 1.1, "ex": "http://example.org/", "duty": "ex:role", "author": {"@id": "ex:author", "@container": "@index", "@index": "http://example.org/role"}, "editor": {"@id": "ex:editor", "@container": "@index", "@index": "ex:role"}, "reviewer": {"@id": "ex:reviewer", "@container": "@index", "@index": "duty"}}, "@id": "ex:book", "author": {"regular": {"@id": "ex:p1"}, "guest": {"@id": "ex:p2"}}, "editor": {"chief": {"@id": "ex:p3"}}, "reviewer": {"first": {"@id": "ex:p4"}}}"#;
+
+/// A1/A2/A2-06: the property of a property-valued `@index` is written at
+/// the `@index` value of the term definition (in full, compact, or as a
+/// term); the map keys are its values.
+#[test]
+fn an_index_property_is_renamed_at_its_definition() {
+    let vocab = "@prefix ex: <http://example.org/> .\nex:role a ex:Property .\n";
+    let graph = |p: &str| {
+        let mut lines = vec![
+            "<http://example.org/book> <http://example.org/author> <http://example.org/p1> ."
+                .to_string(),
+            "<http://example.org/book> <http://example.org/author> <http://example.org/p2> ."
+                .to_string(),
+            "<http://example.org/book> <http://example.org/editor> <http://example.org/p3> ."
+                .to_string(),
+            "<http://example.org/book> <http://example.org/reviewer> <http://example.org/p4> ."
+                .to_string(),
+        ];
+        for (s, o) in [
+            ("p1", "regular"),
+            ("p2", "guest"),
+            ("p3", "chief"),
+            ("p4", "first"),
+        ] {
+            lines.push(format!(
+                "<http://example.org/{s}> <http://example.org/{p}> \"{o}\" ."
+            ));
+        }
+        lines
+    };
+    let lines = |p: &str| graph(p);
+    let mut w = Workspace::new("index-prop", &[("v.ttl", vocab), ("a.jsonld", INDEX_DOC)]);
+    let before = lines("role");
+    w.assert_graph(
+        "a.jsonld",
+        &before.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let outcome = w.rename("v.ttl", "ex:role", 4, "ex:function");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["a.jsonld".into(), "v.ttl".into()])
+    );
+    let after = lines("function");
+    w.assert_graph(
+        "a.jsonld",
+        &after.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    // The definitions change, each in its form; the map keys do not.
+    let expected = INDEX_DOC
+        .replace("\"duty\": \"ex:role\"", "\"duty\": \"ex:function\"")
+        .replace(
+            "\"@index\": \"http://example.org/role\"",
+            "\"@index\": \"http://example.org/function\"",
+        )
+        .replace("\"@index\": \"ex:role\"", "\"@index\": \"ex:function\"");
+    assert_eq!(w.text("a.jsonld"), expected);
+}
+
+/// B1/S3/S3-K1: a key of a property-valued index map is the value of the
+/// property, not a spelling of it.
+#[test]
+fn a_map_key_is_no_use_of_the_index_property() {
+    let mut w = Workspace::new("index-key", &[("a.jsonld", INDEX_DOC)]);
+    w.open("a.jsonld");
+    let on_key = at(&w, "a.jsonld", "\"regular\"", 3);
+    let hover = w.ask("textDocument/hover", on_key.clone()).unwrap();
+    assert!(
+        !hover.to_string().contains("http://example.org/role"),
+        "hover on the key shows the property: {hover}"
+    );
+    let mut params = on_key.clone();
+    params["context"] = json!({"includeDeclaration": true});
+    let refs = w.ask("textDocument/references", params).unwrap();
+    assert!(
+        refs.as_array().is_none_or(Vec::is_empty),
+        "references on the key: {refs}"
+    );
+    assert_eq!(w.prepare("a.jsonld", "\"regular\"", 3), Ok(None));
 }

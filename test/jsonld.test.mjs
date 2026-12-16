@@ -993,6 +993,17 @@ test("highlights on a key mark its @context entry as written and its uses as rea
   assert.deepEqual(got, want, JSON.stringify(res))
 })
 
+// B1/S3/S3-N3: a key of a @type map is the type of each node it holds.
+test("documentHighlight gives each range once", { timeout: 25_000 }, async (t) => {
+  const text =
+    '{"@context": {"@version": 1.1, "@vocab": "http://example.org/", "members": {"@container": "@type"}}, "@id": "http://example.org/g", "members": {"Robot": [{"@id": "http://example.org/r1"}, {"@id": "http://example.org/r2"}]}}'
+  const { uri } = await openScratch(t, text)
+  const character = text.indexOf('"Robot"') + 1
+  const res = await s.request("textDocument/documentHighlight", { textDocument: { uri }, position: { line: 0, character: character + 1 } })
+  const robot = { start: { line: 0, character }, end: { line: 0, character: character + 5 } }
+  assert.deepEqual((res ?? []).map((h) => F.rangeKey(h.range)), [F.rangeKey(robot)], JSON.stringify(res))
+})
+
 test("renaming a term renames its @context entry and every use, and nothing else", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
   const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: F.inside(F.EDIT_ANN_NAME, 1) })
