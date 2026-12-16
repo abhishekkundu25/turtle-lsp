@@ -919,6 +919,138 @@ check("a file in data/ and one in shapes/ share one client; the nested prefixes.
   assert(ok, "no SHACL violation in data/people.ttl: " .. fmt(vim.diagnostic.get(a)))
 end)
 
+-- The turtle_lsp clients attached to `b`, started or not.
+local function clients_of(b)
+  return vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp", _uninitialized = true })
+end
+
+-- The files a rename at `needle` in `b` edits, as paths, sorted.
+local function renamed(b, needle)
+  local edit = request(b, "textDocument/rename", {
+    textDocument = vim.lsp.util.make_text_document_params(b),
+    position = pos_of(b, needle),
+    newName = "http://example.org/Renamed",
+  })
+  local files = {}
+  for uri in pairs(edit and edit.changes or {}) do
+    table.insert(files, vim.fs.normalize(vim.uri_to_fname(uri)))
+  end
+  for _, change in ipairs(edit and edit.documentChanges or {}) do
+    table.insert(files, vim.fs.normalize(vim.uri_to_fname(change.textDocument.uri)))
+  end
+  table.sort(files)
+  return files
+end
+
+-- A new temp folder, by its real path (as the server and vim.fs.root name it).
+local function temp_dir()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  return vim.fs.normalize(vim.uv.fs_realpath(dir))
+end
+
+-- A folder with no root marker above it (the system temp folder).
+local function rootless_dir()
+  local dir = temp_dir()
+  assert(vim.fs.root(dir, vim.lsp.config["turtle_lsp"].root_markers) == nil, "a root marker above " .. dir)
+  return dir
+end
+
+-- Deletes the buffers of the files under `dir`, stops the clients whose
+-- root is there, then deletes `dir`.
+local function wipe_under(dir)
+  local function under(path)
+    return path and vim.startswith(vim.fs.normalize(path) .. "/", dir .. "/")
+  end
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if under(vim.api.nvim_buf_get_name(b)) then
+      vim.api.nvim_buf_delete(b, { force = true })
+    end
+  end
+  for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
+    if under(c.root_dir) then
+      c:stop()
+    end
+  end
+  vim.fn.delete(dir, "rf")
+end
+
+local triple = '<http://example.org/A> <http://example.org/p> "a" .'
+
+check("a buffer saved into another project gets that project's client", function()
+  local base = temp_dir()
+  local ok, err = pcall(function()
+    for _, p in ipairs({ "a", "b" }) do
+      vim.fn.mkdir(base .. "/" .. p .. "/.git", "p")
+      vim.fn.writefile({ triple }, base .. "/" .. p .. "/" .. p .. ".ttl")
+    end
+    local _, cb = open(base .. "/b/b.ttl")
+    for _, ext in ipairs({ "ttl", "owl" }) do
+      vim.fn.writefile({ triple }, base .. "/a/start." .. ext)
+      local b, ca = open(base .. "/a/start." .. ext)
+      assert(vim.fs.normalize(ca.root_dir) == base .. "/a", ext .. ": root " .. ca.root_dir)
+      vim.cmd("silent saveas " .. vim.fn.fnameescape(base .. "/b/moved." .. ext))
+      local moved = vim.wait(TIMEOUT, function()
+        local cs = clients_of(b)
+        return #cs == 1 and cs[1].initialized and vim.fs.normalize(cs[1].root_dir) == base .. "/b"
+      end, 20)
+      local cs = clients_of(b)
+      assert(moved, ext .. ": clients " .. vim.inspect(vim.tbl_map(function(c)
+        return c.root_dir
+      end, cs)))
+      assert(cs[1].id == cb.id, ext .. ": not the client of b/")
+      -- Every file in b/ (each holds the IRI), none in a/.
+      local files, want = renamed(b, "<http://example.org/"), vim.fn.glob(base .. "/b/*", false, true)
+      table.sort(want)
+      assert(vim.deep_equal(files, want), ext .. ": rename edits " .. table.concat(files, ", "))
+    end
+  end)
+  wipe_under(base)
+  assert(ok, err)
+end)
+
+check("two files outside any project do not share a workspace", function()
+  local alpha, beta = rootless_dir(), rootless_dir()
+  local ok, err = pcall(function()
+    vim.fn.writefile({ triple }, alpha .. "/a.ttl")
+    vim.fn.writefile({ triple }, beta .. "/b.ttl")
+    local _, ca = open(alpha .. "/a.ttl")
+    local b, cb = open(beta .. "/b.ttl")
+    assert(ca.id ~= cb.id, "one client for both files")
+    local files = renamed(b, "<http://example.org/")
+    assert(vim.deep_equal(files, { beta .. "/b.ttl" }), "rename edits " .. table.concat(files, ", "))
+  end)
+  wipe_under(alpha)
+  wipe_under(beta)
+  assert(ok, err)
+end)
+
+check("a file type set again does not start a second server for a buffer", function()
+  local dir = rootless_dir()
+  local ok, err = pcall(function()
+    vim.fn.writefile({ triple }, dir .. "/c.ttl")
+    -- Read (its FileType starts a client), and set again in the same tick,
+    -- before that start has run; then twice more after it has.
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/c.ttl"))
+    local b = vim.api.nvim_get_current_buf()
+    vim.cmd("doautocmd <nomodeline> nvim.lsp.enable FileType")
+    assert(vim.wait(TIMEOUT, function()
+      return #clients_of(b) > 0 and clients_of(b)[1].initialized
+    end, 20), "no client")
+    vim.cmd("doautoall <nomodeline> nvim.lsp.enable FileType")
+    vim.cmd("doautoall <nomodeline> nvim.lsp.enable FileType")
+    vim.wait(300)
+    local cs = clients_of(b)
+    assert(#cs == 1, #cs .. " clients for the buffer")
+    local idle = vim.tbl_filter(function(c)
+      return not c:is_stopped() and next(c.attached_buffers) == nil
+    end, vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true }))
+    assert(#idle == 0, #idle .. " clients serve no buffer")
+  end)
+  wipe_under(dir)
+  assert(ok, err)
+end)
+
 check("the shipped root markers: turtle-lsp.json outranks .git, which outranks a nested prefixes.ttl", function()
   local markers = vim.lsp.config["turtle_lsp"].root_markers
   -- Forward slashes, as vim.fs.root answers (tempname has backslashes on Windows).

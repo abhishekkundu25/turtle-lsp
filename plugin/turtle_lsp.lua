@@ -62,10 +62,8 @@ local function start_xml(buf)
         start(root)
       end)
     end)
-  elseif config.root_dir then
-    start(config.root_dir)
   else
-    start(config.root_markers and vim.fs.root(buf, config.root_markers) or nil)
+    start(config.root_dir)
   end
 end
 
@@ -90,6 +88,47 @@ vim.api.nvim_create_autocmd("LspDetach", {
     vim.schedule(function()
       if vim.api.nvim_buf_is_valid(args.buf) and not client:is_stopped() then
         start_xml(args.buf)
+      end
+    end)
+  end,
+})
+
+-- A buffer whose name gets another root (:saveas, :file) leaves the client
+-- of its old root and starts again, so that a rename never edits the old
+-- project. A client of no root serves one buffer (lsp/turtle_lsp.lua): it
+-- stops when that buffer leaves it.
+local roots = vim.api.nvim_create_augroup("turtle_lsp_roots", { clear = true })
+vim.api.nvim_create_autocmd("BufFilePost", {
+  group = roots,
+  callback = function(args)
+    if not vim.lsp.is_enabled("turtle_lsp") then
+      return
+    end
+    local root = vim.fs.root(args.buf, vim.lsp.config.turtle_lsp.root_markers)
+    local moved = false
+    for _, c in ipairs(vim.lsp.get_clients({ bufnr = args.buf, name = "turtle_lsp", _uninitialized = true })) do
+      if c.root_dir ~= root then
+        vim.lsp.buf_detach_client(args.buf, c.id)
+        moved = true
+      end
+    end
+    if moved then
+      -- An ontology buffer starts again from LspDetach above.
+      vim.api.nvim_exec_autocmds("FileType", { group = "nvim.lsp.enable", buffer = args.buf, modeline = false })
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("LspDetach", {
+  group = roots,
+  callback = function(args)
+    local client = vim.lsp.get_client_by_id(args.data.client_id)
+    if not client or client.name ~= "turtle_lsp" or client.root_dir then
+      return
+    end
+    -- After the detach, and after an ontology buffer's start again above.
+    vim.schedule(function()
+      if not client:is_stopped() and next(client.attached_buffers) == nil then
+        client:stop()
       end
     end)
   end,
