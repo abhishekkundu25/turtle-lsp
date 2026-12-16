@@ -3027,6 +3027,13 @@ fn order_inputs() -> Vec<(&'static str, String)> {
                 .to_string(),
         ),
         (
+            "a withdrawn failure is no reason to check again (re-check 1)",
+            "ex:Root a sh:PropertyShape ; sh:targetNode ex:x ; sh:path ex:p ; sh:property ex:P .\n\
+             ex:P a sh:PropertyShape ; sh:path ex:p ; sh:property ex:Root ; sh:node ex:P ; sh:class ex:Missing .\n\
+             ex:x ex:p ex:x ."
+                .to_string(),
+        ),
+        (
             "an answer that rested on an outer frame (review 2)",
             "ex:Root sh:targetNode ex:x ; sh:property ex:P ; sh:class ex:Missing .\n\
              ex:P sh:path ex:p ; sh:node ex:P ; sh:not ex:Root .\n\
@@ -3204,6 +3211,29 @@ fn an_unknown_answer_that_rested_on_a_failed_check_is_asked_again() {
             "x Some(\"y\") NodeConstraintComponent"
         ]
     );
+}
+
+/// Neon re-check 1: ex:P's failure rested on ex:Root, which then failed
+/// and withdrew it; checked directly through sh:property, the next pass
+/// was the same, and the passes went on until the check allowance ran
+/// out, with a false cut and no results. A pass that learns nothing new
+/// is the last.
+#[test]
+fn a_withdrawn_failure_is_no_reason_to_check_again() {
+    let budget = Budget {
+        checks: 10_000,
+        ..Budget::default()
+    };
+    let r = bounded(
+        "ex:Root a sh:PropertyShape ; sh:targetNode ex:x ; sh:path ex:p ; sh:property ex:P .\n\
+         ex:P a sh:PropertyShape ; sh:path ex:p ; sh:property ex:Root ; sh:node ex:P ; sh:class ex:Missing .\n\
+         ex:x ex:p ex:x .",
+        budget,
+        || false,
+    )
+    .unwrap();
+    assert!(!cut_by_checks(&r) && !cut_by_steps(&r), "{:?}", r.failures);
+    assert!(!r.results.is_empty());
 }
 
 /// ex:x against `sh:not ex:S1`, where ex:S1 to ex:S2999 and ex:T1 to

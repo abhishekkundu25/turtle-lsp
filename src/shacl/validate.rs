@@ -1542,7 +1542,8 @@ impl Run<'_, '_, '_> {
             // It does not conform, whoever asks. Where that is new, the
             // root focus node is checked again with it known. When it
             // rested on an outer check still running, that check's failure
-            // withdraws it, as any answer logged since.
+            // withdraws it, as any answer logged since: it is known only
+            // once the root check ends with it still there.
             let key = (si, focus);
             if verdict == Verdict::Violates
                 && self.asked == 0
@@ -1552,14 +1553,18 @@ impl Run<'_, '_, '_> {
                 self.conforms.insert(key, (false, outer));
                 if outer {
                     self.provisional.push(key);
+                } else {
+                    self.again = true;
                 }
-                self.again = true;
             }
         }
         if self.stack.is_empty() {
-            // The checks the others rested on conform: they stay.
+            // The checks the others rested on conform: they stay. A failure
+            // among them is now known: each pass that learns one is
+            // followed by another, and a pass that learns none is the last.
             for key in std::mem::take(&mut self.provisional) {
                 if let Some(answer) = self.conforms.get_mut(&key) {
+                    self.again |= answer.1 && !answer.0;
                     answer.1 = false;
                 }
             }
