@@ -20,7 +20,7 @@ earlier waves move some of them.
 | 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
 | 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | done | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
 | 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | done | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
-| 10 | [The shape lint knows a path in another file, and reads each file once](10-shape-lint-paths.md) | `A1/S7/S7-7`, `B2/T5/b2-T5-7` | todo | — | **`src/features/shacl_lint.rs`** (~:28-36, ~:60-65, ~:154-179, ~:317-329), `test/shacl-lint.test.mjs` |
+| 10 | [The shape lint knows a path in another file, and reads each file once](10-shape-lint-paths.md) | `A1/S7/S7-7`, `B2/T5/b2-T5-7` | done | — | **`src/features/shacl_lint.rs`** (~:28-36, ~:60-65, ~:154-179, ~:317-329), `test/shacl-lint.test.mjs` |
 | 11 | [`check` of some files applies the settings to context files](11-context-file-filter.md) | `B2/T5/b2-T5-2` | todo | — | `src/diagnose.rs` (`compose` ~:98-139), **`src/batch.rs`** (`analyse_in` ~:278-292), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`** |
 | 12 | [`check` reports the reasoning findings the editor shows](12-check-reasoning.md) | `B1/S10/S10b-3` | todo | 11 (lock) | **`src/batch.rs`** (~:274, ~:293-297, ~:648-690), `src/reasoning/mod.rs`, `src/reasoning/worker.rs`, `src/server.rs` (`reason` ~:1962-1990), `src/cli/output.rs` (~:365-546), `src/cli/check.rs` (~:122-133), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`**, `test/cli-codes.test.mjs` |
 | 13 | [The "more problems" note takes the severity of what it hides](13-cap-note-severity.md) | `B2/T5/b2-T5-6` | todo | — | `src/features/diagnostics.rs` (`syntax_errors` ~:574-624), `src/owx/mod.rs` (a test text), `test/lsp.test.mjs` |
@@ -217,6 +217,10 @@ Each has a recommendation the ticket is written for.
   01), so it gives no ranking. `src/knowledge.rs` loses one name of a
   re-export (`PropertyConstraint`), which only the request-time scan used
   outside `knowledge`.
+- **10:** the class test splits the statements of the three shape
+  fixtures, and of shapes written in two statements, over two files (40
+  splits each): the fixtures alone have no misplaced parameter, so over
+  them the check is empty.
 
 ## Follow-ups
 

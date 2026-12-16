@@ -83,6 +83,7 @@ test("shacl-missing-path: typed sh:PropertyShape without sh:path", async () => {
 // change of that document alone, to a subject it describes already.
 for (const [what, code, here, before, edited] of [
   ["a path added in another file clears shacl-missing-path here", "shacl-missing-path", "ex:S a sh:PropertyShape .", "ex:S ex:p ex:o .", "ex:S sh:path ex:o ."],
+  ["a path added in another file clears shacl-misplaced here", "shacl-misplaced", "ex:S sh:targetNode ex:x ; sh:minCount 1 .", "ex:S ex:p ex:o .", "ex:S sh:path ex:o ."],
   ["an instance typed in another file clears shacl-unknown-class here", "shacl-unknown-class", "ex:S sh:targetClass ex:C . ex:X a ex:Y .", "ex:i ex:type ex:C .", "ex:i a ex:C ."],
   ["a subclass stated in another file clears shacl-unknown-class here", "shacl-unknown-class", "ex:S sh:targetClass ex:C . ex:X a ex:Y .", "ex:D a rdfs:Class .", "ex:D a rdfs:Class ; rdfs:subClassOf ex:C ."],
 ]) {
@@ -116,6 +117,27 @@ for (const [what, code, here, before, edited] of [
     }
   })
 }
+
+test("a property shape whose path is in another file is not a node shape", async () => {
+  // S7-7: the validator reads both files and sees a property shape; the
+  // lint called it a node shape and marked its counts.
+  const ws = tempDir("turtle-shacl-lint-")
+  fs.mkdirSync(path.join(ws, ".git"))
+  const a = path.join(ws, "a.ttl")
+  fs.writeFileSync(a, H + "ex:PS sh:targetNode ex:x ; sh:minCount 1 ; sh:maxCount 1 .\nex:NS sh:targetNode ex:x ; sh:minCount 1 .\n")
+  fs.writeFileSync(path.join(ws, "b.ttl"), H + "ex:PS sh:path ex:name .\n")
+  const srv = await startServer({ cwd: ws, initializationOptions: { shacl: { enabled: false }, reasoning: { rules: "off" } } })
+  try {
+    await srv.request("workspace/symbol", { query: "" })
+    srv.open(uriOf(a), fs.readFileSync(a, "utf8"))
+    const misplaced = (await srv.diagnosticsFor(uriOf(a))).filter((d) => d.code === "shacl-misplaced")
+    // Only the shape with no path anywhere.
+    assert.deepEqual(misplaced.map((d) => d.range.start.line), [6], JSON.stringify(misplaced, null, 1))
+  } finally {
+    await srv.stop()
+    fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
 
 test("shacl-unknown-class: sh:targetClass naming no known class", async () => {
   const body = "ex:S3 a sh:NodeShape ;\n    sh:targetClass ex:Prodcut .\n"
