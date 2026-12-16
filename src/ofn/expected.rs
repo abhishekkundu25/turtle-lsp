@@ -37,7 +37,8 @@ pub(crate) struct Expected {
     pub(crate) keywords: Vec<Keyword>,
     pub(crate) iris: Iris,
     /// A `(` follows the word, comments skipped, that opens its operands:
-    /// only a keyword fits. Not `HasKey`'s key list after its class.
+    /// only a keyword fits. Not `HasKey`'s key list after its class, but
+    /// after a keyword's name.
     pub(crate) paren: bool,
 }
 
@@ -544,10 +545,11 @@ pub(crate) fn at(text: &str, parsed: &Parsed, offset: u32) -> Option<Expected> {
             Frame::Prefix | Frame::Unknown => return None,
         }
     };
+    // A key list may come next, and the word is no constructor's name.
     let keys = match stack.last() {
         Some(Frame::Construct(c)) => c.then_keys(),
         _ => false,
-    };
+    } && Keyword::of(&text[word.start as usize..word.end as usize]).is_none();
     Some(Expected {
         word,
         keywords,

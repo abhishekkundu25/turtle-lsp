@@ -453,6 +453,14 @@ mod tests {
                 assert!(labels.iter().any(|l| l == want), "{axiom}: {labels:?}");
             }
         }
+        // A name written before it is a constructor's.
+        let items = at_doc(&onto("HasKey(O|bjectUnionOf(:Pump) (:feeds) ())")).items();
+        assert!(
+            items
+                .iter()
+                .all(|i| i.kind == Some(CompletionItemKind::KEYWORD))
+        );
+        assert!(!items.is_empty());
     }
 
     /// Oracle finding: with nothing typed before a string that fills the
