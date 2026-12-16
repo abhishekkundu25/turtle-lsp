@@ -182,6 +182,20 @@ test("check: one file is checked with the workspace's prefixes and shapes as con
   assert.match(s.lines[0], /^data\/people\.ttl:4:1: error\[shacl-violation\]/)
 })
 
+test("check: a context file's skipped SHACL run respects lint.ignore", (t) => {
+  const ws = workspace(t, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "turtle-lsp.json": JSON.stringify({ shacl: { maxTriples: 1 }, lint: { ignore: ["shacl-skipped"] } }),
+    "shapes.ttl": "<http://example.org/S> a <http://www.w3.org/ns/shacl#NodeShape> .\n",
+    "data.ttl": "<http://example.org/x> a <http://example.org/C> .\n",
+  })
+  const all = run(ws, ["check", "--format", "json", "--max-warnings", "0", "."])
+  assert.equal(all.code, 0, all.out)
+  const one = run(ws, ["check", "--format", "json", "--max-warnings", "0", "data.ttl"])
+  assert.doesNotMatch(one.out, /shacl-skipped/)
+  assert.equal(one.code, 0, one.out)
+})
+
 test("check: a folder check skips hidden folders, as the editor's indexing does; a file named in one is checked", (t) => {
   const ws = workspace(t, {
     "prefixes.ttl": PREFIXES,

@@ -384,8 +384,14 @@ fn uri_of(path: &Path) -> String {
 /// What `turtle-lsp check --format json` reports in `root`: lines by the
 /// file's path below the root.
 fn checked(root: &Path) -> HashMap<String, Vec<String>> {
+    checked_paths(root, &[])
+}
+
+/// [`checked`] of the files or folders `paths` (relative to `root`).
+fn checked_paths(root: &Path, paths: &[&str]) -> HashMap<String, Vec<String>> {
     let out = Command::new(binary())
         .args(["check", "--format", "json"])
+        .args(paths)
         .current_dir(root)
         .env("TURTLE_LSP_CACHE_DIR", root.join(".cache"))
         .output()
@@ -510,5 +516,61 @@ fn closed_files_agree() {
         let closed = editor.published_after(&uri, seen, |v| v.is_none());
         assert_eq!(&closed, check, "the push on close, {name}");
         assert_eq!(&pull(&mut editor), check, "a pull after the close, {name}");
+    }
+}
+
+/// The class of B2/T5/b2-T5-2: `check` of one file reports, for every file
+/// it shows (the file, and the files it reads as context that it names),
+/// what `check` of the whole folder reports for that file, under the
+/// workspace's settings.
+#[test]
+fn a_subset_check_reports_what_the_folder_check_reports() {
+    let root = std::env::temp_dir().join(format!("turtle-lsp-subset-agree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join(".cache")).unwrap();
+    /// Removes the folder when the test ends, also when it fails.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _folder = Folder(root.clone());
+    let files = [
+        (
+            "shapes.ttl",
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.org/> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:C ;\n\
+             \x20   sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n",
+        ),
+        (
+            "data.ttl",
+            "@prefix ex: <http://example.org/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:x a ex:C ; rdfs:labl \"x\" .\n",
+        ),
+        ("other.ttl", "<http://example.org/y> foaf:name \"y\" .\n"),
+    ];
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    for settings in [
+        r#"{"shacl":{"maxTriples":1},"lint":{"ignore":["shacl-skipped"]}}"#,
+        r#"{"shacl":{"maxTriples":1}}"#,
+        r#"{"lint":{"ignore":["unknown-term","shacl-violation"]}}"#,
+        r#"{}"#,
+    ] {
+        std::fs::write(root.join("turtle-lsp.json"), settings).unwrap();
+        let whole = checked(&root);
+        for (name, _) in files {
+            let one = checked_paths(&root, &[name]);
+            for (shown, lines) in &one {
+                let none = Vec::new();
+                let all = whole.get(shown).unwrap_or(&none);
+                assert_eq!(lines, all, "check {name}, {shown}, settings {settings}");
+            }
+        }
     }
 }

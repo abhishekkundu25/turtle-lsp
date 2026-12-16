@@ -282,6 +282,7 @@ fn analyse_in(
                 kind: input.kind(uri),
                 problems: problems
                     .into_iter()
+                    .filter(|d| diagnose::shown(settings, d))
                     .map(|diagnostic| Problem {
                         diagnostic,
                         fixes: Vec::new(),
