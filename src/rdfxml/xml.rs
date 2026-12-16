@@ -1580,8 +1580,15 @@ impl<'a> Scanner<'a> {
         let value = match self.peek() {
             Some(b'"' | b'\'') => self.quoted(),
             _ => {
-                // Not read: reported where it is used.
-                if !parameter && !name.is_empty() && self.prolog && self.doctypes <= 1 {
+                // Not read: reported where it is used. The first declaration
+                // binds (XML 1.0, 4.2), external or not.
+                if !parameter
+                    && !name.is_empty()
+                    && self.prolog
+                    && self.doctypes <= 1
+                    && !self.declared.iter().any(|d| d.0 == name)
+                    && !self.external.contains(&name)
+                {
                     self.external.push(name);
                 }
                 self.skip_decl();
@@ -1602,7 +1609,7 @@ impl<'a> Scanner<'a> {
         if parameter || name.is_empty() || !self.prolog || self.doctypes > 1 {
             return;
         }
-        if self.declared.iter().any(|d| d.0 == name) {
+        if self.declared.iter().any(|d| d.0 == name) || self.external.contains(&name) {
             // The first declaration binds (XML 1.0, 4.2).
             return;
         }

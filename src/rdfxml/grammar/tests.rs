@@ -1634,6 +1634,29 @@ fn timing_stray_end_tags_in_a_deep_entity_scan_in_linear_time() {
     );
 }
 
+/// Review 11/7: XML 1.0, 4.2: the first declaration of an entity binds,
+/// external or not.
+#[test]
+fn the_first_declaration_of_an_entity_binds_external_or_not() {
+    let rdf = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/s" ex:p="&e;"/></rdf:RDF>"#;
+    let text = format!(r#"<!DOCTYPE rdf:RDF [<!ENTITY e SYSTEM "x.ent"><!ENTITY e "v">]>{rdf}"#);
+    let p = parse(&text, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(e, ["the external entity &e; is not read"]);
+    assert!(
+        !lines_of(&p).iter().any(|l| l.contains("\"v\"")),
+        "{:?}",
+        lines_of(&p)
+    );
+    let text = format!(r#"<!DOCTYPE rdf:RDF [<!ENTITY e "v"><!ENTITY e SYSTEM "x.ent">]>{rdf}"#);
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    assert_eq!(
+        lines_of(&p),
+        ["<http://example.org/s> <http://example.org/p> \"v\""]
+    );
+}
+
 /// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
 /// first element past it, and its triple term is not read.
 #[test]
