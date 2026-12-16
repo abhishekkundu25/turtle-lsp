@@ -643,7 +643,10 @@
   <!-- B1/S9/B1-S9-7 -->
 - **A change of `prefixes.ttl` is no longer dropped as unchanged** when
   another file had read the new text before the change event came. The
-  other files of the folder kept the old prefixes until a restart.
+  other files of the folder kept the old prefixes until a restart. Nor is
+  it dropped when the file is written again with other text of the same
+  length within one tick of the file system's clock: the change is told by
+  what the file says, not by its modification time and length.
   <!-- B1/S9/B1-S9-6 -->
 - **A new `prefixes.ttl` that is not saved yet supplies its prefixes** to
   the open files below it.
