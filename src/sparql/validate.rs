@@ -166,7 +166,7 @@ pub(crate) fn locate(text: &str, parser: SparqlParser, update: bool) -> SyntaxEr
         .collect();
     let keyword = items
         .iter()
-        .filter(|i| !i.is_empty() && i.bytes().all(|c| c.is_ascii_alphabetic()))
+        .filter(|i| !i.is_empty() && (i.bytes()).all(|c| c.is_ascii_alphanumeric() || c == b'_'))
         .map(|i| i.len())
         .max();
     if let Some(n) = keyword {

@@ -20,7 +20,7 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 07 | [Two different `@index` values for one node are an error](07-conflicting-indexes.md) | `A1/A2/A2-17` | done | 05 (lock) | **`src/jsonld/expand.rs`** (~:110-127, ~:289-303, ~:919-928, ~:1183), `src/jsonld/to_rdf.rs` (~:143-155, ~:251-352), **`src/jsonld/mod.rs`** (tests), `tests/w3c_jsonld.rs` |
 | 08 | [One set-up of the SPARQL parser; a bad prefix setting is one readable error](08-sparql-parser-setup.md) | `A1/S2/S2-8`, `A1/S2/S2-6` | done | — | `src/sparql/spargebra_input.rs`, **`src/sparql/diagnostics.rs`** (~:56-79, ~:204-227), `src/sparql/format.rs` (~:157-172), `src/query/mod.rs` (~:429-470), **`src/query/tests.rs`**, **`src/sparql/tests.rs`**, `test/query-cli.test.mjs` |
 | 09 | [Vendored spargebra: blank node labels per pattern, and `GROUP BY (?v AS ?alias)`](09-spargebra-labels-and-alias.md) | `A1/S2/S2-5`, `B1/S2/S2b-1`, `B1/S2/S2b-2` | done | — | **`vendor/spargebra/src/parser.rs`** (~:1100, ~:1255-1267, ~:2383-2385), `vendor/spargebra/blank-node-scopes.patch` (new), `vendor/spargebra/group-alias.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/validate.rs`** (~:162-166), **`src/sparql/tests.rs`**, **`src/query/tests.rs`**, `tests/w3c_sparql.rs` |
-| 10 | [A syntax error is reported where the query stops making sense](10-keyword-failures.md) | `A1/S2/S2-3` (+dup `A1/S2/S2-9`) | todo | 09, 08 (lock) | **`src/sparql/validate.rs`** (`locate` ~:162-178), **`vendor/spargebra/src/parser.rs`** (~:2598-2609), `vendor/spargebra/keyword-start.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/tests.rs`** |
+| 10 | [A syntax error is reported where the query stops making sense](10-keyword-failures.md) | `A1/S2/S2-3` (+dup `A1/S2/S2-9`) | done (step 1) | 09, 08 (lock) | **`src/sparql/validate.rs`** (`locate` ~:162-178), **`vendor/spargebra/src/parser.rs`** (~:2598-2609), `vendor/spargebra/keyword-start.patch` (new), **`vendor/spargebra/PATCH.md`**, **`tools/check-vendor.sh`**, **`src/sparql/tests.rs`** |
 | 11 | [A bad `PREFIX` or `BASE` after an update separator is an error](11-update-prologues.md) | `A1/A1/A1-03` | todo | 08 (lock) | **`src/sparql/diagnostics.rs`** (~:85-128), `src/sparql/structure.rs` (~:707-775), **`src/sparql/tests.rs`** |
 | 12 | [The W3C SPARQL 1.2 evaluation tests run](12-sparql12-eval.md) | — (CI gap 6) | todo | — | `tests/w3c_sparql_eval.rs`, `tests/w3c/sparql-tests/sparql12/eval-status.tsv` (new) |
 | 13 | [RDF/XML: the grammar reports what the specification refuses, and keeps what it keeps](13-rdfxml-grammar.md) | `A1/S4/S4-2`, `A1/S4/S4-3`, `A1/S4/S4-4` (+dup `A1/A2/A2-10`), `B1/S4/S4b-2` | todo | PR 06 (tickets 01, 04) | **`src/rdfxml/grammar.rs`**, `src/rdfxml/expected.rs` (`fixes_object` ~:517-542), **`src/rdfxml/xml.rs`** (one accessor), **`src/rdfxml/grammar/tests.rs`** |
@@ -337,6 +337,16 @@ of `check` is a follow-up, not part of A2-14.
   RDF 1.1 suite runs.
 - The duplicate later-prologue loop of `sparql::format` (~:173-197) and
   `diagnostics` (~:85-128), with different rules.
+- `A1/S2/S2-9` (ticket 10, step 2) stays open: the keyword-start spike
+  (`keyword_text` as a lookahead, `/ expected!(literal)`) changed 39,676 of
+  the 82,165 syntax messages over every known query cut after each token,
+  nearly all for the worse: the keywords join every expected list, so it
+  is too vague to show, and 37,262 messages lost their list ("expected a
+  variable, a literal, an IRI, … or '}'" became "unexpected '.'", 5,662
+  times); 2,330 errors moved, most onto a `CONCAT` or `COALESCE` call with
+  a list of character classes. Step 1
+  alone closes S2-3. A keyword-aware `locate` that drops keywords from the
+  list is the next thing to try.
 
 ## Coverage
 

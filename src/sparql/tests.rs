@@ -762,6 +762,18 @@ fn a_syntax_error_marks_the_token_where_the_query_stops_making_sense() {
     assert_eq!(diags(text), vec![("syntax", Level::Error, "}".to_owned())]);
 }
 
+/// A1/S2/S2-3: a keyword with `_` (`ENCODE_FOR_URI`) read past a missing
+/// operand does not move the error to the next token.
+#[test]
+fn a_missing_operand_is_marked_where_it_is_missing() {
+    let text = "SELECT * WHERE { ?s ?p ?o FILTER(?o > ) }";
+    let d = doc(text);
+    let e = &d.diagnostics()[0];
+    assert_eq!(d.diagnostics().len(), 1, "{:?}", d.diagnostics());
+    assert_eq!(at(text, e.span), ")", "{}", e.message);
+    assert!(!e.message.contains("ENCODE_FOR_URI"), "{}", e.message);
+}
+
 #[test]
 fn every_undeclared_prefix_is_reported_and_not_as_a_syntax_error() {
     let text = "SELECT * WHERE {\n  ?s foaf:name ?n ;\n    dc:title ?t .\n}\n";
@@ -1731,6 +1743,48 @@ fn errors_with_fuel(text: &str, fuel: usize) -> Vec<(Span, String)> {
         .collect();
     diagnostics::FUEL_PER_BYTE.set(None);
     found
+}
+
+/// A1/S2/S2-3, B1/S2/S2b-1: every known query cut after each of its tokens.
+/// A cut text that does not parse has one syntax error, at or before the
+/// cut, and its message names no keyword the parser read past
+/// (`ENCODE_FOR_URI`) and is never `<unreported>`.
+#[test]
+fn every_cut_query_has_one_error_at_or_before_the_cut() {
+    let mut bad = Vec::new();
+    for (path, text) in known_queries() {
+        let tokens = lexer::tokenize(&text);
+        for t in tokens.iter().filter(|t| t.kind != TokenKind::Comment) {
+            let end = t.span.end as usize;
+            let cut = &text[..end];
+            let d = doc(cut);
+            let syntax: Vec<_> = (d.diagnostics().iter())
+                .filter(|d| d.code == "syntax")
+                .collect();
+            let wrong = syntax.len() > 1
+                || syntax.iter().any(|d| {
+                    d.span.start as usize > end
+                        || d.message.contains("ENCODE_FOR_URI")
+                        || d.message.contains("<unreported>")
+                });
+            if wrong {
+                bad.push(format!(
+                    "{path} cut at {end} ({:?}): {:?}",
+                    &cut[cut.floor_char_boundary(cut.len().saturating_sub(30))..],
+                    syntax
+                        .iter()
+                        .map(|d| (d.span.start, d.message.as_str()))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}\n{}",
+        bad.len(),
+        bad[..bad.len().min(30)].join("\n")
+    );
 }
 
 /// A1/S2/S2-8: the checks and the run set the parser up alike. Over every
