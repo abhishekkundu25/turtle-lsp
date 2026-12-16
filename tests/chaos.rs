@@ -2281,15 +2281,13 @@ fn exercise(rng: &mut Rng, text: &str, syntax: Syntax, k: &mut Knowledge) {
     k.set(doc_uri(syntax), Source::Open, a.clone());
     let docs = &*k;
     // Formatting: refused on errors, else a fixed point. JSON-LD is refused on
-    // JSON syntax errors only (context problems do not stop it), and has
-    // nothing to format when empty.
+    // JSON syntax errors only (context problems do not stop it); an empty one
+    // is its own text.
     let opts = format::Options::default();
     let formatted = format::format(text, &a.parsed, &a.external, &opts);
     // RDF/XML, OWL Functional syntax and OWL/XML are never formatted.
     let refused = match syntax {
-        Syntax::JsonLd => {
-            a.parsed.errors.iter().any(|e| e.code == "json-syntax") || text.trim().is_empty()
-        }
+        Syntax::JsonLd => a.parsed.errors.iter().any(|e| e.code == "json-syntax"),
         Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => true,
         _ => a
             .parsed
