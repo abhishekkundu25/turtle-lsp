@@ -710,3 +710,23 @@ fn an_index_property_of_a_json_context_is_renamed_or_refused() {
         }
     }
 }
+
+/// Review 09 re-check, 1: a context file's `@index` term that the document
+/// uses as no map gives no node a property: the file is not edited.
+#[test]
+fn an_index_term_used_as_no_map_is_left() {
+    let ctx = r#"{"@context":{"@version":1.1,"ex":"http://example.org/","items":{"@id":"ex:items","@container":"@index","@index":"ex:slot"}}}"#;
+    let doc = r#"{"@context":"ctx.json","@id":"ex:box","items":"plain","ex:slot":"s"}"#;
+    let ttl = "@prefix ex: <http://example.org/> .\nex:slot ex:p 1 .\n";
+    let mut w = Workspace::new(
+        "index-term-no-map",
+        &[("ctx.json", ctx), ("doc.jsonld", doc), ("a.ttl", ttl)],
+    );
+    let outcome = w.rename("a.ttl", "ex:slot", 4, "ex:rank");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec!["a.ttl".into(), "doc.jsonld".into()])
+    );
+    assert_eq!(w.text("ctx.json"), ctx);
+    assert_eq!(w.text("doc.jsonld"), doc.replace("ex:slot", "ex:rank"));
+}

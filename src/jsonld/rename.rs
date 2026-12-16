@@ -184,6 +184,11 @@ pub(crate) fn iri_edits(
         if matches!(d.origin, Origin::Remote(_)) {
             return Err(refused("that context is not in the workspace"));
         }
+        // A map in another context may read it as another property.
+        let one_way = (ix.index_maps.iter()).all(|(i, iri)| *i != id || **iri == *old);
+        let Some(ctx) = ctx.filter(|_| one_way) else {
+            return Err(refused("the document's maps read it in more than one way"));
+        };
         let source = context_text(url).ok_or_else(|| refused("it can't be read"))?;
         let tree = Tree::new(&source);
         let index = tree
@@ -234,20 +239,16 @@ pub(crate) fn unused_index_values<'i>(
         .collect()
 }
 
-/// The definitions of other texts that `ix`'s document uses whose `@index`
-/// gives the property `old` (to the nodes of a map, with no text there),
-/// each with the context it is read in.
+/// The definitions of other texts whose `@index` gives the property `old`
+/// to the nodes of a map of `ix`'s document (with no text there), each
+/// with the context it is read in, when one is known.
 pub(crate) fn index_definitions<'i>(
     ix: &'i SourceIndex,
     old: &str,
-) -> Vec<(DefId, &'i ActiveContext)> {
-    (ix.definitions.iter().enumerate())
-        .filter(|(_, d)| d.origin != Origin::Document)
-        .filter_map(|(i, d)| {
-            let (ctx, t) = in_force(ix, d)?;
-            let gives = expand_iri(ctx, t.index.as_deref()?, false, true);
-            (gives.as_deref() == Some(old)).then_some((DefId(i as u32), ctx))
-        })
+) -> Vec<(DefId, Option<&'i ActiveContext>)> {
+    (ix.index_maps.iter())
+        .filter(|(_, iri)| **iri == *old)
+        .map(|&(id, _)| (id, in_force(ix, ix.definition(id)).map(|(ctx, _)| ctx)))
         .collect()
 }
 
@@ -1261,6 +1262,48 @@ mod tests {
         assert!(rename_term(text, "p", "q").is_err());
     }
 
+    /// The `@index` definitions of a document are found without a scan of
+    /// its scopes for each imported term: with terms of a scoped context in
+    /// force only in the last object, four times the terms and objects
+    /// take about four times the time, not sixteen.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_index_definitions_need_no_scan_per_imported_term() {
+        fn seconds(n: usize) -> f64 {
+            let url = "file:///ws/big.context.jsonld";
+            let terms: Vec<String> = (0..n)
+                .map(|i| format!(r#""t{i}": "http://example.org/t{i}""#))
+                .collect();
+            let ctx = format!(
+                r#"{{"@context": {{"@version": 1.1, "wrap": {{"@id": "http://example.org/wrap", "@context": {{{}}}}}}}}}"#,
+                terms.join(", ")
+            );
+            let plain: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"@id": "http://example.org/s{i}"}}"#))
+                .collect();
+            let uses: Vec<String> = (0..n).map(|i| format!(r#""t{i}": 1"#)).collect();
+            let text = format!(
+                r#"{{"@context": "{url}", "@graph": [{}, {{"@id": "http://example.org/w", "wrap": {{{}}}}}]}}"#,
+                plain.join(", "),
+                uses.join(", ")
+            );
+            let loader = NoNetwork::default().with(url, ctx.as_str());
+            let ix = parse_document(&text, Some(BASE), &loader).index;
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(index_definitions(&ix, "http://example.org/none"));
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            best
+        }
+        let (small, large) = (seconds(1000), seconds(4000));
+        assert!(
+            large <= 5.0 * small + 0.0005,
+            "1000 terms: {small:.5} s, 4000 terms: {large:.5} s"
+        );
+    }
+
     /// `_:x` is a blank node identifier: a prefix renamed to `_` would
     /// turn every compact IRI written with it into one.
     #[test]
@@ -1459,6 +1502,11 @@ mod tests {
             e.contains("@index") && e.contains("not in the workspace"),
             "{e}"
         );
+        // A remote `@index` term the document uses as no map: the IRI is
+        // written in full here, and renamed.
+        let text = r#"{"@context": "https://remote.example/ctx", "@id": "https://ex.example/a", "by": "https://ex.example/b", "https://far.example/role": 1}"#;
+        let edits = try_rename_iri(text, "https://far.example/role", "https://far.example/part");
+        assert_eq!(edits.map(|e| e.len()), Ok(1));
         // The datatype of a term.
         let text = r#"{"@context": {"ex": "https://ex.example/", "d": {"@id": "ex:d", "@type": "ex:T"}},
   "@id": "ex:a", "d": "x", "ex:T": 1}"#;

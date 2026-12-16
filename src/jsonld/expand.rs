@@ -1151,6 +1151,11 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 let key = def.filter(|d| d.source.is_none()).and_then(|d| d.span);
                 self.index_property(ctx, key, &index_key)
             });
+        if let (Some(d), Some(Some((iri, ..)))) =
+            (def.filter(|d| d.source.is_some()), &index_property)
+        {
+            self.index.index_map(p.key, d, iri.clone());
+        }
         let mut out = Vec::new();
         for im in map_entries(map) {
             let index: &'a str = &im.key;

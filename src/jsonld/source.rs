@@ -214,6 +214,10 @@ pub(crate) struct SourceIndex {
     pub(crate) definitions: Vec<Definition>,
     /// The strings of the contexts expansion processed, in text order.
     pub(crate) context_strings: Vec<ContextString>,
+    /// The property-valued index maps whose term another text defines: the
+    /// definition, and the property its `@index` gives the map's nodes
+    /// there. Sorted, each once.
+    pub(crate) index_maps: Vec<(DefId, Arc<str>)>,
     /// Sorted by start, outer before inner.
     scopes: Vec<Scope>,
     contexts: Vec<ActiveContext>,
@@ -408,6 +412,13 @@ impl Builder {
         Some(UseKind::Relative)
     }
 
+    /// A property-valued index map of `term`, defined by `d` in another
+    /// text, that gives its nodes the property `iri`.
+    pub(crate) fn index_map(&mut self, term: &str, d: &TermDefinition, iri: Arc<str>) {
+        let id = self.define(term, d);
+        self.index.index_maps.push((id, iri));
+    }
+
     /// The `@index` value (without quotes) of the term definition written
     /// in the document with its key at `key`.
     pub(crate) fn index_value(&self, key: Span) -> Option<Span> {
@@ -501,6 +512,8 @@ impl Builder {
         index.uses.sort_by_key(|u| (u.span.start, u.span.end));
         // The same string read twice (an `@id` map key with several values).
         index.uses.dedup_by_key(|u| u.span);
+        index.index_maps.sort();
+        index.index_maps.dedup();
         let scopes = &mut index.scopes;
         scopes.sort_by_key(|s| (s.span.start, std::cmp::Reverse(s.span.end)));
         scopes.dedup_by_key(|s| s.span);
