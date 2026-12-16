@@ -2283,6 +2283,11 @@ impl Compiled {
     fn is_shape(&self, node: Id) -> bool {
         self.model.get(node).is_some() || self.index.contains_key(&node)
     }
+
+    /// Whether the shapes have a query, prepared or not.
+    fn has_queries(&self) -> bool {
+        self.uses_sparql || self.failures.iter().any(|f| f.kind == FailureKind::Query)
+    }
 }
 
 /// The shapes of `g`, compiled.

@@ -2309,6 +2309,25 @@ mod tests {
         assert_eq!(out.len(), 200);
     }
 
+    /// The same with `owl:imports` in each dataset: SHACL-SPARQL prefixes
+    /// follow it, but these shapes have no query, so the datasets keep the
+    /// shared compile and their own nodes.
+    #[test]
+    fn a_dataset_that_imports_looks_for_its_targets_among_its_own_nodes() {
+        let mut docs = many_datasets(2000, 200);
+        for (d, doc) in docs.iter_mut().enumerate().skip(1) {
+            let text = format!(
+                "{HEAD}ex:g{d} {{ ex:d{d}a a ex:P ; ex:name \"A\" ; <http://www.w3.org/2002/07/owl#imports> ex:o . ex:d{d}b a ex:P ; ex:name \"B\" . ex:d{d}c a ex:P . }}\n"
+            );
+            *doc = analysis(&doc.1.uri.clone(), &text);
+        }
+        let before = crate::shacl::validate::TARGETS_LOOKED_AT.with(|c| c.get());
+        let out = run(&job(docs, 10_000_000), &|| false).unwrap();
+        let looked = crate::shacl::validate::TARGETS_LOOKED_AT.with(|c| c.get()) - before;
+        assert!(looked <= 2000 + 200 * 20, "{looked} nodes looked at");
+        assert_eq!(out.len(), 200);
+    }
+
     fn validated_in(out: &ByUri, uri: &str) -> bool {
         out.get(uri)
             .into_iter()
