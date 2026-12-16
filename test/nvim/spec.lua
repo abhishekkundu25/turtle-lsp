@@ -1316,6 +1316,48 @@ check("the shipped root markers: turtle-lsp.json outranks .git, which outranks a
   assert(ok, err)
 end)
 
+check("a renamed buffer turtle_lsp does not serve walks no root", function()
+  local dir = temp_dir()
+  local root = vim.fs.root
+  local walks = 0
+  local ok, err = pcall(function()
+    vim.fn.writefile({ "plain text" }, dir .. "/notes.txt")
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/notes.txt"))
+    vim.fs.root = function(...)
+      walks = walks + 1
+      return root(...)
+    end
+    vim.cmd("silent file " .. vim.fn.fnameescape(dir .. "/renamed.txt"))
+    vim.fs.root = root
+    assert(walks == 0, walks .. " root walks for a buffer turtle_lsp does not serve")
+  end)
+  vim.fs.root = root
+  wipe_under(dir)
+  assert(ok, err)
+end)
+
+-- vim.NIL is how vim.lsp.config takes a key away. Neovim then starts no new
+-- client of the configuration (it wants a table), but the running ones stay.
+check("a config without root markers: a rename keeps the client and raises no error", function()
+  local base = temp_dir()
+  local markers = vim.lsp.config["turtle_lsp"].root_markers
+  local ok, err = pcall(function()
+    vim.fn.mkdir(base .. "/p/.git", "p")
+    vim.fn.writefile({ triple }, base .. "/p/a.ttl")
+    local b, c = open(base .. "/p/a.ttl")
+    vim.lsp.config("turtle_lsp", { root_markers = vim.NIL })
+    vim.v.errmsg = ""
+    local renamed_ok, why = pcall(vim.cmd, "silent file " .. vim.fn.fnameescape(base .. "/p/b.ttl"))
+    assert(renamed_ok and vim.v.errmsg == "", "rename: " .. tostring(why) .. " " .. vim.v.errmsg)
+    vim.wait(100)
+    local cs = clients_of(b)
+    assert(#cs == 1 and cs[1].id == c.id, "the renamed buffer's clients: " .. #cs)
+  end)
+  vim.lsp.config("turtle_lsp", { root_markers = markers })
+  wipe_under(base)
+  assert(ok, err)
+end)
+
 check(".turtle files are Turtle", function()
   assert(vim.filetype.match({ filename = "x.turtle" }) == "turtle")
 end)

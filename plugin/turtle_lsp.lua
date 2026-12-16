@@ -39,6 +39,13 @@ local function xml(buf)
   return name:match("%.owl$") or name:match("%.rdf$") or name:match("%.owx$")
 end
 
+-- The root of `buf` by the root markers; nil when it has none, or the
+-- configuration has no root markers (vim.NIL takes them away).
+local function marked_root(buf)
+  local markers = vim.lsp.config.turtle_lsp.root_markers
+  return type(markers) == "table" and vim.fs.root(buf, markers) or nil
+end
+
 -- Whether `buf` is an ontology buffer the client should serve now.
 local function wanted(buf)
   local lsp = vim.lsp
@@ -102,7 +109,7 @@ vim.api.nvim_create_autocmd("LspDetach", {
       end
       -- The root of its name unchanged: the same client again (no other
       -- client serves a buffer outside any project).
-      if wanted(args.buf) and client.root_dir == vim.fs.root(args.buf, vim.lsp.config.turtle_lsp.root_markers) then
+      if wanted(args.buf) and client.root_dir == marked_root(args.buf) then
         vim.lsp.buf_attach_client(args.buf, client.id)
       else
         start_xml(args.buf)
@@ -119,12 +126,14 @@ local roots = vim.api.nvim_create_augroup("turtle_lsp_roots", { clear = true })
 vim.api.nvim_create_autocmd("BufFilePost", {
   group = roots,
   callback = function(args)
-    if not vim.lsp.is_enabled("turtle_lsp") then
+    local clients = vim.lsp.get_clients({ bufnr = args.buf, name = "turtle_lsp", _uninitialized = true })
+    -- Without root markers the plugin does not know the roots: the clients stay.
+    if not vim.lsp.is_enabled("turtle_lsp") or #clients == 0 or type(vim.lsp.config.turtle_lsp.root_markers) ~= "table" then
       return
     end
-    local root = vim.fs.root(args.buf, vim.lsp.config.turtle_lsp.root_markers)
+    local root = marked_root(args.buf)
     local moved = false
-    for _, c in ipairs(vim.lsp.get_clients({ bufnr = args.buf, name = "turtle_lsp", _uninitialized = true })) do
+    for _, c in ipairs(clients) do
       if c.root_dir ~= root then
         vim.lsp.buf_detach_client(args.buf, c.id)
         moved = true
