@@ -215,27 +215,35 @@ impl<'a> Fixer<'a> {
     /// "Add all missing prefixes (n)" when more than one undeclared prefix
     /// has a namespace to add: one edit declaring each with its best
     /// candidate. It reads the whole query, so it is made once per request.
+    /// A prefix used before the edit's line is left out: the line would
+    /// not declare it.
     pub(crate) fn add_all_missing(&self) -> Option<CodeAction> {
         let (q, k, enc) = (self.q, self.k, self.enc);
-        let mut all: Vec<(&str, String)> = Vec::new();
+        let mut all: Vec<(&str, String, u32)> = Vec::new();
         for r in &q.doc.structure().refs {
             let Some(p) = prefix_of(q, r).filter(|_| r.prefix == Some(PrefixSource::Undeclared))
             else {
                 continue;
             };
-            if !all.iter().any(|(n, _)| *n == p)
+            if !all.iter().any(|(n, ..)| *n == p)
                 && let Some(c) = prefix_candidates(p, k).into_iter().next()
             {
-                all.push((p, c.namespace));
+                all.push((p, c.namespace, r.span.start));
             }
         }
         if all.len() < 2 {
             return None;
         }
-        let line = |(p, ns): &(&str, String)| format!("PREFIX {p}: <{ns}>");
+        let line = |(p, ns, _): &(&str, String, u32)| format!("PREFIX {p}: <{ns}>");
         let mut fix = add_prefix(q, enc, all[0].0, &all[0].1, &self.tails)?;
+        let first = line(&all[0]);
+        let at = q.exact_offset(enc, fix.range.start)?;
+        all.retain(|&(.., used)| at <= used);
+        if all.len() < 2 {
+            return None;
+        }
         let lines: Vec<String> = all.iter().map(line).collect();
-        fix.new_text = fix.new_text.replacen(&line(&all[0]), &lines.join("\n"), 1);
+        fix.new_text = fix.new_text.replacen(&first, &lines.join("\n"), 1);
         let fix = in_document_style(q, fix);
         Some(CodeAction {
             title: format!("Add all missing prefixes ({})", all.len()),
@@ -885,6 +893,23 @@ mod tests {
         assert_eq!(
             replayed(before, before),
             ["Add PREFIX foaf: <http://xmlns.com/foaf/0.1/>"]
+        );
+        // Nor does "Add all missing prefixes": it declares only those
+        // first used after its line, and needs two.
+        let all = |text: &str| {
+            let titles = replayed(text, text);
+            titles
+                .into_iter()
+                .filter(|t| t.starts_with("Add all"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            all("foaf:x\nschema:y\nVERSION \"1.2\"\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            all("foaf:x\nVERSION \"1.2\"\nschema:y dcterms:z foaf:w\n"),
+            ["Add all missing prefixes (2)"]
         );
     }
 
