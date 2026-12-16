@@ -254,11 +254,14 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   so does the syntax check (`invalid.jsonld`); without 04's live check of
   a SPARQL spelling fix, the stale replay fails (`query.rq`, `s:nam`
   deleted); with `keeps_kind` always true (06), the kind check fails
-  (`kind.rdf`).
+  (`kind.rdf`), and so it does with only Organise prefixes' check off:
+  the kind check applies the refactorings too.
 - **09, the round cap.** Convergence holds for a run that ends by itself.
   One that stops at `MAX_FIX_ROUNDS` (more than 20 members added to one
   JSON-LD context, the 01 departure) leaves fixes the next run applies,
-  and says so; the seed adds 15 members.
+  and says so; the seed adds 15 members. The chaos assertion asks a
+  second run to apply nothing when the first applied fewer than 20 fixes
+  (a run stopped by the cap applied one or more in each of 20 rounds).
 - **09, a fix the chaos assertion found** (not one of the 15 findings): a
   SPARQL text with no operation can have a prologue declaration after a
   use (`foaf:x` then `VERSION "1.2"`); the undeclared-prefix fix put the

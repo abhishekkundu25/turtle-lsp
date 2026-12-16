@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use turtle_lsp::analysis::{Analysis, Encoding, SparqlAnalysis};
 use turtle_lsp::batch::{self, BatchFile};
-use turtle_lsp::features::{diagnostics, quickfix};
+use turtle_lsp::features::{diagnostics, quickfix, refactor};
 use turtle_lsp::knowledge::Knowledge;
 use turtle_lsp::settings::Settings;
 use turtle_lsp::sparql::features as sparql_features;
@@ -230,6 +230,32 @@ impl Doc {
             .collect()
     }
 
+    /// The edits of each refactoring offered at the start of an RDF text
+    /// (Organise prefixes, Shorten all, Extract prefix), resolved.
+    fn refactorings(&self) -> Vec<(String, Vec<TextEdit>)> {
+        if is_sparql(&self.name) {
+            return Vec::new();
+        }
+        let uri = uri_of(&self.name);
+        let a = Analysis::new(uri.clone(), &self.text, Arc::default(), true);
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier::new(uri.parse().unwrap()),
+            range: Range::default(),
+            context: Default::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        refactor::code_actions(&a, ENC, &params, true)
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) => {
+                    Some((c.title.clone(), refactor::edits_of(&a, ENC, &c)))
+                }
+                CodeActionOrCommand::Command(_) => None,
+            })
+            .collect()
+    }
+
     /// The syntax the text is read as (none for a query), and its syntax
     /// errors.
     fn reading(&self) -> (Option<Syntax>, usize) {
@@ -362,8 +388,9 @@ fn a_fix_needs_a_live_finding() {
     assert!(offered > 100, "{offered} actions offered");
 }
 
-/// Each fix offered for a text's own diagnostics, applied alone, leaves a
-/// text read as the same syntax, with no more syntax errors.
+/// Each fix offered for a text's own diagnostics, and each refactoring,
+/// applied alone, leaves a text read as the same syntax, with no more
+/// syntax errors.
 #[test]
 fn a_fix_keeps_what_the_file_is_read_as() {
     let mut applied = 0;
@@ -371,27 +398,32 @@ fn a_fix_keeps_what_the_file_is_read_as() {
         let doc = Doc::new(&name, &text);
         let (syntax, errors) = doc.reading();
         let uri = uri_of(&name);
-        for action in doc.actions(doc.diagnostics()) {
-            let Some(changes) = action.edit.as_ref().and_then(|e| e.changes.as_ref()) else {
+        let fixes = doc
+            .actions(doc.diagnostics())
+            .into_iter()
+            .filter_map(|action| {
+                let changes = action.edit.as_ref()?.changes.as_ref()?;
+                let edits = changes.iter().filter(|(u, _)| u.as_str() == uri);
+                Some((
+                    action.title.clone(),
+                    edits.flat_map(|(_, e)| e.clone()).collect(),
+                ))
+            });
+        let all: Vec<(String, Vec<TextEdit>)> = fixes.chain(doc.refactorings()).collect();
+        for (title, edits) in all {
+            if edits.is_empty() {
                 continue;
-            };
-            let edits: Vec<TextEdit> = changes
-                .iter()
-                .filter(|(u, _)| u.as_str() == uri)
-                .flat_map(|(_, e)| e.clone())
-                .collect();
+            }
             let after = Doc::new(&name, &apply(&text, &edits));
             applied += 1;
             let (now, now_errors) = after.reading();
             assert_eq!(
                 now, syntax,
-                "{name}: '{}' changes what the file is read as",
-                action.title
+                "{name}: '{title}' changes what the file is read as"
             );
             assert!(
                 now_errors <= errors,
-                "{name}: '{}' adds syntax errors ({errors} to {now_errors}):\n{}",
-                action.title,
+                "{name}: '{title}' adds syntax errors ({errors} to {now_errors}):\n{}",
                 after.text
             );
         }
