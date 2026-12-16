@@ -915,6 +915,8 @@ pub(crate) fn verified(
         }
         _ => false,
     };
+    #[cfg(test)]
+    CHECKED.with(|c| c.set(c.get() + docs.len()));
     let docs: Vec<&Renamed> = docs.iter().filter(|d| !proved(d)).collect();
     let wrong = |d: &&Renamed| -> Option<String> {
         let (uri, kept) = match d {
@@ -976,6 +978,8 @@ pub(crate) fn verified(
 thread_local! {
     /// RDF documents this thread's [`verified`] has parsed again.
     static REPARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Documents this thread's [`verified`] has read, proved or parsed.
+    pub(crate) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the term rename of `old` to `new` that made `spans` in `a` (a

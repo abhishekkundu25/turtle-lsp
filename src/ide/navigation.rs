@@ -1205,10 +1205,10 @@ mod tests {
         assert_eq!(changed(&edit), [ctx.as_str(), v.as_str()]);
     }
 
-    /// The time of a term rename, best of five: `edited` open documents
-    /// that name the term beside `others` that do not, 2,000 triples each.
-    #[cfg(not(debug_assertions))]
-    fn rename_seconds(edited: usize, others: usize) -> f64 {
+    /// The documents the check of a term rename reads: `edited` open
+    /// documents that name the term beside `others` that do not, 2,000
+    /// triples each.
+    fn rename_checked(edited: usize, others: usize) -> usize {
         let body: String = (0..2000)
             .map(|i| format!("ex:s{i} ex:p \"v{i}\" .\n"))
             .collect();
@@ -1226,40 +1226,24 @@ mod tests {
         let settings = Settings::default();
         let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
         let pos = at(&named, "ex:old", 4, false);
-        let mut best = f64::MAX;
-        // The first run analyses the documents.
-        for _ in 0..6 {
-            let start = std::time::Instant::now();
-            let edit = s
-                .rename("file:///w/e0.ttl", pos, "ex:new")
-                .unwrap()
-                .unwrap();
-            best = best.min(start.elapsed().as_secs_f64());
-            assert_eq!(changed(&edit).len(), edited);
-        }
-        best
+        let checked = || navigation::CHECKED.with(|c| c.get());
+        let before = checked();
+        let edit = s
+            .rename("file:///w/e0.ttl", pos, "ex:new")
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed(&edit).len(), edited);
+        checked() - before
     }
 
-    /// The check of a rename reads again the documents the rename edits,
-    /// and no other: twice the edited documents take about twice the time,
-    /// and twice the documents beside them take about the same time.
-    #[cfg(not(debug_assertions))]
+    /// The check of a rename reads the documents the rename edits, and no
+    /// other: as many as it edits, whatever the documents beside them.
+    /// (Its time was measured here; the token proof made the check too
+    /// quick to time.)
     #[test]
-    fn timing_a_term_rename_checks_only_the_files_it_edits() {
-        let (n, m) = (100, 100);
-        let base = rename_seconds(n, m);
-        let more_edited = rename_seconds(2 * n, m);
-        let more_others = rename_seconds(n, 2 * m);
-        assert!(base >= 0.02, "too quick to measure: {base:.4} s");
-        assert!(
-            more_edited <= 2.2 * base + 0.005,
-            "{n} edited documents took {base:.4} s, {} took {more_edited:.4} s",
-            2 * n
-        );
-        assert!(
-            more_others <= 1.2 * base + 0.005,
-            "beside {m} other documents the rename took {base:.4} s, beside {} it took {more_others:.4} s",
-            2 * m
-        );
+    fn a_term_rename_checks_only_the_files_it_edits() {
+        assert_eq!(rename_checked(10, 10), 10);
+        assert_eq!(rename_checked(20, 10), 20);
+        assert_eq!(rename_checked(10, 40), 10);
     }
 }
