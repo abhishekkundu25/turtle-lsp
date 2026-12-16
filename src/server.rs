@@ -70,6 +70,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod caps;
 pub(crate) mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod client_process;
@@ -88,6 +89,7 @@ pub(crate) mod wire;
 use crate::worker;
 mod workspace_diagnostics;
 
+use caps::ClientCaps;
 use client::Client;
 pub use embedded::Embedded;
 use index::Index;
@@ -192,14 +194,8 @@ pub(crate) struct Server {
     /// The features registered dynamically, for the documents the server
     /// writes: none unless the client opted in (`registrations`).
     dynamic: registrations::Dynamic,
-    /// The client resolves a code action's edit lazily (`codeAction/resolve`).
-    resolve_edits: bool,
-    /// The client takes snippets in completion items (`snippetSupport`).
-    snippets: bool,
-    /// The client takes change annotations in workspace edits
-    /// (`workspace.workspaceEdit.changeAnnotationSupport`, with
-    /// `documentChanges`): a rename asks to confirm its RDF/XML edits.
-    change_annotations: bool,
+    /// What the client accepts in the answers.
+    caps: ClientCaps,
     layers: Layers,
     refresh: Refresh,
     /// What waits for a time to come: acting on a described-set change (see
@@ -254,6 +250,7 @@ impl Server {
         spawn: Spawn,
     ) -> Result<(Server, String, Vec<PathBuf>), Box<dyn std::error::Error + Send + Sync>> {
         let params: InitializeParams = serde_json::from_value(raw.clone())?;
+        let caps = ClientCaps::of(&params, &raw);
         let utf8 = params
             .capabilities
             .general
@@ -313,10 +310,6 @@ impl Server {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let flag = |pointer: &str| raw.pointer(pointer).and_then(Value::as_bool) == Some(true);
-        let change_annotations = flag("/capabilities/workspace/workspaceEdit/documentChanges")
-            && raw
-                .pointer("/capabilities/workspace/workspaceEdit/changeAnnotationSupport")
-                .is_some_and(Value::is_object);
         // JSON Pointer writes the `/` of `turtle/queryResults` as `~1`.
         let results_pointer = format!(
             "/capabilities/experimental/{}",
@@ -342,21 +335,6 @@ impl Server {
             .workspace
             .as_ref()
             .and_then(|w| w.configuration)
-            .unwrap_or(false);
-        let resolve_edits = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|t| t.code_action.as_ref())
-            .and_then(|c| c.resolve_support.as_ref())
-            .is_some_and(|r| r.properties.iter().any(|p| p == "edit"));
-        let snippets = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|t| t.completion.as_ref())
-            .and_then(|c| c.completion_item.as_ref())
-            .and_then(|i| i.snippet_support)
             .unwrap_or(false);
 
         #[allow(deprecated)]
@@ -413,9 +391,7 @@ impl Server {
             index: Index::new(),
             watch_dynamic,
             dynamic,
-            resolve_edits,
-            snippets,
-            change_annotations,
+            caps,
             // Before `layers` moves: `settings` borrows it.
             reasoning: crate::reasoning::Shared::when_on(settings, spawn),
             layers,
@@ -1538,7 +1514,8 @@ impl Server {
             };
             // Not `self.session()`: `inputs` borrows other fields of `self`.
             let settings = self.layers.settings();
-            let mut s = ide::Session::new(&mut self.ws, self.enc, settings, self.resolve_edits);
+            let mut s =
+                ide::Session::new(&mut self.ws, self.enc, settings, self.caps.resolve_edits);
             s.diagnostics(uri, &inputs)
         })
         // A cached copy of an import is read-only: nothing to fix there.
@@ -1684,11 +1661,11 @@ impl Server {
             &mut self.ws,
             self.enc,
             self.layers.settings(),
-            self.resolve_edits,
+            self.caps.resolve_edits,
         )
         .with_reasoning(self.reasoning.as_ref())
-        .with_snippets(self.snippets)
-        .with_change_annotations(self.change_annotations)
+        .with_snippets(self.caps.snippets)
+        .with_change_annotations(self.caps.change_annotations)
     }
 
     /// The answer to `req`, its result as JSON text: None when it is
@@ -1920,7 +1897,7 @@ impl Server {
                     &mut self.ws,
                     self.enc,
                     self.layers.settings(),
-                    self.resolve_edits,
+                    self.caps.resolve_edits,
                 );
                 return extensions::request(req, runs, roots, self.spawn, out, &mut session);
             }

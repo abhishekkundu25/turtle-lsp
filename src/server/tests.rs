@@ -160,6 +160,105 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
     assert!(registrations(&sent).is_empty());
 }
 
+/// An embedded server for a client that declares `capabilities`.
+fn embedded_with(capabilities: Value) -> Embedded {
+    Embedded::start(json!({"processId": null, "rootUri": null, "capabilities": capabilities}))
+        .unwrap()
+        .0
+}
+
+/// A document whose full IRIs its prefixes shorten.
+const IRIS: &str =
+    "@prefix ex: <http://ex.example/> .\n<http://ex.example/a> ex:p <http://ex.example/b> .\n";
+
+/// The code action titled `title` at the start of `uri`.
+fn action(e: &mut Embedded, id: i32, uri: &str, title: &str) -> Value {
+    let pos = Position::new(1, 2);
+    let actions = ask(
+        e,
+        id,
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": uri}, "range": Range::new(pos, pos), "context": {"diagnostics": []}}),
+    );
+    actions
+        .as_array()
+        .unwrap_or_else(|| panic!("{actions}"))
+        .iter()
+        .find(|a| a["title"] == title)
+        .unwrap_or_else(|| panic!("no {title}: {actions}"))
+        .clone()
+}
+
+/// A client that resolves edits lazily but does not send an action's
+/// `data` back could not resolve one: it gets the edit at once.
+#[test]
+fn a_client_that_does_not_return_data_gets_the_edit_at_once() {
+    let mut e = embedded_with(json!({"textDocument": {"codeAction": {
+        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}},
+        "resolveSupport": {"properties": ["edit"]},
+        "dataSupport": false,
+    }}}));
+    let uri = "file:///w/iris.ttl";
+    open(&mut e, uri, IRIS);
+    let all = action(&mut e, 2, uri, "Shorten all IRIs in file");
+    assert!(all.get("edit").is_some(), "{all}");
+}
+
+/// The capability matrix: for each set of capabilities a client declares,
+/// each answer uses only the shapes the client said it accepts. Each row
+/// names the capabilities; each check is written by hand for its request.
+#[test]
+fn every_answer_fits_what_the_client_said_it_accepts() {
+    struct Client {
+        name: &'static str,
+        capabilities: Value,
+        /// The client resolves edits and sends `data` back.
+        lazy_edits: bool,
+    }
+    let code_action = |extra: Value| {
+        let mut c = json!({"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["refactor.rewrite"]}}});
+        c.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"textDocument": {"codeAction": c}})
+    };
+    let clients = [
+        Client {
+            name: "nothing",
+            capabilities: json!({}),
+            lazy_edits: false,
+        },
+        Client {
+            name: "resolveSupport alone",
+            capabilities: code_action(json!({"resolveSupport": {"properties": ["edit"]}})),
+            lazy_edits: false,
+        },
+        Client {
+            name: "dataSupport alone",
+            capabilities: code_action(json!({"dataSupport": true})),
+            lazy_edits: false,
+        },
+        Client {
+            name: "resolveSupport and dataSupport",
+            capabilities: code_action(
+                json!({"resolveSupport": {"properties": ["edit"]}, "dataSupport": true}),
+            ),
+            lazy_edits: true,
+        },
+    ];
+    let uri = "file:///w/iris.ttl";
+    for c in clients {
+        let mut e = embedded_with(c.capabilities);
+        open(&mut e, uri, IRIS);
+        // Code action: an edit the client cannot resolve comes with the action.
+        let all = action(&mut e, 2, uri, "Shorten all IRIs in file");
+        assert_eq!(all.get("edit").is_none(), c.lazy_edits, "{}: {all}", c.name);
+        // Code action resolve: the action comes back with its edit.
+        let resolved = ask(&mut e, 3, "codeAction/resolve", all);
+        assert!(resolved["edit"].is_object(), "{}: {resolved}", c.name);
+    }
+}
+
 fn symbols(e: &mut Embedded, id: i32, uri: &str) -> usize {
     let r = ask(
         e,
