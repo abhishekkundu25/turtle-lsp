@@ -1119,6 +1119,41 @@ fn many_terms_with_scoped_contexts_allocate_in_proportion() {
     });
 }
 
+/// The same over a large context that the processed one shares (a
+/// document's context under a nested one): each scoped term does not copy
+/// the terms defined so far.
+#[test]
+fn many_scoped_terms_over_a_shared_context_allocate_in_proportion() {
+    use crate::owx::timing::work::{counted, doubles};
+    const OUTER: usize = 20_000;
+    let terms: Vec<String> = (0..OUTER)
+        .map(|i| format!(r#""o{i}": "http://example.org/o{i}""#))
+        .collect();
+    let outer_doc = root(&format!(r#"{{"@context": {{{}}}}}"#, terms.join(", ")));
+    let (cache, loader) = (ContextCache::new(), NoNetwork::default());
+    let outer = Processor::with_cache(&loader, &cache)
+        .process(
+            &ActiveContext::new(Some(BASE)),
+            context_of(&outer_doc),
+            Some(BASE),
+            Options::default(),
+        )
+        .unwrap();
+    doubles("scoped terms over a shared context", 1_000, |n| {
+        let doc = root(&scoped_terms(n));
+        let (c, work) = counted(|| {
+            Processor::with_cache(&loader, &cache).process(
+                &outer,
+                context_of(&doc),
+                Some(BASE),
+                Options::default(),
+            )
+        });
+        assert_eq!(c.unwrap().terms().count(), OUTER + n);
+        work
+    });
+}
+
 #[test]
 fn a_compact_iri_splits_at_its_first_colon() {
     for (s, want) in [
