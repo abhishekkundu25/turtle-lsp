@@ -423,6 +423,16 @@ fn closed_files_agree() {
     let root = root.canonicalize().unwrap();
     let outside = root.with_extension("outside");
     let _ = std::fs::remove_dir_all(&outside);
+    /// Removes the folders when the test ends, also when it fails.
+    struct Folders([PathBuf; 2]);
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            for folder in &self.0 {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
+    }
+    let _folders = Folders([root.clone(), outside.clone()]);
     let write = |path: PathBuf, text: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -489,7 +499,4 @@ fn closed_files_agree() {
         assert_eq!(&closed, check, "the push on close, {name}");
         assert_eq!(&pull(&mut editor), check, "a pull after the close, {name}");
     }
-    drop(editor);
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&outside);
 }
