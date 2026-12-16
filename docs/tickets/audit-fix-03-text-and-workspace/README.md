@@ -295,10 +295,6 @@ From lane 03a (01 to 05, 18):
 - The callers of the aliases `syntax::names::newline` and
   `features::refactor::line_content_end` (02) can call `syntax::lines`
   directly; then the aliases go.
-- `track` in `web/app/lsp-host.js` applies every `didChange` to the host's
-  copy and takes its version, also a version lower than the copy's, which
-  the engine now refuses (03-A). After such a change the host replays a
-  text the engine did not have.
 - `isQuery` in `web/app/query-pane.js` is a fourth list of extensions
   (`.rq` and `.sparql`, not `.ru`): the Run Query command of the browser
   Editor does not follow `kindOf` (18).

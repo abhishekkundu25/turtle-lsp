@@ -69,6 +69,9 @@ function change(doc, changes) {
 function mergeChanges(a, b) {
   if (a.method !== "textDocument/didChange" || b.method !== "textDocument/didChange") return null
   if (a.params.textDocument.uri !== b.params.textDocument.uri) return null
+  // The second is for a lower version: the engine refuses it. Merged, the
+  // pair would have that version, and the first would be refused with it.
+  if (b.params.textDocument.version < a.params.textDocument.version) return null
   const changes = [...a.params.contentChanges, ...b.params.contentChanges]
   // A change with no range is the whole text: what came before it is gone.
   let from = 0
@@ -175,7 +178,9 @@ export function track(state, method, params) {
     state.open.set(d.uri, { languageId: d.languageId, version: d.version, text: d.text })
   } else if (method === "textDocument/didChange") {
     const doc = state.open.get(uri)
-    if (doc) {
+    // A change for a lower version than the document's is a late message:
+    // the engine refuses it, and so does the copy.
+    if (doc && !(params.textDocument.version < doc.version)) {
       change(doc, params.contentChanges)
       doc.version = params.textDocument.version
     }

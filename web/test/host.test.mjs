@@ -285,6 +285,35 @@ const seen = async (host, uri = URI) => {
   return { problems: report.items.map((d) => [d.code, d.range]), symbols }
 }
 
+// The engine refuses a didChange for a lower version than the document's (a
+// late message). The host refuses it for its own copy too, and does not
+// merge it into the newer change before it: the merged pair took the lower
+// version, so the engine refused both and lost the newer text.
+test("a late didChange for a lower version, alone or in a batch, changes neither the host's copy nor the engine's text", async () => {
+  const newer = "<urn:new> <urn:p> 1 .\n"
+  const older = "<urn:old> <urn:p> 1 .\n<urn:older> <urn:p> 2 .\n"
+  for (const batched of [true, false]) {
+    const host = new EmbeddedServer(await createEngine(wasm))
+    await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
+    host.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 4, text: TEXT } })
+    const send = () => {
+      host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 5 }, contentChanges: [{ text: newer }] })
+      host.notify("textDocument/didChange", { textDocument: { uri: URI, version: 3 }, contentChanges: [{ text: older }] })
+    }
+    if (batched) host.batch(send)
+    else send()
+    assert.deepEqual([host.open.get(URI).text, host.open.get(URI).version], [newer, 5], `batched: ${batched}`)
+    // The engine has the newer text, and a server started from the host's
+    // copy answers the same.
+    const live = await seen(host)
+    assert.match(JSON.stringify(live.symbols), /urn:new/, `batched: ${batched}`)
+    assert.doesNotMatch(JSON.stringify(live.symbols), /urn:old/, `batched: ${batched}`)
+    host.restart()
+    assert.deepEqual(await seen(host), live, `batched: ${batched}`)
+    host.stop()
+  }
+})
+
 test("an edit past the end of its line is replayed where the engine applied it", async () => {
   const host = new EmbeddedServer(await createEngine(wasm))
   await host.initialize({ processId: null, rootUri: null, capabilities: pulls })
