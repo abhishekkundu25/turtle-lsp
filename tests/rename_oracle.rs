@@ -864,3 +864,20 @@ fn a_query_keeps_the_written_form_of_a_renamed_use() {
         q.replace("<A>", "<C>").replace("zz:p", "zz:q")
     );
 }
+
+/// Review finding 7: a relative IRI reads with the `@base` in force where
+/// it is written, not the last one of the file: renamed under the first
+/// of two bases, it stays relative to that base, and the new name typed
+/// as a relative IRI there reads with it too.
+#[test]
+fn a_relative_iri_reads_with_the_base_in_force_there() {
+    let text =
+        "@base <http://a.example/> .\n<x> a <C> .\n@base <http://b.example/> .\n<y> a <C> .\n";
+    let mut w = Workspace::new("base-in-force", &[("a.ttl", text)]);
+    w.rename("a.ttl", "<x>", 1, "z")
+        .edited("under the first base");
+    assert_eq!(w.text("a.ttl"), text.replace("<x>", "<z>"));
+    w.rename("a.ttl", "<z>", 1, "<x>")
+        .edited("a relative new name");
+    assert_eq!(w.text("a.ttl"), text);
+}

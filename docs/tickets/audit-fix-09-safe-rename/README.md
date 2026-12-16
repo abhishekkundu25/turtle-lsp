@@ -203,9 +203,7 @@ and the files shared between PRs are in [the map](../audit-fix/README.md).
 ## Departures
 
 - **Known gaps, kept as follow-ups:** an `@index` property defined in a
-  remote context; a relative IRI before a later `@base` reads with the last
-  `@base` (ticket 06, and the names of skipped statements of 07); a SPARQL
-  rename writes a relative IRI in full; a rename started inside a SHACL
+  remote context; a rename started inside a SHACL
   query literal answers "nothing to rename here" (references and renames
   started elsewhere reach the query since 07).
 - **Ticket 15:** property 5 also asks that every edit of a rename lie in a

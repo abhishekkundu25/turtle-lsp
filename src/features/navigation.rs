@@ -1243,11 +1243,8 @@ pub(crate) fn renamed_iri_at(
         // A relative `<…>`, as prepareRename shows a relative use, is read
         // against the document's base.
         Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            let base = a
-                .parsed
-                .base
-                .as_deref()
-                .or(a.parsed.document_base.as_deref());
+            let bases = Bases::of(a);
+            let base = bases.at(offset).map(|b| b.as_str());
             let relative = new_name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
             let relative = relative.filter(|n| !n.trim().is_empty() && !has_scheme(n));
             let resolved = relative.and_then(|_| token_iri(new_name, &PrefixMap::default(), base));
@@ -1446,9 +1443,8 @@ pub(crate) fn rename_term(
         // when that still covers the new IRI, else with the prefixes in
         // scope at it; a relative IRI relative to the document's base.
         let mut scope = Sweep::new(other);
-        let base = (other.parsed.base.as_deref())
-            .or(other.parsed.document_base.as_deref())
-            .and_then(|b| oxiri::Iri::parse(b.to_string()).ok());
+        // Read when a relative IRI is renamed.
+        let mut bases = None;
         let mut reps = Vec::new();
         for (span, form) in uses {
             let written = &other.text[span.start as usize..span.end as usize];
@@ -1468,7 +1464,8 @@ pub(crate) fn rename_term(
                     if has_scheme(raw) {
                         format!("<{new_iri}>")
                     } else {
-                        let relative = base.as_ref().and_then(|b| relative(b, raw, new_iri));
+                        let base = bases.get_or_insert_with(|| Bases::of(other)).at(span.start);
+                        let relative = base.and_then(|b| relative(b, raw, new_iri));
                         let Some(r) = relative else {
                             return Err(refused(
                                 &other.uri,
@@ -1647,11 +1644,7 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
 fn recovered_uses(a: &Analysis, old: &str) -> Vec<(Span, Form)> {
     let mut out = Vec::new();
     let mut scope = Sweep::new(a);
-    let base = a
-        .parsed
-        .base
-        .as_deref()
-        .or(a.parsed.document_base.as_deref());
+    let bases = Bases::of(a);
     recovered_names(a, |span, prefix| {
         let text = &a.text[span.start as usize..span.end as usize];
         // A cheap test first: the local part of `old` ends the token.
@@ -1666,11 +1659,53 @@ fn recovered_uses(a: &Analysis, old: &str) -> Vec<(Span, Form)> {
             },
             None => Form::Iri,
         };
+        let base = bases.at(span.start).map(|b| b.as_str());
         if token_iri(text, scope.at(span.start), base).as_deref() == Some(old) {
             out.push((span, form));
         }
     });
     out
+}
+
+/// The bases of a Turtle-family document, as its parse reads them: the
+/// document's URL, then each `@base` or `BASE` from where it ends, read
+/// against the one before.
+struct Bases(Vec<(u32, Option<oxiri::Iri<String>>)>);
+
+impl Bases {
+    fn of(a: &Analysis) -> Bases {
+        let url = a.parsed.document_base.clone();
+        let mut bases = vec![(0, url.and_then(|u| oxiri::Iri::parse(u).ok()))];
+        // No directive: nothing to look for.
+        if a.parsed.base.is_none() {
+            return Bases(bases);
+        }
+        let mut directive = false;
+        for t in a.tokens_or_lexed().iter() {
+            match t.kind {
+                LexKind::Comment => continue,
+                LexKind::Iri if directive => {
+                    let raw = &a.text[t.start as usize + 1..t.end as usize - 1];
+                    let last = bases.last().and_then(|(_, b)| b.clone());
+                    let read = oxiri::IriRef::parse(raw).ok().and_then(|r| match &last {
+                        Some(b) => b.resolve(&r).ok(),
+                        None => oxiri::Iri::parse(raw.to_string()).ok(),
+                    });
+                    // A base the parse cannot read leaves the one before.
+                    bases.push((t.end, read.or(last)));
+                }
+                _ => {}
+            }
+            directive = matches!(t.kind, LexKind::BaseDirective | LexKind::SparqlBase);
+        }
+        Bases(bases)
+    }
+
+    /// The base in force at `offset`.
+    fn at(&self, offset: u32) -> Option<&oxiri::Iri<String>> {
+        let k = self.0.partition_point(|(from, _)| *from <= offset);
+        self.0[k.saturating_sub(1)].1.as_ref()
+    }
 }
 
 /// Whether `a` is an RDF/XML document whose triples name `iri`
