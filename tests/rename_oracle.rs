@@ -180,3 +180,42 @@ fn a_use_under_a_relative_owl_xml_prefix_refuses_the_rename() {
         )],
     );
 }
+
+/// A1-12: a query keeps `<http://example.org/a/../b>` and
+/// `<http://example.org/b>` apart, so a rename of one leaves the other, and
+/// the query answers after it as before, with the new IRI for the old.
+#[test]
+fn two_iris_a_query_keeps_apart_are_renamed_apart() {
+    let query = "BASE <http://example.org/>\nSELECT ?v WHERE { VALUES ?v { <http://example.org/a/../b> <http://example.org/b> } }\n";
+    let mut w = Workspace::new(
+        "dot-segments",
+        &[("q.rq", query), ("data.ttl", "<urn:s> <urn:p> 1 .\n")],
+    );
+    assert_eq!(
+        w.query("q.rq"),
+        ["<http://example.org/a/../b>", "<http://example.org/b>"]
+    );
+    let outcome = w.rename("q.rq", "a/../b", 1, "<urn:new>");
+    assert_eq!(outcome.edited("the IRI with dot segments"), ["q.rq"]);
+    assert_eq!(
+        w.text("q.rq"),
+        query.replace("<http://example.org/a/../b>", "<urn:new>")
+    );
+    assert_eq!(w.query("q.rq"), ["<urn:new>", "<http://example.org/b>"]);
+}
+
+/// A1-04: the `?x` that only the `MINUS` of a `SELECT *` subquery names is
+/// the subquery's own variable: renaming the outer `?x` leaves it.
+#[test]
+fn a_variable_private_to_a_subquery_keeps_its_name() {
+    let query = "SELECT ?x WHERE { VALUES ?x { 1 } { SELECT * WHERE { VALUES ?y { 2 } MINUS { ?x <urn:p> ?y } } } }\n";
+    let mut w = Workspace::new("minus-variable", &[("q.rq", query)]);
+    let rows = w.query("q.rq");
+    let outcome = w.rename("q.rq", "?x", 1, "outer");
+    assert_eq!(outcome.edited("the outer variable"), ["q.rq"]);
+    assert_eq!(
+        w.text("q.rq"),
+        "SELECT ?outer WHERE { VALUES ?outer { 1 } { SELECT * WHERE { VALUES ?y { 2 } MINUS { ?x <urn:p> ?y } } } }\n"
+    );
+    assert_eq!(w.query("q.rq"), rows);
+}

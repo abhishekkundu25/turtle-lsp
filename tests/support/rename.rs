@@ -152,6 +152,32 @@ impl Workspace {
             .unwrap_or_else(|| panic!("no response to {method}"))
     }
 
+    /// The rows of the SELECT query in file `name`, run by the server over
+    /// every RDF file (`turtle/query`), in the order the server gives them:
+    /// each row's values in the order of the projection, joined by a space
+    /// (`<iri>`, `"literal"`, `_:blank`, `-` for none).
+    pub fn query(&mut self, name: &str) -> Vec<String> {
+        let params = json!({"query": self.text(name), "base": self.uri(name)});
+        let answer = self.ask("turtle/query", params).unwrap();
+        let (Some(vars), Some(rows)) = (
+            answer["head"]["vars"].as_array(),
+            answer["results"]["bindings"].as_array(),
+        ) else {
+            panic!("no SELECT answer: {answer}");
+        };
+        let value = |v: &Value| match (v["type"].as_str(), v["value"].as_str()) {
+            (Some("uri"), Some(iri)) => format!("<{iri}>"),
+            (Some("bnode"), Some(label)) => format!("_:{label}"),
+            (Some(_), Some(text)) => format!("{text:?}"),
+            _ => "-".to_string(),
+        };
+        let row = |r: &Value| -> Vec<String> {
+            let of = |var: &Value| value(&r[var.as_str().unwrap()]);
+            vars.iter().map(of).collect()
+        };
+        rows.iter().map(|r| row(r).join(" ")).collect()
+    }
+
     /// The position `delta` UTF-16 units into the first `needle` of file
     /// `name`, as request params.
     fn at(&self, name: &str, needle: &str, delta: usize) -> Value {
