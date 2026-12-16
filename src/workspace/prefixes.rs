@@ -14,9 +14,35 @@ use crate::syntax::{PrefixMap, Syntax};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Whether a file of this name is a prefix file: `prefixes.ttl` exactly, in
+/// this letter case, on every volume. The one rule for the name.
+fn is_prefix_name(name: &std::ffi::OsStr) -> bool {
+    name == PREFIX_FILE
+}
+
+/// Whether `path` names a prefixes.ttl.
+pub(super) fn is_prefix_path(path: &Path) -> bool {
+    path.file_name().is_some_and(is_prefix_name)
+}
+
 /// Whether `uri` names a prefixes.ttl (the file, not a view of one).
 pub(super) fn is_prefix_uri(uri: &str) -> bool {
-    uri.ends_with(&format!("/{PREFIX_FILE}")) && !super::is_view(uri)
+    uri.rsplit_once('/')
+        .is_some_and(|(_, name)| is_prefix_name(name.as_ref()))
+        && !super::is_view(uri)
+}
+
+/// Whether the directory entry that `candidate` (a `prefixes.ttl` path that
+/// is a file) opens has that name: a volume that ignores letter case opens
+/// `Prefixes.ttl` for it too. The real name is the resolved path's, or, for
+/// a link (whose resolved path is the target's), the directory's own.
+fn opens_a_prefix_file(candidate: &Path) -> bool {
+    let named = |p: std::io::Result<PathBuf>| p.is_ok_and(|p| is_prefix_path(&p));
+    named(candidate.canonicalize())
+        || candidate.parent().is_some_and(|dir| {
+            std::fs::read_dir(dir)
+                .is_ok_and(|mut entries| entries.any(|e| named(e.map(|e| e.path()))))
+        })
 }
 
 /// A prefixes.ttl's saved state: the file's prefixes, as read.
@@ -60,7 +86,7 @@ impl Workspace {
         let Some(path) = uri_to_path(uri) else {
             return self.open_prefixes_by_uri(uri);
         };
-        if path.file_name().is_some_and(|n| n == PREFIX_FILE) {
+        if is_prefix_path(&path) {
             return self.settings_only();
         }
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -152,7 +178,7 @@ impl Workspace {
         let Some(dir) = url.as_ref().and_then(|u| u.join("./").ok()) else {
             return Arc::new(self.settings_prefixes.clone());
         };
-        if file_uri_name(uri).is_some_and(|n| n == PREFIX_FILE) {
+        if file_uri_name(uri).is_some_and(|n| is_prefix_name(n.as_ref())) {
             return Arc::new(self.settings_prefixes.clone());
         }
         let key = dir.to_string();
@@ -349,6 +375,7 @@ pub(crate) fn find_prefix_file(roots: &[PathBuf], dir: &Path) -> Option<PathBuf>
         // Inside the workspace the file must really be there: a link to a
         // file outside is not read.
         candidate.is_file()
+            && opens_a_prefix_file(&candidate)
             && (!in_root || crate::imports::fs_policy_path(&candidate, roots).is_ok())
     })
     .map(|d| d.join(PREFIX_FILE))

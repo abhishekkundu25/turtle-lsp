@@ -1206,6 +1206,51 @@ fn a_prefix_file_event_after_a_lazy_read_still_reaches_the_other_files() {
     );
 }
 
+/// B1/S9/B1-S9-1: the prefix file is named exactly `prefixes.ttl`, on every
+/// volume. Where letter case is ignored, `Prefixes.ttl` opens for that name
+/// (it supplied prefixes, and no change to it reached any file); it is no
+/// prefix file there either. The control: the exact name is one.
+#[test]
+fn a_prefix_file_in_another_letter_case_is_treated_the_same_on_every_volume() {
+    let declares = "@prefix ex: <http://example.org/> .\n";
+    let drops = "@prefix other: <http://example.org/> .\n";
+    for (name, before, after) in [("Prefixes.ttl", 3, 3), ("prefixes.ttl", 0, 3)] {
+        let root = TempDir::new("prefix-case");
+        let pf = write(&root.0, name, declares);
+        let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+        if name != PREFIX_FILE {
+            let ignored = root.0.join(PREFIX_FILE).is_file();
+            println!("this volume ignores letter case: {ignored}");
+        }
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}");
+        std::fs::write(&pf, drops).unwrap();
+        let fx = ws.files_changed(&[(pf.clone(), Change::Changed)]);
+        apply_reparse(&mut ws, fx);
+        assert_eq!(undeclared(&mut ws, &a), after, "{name}, changed on disk");
+        // Open, edited and saved: an open document below follows too.
+        ws.open_doc(uri(&a), "ex:a ex:p ex:b .\n".into(), 1);
+        ws.open_doc(uri(&pf), drops.into(), 1);
+        ws.change_doc(&uri(&pf), 2, vec![full(declares)], Encoding::Utf16);
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}, edited");
+        std::fs::write(&pf, declares).unwrap();
+        ws.save_doc(&uri(&pf));
+        assert_eq!(undeclared(&mut ws, &a), before, "{name}, saved");
+    }
+    // A link named prefixes.ttl is one, whatever its target is called.
+    #[cfg(unix)]
+    {
+        let root = TempDir::new("prefix-link");
+        let target = write(&root.0, "shared/Common.ttl", declares);
+        std::os::unix::fs::symlink(&target, root.0.join("prefixes.ttl")).unwrap();
+        let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![a.clone()]);
+        assert_eq!(undeclared(&mut ws, &a), 0);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn vscode_and_url_spellings_of_a_windows_path_match() {

@@ -5,9 +5,10 @@
 use super::INDEX_PASSES;
 use super::contexts::DocContexts;
 use super::kinds::is_watched_file;
+use super::prefixes::is_prefix_path;
 use super::{
-    Change, Doc, Effects, MAX_FILE_BYTES, MAX_FILES, PREFIX_FILE, SKIP_DIRS, Workspace, analyze,
-    is_catalog, is_rdf_file, is_sparql_path, path_to_uri, prepared, uri_to_path,
+    Change, Doc, Effects, MAX_FILE_BYTES, MAX_FILES, SKIP_DIRS, Workspace, analyze, is_catalog,
+    is_rdf_file, is_sparql_path, path_to_uri, prepared, uri_to_path,
 };
 use crate::analysis::Analysis;
 use crate::jsonld::ContextLoader;
@@ -481,9 +482,7 @@ impl Workspace {
             }
             // An open prefixes.ttl too: its saved state serves the closed
             // files. Not the echo of its save, which was handled then.
-            if path.file_name().is_some_and(|f| f == PREFIX_FILE)
-                && !(open && self.prefix_file_announced(path))
-            {
+            if is_prefix_path(path) && !(open && self.prefix_file_announced(path)) {
                 prefix_files.push(path.clone());
             }
             if open {
