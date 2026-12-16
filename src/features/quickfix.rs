@@ -467,8 +467,12 @@ impl<'a> Fixer<'a> {
             return Vec::new();
         };
         let (a, enc) = (self.a, self.enc);
+        // A prefix diagnostic is fixed only in the syntax family it was
+        // made for: one made before the text changed family would write
+        // the other syntax.
+        let jsonld = a.parsed.syntax.family() == Family::JsonLd;
         match code.as_str() {
-            "undeclared-prefix" => {
+            "undeclared-prefix" if !jsonld => {
                 let Some(FixData::UndeclaredPrefix {
                     prefix, candidates, ..
                 }) = FixData::of(d)
@@ -507,7 +511,7 @@ impl<'a> Fixer<'a> {
                 }
                 out
             }
-            jsonld::lint::UNDEFINED_PREFIX => {
+            jsonld::lint::UNDEFINED_PREFIX if jsonld => {
                 let Some(FixData::UndefinedPrefix { prefix, namespace }) = FixData::of(d) else {
                     return Vec::new();
                 };
@@ -1553,6 +1557,44 @@ mod tests {
         );
         let fixer = Fixer::new(&after, &k, Encoding::Utf8, &uri);
         assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
+    }
+
+    /// A prefix diagnostic of one syntax family gets no fix in a document
+    /// that is now read as the other (a `.rdf` file whose text went from
+    /// JSON-LD to Turtle, or back): the fix would write the other syntax.
+    #[test]
+    fn a_prefix_diagnostic_of_another_syntax_family_gets_no_fix() {
+        let uri: Uri = "file:///t/doc.rdf".parse().unwrap();
+        let k = Knowledge::default();
+        let jsonld = "{\"@context\": {\"a\": \"urn:a\"}, \"@id\": \"foaf:me\"}\n";
+        let at = jsonld.find("foaf").unwrap();
+        let turtle = format!("<urn:s> <urn:p>{}foaf:me .\n", " ".repeat(at - 15));
+        assert_eq!(turtle.find("foaf"), Some(at));
+        let read = |text: &str| Analysis::new(uri.to_string(), text, Arc::default(), true);
+        let (jsonld, turtle) = (read(jsonld), read(&turtle));
+        assert_eq!(
+            (jsonld.parsed.syntax, turtle.parsed.syntax),
+            (Syntax::JsonLd, Syntax::Turtle)
+        );
+        for (before, after, code) in [
+            (&jsonld, &turtle, jsonld::lint::UNDEFINED_PREFIX),
+            (&turtle, &jsonld, "undeclared-prefix"),
+        ] {
+            let stale: Vec<Diagnostic> = diagnostics(before, &k, Encoding::Utf8)
+                .into_iter()
+                .filter(|d| d.code == Some(NumberOrString::String(code.into())))
+                .collect();
+            assert_eq!(stale.len(), 1, "{code}");
+            let fixer = Fixer::new(before, &k, Encoding::Utf8, &uri);
+            assert!(!fixer.for_diagnostic(&stale[0]).is_empty(), "{code}");
+            let fixer = Fixer::new(after, &k, Encoding::Utf8, &uri);
+            let titles: Vec<_> = fixer
+                .for_diagnostic(&stale[0])
+                .into_iter()
+                .map(|c| c.title)
+                .collect();
+            assert_eq!(titles, Vec::<String>::new(), "{code}");
+        }
     }
 
     /// The same in JSON-LD: a prefix the `@context` defines now gets no
