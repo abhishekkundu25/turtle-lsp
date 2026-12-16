@@ -334,10 +334,10 @@ pub(crate) struct Scanner<'a> {
     /// The span of the outermost entity reference, while in an entity.
     at: Span,
     stack: Vec<Open<'a>>,
-    /// How many elements of each name `stack` holds past its first
-    /// [`MAX_DEPTH`]: an end tag that closes none is found so with a walk
-    /// of those first ones only.
-    open_names: FxHashMap<&'a str, u32>,
+    /// Where `stack` holds each name past its first [`MAX_DEPTH`], in
+    /// order: the deepest is found without a walk, so an end tag walks at
+    /// most those first ones.
+    open_names: FxHashMap<&'a str, Vec<u32>>,
     /// The prefixes declared by the open elements, in order (`""` for the
     /// default namespace), and the namespaces each prefix is bound to,
     /// innermost last: lookups and undoing take constant time.
@@ -2170,7 +2170,8 @@ impl<'a> Scanner<'a> {
 
     fn push_open(&mut self, open: Open<'a>) {
         if self.stack.len() >= MAX_DEPTH {
-            *self.open_names.entry(open.raw).or_default() += 1;
+            let at = self.stack.len() as u32;
+            self.open_names.entry(open.raw).or_default().push(at);
         }
         self.stack.push(open);
     }
@@ -2178,25 +2179,23 @@ impl<'a> Scanner<'a> {
     fn pop_open(&mut self) -> Option<Open<'a>> {
         let open = self.stack.pop()?;
         if self.stack.len() >= MAX_DEPTH
-            && let Some(n) = self.open_names.get_mut(open.raw)
+            && let Some(at) = self.open_names.get_mut(open.raw)
         {
-            *n -= 1;
+            at.pop();
         }
         Some(open)
     }
 
-    /// The open element `</raw>` closes, at or above `base`: the deep ones
-    /// by their count, the first [`MAX_DEPTH`] by a walk.
+    /// The open element `</raw>` closes, at or above `base`: a deep one by
+    /// its place, one of the first [`MAX_DEPTH`] by a walk of those.
     fn closed_by(&self, raw: &str, base: usize) -> Option<usize> {
-        let deep = MAX_DEPTH.max(base);
-        if self.stack.len() > deep && self.open_names.get(raw).is_some_and(|&n| n > 0) {
-            let k = self.stack[deep..].iter().rposition(|o| o.raw == raw);
-            if let Some(k) = k {
-                return Some(deep + k);
-            }
+        let deepest = self.open_names.get(raw).and_then(|at| at.last());
+        if let Some(&k) = deepest {
+            return (k as usize >= base).then_some(k as usize);
         }
-        let shallow = &self.stack[base..deep.min(self.stack.len())];
-        shallow.iter().rposition(|o| o.raw == raw).map(|k| base + k)
+        let shallow = &self.stack[base.min(MAX_DEPTH)..self.stack.len().min(MAX_DEPTH)];
+        let from = base.min(MAX_DEPTH);
+        shallow.iter().rposition(|o| o.raw == raw).map(|k| from + k)
     }
 
     fn end_tag(&mut self) -> Option<Event<'a>> {

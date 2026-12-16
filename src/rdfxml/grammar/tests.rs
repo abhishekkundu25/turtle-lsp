@@ -1595,6 +1595,45 @@ fn an_unexpanded_value_takes_no_other_element_s_iri() {
     );
 }
 
+/// Review 11/6: end tags that close nothing, inside an entity used deep in
+/// the document, find so without a walk of the elements the entity opened,
+/// also when an element of that name is open outside the entity. K opened
+/// and K stray end tags, then 2K: at most 2.2 times the time.
+#[test]
+fn timing_stray_end_tags_in_a_deep_entity_scan_in_linear_time() {
+    let make = |k: usize| {
+        let entity = format!(
+            "{}{}{}",
+            "<p>".repeat(k),
+            "</q>".repeat(k),
+            "</p>".repeat(k)
+        );
+        format!(
+            r#"<!DOCTYPE rdf:RDF [<!ENTITY e "{entity}">]><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{}<q>{}&e;{}</q>{}</rdf:RDF>"#,
+            "<r>".repeat(280),
+            "<s>".repeat(20),
+            "</s>".repeat(20),
+            "</r>".repeat(280),
+        )
+    };
+    let time = |text: &str| {
+        let t = Instant::now();
+        drop(parse(text, None));
+        t.elapsed()
+    };
+    let (small_text, big_text) = (make(2_500), make(5_000));
+    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+    for _ in 0..20 {
+        small = small.min(time(&small_text));
+        big = big.min(time(&big_text));
+    }
+    eprintln!("stray end tags in an entity: {small:?} at 2,500, {big:?} at 5,000");
+    assert!(
+        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
+        "{big:?} at 5,000, {small:?} at 2,500"
+    );
+}
+
 /// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
 /// first element past it, and its triple term is not read.
 #[test]
