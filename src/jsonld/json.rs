@@ -295,6 +295,7 @@ pub fn parse(text: &str) -> JsonDoc {
 /// [`parse`] without the inside of the objects `skip` knows: for the offset
 /// of a `{`, it gives where that object ends (after its `}`) when its
 /// members need not be read. Such an object is in the tree with no member.
+/// The end may be that of a later object, when nothing up to it is read.
 /// For a reader of one place of a large text ([`path_to`]) that knows where
 /// the objects of an earlier parse of the same text end.
 pub(crate) fn parse_skipping(text: &str, skip: &dyn Fn(u32) -> Option<u32>) -> JsonDoc {

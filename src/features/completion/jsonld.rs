@@ -542,7 +542,9 @@ fn written(iri: &str, ctx: &ActiveContext, prefixes: &PrefixMap) -> String {
 ///   closed object changes how its text is read. With no such object, the
 ///   whole text.
 /// - A closed object inside it that the cursor is not in is not read
-///   ([`json::parse_skipping`]).
+///   ([`json::parse_skipping`]), nor are the items that follow it in an
+///   array of such objects: the tree has one object with no member in
+///   their place.
 fn parse_at(a: &Analysis, offset: usize) -> (json::JsonDoc, usize) {
     let (index, at) = (&a.source_index, offset as u32);
     let mut around = index.scope_at(at);
@@ -565,11 +567,27 @@ fn parse_at(a: &Analysis, offset: usize) -> (json::JsonDoc, usize) {
         if open < at && at < s.span.end {
             return None;
         }
-        let inside = scopes[i + 1..]
-            .iter()
-            .take_while(|x| x.span.start < s.span.end);
-        next.set(i + 1 + inside.count());
-        Some(s.span.end - read.start)
+        // With it go the items after it in an array of objects, each closed
+        // and after one `,`, up to the cursor: none of them is read, and the
+        // place between two of them is not passed over.
+        let (mut end, mut j) = (s.span.end, i + 1);
+        loop {
+            // Past the objects inside the one skipped.
+            j += scopes[j..]
+                .iter()
+                .take_while(|x| x.span.start < end)
+                .count();
+            let comma = |x: &&crate::jsonld::source::Scope| {
+                let between = &a.text.as_bytes()[end as usize..x.span.start as usize];
+                between.iter().filter(|c| !b" \t\n\r".contains(c)).eq(b",")
+            };
+            match scopes.get(j).filter(comma) {
+                Some(x) if x.closed && (at < end || x.span.end <= at) => end = x.span.end,
+                _ => break,
+            }
+        }
+        next.set(j);
+        Some(end - read.start)
     };
     let text = &a.text[read.start as usize..read.end as usize];
     (json::parse_skipping(text, &ends), read.start as usize)
@@ -701,7 +719,9 @@ mod tests {
         let whole = r#"{ "@context": { "ex": "http://example.org/", "n": { "@id": "ex:n" }, "j": { "@id": "ex:j", "@type": "@json" } },
   "@graph": [ { "@id": "ex:a", "@type": ["ex:T", "ex:U"], "n": [ 1, { "@value": "x", "@language": "en" }, [ true ] ] },
     { "@id": "ex:b", ex:n: null /* c */, "ex:m": { "ex:o": "v", "ex:q": { "@id": "ex:r" } } // d
-    , "j": { "k": { "l": 1 } }, "undefined": { "ex:o": { "ex:p": 1 } } } ], "ex:last": { "ex:k": [] } }"#;
+    , "j": { "k": { "l": 1 } }, "undefined": { "ex:o": { "ex:p": 1 } } },
+    { "@id": "ex:c" } , {"@id": "ex:d"},{ "@id": "ex:e", "n": 1 } /* c */, { "@id": "ex:f" } ],
+  "ex:last": { "ex:k": [ { "@id": "ex:g" }, "s", { "@id": "ex:h" }, { "@id": "ex:i" } ] } }"#;
         let wrong = r#"{ "@context": { "ex": "http://example.org/" }, "ex:a": [ { "ex:b": 1, "ex:c": { "ex:d": 2 } ], "ex:e": { "ex:f": 3 }, "ex:g": { "ex:h": [ 4 } }"#;
         let cuts = [
             whole.len(),
@@ -730,11 +750,11 @@ mod tests {
         let (doc, from) = parse_at(&a, whole.find("ex:last").unwrap());
         let top = doc.root.as_ref().and_then(|r| r.as_object()).unwrap();
         let graph = top.get("@graph").unwrap().value.as_array().unwrap();
+        // One object for the run of five, and one for the object after the
+        // comment.
         let members = |j: &json::Json| j.as_object().unwrap().members.len();
-        assert_eq!(
-            (from, members(&graph.items[0]), members(&graph.items[1])),
-            (0, 0, 0)
-        );
+        let read: Vec<usize> = graph.items.iter().map(members).collect();
+        assert_eq!((from, read), (0, vec![0, 0]));
     }
 
     /// Quotes in a comment are not strings: the slot is the one the parser
