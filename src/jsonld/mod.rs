@@ -160,6 +160,10 @@ pub(crate) fn parse_document_with(
         let mut processor = context::Processor::with_cache(loader, cache);
         let expanded = expand::expand(text, root, base, &mut processor);
         parsed.errors.extend(expanded.errors);
+        let left_out = processor.take_errors();
+        parsed
+            .errors
+            .extend(left_out.iter().map(context::ContextError::to_syntax_error));
         parsed.errors.extend(processor.take_warnings());
         dropped = expanded.dropped;
         used_terms = expanded.used_terms;
@@ -788,6 +792,174 @@ mod tests {
         assert_eq!(errors(text, &p), [("jsonld-context", "T")]);
     }
 
+    /// The keys of `d` dropped as undefined, as written.
+    fn undefined<'t>(text: &'t str, d: &Document) -> Vec<&'t str> {
+        d.dropped
+            .iter()
+            .filter(|d| d.reason == DropReason::UndefinedTerm)
+            .map(|d| at(text, d.span))
+            .collect()
+    }
+
+    #[test]
+    fn a_half_typed_member_of_a_term_definition_is_only_a_json_error() {
+        for half in [r#""@ty""#, r#""@ty":"#, r#""@type""#, r#""x""#] {
+            let text = format!(
+                r#"{{"@context": {{"ex": "http://example.org/", "name": {{"@id": "ex:name", {half}}}}}, "@id": "ex:a", "name": "A"}}"#
+            );
+            let d = parse_document(&text, None, &NoNetwork::default());
+            let codes: Vec<_> = d.parsed.errors.iter().map(|e| e.code).collect();
+            assert_eq!(codes, ["json-syntax"], "{text}: {:?}", d.parsed.errors);
+            assert_eq!(undefined(&text, &d), [""; 0], "{text}");
+            assert_eq!(d.parsed.triples.len(), 1, "{text}");
+        }
+        // The same in the one definition `@type` may have.
+        let text = r#"{"@context": {"@type": {"@container": "@set", "@pro"}}, "@id": "urn:a", "@type": "urn:T"}"#;
+        let d = parse_document(text, None, &NoNetwork::default());
+        let codes: Vec<_> = d.parsed.errors.iter().map(|e| e.code).collect();
+        assert_eq!(codes, ["json-syntax"], "{:?}", d.parsed.errors);
+    }
+
+    /// A context with one wrong term definition, `new`, among right ones,
+    /// and a node that uses the right ones.
+    fn with_definition(new: &str) -> String {
+        format!(
+            r#"{{"@context": {{"ex": "http://example.org/", "name": "ex:name", "knows": {{"@id": "ex:knows", "@type": "@id"}}, {new}}}, "@id": "ex:a", "name": "A", "knows": "ex:b"}}"#
+        )
+    }
+
+    #[test]
+    fn one_bad_term_definition_leaves_the_others_defined() {
+        let good = parse(
+            &with_definition(r#""age": "ex:age""#),
+            None,
+            &NoNetwork::default(),
+        );
+        assert!(good.errors.is_empty(), "{:?}", good.errors);
+        let triples = |p: &Parsed| -> Vec<String> {
+            let mut t: Vec<String> = p
+                .triples
+                .iter()
+                .map(|t| format!("{:?} {:?} {:?}", t.s, t.p, t.o))
+                .collect();
+            t.sort();
+            t
+        };
+        for (new, at_key) in [
+            (r#""age": """#, "age"),
+            (r#""age": "e""#, "age"),
+            (r#""age": {}"#, "age"),
+            (r#""age": {"@id": ""}"#, "age"),
+            (r#""age": {"@id": "ex:age", "@container": "@l"}"#, "age"),
+            // A scoped context is wrong as a whole, at its term in error.
+            (r#""age": {"@id": "ex:age", "@context": {"x": 5}}"#, "x"),
+            (r#""age": 5"#, "age"),
+            (r#""": "ex:x""#, ""),
+            (r#""@id": "ex:x""#, "@id"),
+        ] {
+            let text = with_definition(new);
+            let d = parse_document(&text, None, &NoNetwork::default());
+            assert_eq!(
+                errors(&text, &d.parsed),
+                [("jsonld-context", at_key)],
+                "{text}: {:?}",
+                d.parsed.errors
+            );
+            assert_eq!(undefined(&text, &d), [""; 0], "{text}");
+            assert_eq!(triples(&d.parsed), triples(&good), "{text}");
+        }
+        // A term in error before and after one that names it: one error,
+        // at the term in error, and the other terms are defined.
+        for text in [
+            r#"{"@context": {"ex": 5, "name": "ex:name", "label": "http://example.org/label"}, "@id": "urn:a", "name": "A", "label": "L"}"#,
+            r#"{"@context": {"label": "http://example.org/label", "name": "ex:name", "ex": 5}, "@id": "urn:a", "name": "A", "label": "L"}"#,
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            assert_eq!(
+                errors(text, &d.parsed),
+                [("jsonld-context", "ex")],
+                "{text}"
+            );
+            assert_eq!(undefined(text, &d), [""; 0], "{text}");
+            assert_eq!(d.parsed.triples.len(), 2, "{text}");
+        }
+        // A context of another document still fails as a whole.
+        let loader = NoNetwork::default().with(
+            "http://example.com/ctx",
+            r#"{"@context": {"name": "http://example.org/name", "age": 5}}"#,
+        );
+        let text = r#"{"@context": "http://example.com/ctx", "@id": "urn:a", "name": "A"}"#;
+        let d = parse_document(text, None, &loader);
+        assert_eq!(
+            errors(text, &d.parsed),
+            [("jsonld-context", "http://example.com/ctx")]
+        );
+        assert_eq!(undefined(text, &d), ["name"]);
+    }
+
+    /// A context typed one character at a time, after the node that uses
+    /// its terms: at every cut, a term whose definition is already
+    /// complete is defined (its key is not dropped as undefined), and the
+    /// only context error is at the definition being typed.
+    #[test]
+    fn typing_a_context_never_undefines_a_finished_term() {
+        let node = r#"{"@id": "http://example.org/a", "name": "A", "knows": "ex:b", "age": 4, "label": "L", "nick": "N", "member": {"@id": "http://example.org/m"}, "@context": {"#;
+        let terms = [
+            ("ex", r#""ex": "http://example.org/""#),
+            ("name", r#""name": "ex:name""#),
+            ("knows", r#""knows": {"@id": "ex:knows", "@type": "@id"}"#),
+            (
+                "age",
+                r#""age": {"@id": "ex:age", "@type": "http://www.w3.org/2001/XMLSchema#integer"}"#,
+            ),
+            (
+                "label",
+                r#""label": {"@id": "ex:label", "@language": "en", "@container": "@set"}"#,
+            ),
+            (
+                "nick",
+                r#""nick": {"@id": "ex:nick", "@context": {"x": "ex:x"}}"#,
+            ),
+            (
+                "member",
+                r#""member": {"@reverse": "ex:member", "@protected": true}"#,
+            ),
+        ];
+        let mut text = node.to_string();
+        // Where each term's definition ends.
+        let mut ends = Vec::new();
+        for (term, definition) in terms {
+            ends.push((term, text.len(), text.len() + definition.len()));
+            text.push_str(definition);
+            text.push_str(", ");
+        }
+        text.truncate(text.len() - 2);
+        text.push_str("}}");
+        let whole = parse_document(&text, None, &NoNetwork::default());
+        assert!(whole.parsed.errors.is_empty(), "{:?}", whole.parsed.errors);
+        assert_eq!(whole.parsed.triples.len(), 6);
+        for cut in node.len()..text.len() {
+            let typed = &text[..cut];
+            let d = parse_document(typed, None, &NoNetwork::default());
+            let undefined = undefined(typed, &d);
+            for (term, _, end) in &ends {
+                assert!(
+                    *end > cut || !undefined.contains(term),
+                    "{term} is undefined in {typed}"
+                );
+            }
+            // Where the definition being typed starts.
+            let typing = ends.iter().find(|(_, _, end)| *end > cut);
+            let typing = typing.map_or(usize::MAX, |(_, start, _)| *start);
+            for e in &d.parsed.errors {
+                assert!(
+                    e.code == "json-syntax" || e.span.start as usize >= typing,
+                    "{e:?} in {typed}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn expansion_errors_carry_the_w3c_code() {
         let text = r#"{"@id": 5, "http://ex.org/p": {"@value": "x", "@language": "en", "@type": "http://t/"}}"#;
@@ -832,6 +1004,13 @@ mod tests {
             got,
             [
                 ("jsonld-context", Error, "a", "invalid term definition"),
+                // Processing went on after `"a": 5`.
+                (
+                    "jsonld-context",
+                    Warning,
+                    "@b",
+                    "\"@b\" looks like a keyword, so it is ignored as a term"
+                ),
                 (
                     "jsonld-context",
                     Error,
@@ -840,16 +1019,7 @@ mod tests {
                 ),
             ]
         );
-        assert!(p.errors[1].message().contains("imports.network"));
-        // Processing stopped at `"a": 5` before `"@b"`; alone, `"@b"` is a
-        // warning.
-        let text = r#"{"@context": {"@b": "http://x/"}}"#;
-        let p = parse(text, None, &NoNetwork::default());
-        assert_eq!(p.errors.len(), 1);
-        assert_eq!(
-            (p.errors[0].severity, p.errors[0].span),
-            (Warning, Span::new(15, 17))
-        );
+        assert!(p.errors[2].message().contains("imports.network"));
     }
 
     #[test]

@@ -18,12 +18,19 @@ fn context_of(doc: &Json) -> &Json {
 fn process_with(text: &str, loader: &dyn ContextLoader) -> Result<ActiveContext, ContextError> {
     let cache = ContextCache::new();
     let doc = root(text);
-    Processor::with_cache(loader, &cache).process(
+    let mut processor = Processor::with_cache(loader, &cache);
+    let r = processor.process(
         &ActiveContext::new(Some(BASE)),
         context_of(&doc),
         Some(BASE),
         Options::default(),
-    )
+    );
+    // A term definition in error is left out and its error kept: the
+    // first of them is this context's error.
+    match processor.take_errors().into_iter().next() {
+        Some(e) => r.and(Err(e)),
+        None => r,
+    }
 }
 
 fn process(text: &str) -> Result<ActiveContext, ContextError> {

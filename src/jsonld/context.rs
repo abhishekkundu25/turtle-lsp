@@ -41,8 +41,15 @@
 //!   span of the offending JSON in the document, and a message.
 //!   [`ContextError::to_syntax_error`] makes the `jsonld-context`
 //!   diagnostic, whose message starts with the W3C code. Warnings (a term
-//!   or `@id` that looks like a keyword, ignored per the spec) accumulate on
-//!   the processor: [`Processor::take_warnings`].
+//!   or `@id` that looks like a keyword, ignored per the spec; a default
+//!   language that is no language tag) accumulate on the processor:
+//!   [`Processor::take_warnings`].
+//! - A departure from the algorithm, which stops at the first error: in a
+//!   context written in the document being checked, a term definition in
+//!   error is left out and the others are made ([`Processor::process`],
+//!   [`Processor::take_errors`]), so one half-typed definition does not
+//!   make every term of the document undefined. A scoped context, and a
+//!   context of another document, still fail as a whole.
 //!
 //! # Spans and remote documents
 //!
@@ -1105,10 +1112,18 @@ pub(crate) struct Processor<'l> {
     loader: &'l dyn ContextLoader,
     cache: &'l ContextCache,
     warnings: Vec<SyntaxError>,
+    /// The term definitions in error that were left out ([`Self::isolate`]).
+    errors: Vec<ContextError>,
     /// Set while reading JSON from another document.
     site: Option<Site>,
     /// No warnings (while applying scoped contexts already validated).
     quiet: bool,
+    /// A term definition in error is recorded and left out, and the rest of
+    /// its context is used: in a context written in the document being
+    /// checked ([`Self::process`]). Off inside a scoped context, which is
+    /// right or wrong as a whole, as is a context of another document
+    /// (`site`), which is cached whole.
+    isolate: bool,
     used_base: bool,
     loads: FxHashMap<Arc<str>, Result<Loaded, LoadError>>,
     /// Every load, in order, for the dependencies of cached results.
@@ -1201,10 +1216,15 @@ struct Frame<'f> {
 
 type Defined<'f> = FxHashMap<&'f str, bool>;
 
+/// A member whose value is unreadable (already a `json-syntax` error): a
+/// key half typed, or with no value yet.
+fn unread(m: &super::json::Member) -> bool {
+    matches!(m.value.value, Value::Invalid)
+}
+
 /// A member of an expanded term definition, ignoring unreadable values.
 fn member<'a>(o: Option<&'a Object>, key: &str) -> Option<&'a super::json::Member> {
-    o?.get(key)
-        .filter(|m| !matches!(m.value.value, Value::Invalid))
+    o?.get(key).filter(|m| !unread(m))
 }
 
 impl<'l> Processor<'l> {
@@ -1218,8 +1238,10 @@ impl<'l> Processor<'l> {
             loader,
             cache,
             warnings: Vec::new(),
+            errors: Vec::new(),
             site: None,
             quiet: false,
+            isolate: false,
             used_base: false,
             loads: FxHashMap::default(),
             log: Vec::new(),
@@ -1245,14 +1267,25 @@ impl<'l> Processor<'l> {
         self.site.as_ref().map(|s| s.doc.clone())
     }
 
-    /// The warnings so far (`jsonld-context`, severity warning).
+    /// The warnings so far (`jsonld-context`, or `invalid-language-tag`
+    /// for a default language that is no language tag; severity warning).
     pub(crate) fn take_warnings(&mut self) -> Vec<SyntaxError> {
         std::mem::take(&mut self.warnings)
     }
 
+    /// The errors so far of the term definitions [`Self::process`] left out
+    /// of the contexts it gave.
+    pub(crate) fn take_errors(&mut self) -> Vec<ContextError> {
+        std::mem::take(&mut self.errors)
+    }
+
     /// Context Processing (§4.1.2) of `local`, an `@context` value in the
     /// document, over `active`. `base_url` resolves relative context
-    /// references (the document's URL).
+    /// references (the document's URL). A term definition in error that is
+    /// written in `local` itself does not fail the context: the term is
+    /// left as it was in `active`, and its error is kept for
+    /// [`Self::take_errors`], so the terms an author already finished stay
+    /// defined while another is typed.
     pub(crate) fn process(
         &mut self,
         active: &ActiveContext,
@@ -1261,10 +1294,12 @@ impl<'l> Processor<'l> {
         options: Options,
     ) -> Result<ActiveContext, ContextError> {
         let site = self.site.take();
+        let isolate = std::mem::replace(&mut self.isolate, true);
         self.log.clear();
         self.steps = 0;
         let r = self.process_in(active, local, base_url, &[], options);
         self.site = site;
+        self.isolate = isolate;
         r
     }
 
@@ -1299,6 +1334,7 @@ impl<'l> Processor<'l> {
             }),
         );
         let quiet = std::mem::replace(&mut self.quiet, true);
+        let isolate = std::mem::replace(&mut self.isolate, false);
         self.log.clear();
         self.steps = 0;
         let r = self.process_in(
@@ -1314,6 +1350,7 @@ impl<'l> Processor<'l> {
         );
         self.site = site;
         self.quiet = quiet;
+        self.isolate = isolate;
         if let Ok(ctx) = &r {
             self.scoped.insert(key, (scoped.json.clone(), ctx.clone()));
         }
@@ -1349,6 +1386,27 @@ impl<'l> Processor<'l> {
                 DIAGNOSTIC_CODE,
             ));
         }
+    }
+
+    /// `tag`, a default language (of the context or of a term), when it is
+    /// no language tag: a warning at the tag, since every string that takes
+    /// it gives no literal, and RDF conversion has no place to say so.
+    fn language(&mut self, tag: &Json) -> Option<Arc<str>> {
+        let s = tag.as_str()?;
+        if self.site.is_none()
+            && !self.quiet
+            && let Err(e) = oxilangtag::LanguageTag::parse(s)
+        {
+            self.warnings.push(SyntaxError::new(
+                tag.inner,
+                format!(
+                    "Invalid language tag '{s}': {e}. JSON-LD drops every string that takes it"
+                ),
+                Severity::Warning,
+                super::lint::INVALID_LANGUAGE_TAG,
+            ));
+        }
+        Some(Arc::from(s))
     }
 
     /// Enter an entry's document: an `@import`ed entry reports at the
@@ -1799,7 +1857,7 @@ impl<'l> Processor<'l> {
             let saved = self.enter(&local, e);
             let r = match &e.value.value {
                 Value::Null => Ok(None),
-                Value::String(s) => Ok(Some(Arc::from(&**s))),
+                Value::String(_) => Ok(self.language(e.value)),
                 _ => Err(self.err(
                     ErrorCode::InvalidDefaultLanguage,
                     e.value.span,
@@ -1913,9 +1971,25 @@ impl<'l> Processor<'l> {
         let saved = self.enter(f.local, e);
         let term_at = self.term_at.replace(e.key_inner);
         self.depth += 1;
-        let r = self.define_entry(result, f, e, defined);
+        let mut previous = None;
+        let mut r = self.define_entry(result, f, e, defined, &mut previous);
         self.depth -= 1;
         self.term_at = term_at;
+        // The definition in error is left out, as if it was not written:
+        // the term is what it was, and nothing waits for it. Not past a
+        // limit, which every later definition would pass again.
+        if let Err(error) = &r
+            && self.isolate
+            && self.site.is_none()
+            && error.code != ErrorCode::ContextOverflow
+            && self.steps <= MAX_CONTEXT_STEPS
+        {
+            if previous.is_some() {
+                result.terms.set(term, previous);
+            }
+            defined.insert(term, true);
+            self.errors.extend(std::mem::replace(&mut r, Ok(())).err());
+        }
         self.site = saved;
         r
     }
@@ -1926,6 +2000,8 @@ impl<'l> Processor<'l> {
         f: &Frame<'f>,
         e: &Entry<'f>,
         defined: &mut Defined<'f>,
+        // The term's definition before this one, once it is removed.
+        previous: &mut Option<Arc<TermDefinition>>,
     ) -> Result<(), ContextError> {
         use ErrorCode::*;
         let term = e.key;
@@ -1956,11 +2032,14 @@ impl<'l> Processor<'l> {
         if term == "@type" {
             let ok = obj.is_some_and(|o| {
                 !o.members.is_empty()
-                    && o.members.iter().all(|m| match &*m.key {
-                        "@container" => m.value.as_str() == Some("@set"),
-                        "@protected" => true,
-                        _ => false,
-                    })
+                    && o.members
+                        .iter()
+                        .filter(|m| !unread(m))
+                        .all(|m| match &*m.key {
+                            "@container" => m.value.as_str() == Some("@set"),
+                            "@protected" => true,
+                            _ => false,
+                        })
             });
             if !ok {
                 return Err(self.err(
@@ -1983,7 +2062,7 @@ impl<'l> Processor<'l> {
             return Ok(());
         }
         // 6
-        let previous = result.terms.remove(term);
+        *previous = result.terms.remove(term);
         // 7-9
         let simple = match &value.value {
             Value::Null | Value::String(_) => true,
@@ -2226,6 +2305,7 @@ impl<'l> Processor<'l> {
             // `result` is half built, and keeps changing after this: the
             // check must not share an id with what it is later.
             result.id = in_progress_id();
+            let isolate = std::mem::replace(&mut self.isolate, false);
             let checked = self.process_items(
                 result,
                 &m.value,
@@ -2237,6 +2317,7 @@ impl<'l> Processor<'l> {
                     validate_scoped_context: false,
                 },
             );
+            self.isolate = isolate;
             if let Err(inner) = checked {
                 return Err(match inner.code {
                     InvalidScopedContext => inner,
@@ -2260,7 +2341,7 @@ impl<'l> Processor<'l> {
         {
             def.language = Some(match &m.value.value {
                 Value::Null => None,
-                Value::String(s) => Some(Arc::from(&**s)),
+                Value::String(_) => self.language(&m.value),
                 _ => {
                     return Err(self.err(
                         InvalidLanguageMapping,
@@ -2322,9 +2403,10 @@ impl<'l> Processor<'l> {
             }
         }
         // 26
-        if let Some(m) =
-            obj.and_then(|o| o.members.iter().find(|m| !TERM_KEYWORDS.contains(&&*m.key)))
-        {
+        if let Some(m) = obj.and_then(|o| {
+            let mut members = o.members.iter().filter(|m| !unread(m));
+            members.find(|m| !TERM_KEYWORDS.contains(&&*m.key))
+        }) {
             return Err(self.err(
                 InvalidTermDefinition,
                 m.key_span,
@@ -2377,20 +2459,20 @@ impl<'l> Processor<'l> {
         f: &Frame<'f>,
         e: &Entry<'f>,
         defined: &mut Defined<'f>,
-        previous: Option<Arc<TermDefinition>>,
+        previous: &Option<Arc<TermDefinition>>,
         def: TermDefinition,
     ) -> Result<(), ContextError> {
         let new = Arc::new(def);
         let def = match previous {
             Some(p) if p.protected && !f.override_protected => {
-                if !new.same_as(&p) {
+                if !new.same_as(p) {
                     return Err(self.err(
                         ErrorCode::ProtectedTermRedefinition,
                         e.key_span,
                         format!("\"{}\" is protected and cannot be redefined", e.key),
                     ));
                 }
-                p
+                p.clone()
             }
             _ => new.clone(),
         };
