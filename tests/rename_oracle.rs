@@ -59,3 +59,124 @@ fn a_term_rename_across_two_files_keeps_both_graphs() {
             .contains("e:old , <http://example.org/old>")
     );
 }
+
+const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+const OWL_CLASS: &str = "<http://www.w3.org/2002/07/owl#Class>";
+
+/// The message of a refusal names `file` and a line.
+#[track_caller]
+fn names_file_and_line(message: &str, file: &str) {
+    assert!(
+        message.contains(file) && message.contains(": line "),
+        "the refusal names no file and line: {message}"
+    );
+}
+
+/// S5b-3: a broken Functional file blocks a rename only of an IRI one of
+/// its names may write. Its keywords, and the words of its comments and
+/// strings, write none.
+#[test]
+fn a_broken_functional_file_blocks_only_the_names_it_may_write() {
+    let broken = "Prefix(:=<http://other.example/o#>)\nOntology(<http://other.example/o>\n\
+         # the pump station\nDeclaration(Class(:A))\nSubClassOf(:A )\n)\n";
+    let mut w = Workspace::new(
+        "ofn-words",
+        &[
+            (
+                "data.ttl",
+                "@prefix ex: <http://example.org/> .\nex:Ontology a ex:Thing .\nex:pump a ex:Thing .\n",
+            ),
+            ("broken.ofn", broken),
+        ],
+    );
+    let thing = format!("{RDF_TYPE} <http://example.org/Thing> .");
+    for (old, new) in [("Ontology", "Onto2"), ("pump", "pump2")] {
+        let outcome = w.rename("data.ttl", &format!("ex:{old}"), 4, new);
+        assert_eq!(outcome.edited(old), ["data.ttl"]);
+    }
+    w.assert_graph(
+        "data.ttl",
+        &[
+            &format!("<http://example.org/Onto2> {thing}"),
+            &format!("<http://example.org/pump2> {thing}"),
+        ],
+    );
+    assert_eq!(w.text("broken.ofn"), broken);
+    // A name the broken file writes is not renamed around it.
+    let mut w = Workspace::new(
+        "ofn-names",
+        &[
+            ("data.ttl", "<http://other.example/o#A> a <urn:Thing> .\n"),
+            ("broken.ofn", broken),
+        ],
+    );
+    let message = w
+        .rename("data.ttl", "o#A", 1, "B")
+        .refusal("a name of the broken file");
+    names_file_and_line(&message, "broken.ofn");
+}
+
+/// A3-2: the reader of OWL/XML joins the text of an `<IRI>` across a
+/// comment. In an axiom it dropped for an error no use is recorded: the
+/// rename is refused, not done around the file.
+#[test]
+fn a_use_in_a_broken_owl_xml_axiom_refuses_the_rename() {
+    let ontology = |body: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\">\n{body}\n</Ontology>\n"
+        )
+    };
+    let broken = ontology(
+        "<AnnotationAssertion><AnnotationProperty IRI=\"urn:p\"/><IRI>urn:Wid<!--c-->get</IRI></AnnotationAssertion>",
+    );
+    let ttl = format!("<urn:Widget> a {OWL_CLASS} .\n");
+    let mut w = Workspace::new("owx-joined", &[("data.ttl", &ttl), ("broken.owx", &broken)]);
+    let outcome = w.rename("data.ttl", "urn:Widget", 5, "urn:Gadget");
+    names_file_and_line(&outcome.refusal("a use in pieces"), "broken.owx");
+    // The same broken axiom about another IRI blocks nothing.
+    let other = broken.replace("urn:Wid<!--c-->get", "urn:Oth<!--c-->er");
+    let mut w = Workspace::new(
+        "owx-joined-other",
+        &[("data.ttl", &ttl), ("broken.owx", &other)],
+    );
+    let outcome = w.rename("data.ttl", "urn:Widget", 5, "urn:Gadget");
+    assert_eq!(outcome.edited("no use in the broken file"), ["data.ttl"]);
+    w.assert_graph(
+        "data.ttl",
+        &[&format!("<urn:Gadget> {RDF_TYPE} {OWL_CLASS} .")],
+    );
+}
+
+/// A3-14: a prefix declared with a relative IRI, under `xml:base`. The
+/// abbreviated IRI of a broken axiom is a use that only the resolved
+/// namespace shows.
+#[test]
+fn a_use_under_a_relative_owl_xml_prefix_refuses_the_rename() {
+    let owx = |local: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"http://example.org/\">\n\
+             <Prefix name=\"GO\" IRI=\"GO_\"/>\n<SubClassOf><Class abbreviatedIRI=\"GO:{local}\"/></SubClassOf>\n</Ontology>\n"
+        )
+    };
+    let ttl = format!("<http://example.org/GO_0001> a {OWL_CLASS} .\n");
+    let mut w = Workspace::new(
+        "owx-relative",
+        &[("data.ttl", &ttl), ("broken.owx", &owx("0001"))],
+    );
+    let message = w
+        .rename("data.ttl", "GO_0001", 1, "<http://example.org/GO_0009>")
+        .refusal("a use under a relative prefix");
+    names_file_and_line(&message, "broken.owx");
+    let mut w = Workspace::new(
+        "owx-relative-other",
+        &[("data.ttl", &ttl), ("broken.owx", &owx("0002"))],
+    );
+    let outcome = w.rename("data.ttl", "GO_0001", 1, "<http://example.org/GO_0009>");
+    assert_eq!(outcome.edited("no use in the broken file"), ["data.ttl"]);
+    w.assert_graph(
+        "data.ttl",
+        &[&format!(
+            "<http://example.org/GO_0009> {RDF_TYPE} {OWL_CLASS} ."
+        )],
+    );
+}

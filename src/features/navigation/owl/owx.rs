@@ -15,7 +15,8 @@
 //! new IRI is not rewritten.
 //!
 //! [`spells`] is the planner's check of a broken document for OWL/XML: a
-//! value or text that spells the old IRI only through a reference.
+//! value or text that spells the old IRI only through a reference, or in
+//! pieces.
 
 use crate::rdfxml::rename::escaped;
 use crate::rdfxml::xml::{Event, Prolog, Refs, Scanner, XML_NS};
@@ -60,34 +61,44 @@ impl Place {
     }
 }
 
-/// Whether OWL/XML `text` may spell `old` with references: an attribute
-/// value or a text that the scanner reads with a reference expanded (a
-/// character reference, a predefined or a declared entity) and that
-/// [`super::spells`] says may spell it.
+/// Whether OWL/XML `text` may spell `old` where no run of the text does:
+/// an attribute value that the scanner reads with a reference expanded (a
+/// character reference, a predefined or a declared entity), or the
+/// character data of one element, joined as the reader joins it (across a
+/// comment, a CDATA section or a processing instruction, with its
+/// references expanded), that [`super::spells`] says may spell it. The
+/// scanner reads on past the errors, so an axiom the reader dropped is read
+/// here too.
 pub(super) fn spells(text: &str, old: &str) -> bool {
-    if !text.contains('&') {
-        return false;
-    }
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
+    // The character data since the last tag, when it is not one run of the
+    // text as written.
+    let (mut data, mut pieces, mut as_written) = (String::new(), 0, true);
     loop {
-        match scanner.next() {
-            Event::Start(tag) => {
-                let spelled = |v: &crate::rdfxml::xml::Value| {
-                    v.refs != Refs::None && super::spells(&v.text, old)
-                };
-                if tag.attrs.iter().any(|a| spelled(&a.value)) {
-                    return true;
-                }
-            }
+        let tag = match scanner.next() {
             Event::Text { span, text: t } => {
-                if t != text[span.start as usize..span.end as usize] && super::spells(&t, old) {
-                    return true;
-                }
+                as_written &= *t == text[span.start as usize..span.end as usize];
+                data.push_str(&t);
+                pieces += 1;
+                continue;
             }
-            Event::Eof => return false,
-            Event::End(_) | Event::Pi(..) => {}
+            // No tag: the data goes on after it.
+            Event::Pi(..) => continue,
+            Event::Start(tag) => Some(tag),
+            Event::End(_) => None,
+            Event::Eof => return (pieces > 1 || !as_written) && super::spells(&data, old),
+        };
+        if (pieces > 1 || !as_written) && super::spells(&data, old) {
+            return true;
         }
+        let spelled =
+            |v: &crate::rdfxml::xml::Value| v.refs != Refs::None && super::spells(&v.text, old);
+        if tag.is_some_and(|tag| tag.attrs.iter().any(|a| spelled(&a.value))) {
+            return true;
+        }
+        data.clear();
+        (pieces, as_written) = (0, true);
     }
 }
 
@@ -549,6 +560,62 @@ mod tests {
         );
         // `IRI=""` names the document itself.
         syntax_error(&doc("<SubClassOf><Class IRI=\"\"/>"), URI);
+    }
+
+    /// The refusal of a rename of `old` in broken `text`, which must be
+    /// its syntax error.
+    fn blocked(text: &str, old: &str) {
+        let before = crate::owx::parse(text, Some(URI));
+        assert!(!errors(&before).is_empty(), "{text}");
+        match plan(text, &before, Iri::intern(old), &ex("Z")) {
+            Err(r) => assert!(
+                r.reason.starts_with("the document has a syntax error ("),
+                "{old}: {r:?}"
+            ),
+            Ok(edits) => panic!("{old} is not blocked: {edits:?}\n{text}"),
+        }
+    }
+
+    /// A3-2: the reader joins the character data of an IRI element across
+    /// a comment, a CDATA section or a processing instruction. In an axiom
+    /// it dropped, no use is recorded, and no run of the text spells the
+    /// IRI: the joined text does.
+    #[test]
+    fn a_use_in_a_broken_axiom_blocks_the_rename() {
+        for iri in [
+            "urn:Wid<!--c-->get",
+            "urn:Wid<![CDATA[get]]>",
+            "urn:Wid<?pi?>get",
+            "urn:<!--c-->Widget",
+        ] {
+            let text = doc(&format!(
+                "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"ex:p\"/><IRI>{iri}</IRI></AnnotationAssertion>"
+            ));
+            blocked(&text, "urn:Widget");
+            // Another IRI is not spelled, and the document is left alone.
+            let before = crate::owx::parse(&text, Some(URI));
+            let edits = plan(&text, &before, Iri::intern("urn:Gadget"), &ex("Z"));
+            assert_eq!(edits, Ok(Vec::new()), "{iri}");
+        }
+        // An abbreviated IRI in pieces.
+        let text = doc(
+            "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"ex:p\"/><AbbreviatedIRI>ex:Wid<!--c-->get</AbbreviatedIRI></AnnotationAssertion>",
+        );
+        blocked(&text, &ex("Widget"));
+    }
+
+    /// A3-14: a prefix declared with a relative IRI. No quoted text of the
+    /// document is the namespace, and the namespace ends inside the local
+    /// name: the rest of the IRI after the namespace the reader resolved
+    /// stands alone in the text.
+    #[test]
+    fn a_use_under_a_relative_prefix_blocks_the_rename() {
+        let text = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"http://example.org/\">\n\
+             <Prefix name=\"GO\" IRI=\"GO_\"/>\n<SubClassOf><Class abbreviatedIRI=\"GO:0001\"/></SubClassOf>\n</Ontology>\n";
+        blocked(text, &ex("GO_0001"));
+        let before = crate::owx::parse(text, Some(URI));
+        let edits = plan(text, &before, Iri::intern(&ex("GO_0002")), &ex("Z"));
+        assert_eq!(edits, Ok(Vec::new()));
     }
 
     #[test]
