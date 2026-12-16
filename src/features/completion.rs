@@ -152,15 +152,18 @@ pub(crate) fn complete_in(
         return r;
     }
     // In any other string (a label, a description) nothing: editors suggest
-    // while typing in Turtle strings, for the queries. Nor in an IRI, closed
-    // or not: a name written there would be read as an IRI of its own.
+    // while typing in Turtle strings, for the queries. Nor in a comment, nor
+    // in an IRI, closed or not: a name written there would be read as an
+    // IRI of its own. A comment, a string not closed and an open IRI hold
+    // the cursor at their end too.
     let t = a.tokens();
     let i = t.partition_point(|t| t.start < offset as u32);
     let at = i.checked_sub(1).map(|i| t[i]);
     if let Some(t) = at {
         let open_iri = t.kind == Kind::Error && a.text.as_bytes()[t.start as usize] == b'<';
-        let inside = offset < t.end as usize || (open_iri && offset == t.end as usize);
-        if inside && (matches!(t.kind, Kind::String | Kind::Iri) || open_iri) {
+        let open = open_iri || t.kind == Kind::Comment || unterminated(&t);
+        let inside = offset < t.end as usize || (open && offset == t.end as usize);
+        if inside && (matches!(t.kind, Kind::String | Kind::Iri | Kind::Comment) || open_iri) {
             return CompletionResponse::Array(vec![]);
         }
     }
@@ -203,9 +206,12 @@ pub(crate) fn complete_in(
     };
     let typed = &text[start..offset];
     let replace = a.range(enc, Span::new(start as u32, end as u32));
-    let slot = slot_at(a, start as u32);
     // Only what is declared above the cursor can be written there.
     let prefixes = Scope::at(a, start as u32);
+    if let Some(d) = directive_at(text, t, start as u32) {
+        return declaration(d, typed, k, &prefixes, replace);
+    }
+    let slot = slot_at(a, start as u32);
 
     let ranked = match slot {
         Slot::Predicate => ranking::predicates(a, k, start as u32, &prefixes),
@@ -268,11 +274,155 @@ pub(crate) fn complete_in(
 
     let at = typed_term(a, k, offset as u32);
     incomplete |= finish(&mut cands, ranked, slot, typed, k, &prefixes, at);
-    let items = items(cands, replace, &prefixes, "@prefix", |p, ns| {
+    let mut items = items(cands, replace, &prefixes, "@prefix", |p, ns| {
         declaration_edit(a, enc, p, ns, start as u32)
     });
+    // A literal offered at the start of one replaces it whole; one that
+    // spans lines cannot be replaced.
+    if let Some(end) = t
+        .get(i)
+        .filter(|_| start == offset)
+        .and_then(|s| literal_end(t, i, s))
+    {
+        let whole = a.range(enc, Span::new(start as u32, end));
+        let one_line = !text[start..end as usize].contains(['\n', '\r']);
+        items.retain_mut(|item| {
+            let literal = item.kind == Some(CompletionItemKind::VALUE) && item.data.is_none();
+            if let (true, Some(CompletionTextEdit::Edit(e))) = (literal, &mut item.text_edit) {
+                e.range = whole;
+                return one_line;
+            }
+            true
+        });
+    }
     CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
+        items,
+    })
+}
+
+/// Whether `t` is a string with no closing quote.
+fn unterminated(t: &Token) -> bool {
+    // The lexer's two faults of a string not closed.
+    t.kind == Kind::String && t.error().is_some_and(|m| m.starts_with("Unterminated"))
+}
+
+/// The end of the literal whose string `s`, the `i`th of the tokens `t`,
+/// starts at the cursor: after its language tag or its `^^` datatype.
+fn literal_end(t: &[Token], i: usize, s: &Token) -> Option<u32> {
+    if s.kind != Kind::String || unterminated(s) {
+        return None;
+    }
+    Some(match (t.get(i + 1), t.get(i + 2)) {
+        (Some(tag), _) if tag.kind == Kind::LangTag => tag.end,
+        (Some(c), Some(dt))
+            if c.kind == Kind::Caret2 && matches!(dt.kind, Kind::Iri | Kind::PName) =>
+        {
+            dt.end
+        }
+        _ => s.end,
+    })
+}
+
+/// Where the cursor is in a directive: on the name a prefix declaration
+/// declares, after it (the prefix's name), or elsewhere.
+#[derive(Clone, Copy)]
+enum InDirective<'a> {
+    Name,
+    Namespace(&'a str),
+    Elsewhere,
+}
+
+/// Whether the word that starts at `start` is in a directive, from its
+/// keyword to its `.` (to the line's end for the SPARQL forms), and where:
+/// read from the three tokens before it at most (keyword, name, IRI).
+fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirective<'a>> {
+    let before = &t[..t.partition_point(|t| t.end <= start)];
+    let mut operands = before.iter().rev().filter(|t| t.kind != Kind::Comment);
+    // The name, or the name and the IRI, between the keyword and the word.
+    let mut between: Option<&Token> = None;
+    let mut n = 0;
+    let keyword = loop {
+        let tok = operands.next()?;
+        match tok.kind {
+            Kind::PrefixDirective
+            | Kind::BaseDirective
+            | Kind::VersionDirective
+            | Kind::SparqlPrefix
+            | Kind::SparqlBase
+            | Kind::SparqlVersion => break tok,
+            Kind::PName | Kind::Iri | Kind::String | Kind::Error if n < 2 => {
+                between = Some(tok);
+                n += 1;
+            }
+            _ => return None,
+        }
+    };
+    let sparql = matches!(
+        keyword.kind,
+        Kind::SparqlPrefix | Kind::SparqlBase | Kind::SparqlVersion
+    );
+    if sparql && text[keyword.end as usize..start as usize].contains(['\n', '\r']) {
+        return None;
+    }
+    let prefix = matches!(keyword.kind, Kind::PrefixDirective | Kind::SparqlPrefix);
+    Some(match between {
+        None if prefix => InDirective::Name,
+        Some(name) if prefix && n == 1 && name.kind == Kind::PName => {
+            match name.text(text).strip_suffix(':') {
+                Some(p) => InDirective::Namespace(p),
+                None => InDirective::Elsewhere,
+            }
+        }
+        _ => InDirective::Elsewhere,
+    })
+}
+
+/// The completion in a directive: prefix names on a prefix declaration's
+/// name, the well-known namespace of that name after it, nothing else.
+/// None adds a declaration.
+fn declaration(
+    d: InDirective,
+    typed: &str,
+    k: &Knowledge,
+    prefixes: &PrefixMap,
+    replace: Range,
+) -> CompletionResponse {
+    let mut cands = Vec::new();
+    match d {
+        InDirective::Name => {
+            let name = typed.strip_suffix(':').unwrap_or(typed);
+            prefix_candidates(&mut cands, name, prefixes, "@prefix", true);
+            for c in &mut cands {
+                if let Some((_, ns)) = c.import.take() {
+                    c.detail = ns;
+                }
+            }
+        }
+        InDirective::Namespace(p) => {
+            if let Some(v) = VOCABS.by_prefix(p) {
+                cands.push(Candidate::plain(
+                    format!("<{}>", v.namespace),
+                    CompletionItemKind::MODULE,
+                    format!("{p}:"),
+                    0,
+                ));
+            }
+        }
+        InDirective::Elsewhere => return CompletionResponse::Array(vec![]),
+    }
+    let incomplete = finish(
+        &mut cands,
+        ranking::Ranking::default(),
+        Slot::Subject,
+        typed,
+        k,
+        prefixes,
+        None,
+    );
+    let items = items(cands, replace, prefixes, "@prefix", |_, _| None::<TextEdit>);
+    CompletionResponse::List(CompletionList {
+        is_incomplete: incomplete || matches!(d, InDirective::Name),
         items,
     })
 }
@@ -1189,6 +1339,33 @@ pub(crate) mod tests {
         assert_eq!(items_at(open, "a <Per"), []);
     }
 
+    /// Story 21: a comment is no place for a term, and an item accepted
+    /// there would add a prefix to the file.
+    #[test]
+    fn nothing_is_offered_inside_a_comment() {
+        for text in [
+            "<s> <p> <o> .\n# see foaf:na",
+            "<s> <p> <o> .\n# see foaf:na\n<s> <p> <o> .\n",
+            "<s> <p> <o> . # see foaf:na and more\n",
+        ] {
+            assert_eq!(items_at(text, "# see foaf:na"), [], "{text:?}");
+            assert_eq!(items_at(text, "# see "), [], "{text:?}");
+        }
+    }
+
+    /// Story 22: nor a string not closed yet, short or long.
+    #[test]
+    fn nothing_is_offered_in_a_string_being_typed() {
+        for text in [
+            "<s> <http://www.w3.org/2000/01/rdf-schema#label> \"foaf:na",
+            "<s> <http://www.w3.org/2000/01/rdf-schema#label> \"foaf:na\n<s> <p> <o> .\n",
+            "<s> <http://www.w3.org/2000/01/rdf-schema#label> '''foaf:na",
+            "<s> <http://www.w3.org/2000/01/rdf-schema#label> \"\"\"see\nfoaf:na",
+        ] {
+            assert_eq!(items_at(text, "foaf:na"), [], "{text:?}");
+        }
+    }
+
     /// The whole local name is replaced, past a dot inside it.
     #[test]
     fn a_completion_replaces_the_whole_local_name() {
@@ -1381,6 +1558,93 @@ pub(crate) mod tests {
     fn other_strings_get_no_completion() {
         let text = format!("{SHAPES}rdfs:label \"Ali\" .\n");
         assert_eq!(complete_at(&text, "\"Ali"), []);
+    }
+
+    /// Stories 24 and 25: on the name of a prefix declaration, prefix
+    /// names; after it, the namespace of the well-known prefix of that
+    /// name; no item adds a declaration.
+    #[test]
+    fn a_prefix_declaration_offers_prefix_names_and_no_second_declaration() {
+        let head = "@prefix ex: <http://example.org/> .\nex:a ex:b ex:c .\n";
+        for (text, needle) in [
+            (format!("{head}@prefix fo"), "@prefix fo"),
+            (format!("{head}PREFIX fo"), "PREFIX fo"),
+            (format!("{head}@prefix foaf:"), "@prefix foaf:"),
+            (
+                format!("{head}@prefix fo\nex:a ex:b ex:c .\n"),
+                "@prefix fo",
+            ),
+        ] {
+            let items = items_at(&text, needle);
+            let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+            assert!(labels.contains(&"foaf:"), "{needle}: {labels:?}");
+            for i in &items {
+                assert!(i.additional_text_edits.is_none(), "{needle}: {i:?}");
+                assert!(i.label.ends_with(':'), "{needle}: {labels:?}");
+            }
+        }
+        for text in [
+            format!("{head}@prefix foaf: "),
+            format!("{head}PREFIX foaf: "),
+        ] {
+            let items = items_at(&text, "foaf: ");
+            let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+            assert_eq!(labels, ["<http://xmlns.com/foaf/0.1/>"], "{text:?}");
+            assert!(items[0].additional_text_edits.is_none());
+        }
+        // After the namespace, and in a base, nothing.
+        for (text, needle) in [
+            (
+                format!("{head}@prefix foaf: <http://xmlns.com/foaf/0.1/> "),
+                "0.1/> ",
+            ),
+            (format!("{head}@base <http://example.org/> "), "org/> "),
+        ] {
+            assert_eq!(items_at(&text, needle), [], "{text:?}");
+        }
+        // The keyword itself still completes, and the line after a
+        // `PREFIX` line is a statement.
+        let labels = |text: &str, needle: &str| -> Vec<String> {
+            items_at(text, needle)
+                .into_iter()
+                .map(|i| i.label)
+                .collect()
+        };
+        assert!(labels(&format!("{head}@pre"), "@pre").contains(&"@prefix".to_string()));
+        let next = format!("{head}PREFIX foaf: <http://xmlns.com/foaf/0.1/>\nfoaf:Per");
+        assert!(labels(&next, "foaf:Per").contains(&"foaf:Person".to_string()));
+    }
+
+    /// Story 26: an `sh:in` value accepted at a string's start replaces the
+    /// literal there, its language tag or datatype too; another item is
+    /// written before it.
+    #[test]
+    fn an_enumeration_value_replaces_the_whole_literal() {
+        let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                     @prefix ex: <http://example.org/> .\n\
+                     ex:S a sh:NodeShape ; sh:targetClass ex:C ;\n\
+                     \x20 sh:property [ sh:path ex:p ; sh:in ( \"red\" \"blue\" ) ] .\n";
+        for old in ["\"old\"@en", "\"old\"", "\"old\"^^ex:t", "'old' @en"] {
+            let text = format!("{shape}ex:s a ex:C ; ex:p {old} .\n");
+            let needle = "ex:C ; ex:p ";
+            assert_eq!(
+                accepted(&text, needle, "\"red\""),
+                format!("{shape}ex:s a ex:C ; ex:p \"red\" .\n"),
+                "{old}"
+            );
+            assert_eq!(
+                accepted(&text, needle, "true"),
+                format!("{shape}ex:s a ex:C ; ex:p true{old} .\n"),
+                "{old}"
+            );
+        }
+        // A literal over two lines cannot be replaced: no item for it.
+        let text = format!("{shape}ex:s a ex:C ; ex:p \"\"\"old\nlines\"\"\" .\n");
+        let labels: Vec<_> = items_at(&text, "ex:C ; ex:p ")
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(!labels.contains(&"\"red\"".to_string()), "{labels:?}");
     }
 
     /// A deterministic spread of numbers.
