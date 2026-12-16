@@ -144,9 +144,9 @@ impl Session<'_> {
     }
 
     /// `textDocument/rename`: `Err` refuses with its message, `Ok(None)` is
-    /// no document at `uri` or a view of a file, which is read-only. Renaming an RDF term renames it in the
-    /// workspace's SPARQL documents too; a JSON-LD term is renamed as a
-    /// term, not as its IRI.
+    /// no document at `uri` or a view of a file, which is read-only.
+    /// Renaming an RDF term renames it in the workspace's SPARQL documents
+    /// too; a JSON-LD term is renamed as a term, not as its IRI.
     pub(crate) fn rename(
         &mut self,
         uri: &str,
@@ -486,8 +486,8 @@ mod tests {
 
     /// A view of a query file (a revision in a diff) is no document of the
     /// workspace: a term's references, its reference lens and its rename
-    /// read the file, and not the view beside it. A request that starts in
-    /// the view still reads the view.
+    /// read the file, and not the view beside it. References that start in
+    /// the view still read the view.
     #[test]
     fn a_view_of_a_query_file_is_no_document_of_the_workspace() {
         let dir = Dir::new("sparql-view");
