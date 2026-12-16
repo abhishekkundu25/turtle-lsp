@@ -144,7 +144,9 @@ edited by this PR.
   use, and the index of such a scope was made for one write. A pass with
   many uses after the declarations still makes the index once.
 - **03:** Organise prefixes takes the first run of directives only when the
-  run leads the document and holds no `@base` or `VERSION`.
+  run leads the document and has no `@base` or `VERSION` between its
+  declarations. A `@base` before the first declaration, also with a comment
+  between the keyword and its IRI, keeps it offered.
 - **04:** no binary search over the tokens. A Turtle or TriG declaration
   starts with its keyword, and only `@prefix` starts with `@`, so the
   keyword is read from the declaration's first byte. A batch analysis keeps
@@ -218,9 +220,6 @@ edited by this PR.
   case; the order of the two publishes is not checked here.
 - `quickfix::Fixer::flagged` moving to `features::prefixes` (out of scope
   in the spec, it closes no finding).
-- `semanticTokens/full` on the bench's 30,005-line file: measure the
-  branch against `main` on a quiet machine, with a profile of the request
-  (see Validation).
 
 ## Validation (17 December 2026)
 
@@ -274,7 +273,7 @@ row's p50 (ms), or of its memory figure. Load average 33 to 58.
 | completion of an object, ranked by range | 1.3 / 1.8 | 1.3 / 1.75 | 1.7 / 1.95 | same |
 | definition of ex:p0 | 0.1 / 0.4 | 0.1 / 0.5 | 0.1 / 0.45 | same |
 | documentSymbol | 15.8 / 16.25 | 14.7 / 15.4 | 15.9 / 16.15 | faster |
-| semanticTokens/full (30005 lines) | 10.8 / 11 | 10.8 / 11.3 | 10.5 / 10.9 | unclear: 0 to 3 % above `main` (see below) |
+| semanticTokens/full (30005 lines) | 10.8 / 11 | 10.8 / 11.3 | 10.5 / 10.9 | same, within the difference between two builds (see below) |
 | inlayHint (100-line range, labels: all) | 0.3 / 0.55 | 0.4 / 0.65 | 0.4 / 0.6 | same |
 | format (30005 lines) | 11.3 / 12.4 | 11.5 / 12.55 | 12 / 12.25 | same |
 | run query (join over the workspace) | 37.6 / 39.5 | 35.1 / 39.05 | 36.4 / 38.5 | same |
@@ -330,26 +329,42 @@ Rows rerun alone, because they looked slower in the 10 rounds:
   `semanticTokens/full`, whose median is 11.6 ms on the branch, 11.2 on
   `main` and 11.2 on the control.
 
-`semanticTokens/full` on the 30,005-line file was then measured alone: one
-server per binary in the bench's workspace, 100 requests each, 6 to 9
+`semanticTokens/full` on the 30,005-line file was then measured alone:
+one server per binary in the bench's workspace, 100 requests each, 6 to 9
 rounds, the binaries in rotation. The branch's median was 0.01 to 0.35 ms
 above `main`'s in four runs (0 to 3 %); the control's was 0.08 ms below to
 0.03 ms above. The two changes of this PR in that path are
 `semantic::meta_type`, which now takes an `Iri` and reads its text up to
 five times (ticket 07), and the test for the object of a quoted `rdf:type`
-on each reference (ticket 14). A build with `meta_type` reading the text
-once, and one without the quoted test as well, did not close the gap in a
-consistent way: in one run the first took half of it, in the next all
-five binaries were within 0.3 ms. The gap is at the edge of what this
-loaded machine can measure, and its cause is not found. A run on a quiet
-machine, with a profile of the request, decides it.
+on each reference (ticket 14). Two experimental builds, one with
+`meta_type` reading the text once and one also without the quoted test,
+did not close the gap in a consistent way: the second does less work than
+the branch, and was 0.2 ms slower than it in one run. So a different build
+alone moves this row by about the size of the gap, which the A/A control
+(a copy of one build) cannot show. The server's CPU time per request,
+which the load changes less than the wall-clock time (lane 07b's A/B
+script, 25,000 subjects, 60 requests a round, 6 rounds), was 32.7 ms on
+`main`, 33.0 ms on the branch, 32.0 ms on the control and 32.5 ms on the
+second experiment, each with a spread of about 2 ms. The row is the same,
+within the difference between two builds; the final benchmark on the
+integration branch of all PRs measures it again.
+
+`keystroke -> diagnostics`, the gated row, measured the same way (55
+keystrokes a round, 6 to 9 rounds): medians of 5.22, 5.24 and 5.13 ms
+(`main`, branch, control) in one run and 5.21, 5.24 and 5.16 ms in the
+next: the same.
 
 `check --format json` on one `@prefix` line and N uses of an undeclared
 `foaf:` (`A1/S1/S1-5`), shipped binaries, 3 runs each: N = 20,000 takes
 2.0 s on `main` and 0.45 s on the branch; N = 40,000 takes 5.6 to 7.5 s on
-`main` and the control, and 0.9 to 1.2 s on the branch. The answer for the audit's outline
-input (one subject, 1,000 types, 24 KB) is 247,561 bytes of JSON, against
-11,204,561 on `main`.
+`main` and the control, and 0.9 to 1.2 s on the branch. The answer for the
+audit's outline input (one subject, 1,000 types, 24 KB) is 247,561 bytes of
+JSON, against 11,204,561 on `main`.
+
+After the runs, no `turtle-lsp` or `node` process of them was left, and no
+folder of them in the system temp folder (the `turtle-imports-*` folders
+there come from other worktrees' tests). The shipped builds and the two
+experimental builds stay in `target/hand/` of the worktree (about 2.8 GB).
 
 ## Coverage
 
