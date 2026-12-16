@@ -22,7 +22,7 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 | 12 | [Unrelated requests do not postpone a cross-file refresh](12-debounce-on-transition.md) | `B2/T6/b2-T6-14` | done | — | **`src/server/refresh.rs`**, **`src/server.rs`** (`check_described`), **`tests/server_lifecycle.rs`** |
 | 13 | [What other documents display has its own change channel](13-display-channel.md) | `A1/A5/A5-4`, `B2/T4/b2-T4-K1` | done | 12 | **`src/knowledge.rs`**, **`src/knowledge/update.rs`**, **`src/server/refresh.rs`**, **`src/server.rs`** (~:910-932), **`src/knowledge/tests.rs`**, `test/display.test.mjs` |
 | 14 | [A changed query refreshes the reference lenses it changes](14-lens-channel.md) | `B2/T6/b2-T6-2` | done | 13, 17 (lock) | **`src/server/refresh.rs`**, **`src/server.rs`** (open, change, close, watched files), `test/lens.test.mjs` |
-| 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | todo | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
+| 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | done | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
 | 16 | [A result ID of a closed file names the text on disk](16-result-ids.md) | `A1/A5/A5-11` | done | — | **`src/server.rs`** (~:1540), **`src/server/tests.rs`** |
 | 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | done | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
 | 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | todo | 12-17 | `tests/refresh_oracle.rs` (new) |
@@ -163,6 +163,13 @@ ticket is written for):
   text key folds letter case and outer white space: without it `Apple` to
   `apple` moves no channel. The diff is the scan `counts::repost` already
   makes (`src/knowledge/counts.rs`, not in the ticket's file list).
+- **15:** the subjects are not listed in `Changes.iris` but in a list of
+  their own, `Changes.links`: the shape lint and the SKOS checks are not
+  kept between edits, and an IRI in `iris` makes every open document run its
+  label checks in full on the keystroke. A subject's super terms are in the
+  diff too (`is_known_class` reads `in_class_hierarchy`), and a prefix is
+  listed also when the number of files of its most used namespace changes
+  (the fix's title states it).
 - **16:** the line "a closed `.rq` file pulled twice gets no `unchanged`
   answer" is not asserted: at this base a closed query still has a `disk`
   result ID, and `audit-fix-03` ticket 14 removes it. The class test

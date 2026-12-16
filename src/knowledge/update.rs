@@ -57,11 +57,12 @@ impl Knowledge {
     /// source (`None`: no version), sorted by [`Iri::id`]. An IRI that is
     /// not a term and that no version or other source types `owl:Ontology`
     /// is left out: its [`TermState`] stays the default unless it becomes a
-    /// term, which is a change anyway.
-    fn touched_iris(&self, old: Option<&DocFacts>, new: Option<&DocFacts>) -> Vec<Iri> {
+    /// term, which is a change anyway. And those whose links differ
+    /// ([`Curated::links`]), terms or not ([`Changes::links`]).
+    fn touched_iris(&self, old: Option<&DocFacts>, new: Option<&DocFacts>) -> (Vec<Iri>, Vec<Iri>) {
         let xs = old.map_or(&[][..], |f| &f.curated[..]);
         let ys = new.map_or(&[][..], |f| &f.curated[..]);
-        let mut out = Vec::new();
+        let (mut out, mut links) = (Vec::new(), Vec::new());
         merge(
             xs,
             ys,
@@ -72,6 +73,9 @@ impl Knowledge {
                     (Some(c), _) | (None, Some(c)) => (c.0, x.map(|c| &c.1), y.map(|c| &c.1)),
                     (None, None) => return,
                 };
+                if x.map_or(0, |c| c.links) != y.map_or(0, |c| c.links) {
+                    links.push(iri);
+                }
                 let read = x.is_some_and(|c| c.ontology)
                     || y.is_some_and(|c| c.ontology)
                     || self
@@ -83,7 +87,7 @@ impl Knowledge {
                 }
             },
         );
-        out
+        (out, links)
     }
 
     /// The text keys whose entries differ between two versions of a source
@@ -405,9 +409,10 @@ impl Knowledge {
         if ws {
             let (old, new) = (old.map(|s| &s.facts), new.as_ref().map(|s| &s.facts));
             let keys = self.touched_texts(old, new);
-            let iris = self.touched_iris(old, new);
+            let (iris, links) = self.touched_iris(old, new);
             texts = self.note_texts(keys);
             terms = self.note_terms(iris);
+            self.changes.links = links;
         }
         let old = self.slots[id as usize].take();
         let none = DocFacts::default();
@@ -507,17 +512,24 @@ impl Knowledge {
         });
         if ws {
             let bindings = &mut self.bindings;
+            // The namespace most files bind a name to, and how many: what
+            // the fix of an undeclared prefix offers ([`Knowledge::bindings`]).
+            let most = |by_ns: &FxHashMap<Iri, u32>| {
+                let all = by_ns.iter().map(|(ns, n)| (*n, std::cmp::Reverse(*ns)));
+                all.max()
+            };
             diff(&old.bindings, &new.bindings, |(name, ns), add| {
                 let by_ns = bindings.entry(name).or_default();
-                let n = by_ns.entry(ns).or_default();
-                if step(n, add) {
+                let was = most(by_ns);
+                let crossed = step(by_ns.entry(ns).or_default(), add);
+                if crossed && !add {
+                    by_ns.remove(&ns);
+                }
+                if crossed || most(by_ns) != was {
                     changes.prefixes.push(name);
-                    if !add {
-                        by_ns.remove(&ns);
-                        if by_ns.is_empty() {
-                            bindings.remove(&name);
-                        }
-                    }
+                }
+                if by_ns.is_empty() {
+                    bindings.remove(&name);
                 }
             });
             self.apply_curation(old, new);

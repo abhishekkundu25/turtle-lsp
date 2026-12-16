@@ -460,8 +460,8 @@ fn described_generation_moves_only_when_the_described_set_does() {
     let g = set(&mut k, "ex:a a ex:C .\n");
     // Same described set, different text, objects and whitespace.
     assert_eq!(set(&mut k, "ex:a  a ex:C .\n"), g);
-    assert_eq!(set(&mut k, "ex:a a ex:D .\n"), g);
-    assert_eq!(set(&mut k, "ex:a a ex:Dx ; ex:p ex:q .\n"), g);
+    assert_eq!(set(&mut k, "ex:a a ex:C ; ex:p ex:D .\n"), g);
+    assert_eq!(set(&mut k, "ex:a a ex:C ; ex:p ex:Dx , ex:q .\n"), g);
     // A new subject.
     let g2 = set(&mut k, "ex:a a ex:C .\nex:b a ex:C .\n");
     assert!(g2 > g);
@@ -749,8 +749,12 @@ struct Read {
     iris: Vec<(Iri, IriRead)>,
     texts: Vec<((Text, u64), Collisions)>,
     namespaces: Vec<(Iri, bool)>,
-    prefixes: Vec<(Iri, Vec<Iri>)>,
+    prefixes: Vec<(Iri, PrefixRead)>,
 }
+
+/// Of a prefix name: the namespaces files bind it to, and the one most do
+/// with its number of files.
+type PrefixRead = (Vec<Iri>, Option<(Iri, u32)>);
 
 /// Of an IRI: described, a term, deprecated here, a term with a
 /// `skos:definition`, its [`TermState`].
@@ -791,6 +795,8 @@ fn items(fs: &[&DocFacts]) -> Changes {
         texts,
         namespaces,
         prefixes: names,
+        // What a source says, not what the index answers: not checked here.
+        links: Vec::new(),
     }
 }
 
@@ -806,9 +812,10 @@ fn read(k: &Knowledge, items: &Changes) -> Read {
         )
     };
     let bound = |name: Iri| {
-        let mut ns: Vec<Iri> = k.bindings(&name).into_iter().map(|b| b.0).collect();
+        let ranked = k.bindings(&name);
+        let mut ns: Vec<Iri> = ranked.iter().map(|b| b.0).collect();
         ns.sort();
-        ns
+        (ns, ranked.first().copied())
     };
     Read {
         iris: items.iris.iter().map(|&i| (i, state(i))).collect(),
@@ -1236,6 +1243,93 @@ fn described_generation_moves_when_a_term_changes_kind() {
     let ext = format!("{CURATION_HEADER}ex:A a skos:Concept .\n");
     k.add_external("import:e", analysis("import:e", &ext, &none));
     assert_eq!(k.term_kind("http://ex.org/A"), TERM_PROPERTY);
+}
+
+/// What the shape lint and the SKOS checks of another document read of a
+/// subject, a term or not: whether it has a `sh:path`, its types, its super
+/// terms and its SKOS hierarchy links. And of a prefix: the namespace most
+/// files bind it to, and how many do.
+#[test]
+fn described_generation_moves_with_the_links_other_documents_lints_read() {
+    let mut k = Knowledge::default();
+    let sh = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:s a sh:PropertyShape . ex:c a skos:Concept .\n",
+    );
+    put_ttl(&mut k, "b", &format!("{sh}ex:s ex:p ex:o .\n"));
+    let mut set = |body: &str| {
+        let before = k.described_generation();
+        put_ttl(&mut k, "b", &format!("{sh}{body}\n"));
+        let moved = k.described_generation() > before;
+        (moved, names(k.changes().links.clone()))
+    };
+    let s = || (true, vec!["ex:s".to_string()]);
+    let unmoved = (false, vec![]);
+    // A path, a type, a super term: gained, changed and lost.
+    assert_eq!(set("ex:s sh:path ex:o ."), s());
+    assert_eq!(set("ex:s sh:path ex:o ; ex:p 1 ."), unmoved);
+    assert_eq!(set("ex:s sh:path ex:o ; ex:p 2 . # typing"), unmoved);
+    assert_eq!(set("ex:s ex:p 2 ."), s());
+    assert_eq!(set("ex:s ex:p 2 ; a ex:T ."), s());
+    assert_eq!(set("ex:s ex:p 2 ; a ex:U ."), s());
+    assert_eq!(set("ex:s ex:p 2 ; a ex:U , ex:T ."), s());
+    assert_eq!(
+        set("ex:s a ex:T , ex:U ; ex:p 2 ."),
+        unmoved,
+        "in another order"
+    );
+    assert_eq!(set("ex:s ex:p 2 ."), s());
+    // A SKOS link, of either end's subject.
+    let c = (true, vec!["ex:c".to_string()]);
+    assert_eq!(set("ex:s ex:p 2 . ex:c skos:related ex:d ."), unmoved);
+    assert_eq!(set("ex:s ex:p 2 . ex:c skos:broader ex:d ."), c);
+    assert_eq!(set("ex:s ex:p 2 . ex:c skos:topConceptOf ex:d ."), c);
+    assert_eq!(
+        set("ex:s ex:p 2 . ex:c skos:topConceptOf ex:d ; skos:note \"n\" ."),
+        unmoved
+    );
+    assert_eq!(set("ex:s ex:p 2 . ex:c skos:related ex:d ."), c);
+
+    // A prefix: one more file binds it to the namespace most files use;
+    // then the other namespace wins, with both still bound.
+    let mut k = Knowledge::default();
+    let none = Arc::new(PrefixMap::default());
+    let mut bind = |name: &str, ns: &str| {
+        let before = k.described_generation();
+        let uri = format!("file:///{name}.ttl");
+        let text = format!("@prefix p: <http://ex.org/{ns}/> .\n");
+        k.set(&uri, Source::Open, analysis(&uri, &text, &none));
+        let moved = k.described_generation() > before;
+        (
+            moved,
+            k.changes().prefixes.len(),
+            k.bindings("p")[0].0.to_string(),
+        )
+    };
+    assert_eq!(bind("1", "a"), (true, 1, "http://ex.org/a/".into()));
+    assert_eq!(
+        bind("2", "b"),
+        (true, 1, "http://ex.org/a/".into()),
+        "bound for the first time"
+    );
+    assert_eq!(
+        bind("3", "a"),
+        (true, 1, "http://ex.org/a/".into()),
+        "used in 2 files now"
+    );
+    assert_eq!(
+        bind("4", "b"),
+        (false, 0, "http://ex.org/a/".into()),
+        "not the most used"
+    );
+    assert_eq!(
+        bind("3", "b"),
+        (true, 1, "http://ex.org/b/".into()),
+        "the majority changed"
+    );
+    assert_eq!(bind("3", "b"), (false, 0, "http://ex.org/b/".into()));
 }
 
 #[test]

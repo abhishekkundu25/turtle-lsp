@@ -203,8 +203,14 @@ pub(crate) struct Changes {
     /// ([`Knowledge::is_own_namespace`]). Sorted by [`Iri::id`].
     pub(crate) namespaces: Vec<Iri>,
     /// Prefix names a namespace was bound to for the first time, or for the
-    /// last ([`Knowledge::bindings`]). Sorted by [`Iri::id`].
+    /// last, or whose most used namespace or its number of files changed
+    /// ([`Knowledge::bindings`]). Sorted by [`Iri::id`].
     pub(crate) prefixes: Vec<Iri>,
+    /// Subjects, terms or not, of which a source changed what the shape
+    /// lint and the SKOS checks of other documents read: whether it has a
+    /// `sh:path`, its types, its super terms and its SKOS hierarchy links.
+    /// No check kept between edits reads them. Sorted by [`Iri::id`].
+    pub(crate) links: Vec<Iri>,
 }
 
 impl Changes {
@@ -213,6 +219,7 @@ impl Changes {
         self.texts.clear();
         self.namespaces.clear();
         self.prefixes.clear();
+        self.links.clear();
     }
 
     fn is_empty(&self) -> bool {
@@ -220,11 +227,19 @@ impl Changes {
             && self.texts.is_empty()
             && self.namespaces.is_empty()
             && self.prefixes.is_empty()
+            && self.links.is_empty()
     }
 
     /// Sort and dedup each list.
     fn settle(&mut self) {
-        for v in [&mut self.iris, &mut self.namespaces, &mut self.prefixes] {
+        let Changes {
+            iris,
+            namespaces,
+            prefixes,
+            links,
+            ..
+        } = self;
+        for v in [iris, namespaces, prefixes, links] {
             // Stable: each step of a change notes its IRIs in order, which
             // it finds as runs.
             v.sort_by_key(|i| i.id());

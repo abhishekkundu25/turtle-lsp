@@ -142,6 +142,10 @@ pub(super) struct Curated {
     pub(super) commented: bool,
     /// Bit `i`: gives it a property of group `i` of [`header_properties`].
     pub(super) header: u8,
+    /// A sum over its types, its super terms, its `sh:path` and its SKOS
+    /// hierarchy links ([`link_hash`]): what the shape lint and the SKOS checks
+    /// of other documents read of it, whatever it is.
+    pub(super) links: u32,
 }
 
 impl Curated {
@@ -154,6 +158,7 @@ impl Curated {
         self.labelled |= other.labelled;
         self.commented |= other.commented;
         self.header |= other.header;
+        self.links = self.links.wrapping_add(other.links);
     }
 }
 
@@ -236,6 +241,10 @@ struct Curation {
     concept: Iri,
     ontology: Iri,
     header: [[Iri; 3]; 3],
+    /// `sh:path` and the SKOS properties that place a concept in a
+    /// hierarchy or a scheme: with the types and the super terms, the
+    /// links of [`Curated::links`].
+    linking: [Iri; 9],
     /// Every predicate [`DocFacts::curation`] and [`curate`] read: a triple
     /// with another one says nothing to them.
     read: FxHashSet<Iri>,
@@ -288,6 +297,17 @@ fn curation() -> &'static Curation {
                     i("http://web.resource.org/cc/license"),
                 ],
             ],
+            linking: [
+                vocab::get().path,
+                skos("broader"),
+                skos("narrower"),
+                skos("broaderTransitive"),
+                skos("narrowerTransitive"),
+                skos("broadMatch"),
+                skos("narrowMatch"),
+                skos("topConceptOf"),
+                skos("hasTopConcept"),
+            ],
             read: FxHashSet::default(),
         };
         let v = vocab::get();
@@ -296,6 +316,7 @@ fn curation() -> &'static Curation {
             .chain(c.labels)
             .chain([c.definition, c.comment, c.deprecated])
             .chain(c.header.into_iter().flatten())
+            .chain(c.linking)
             .chain(crate::analysis::indexed_predicates().iter().map(|p| p.0))
             .collect();
         c
@@ -779,6 +800,11 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
     }
     let v = vocab::get();
     let k = curation();
+    for (bit, group) in k.header.iter().enumerate() {
+        if group.contains(&t.p) {
+            c.header |= 1 << bit;
+        }
+    }
     if t.p == v.rdf_type {
         if let Node::Iri(o) = &t.o {
             if k.class_types.contains(o) {
@@ -795,10 +821,19 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
         c.kind |= TERM_CLASS;
     } else if t.p == v.sub_property_of {
         c.kind |= TERM_PROPERTY;
+    } else if !k.linking.contains(&t.p) {
+        return;
     }
-    for (bit, group) in k.header.iter().enumerate() {
-        if group.contains(&t.p) {
-            c.header |= 1 << bit;
-        }
+    c.links = c.links.wrapping_add(link_hash(t));
+}
+
+/// One link of [`Curated::links`]: a hash of the predicate of `t` and of
+/// its object when that is an IRI. Their sum does not depend on their order.
+fn link_hash(t: &syntax::Triple) -> u32 {
+    let mut h = FxHasher::default();
+    h.write_u32(t.p.id());
+    if let Node::Iri(o) = &t.o {
+        h.write_u32(o.id());
     }
+    h.finish() as u32
 }

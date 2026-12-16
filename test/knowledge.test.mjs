@@ -52,6 +52,48 @@ test("undeclared sd: outside the prefixes.ttl scope prefers the project's bindin
   assert.equal(edit.newText, `@prefix sd: <${PROJECT_SD}> .\n`)
 })
 
+test("the prefix fix follows the namespace most files use", async () => {
+  const dir = tempDir("turtle-knowledge-majority-")
+  const decl = (x) => `@prefix ex: <http://example.org/${x}/> .\n`
+  const files = { "a.ttl": "ex:a a <http://example.org/C> .\n", "b.ttl": decl("a"), "c.ttl": decl("b"), "d.ttl": decl("a") }
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text)
+  const srv = await startServer({
+    cwd: dir,
+    capabilities: { textDocument: { diagnostic: {} }, workspace: { diagnostics: { refreshSupport: true } } },
+  })
+  try {
+    const [a, d] = ["a.ttl", "d.ttl"].map((f) => uriOf(path.join(dir, f)))
+    await srv.request("workspace/symbol", { query: "" })
+    const pull = async (previousResultId) => {
+      const report = await srv.request("textDocument/diagnostic", { textDocument: { uri: a }, previousResultId })
+      return { ...report, undeclared: (report.items ?? []).filter((x) => x.code === "undeclared-prefix") }
+    }
+    const fix = async (diags) =>
+      (await srv.request("textDocument/codeAction", { textDocument: { uri: a }, range: diags[0].range, context: { diagnostics: diags } }))
+        .filter((x) => x.title.startsWith("Add @prefix ex:"))
+        .map((x) => x.title)
+    srv.open(a, files["a.ttl"])
+    srv.open(d, files["d.ttl"])
+    await new Promise((r) => setTimeout(r, 700))
+    const first = await pull()
+    assert.match(first.undeclared[0].message, /example\.org\/a\//)
+    assert.deepEqual(await fix(first.undeclared), ["Add @prefix ex: <http://example.org/a/> (used in 2 files)"])
+    // One of the two /a/ files binds /b/ now: both are still in use, and
+    // /b/ is the one most files use.
+    const from = srv.serverRequests.length
+    srv.change(d, decl("b"))
+    for (let i = 0; i < 80 && srv.serverRequests.length === from; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.deepEqual(srv.serverRequests.slice(from).map((r) => r.method), ["workspace/diagnostic/refresh"])
+    const again = await pull(first.resultId)
+    assert.equal(again.kind, "full")
+    assert.match(again.undeclared[0].message, /example\.org\/b\//)
+    assert.deepEqual(await fix(again.undeclared), ["Add @prefix ex: <http://example.org/b/> (used in 2 files)"])
+  } finally {
+    await srv.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("'add all missing prefixes' uses the first candidate", async () => {
   const uri = uriOf(path.join(ws, "outside", "uses-two.ttl"))
   const text = "<urn:x:a> a sd:Asset ; foaf:name \"a\" .\n"
