@@ -283,6 +283,10 @@ thread_local! {
     /// How many times this thread has parsed files into the disk index
     /// ([`Workspace::index_paths`]), to tell a batch from one by one.
     pub(crate) static INDEX_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many open documents [`Workspace::knowledge`] has looked at on
+    /// this thread, to find those to analyze: the work of a call, which a
+    /// clock cannot tell from a slow machine.
+    pub(crate) static KNOWLEDGE_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Workspace {
@@ -718,6 +722,8 @@ impl Workspace {
         }
         // Analyzed on its own meanwhile, closed, or a query now: not stale.
         let stale: Vec<String> = self.stale_open.drain().collect();
+        #[cfg(test)]
+        KNOWLEDGE_LOOKS.with(|c| c.set(c.get() + stale.len()));
         let stale: Vec<(String, Syntax)> = stale
             .into_iter()
             .filter_map(|u| match self.open.get(&u)? {

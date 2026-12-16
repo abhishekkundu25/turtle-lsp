@@ -242,6 +242,14 @@ Lane 03b (tickets 06 to 11, 13 and 14):
   workspace-diagnostics pass); `TURTLE_LSP_BIN` names another binary.
 - **10.** `Workspace::stale` is the one writer of the set; `edited` calls it
   after an open or a change (no line inside `change_doc`).
+  The ticket's timing test (double the files, at most 2.2 times the time)
+  gave 3.66 on the macOS job of CI for work that is linear: by count, and
+  by processor time from 8,000 to 64,000 files (1.8 to 2.3 per doubling).
+  It is now `a_clean_check_looks_at_each_file_once`, which counts the
+  documents that `knowledge()` looks at (`KNOWLEDGE_LOOKS`; 251,000 for
+  500 files with the old scan, 500 now), and
+  `timing_a_clean_check_of_40000_files_is_quick`, a wide budget by the
+  clock for any other quadratic part.
 - **11, controls.** One fix disabled in the working tree at a time, default
   run (`REPLAY_SEED=1592591121 REPLAY_ITERS=2000`): the random test fails
   at the sequence named (`REPLAY_ONLY`), and the fixed case of the finding
