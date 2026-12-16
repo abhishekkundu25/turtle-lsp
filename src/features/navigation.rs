@@ -1685,12 +1685,12 @@ impl Bases {
             match t.kind {
                 LexKind::Comment => continue,
                 LexKind::Iri if directive => {
-                    let raw = &a.text[t.start as usize + 1..t.end as usize - 1];
+                    // As the parser reads it: escapes, a broken end.
+                    let token = &a.text[t.start as usize..t.end as usize];
                     let last = bases.last().and_then(|(_, b)| b.clone());
-                    let read = oxiri::IriRef::parse(raw).ok().and_then(|r| match &last {
-                        Some(b) => b.resolve(&r).ok(),
-                        None => oxiri::Iri::parse(raw.to_string()).ok(),
-                    });
+                    let before = last.as_ref().map(|b| b.as_str());
+                    let read = token_iri(token, &PrefixMap::default(), before)
+                        .and_then(|i| oxiri::Iri::parse(i).ok());
                     // A base the parse cannot read leaves the one before.
                     bases.push((t.end, read.or(last)));
                 }
@@ -2009,6 +2009,30 @@ mod tests {
             large <= 2.5 * small + 0.002,
             "20,000 uses took {small:.4} s, 40,000 took {large:.4} s"
         );
+    }
+
+    /// The bases of a file with a broken `@base` are read without a panic:
+    /// the IRI that does not close (and ends in a wide character) leaves the
+    /// base before it.
+    #[test]
+    fn a_broken_base_leaves_the_base_before_it() {
+        for broken in [
+            "<http://b.example/\u{e9}",
+            "<http://b.example/\u{e9} .",
+            "<\u{e9}>",
+        ] {
+            let text =
+                format!("@base <http://a.example/> .\n<x> a <C> .\n@base {broken}\n<y> a <C> .\n");
+            let a = Analysis::new("file:///w/a.ttl".into(), &text, Arc::default(), true);
+            let bases = Bases::of(&a);
+            let at = |needle: &str| {
+                bases
+                    .at(text.find(needle).unwrap() as u32)
+                    .map(|b| b.to_string())
+            };
+            assert_eq!(at("<x>").as_deref(), Some("http://a.example/"), "{broken}");
+            let _ = at("<y>");
+        }
     }
 
     /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a
