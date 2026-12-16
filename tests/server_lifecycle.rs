@@ -395,3 +395,74 @@ fn the_timers_are_keyed_the_host_asks_when_the_next_is_due_and_firing_clears_it(
         client.server.due_in_ms()
     );
 }
+
+/// The codes last published for `path` in `sent`.
+fn published(sent: &[Message], path: &Path) -> Option<Vec<String>> {
+    let uri = uri(path);
+    sent.iter().rev().find_map(|m| match m {
+        Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == *uri =>
+        {
+            let codes = n.params["diagnostics"].as_array().unwrap().iter();
+            Some(codes.map(|d| d["code"].as_str().unwrap().into()).collect())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn requests_that_change_nothing_do_not_move_the_refresh_deadline() {
+    let dir = Dir::new("debounce");
+    let (a, b) = (dir.write("a.ttl", ""), dir.write("b.ttl", ""));
+    let prefix = "@prefix ex: <http://e.org/> .\n";
+    let b_text = |more: &str| format!("{prefix}ex:b ex:p 1 . ex:c ex:p 1 . ex:p ex:p 1 .\n{more}");
+    let change_b = |client: &mut Client, version: i32, more: &str| {
+        client.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri(&b), "version": version},
+                   "contentChanges": [{"text": b_text(more)}]}),
+        );
+    };
+    let mut client = Client::start(Some(&dir.0), Value::Null);
+    client.open(&a, &format!("{prefix}ex:a ex:p ex:missing .\n"));
+    client.open(&b, &b_text(""));
+    // Let every timer of the two opens run out.
+    let mut ticked = Vec::new();
+    while let Some(due) = client.server.due_in_ms() {
+        std::thread::sleep(std::time::Duration::from_millis(due as u64 + 5));
+        ticked.extend(client.server.tick());
+    }
+    assert_eq!(
+        published(&ticked, &a).unwrap(),
+        ["undescribed-term"],
+        "a.ttl uses a term nothing describes"
+    );
+
+    // b.ttl describes the term: a.ttl follows once typing pauses (300 ms).
+    change_b(&mut client, 2, "ex:missing ex:p 2 .\n");
+    let first = client.server.due_in_ms().expect("a refresh is due");
+    assert!(first <= 300.0, "{first}");
+    // The control: a second edit that moves the described set inside the
+    // pause does move the deadline.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    change_b(&mut client, 3, "ex:missing ex:p 2 . ex:more ex:p 3 .\n");
+    let armed = client.server.due_in_ms().unwrap();
+    assert!(armed > 280.0, "an edit debounces: {armed}");
+    // Requests that change nothing do not: the deadline comes nearer by
+    // the time that passed, whatever the client asks meanwhile.
+    for i in 1..=16 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        client.ask("workspace/symbol", json!({"query": "missing"}));
+        let due = client.server.due_in_ms().unwrap();
+        let most = (armed - 20.0 * f64::from(i)).max(0.0);
+        assert!(
+            due <= most,
+            "request {i} moved the deadline: {due} > {most}"
+        );
+    }
+    assert_eq!(
+        published(&client.server.tick(), &a),
+        Some(vec![]),
+        "a.ttl is clean once the pause has passed"
+    );
+}

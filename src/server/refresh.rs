@@ -25,6 +25,8 @@ pub(super) struct Refresh {
     refresh_needed: bool,
     /// The knowledge index's described generation last acted on.
     described_seen: u64,
+    /// The one the pause was last started for.
+    described_armed: u64,
     /// `workspace/{inlayHint,semanticTokens,codeLens}/refresh`, those the
     /// client supports.
     display_refresh: Vec<&'static str>,
@@ -45,6 +47,7 @@ impl Refresh {
             reported: false,
             refresh_needed: false,
             described_seen: 0,
+            described_armed: 0,
             display_refresh,
             display_stale: false,
         }
@@ -76,19 +79,16 @@ impl Refresh {
         format!("{version}:{}:{described}", self.generation)
     }
 
-    /// The described generation is not the one last acted on.
-    pub(super) fn described_moved(&self, described: u64) -> bool {
-        described != self.described_seen
+    /// The described generation moved since the pause was last started:
+    /// start it again. A batch that leaves it alone does not postpone it.
+    pub(super) fn described_moved(&mut self, described: u64) -> bool {
+        described != std::mem::replace(&mut self.described_armed, described)
     }
 
     /// Act on described generation `described`: true when it moved since
     /// last acted on (and knowledge changed).
     pub(super) fn described_settled(&mut self, described: u64) -> bool {
-        if !self.described_moved(described) {
-            return false;
-        }
-        self.described_seen = described;
-        true
+        described != std::mem::replace(&mut self.described_seen, described)
     }
 
     /// End of a batch: ask the client for the refreshes due.
@@ -174,9 +174,9 @@ mod tests {
         assert_eq!(r.report_id("3", 0), "3:1:0");
         assert_eq!(r.report_id("3", 7), "3:1:7");
         assert_eq!(r.report_id("disk", 7), "disk:1:7");
-        // The described generation is acted on once per move.
-        assert!(r.described_moved(7));
-        assert!(r.described_settled(7));
-        assert!(!r.described_moved(7) && !r.described_settled(7));
+        // The pause starts once per move of the described generation, and
+        // it is acted on once.
+        assert!(r.described_moved(7) && !r.described_moved(7));
+        assert!(r.described_settled(7) && !r.described_settled(7));
     }
 }
