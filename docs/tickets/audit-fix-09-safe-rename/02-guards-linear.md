@@ -16,7 +16,7 @@
   byte offset and priority; `plan` (~:291-320) computes the line once, for
   the refusal it reports.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/rdfxml/rename.rs`** (~:32-48, ~:100-107, ~:187-228, ~:291-320 and tests).
 

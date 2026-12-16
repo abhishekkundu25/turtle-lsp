@@ -71,7 +71,7 @@ Inside the larger modules, these files hold one part each:
 
 | Path | What it holds |
 |---|---|
-| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename; what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics). Symbols are flattened (`SymbolInformation`) here for a client that takes no tree |
+| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename (with `Session::verify`, the one exit of every rename: it collects the documents to read again, those the rename edits and, for an edited `prefixes.ttl` or JSON-LD context file, the documents that read a prefix or a context through it, and calls `features::navigation::verified`); what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics). Symbols are flattened (`SymbolInformation`) here for a client that takes no tree |
 | `src/ide/plain.rs` | Markdown as plain text, for a client that does not read Markdown: the session removes the marks the hover and completion builders write where it hands their documentation out; the builders write Markdown only |
 | `src/layout/doc.rs` | The token document: the tokens a formatter lays out, and each comment attached to a token |
 | `src/layout/terms.rs` | The triple terms (`Term`, `Obj`, `Po`) and their widths on one line |
@@ -113,8 +113,10 @@ Inside the larger modules, these files hold one part each:
 | `src/server/timers.rs` | The server's one-shot timers, keyed by what they are for |
 | `src/server/workspace_diagnostics.rs` | The diagnostics of files that are not open |
 | `src/server/registrations.rs` | Formatting, rename, completion and code actions (only for a client that takes code-action literals): static capabilities, or, for a client that opts in (`registerOutsideRdfXml` in `initializationOptions`, as VS Code does) and registers them itself, registered for a selector that leaves `.owl`, `.rdf`, `.owx` (all three in the editor's XML language) and the `ofn` language (`.ofn`) out; completion's and rename's selectors take all four in |
-| `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason) |
-| `src/features/navigation/owl.rs` | The same for an OWL Functional or OWL/XML document, from the shared parse and the text: the edits at the spans its frontend records for each use (`Parsed::refs`), written by the Functional writer or the OWL/XML one (`navigation/owl/owx.rs`), checked by parsing the edited text again with the same frontend, or why the rename is refused; what a rename started at an offset renames (`owl::at`) |
+| `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason); `blocked`, whether a broken text may spell the IRI, as written or with its references expanded as the scanner expands them, in time linear in the text; and `kept`, the one comparison of every rename's check: a document read again after a rename says what it said before, triple for triple, under the rename's effect (`Effect::Maps(old, new)`, or `Same` for a prefix, a JSON-LD term or a variable) |
+| `src/features/navigation.rs` | Navigation and rename of RDF documents. `visited`, the one selection of the documents a term rename reads: those that reference the IRI, and those that say it with no reference (RDF/XML, OWL, a JSON-LD datatype or term definition, a statement error recovery skipped, a use with no text, a SHACL shape's query). `verified`, the check of a rename: each document read again with the edits and compared (`rdfxml::rename::kept`, `embedded::query_kept`, `sparql::features::kept_query`); a Turtle or TriG term rename whose edits each turn one token that reads the old IRI into one that reads the new one (`proved_by_tokens`) needs no second parse |
+| `src/jsonld/source.rs` | The JSON-LD source index: every place expansion reads a term (keys, `@type` and `@id` values, map keys, an alias of `@none` as a map key, the `@index` value of a term definition), the definitions and the context strings. Rename, references and highlights read the same uses |
+| `src/features/navigation/owl.rs` | The same for an OWL Functional or OWL/XML document, from the shared parse and the text: the edits at the spans its frontend records for each use (`Parsed::refs`), written by the Functional writer or the OWL/XML one (`navigation/owl/owx.rs`), checked by parsing the edited text again with the same frontend (`rdfxml::rename::kept`), or why the rename is refused; a broken Functional text read as tokens, a broken OWL/XML text as the reader reads it; what a rename started at an offset renames (`owl::at`) |
 
 ## One parse per document version
 
@@ -161,10 +163,12 @@ again with the grammar recording each use (an IRI attribute value with its
 base and entity, `rdf:ID`, an element name with its end tag, a property
 attribute name, with the namespaces in scope), writes each in its form,
 then parses the edited text and requires the same graph with the new IRI
-and no error. Anything else (a use from an entity, character references,
+and no error (`rdfxml::rename::kept`, the comparison every rename's check
+uses). Anything else (a use from an entity, character references,
 an IRI a production implies) refuses the whole rename before anything is
-written. A document with a syntax error or `<!ATTLIST>` defaults is not
-edited at all, and `rdfxml::rename::blocked` makes it refuse any rename
+written. A document with a syntax error, or an `<!ATTLIST>` declaration
+with a default value in its DOCTYPE (the scanner records it; an example in
+a comment does not count), is not edited at all, and `rdfxml::rename::blocked` makes it refuse any rename
 of an IRI its text may spell: the grammar may not read every use there.
 The grammar records an end tag's name as a reference of its element's IRI
 (`Analysis::is_end_tag`), so navigation and rename find it; the checks of
@@ -320,7 +324,12 @@ and in the browser:
   names a document by URI, and the session routes it by kind: RDF documents
   to `features`, SPARQL documents to `sparql::features`. Where one family
   reaches the other's documents, the session composes the answers:
-  references and rename of an RDF term include its uses in SPARQL files. The
+  references and rename of an RDF term include its uses in SPARQL files
+  and in the queries of SHACL shapes. Every rename leaves through
+  `Session::verify`: the documents it edits, and those that read a prefix
+  or a context through one of them, are read again, and the rename is
+  refused, with the file and the line, when one would say something else.
+  The
   server builds a session per request and only decodes the params and
   encodes the answer.
 - **`batch`**: a set of files analysed as one workspace, without the event

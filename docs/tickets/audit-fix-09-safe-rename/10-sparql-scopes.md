@@ -21,7 +21,7 @@
   dot segments of an absolute IRI, and the differential test below holds
   the two together until PR 11.
 
-**Blocked by:** 01a (the oracle harness). **Status:** todo. **Size:** M.
+**Blocked by:** 01a (the oracle harness). **Status:** done. **Size:** M.
 
 Files: `src/sparql/structure.rs` (~:397-404, ~:648-660, ~:1865-1881 and tests), `src/sparql/tests.rs`, `test/sparql-rename.test.mjs` (run only; ticket 09 edits it).
 
