@@ -227,7 +227,7 @@ pub(crate) struct Workspace {
     /// Directory -> the prefixes.ttl that serves it (None = no file found).
     prefix_dirs: FxHashMap<PathBuf, Option<PathBuf>>,
     /// A prefixes.ttl -> its saved state: the file's prefixes over the
-    /// settings prefixes, with the file's stamp when they were read. Every
+    /// settings prefixes, as last read. Every
     /// directory the file serves shares the one map.
     prefix_files: FxHashMap<PathBuf, PrefixEntry>,
     /// The directory of an open prefixes.ttl -> its live state: the

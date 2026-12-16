@@ -249,10 +249,13 @@ Lane 03b (tickets 06 to 11, 13 and 14):
   The numbers are those of the generator after the review of the PR (it
   publishes diagnostics between events, works in `sub/` in half of the
   sequences, and asks at the end what a new file in each folder would
-  read).
+  read) and after the failure of the Windows job of CI (its clock does not
+  move: every write has one modification time, and the texts are no
+  longer padded to lengths that differ, so a file's stamp says nothing of
+  what it holds).
   - 07: a folder named as a file, 21; its prefix file, 954; its context
     file, 81.
-  - 08: closed files read the live prefixes, 100; an entry that a lookup
+  - 08: closed files read the live prefixes, 82; an entry that a lookup
     read counts as announced, 122; the disk event of an open `prefixes.ttl`
     is skipped, 43.
   - 06: the merge does not compare prefixes, 158; nor contexts, 231.
@@ -265,6 +268,21 @@ Lane 03b (tickets 06 to 11, 13 and 14):
     `REPLAY_SEED=6 REPLAY_ITERS=20000 REPLAY_ONLY=16783`); the fixed case
     `a_deleted_folder_forgets_which_prefix_file_served_it` holds it in
     every run.
+  - The Windows job of CI, sequence 186 of the default run (a
+    `prefixes.ttl` saved, then written again with other text of the same
+    length within one tick of the clock; `prefix_file_announced` compared
+    the modification time and the length): with an announced state trusted
+    without reading the file, the default run fails at sequence 2. On
+    macOS, whose clock counts nanoseconds, the sequence of CI passed
+    before the fix.
+  - Found by the still clock: a `prefixes.ttl` deleted and made again as
+    it was, with a document below analyzed in between
+    (`search_prefix_file` voids the announced state of a file it walks
+    past). With that disabled the default run passes; the generator
+    reaches it about once in 10,000 sequences
+    (`REPLAY_SEED=3 REPLAY_ITERS=40000 REPLAY_ONLY=2572`), and the fixed
+    case `a_prefix_file_gone_and_back_as_it_was_reaches_what_was_read_meanwhile`
+    fails.
   - `A1/A5/A5-2` and `A1/A5/A5-6` are rules that a fresh workspace shares,
     so the random test cannot see them: their fixed cases assert the rule
     itself and fail with the fix disabled.
