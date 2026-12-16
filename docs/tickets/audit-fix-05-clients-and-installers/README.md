@@ -9,7 +9,7 @@ No ticket of this PR edits Rust.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A stand-in for the vscode module](01-vscode-host-stand-in.md) | — (test harness) | todo | — | `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new) |
+| 01 | [A stand-in for the vscode module](01-vscode-host-stand-in.md) | — (test harness) | done | — | `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new) |
 | 02 | [The graph view shows the answer to the question it asked](02-graph-answers.md) | `B2/T8/b2-T8-3`, `B2/T8/b2-T8-4` | todo | 01 | **`editors/vscode/src/graph.ts`** (~:124-156), `editors/vscode/src/graph-webview.js`, `editors/vscode/test/graph.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
 | 03 | [The Query Results panel acts on the run it shows](03-query-results-panel.md) | `B2/T8/b2-T8-12`, `B2/T8/b2-T8-13` | todo | 01 | `editors/vscode/src/query-results.ts`, `editors/vscode/src/query-results-view.js`, `editors/vscode/test/query-results.test.mjs`, `editors/vscode/test/query-results-panel.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
 | 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | todo | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
