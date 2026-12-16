@@ -4,7 +4,7 @@
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::jsonld::context::ActiveContext;
 use crate::jsonld::source::{DefId, UseKind};
-use crate::syntax::lexer::Kind;
+use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{header_end, insertion_point, newline, shorten, turtle_token_edits};
 use crate::syntax::{PrefixDecl, PrefixMap, Severity, Span, Syntax};
 use lsp_types::{Range, TextEdit};
@@ -491,6 +491,71 @@ pub(crate) fn declarations_edit(
         range: Range::new(pos, pos),
         new_text,
     }
+}
+
+/// A run of prefix declarations: those with only comments and `@base` or
+/// `VERSION` directives between them (a comment between such a directive
+/// and its value too). A statement, or anything else, ends a run.
+pub(crate) struct DirectiveRun<'a> {
+    pub(crate) decls: &'a [PrefixDecl],
+    /// Whether only comments and directives come before it: the run that
+    /// leads the document.
+    pub(crate) leading: bool,
+    /// Whether a `@base` or `VERSION` directive sits between two of its
+    /// declarations.
+    pub(crate) mixed: bool,
+}
+
+/// The runs of prefix declarations of `a`, in text order, found in one
+/// pass over the declarations and the tokens between them. A document
+/// without tokens (OWL Functional, OWL/XML) declares its prefixes before
+/// its axioms: one run.
+pub(crate) fn directive_runs(a: &Analysis) -> impl Iterator<Item = DirectiveRun<'_>> {
+    let decls = &a.parsed.prefixes;
+    let tokens = a.tokens();
+    let between = move |from: u32, to: u32| {
+        let lo = tokens.partition_point(|t| t.start < from);
+        directives_only(tokens[lo..].iter().take_while(move |t| t.start < to))
+    };
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let start = i;
+        let first = decls.get(start)?;
+        let leading = start == 0 && between(0, first.span.start).is_some();
+        let mut mixed = false;
+        i += 1;
+        while let Some(next) = decls.get(i) {
+            match between(decls[i - 1].span.end, next.span.start) {
+                Some(directive) => mixed |= directive,
+                None => break,
+            }
+            i += 1;
+        }
+        Some(DirectiveRun {
+            decls: &decls[start..i],
+            leading,
+            mixed,
+        })
+    })
+}
+
+/// Whether `tokens` hold only comments and `@base` or `VERSION` directives:
+/// `None` if anything else, else whether a directive is among them.
+fn directives_only<'t>(tokens: impl Iterator<Item = &'t Token>) -> Option<bool> {
+    let mut tokens = tokens.filter(|t| t.kind != Kind::Comment).peekable();
+    let mut any = false;
+    while let Some(t) = tokens.next() {
+        if !matches!(
+            t.kind,
+            Kind::BaseDirective | Kind::SparqlBase | Kind::VersionDirective | Kind::SparqlVersion
+        ) {
+            return None;
+        }
+        any = true;
+        tokens.next_if(|t| matches!(t.kind, Kind::Iri | Kind::String));
+        tokens.next_if(|t| t.kind == Kind::Dot);
+    }
+    Some(any)
 }
 
 #[cfg(test)]

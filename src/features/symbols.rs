@@ -1,6 +1,6 @@
 //! Document symbols (outline), workspace symbols and folding ranges.
 
-use super::prefixes::Scope;
+use super::prefixes::{Scope, directive_runs};
 use crate::analysis::{Analysis, Encoding};
 use crate::features::navigation::uri;
 use crate::knowledge::{
@@ -55,9 +55,10 @@ fn written(text: &str, span: Span) -> &str {
 pub fn document_symbols(a: &Analysis, enc: Encoding) -> Vec<DocumentSymbol> {
     let text: &str = &a.text;
     let mut out = Vec::new();
-    if !a.parsed.prefixes.is_empty() {
-        let first = a.parsed.prefixes.first().unwrap().span;
-        let last = a.parsed.prefixes.last().unwrap().span;
+    // The symbol covers the first run of declarations and lists them all.
+    if let Some(run) = directive_runs(a).next() {
+        let first = run.decls[0].span;
+        let last = run.decls[run.decls.len() - 1].span;
         out.push(DocumentSymbol {
             name: "prefixes".into(),
             detail: Some(format!("{}", a.parsed.prefixes.len())),
@@ -393,8 +394,13 @@ pub fn folding_ranges(a: &Analysis) -> Vec<FoldingRange> {
             });
         }
     };
-    if let (Some(f), Some(l)) = (a.parsed.prefixes.first(), a.parsed.prefixes.last()) {
-        push(f.span.start, l.span.end, Some(FoldingRangeKind::Imports));
+    for run in directive_runs(a) {
+        let (first, last) = (&run.decls[0], &run.decls[run.decls.len() - 1]);
+        push(
+            first.span.start,
+            last.span.end,
+            Some(FoldingRangeKind::Imports),
+        );
     }
     for st in &a.parsed.statements {
         push(st.span.start, st.span.end, None);
@@ -585,6 +591,37 @@ mod tests {
         // A bracket that starts its line stays visible.
         let text = "<urn:s> <urn:p>\n  [ <urn:q>\n    \"\"\"a\n    b\"\"\"\n  ] .\n";
         assert_eq!(nested(text), [(0, 4), (1, 3)]);
+    }
+
+    /// A1/S8/S8-6, A1/A4/A4-15: declarations on both sides of a statement
+    /// fold as two runs, and the `prefixes` symbol covers the first run
+    /// only; neither holds the statement between them.
+    #[test]
+    fn each_run_of_declarations_folds_alone() {
+        let text = "@prefix a: <urn:a:> .\n<urn:s> <urn:p> 1 .\n@prefix b: <urn:b:> .\n";
+        let a = analysis("file:///t/doc.ttl", text);
+        let folds: Vec<(u32, u32)> = folding_ranges(&a)
+            .iter()
+            .map(|f| (f.start_line, f.end_line))
+            .collect();
+        assert!(
+            folds.iter().all(|&(s, e)| !(s..=e).contains(&1)),
+            "{folds:?}"
+        );
+        let symbols = document_symbols(&a, Encoding::Utf16);
+        let prefixes = symbols.iter().find(|s| s.name == "prefixes").unwrap();
+        assert_eq!(prefixes.range.end.line, 0, "{:?}", prefixes.range);
+        assert_eq!(prefixes.detail.as_deref(), Some("2"));
+        // Two runs of two lines each, with comments, `@base` and `VERSION`
+        // inside a run, fold one by one.
+        let text = "@prefix a: <urn:a:> .\n# why\n@base # here\n <urn:x> .\n<urn:s> <urn:p> 1 .\n@prefix b: <urn:b:> .\nVERSION \"1.2\"\n@prefix c: <urn:c:> .\n<urn:s> <urn:p> 2 .\n";
+        let a = analysis("file:///t/doc.ttl", text);
+        let imports: Vec<(u32, u32)> = folding_ranges(&a)
+            .iter()
+            .filter(|f| f.kind == Some(FoldingRangeKind::Imports))
+            .map(|f| (f.start_line, f.end_line))
+            .collect();
+        assert_eq!(imports, [(5, 7)]);
     }
 
     /// Whether a comment starts its line is found from the line, not from

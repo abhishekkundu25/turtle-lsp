@@ -149,6 +149,28 @@ describe("display (UTF-16 positions)", () => {
     assert.deepEqual(await s.request("textDocument/inlayHint", { textDocument: { uri }, range: wholeFile }), [])
     s.notify("workspace/didChangeConfiguration", { settings: { turtle: { inlayHints: { labels: "opaque" } } } })
   })
+
+  // A1/S8/S8-6: each run of declarations folds alone, and the `prefixes`
+  // symbol covers the first; neither hides the statement between them.
+  test("folding ranges: each run of prefix declarations folds alone", async () => {
+    const runs = path.join(dir, "runs.ttl")
+    const u = uriOf(runs)
+    const text = "@prefix a: <urn:a:> .\n# why\n@prefix b: <urn:b:> .\n<urn:s> <urn:p> 1 .\n@prefix c: <urn:c:> .\n@prefix d: <urn:d:> .\n"
+    s.open(u, text)
+    await s.diagnosticsFor(u)
+    const folds = await s.request("textDocument/foldingRange", { textDocument: { uri: u } })
+    assert.deepEqual(
+      folds.filter((f) => f.kind === "imports").map((f) => [f.startLine, f.endLine]),
+      [
+        [0, 2],
+        [4, 5],
+      ],
+    )
+    const symbols = await s.request("textDocument/documentSymbol", { textDocument: { uri: u } })
+    const prefixes = symbols.find((x) => x.name === "prefixes")
+    assert.deepEqual([prefixes.range.start.line, prefixes.range.end.line, prefixes.detail], [0, 2, "4"])
+    s.close(u)
+  })
 })
 
 describe("display (UTF-8 positions, initializationOptions)", () => {
