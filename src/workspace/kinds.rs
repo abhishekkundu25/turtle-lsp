@@ -1,14 +1,16 @@
 //! What kind of file a path names, from one table ([`ROWS`]).
 //!
 //! A row is an extension or a whole file name, the kind it gives and its
-//! letter-case rule: RDF, import-source and JSON extensions are read in any
-//! case (`Data.TTL` is Turtle), SPARQL extensions and the catalog's name only
-//! as written (`a.RQ` is not SPARQL). The extension is what follows the last
-//! `.` of the last part of a path or URI (after the last `/` or `\`). Every
-//! row is a file the server watches: `server::WATCHED_FILES` is the glob of
-//! all rows, and a test checks it. `Syntax::from_extension` and
+//! letter-case rule: every extension is read in any case (`Data.TTL` is
+//! Turtle, `q.RQ` is SPARQL), the catalog's name only as written. The
+//! extension is what follows the last `.` of the last part of a path or URI
+//! (after the last `/` or `\`). Every row is a file the server watches:
+//! [`watched_glob`] is the glob of all rows. `Syntax::from_extension` and
 //! `Syntax::by_content` keep their own lists, as the syntax core cannot read
 //! the workspace; a test checks them against the RDF and ontology rows.
+//! `data/file-kinds.json` is the table for the clients (VS Code, JetBrains,
+//! Neovim, the browser), which cannot read this file; a test holds it equal
+//! to [`ROWS`].
 
 use crate::imports::CATALOG_FILE;
 use crate::syntax::Syntax;
@@ -67,7 +69,7 @@ const fn ext(ext: &'static str, kind: FileKind, case: Case) -> Row {
     }
 }
 
-/// Every kind of file the server reads, in the order of `WATCHED_FILES`.
+/// Every kind of file the server reads, in the order of [`watched_glob`].
 pub(crate) const ROWS: &[Row] = &[
     ext("ttl", FileKind::Rdf(Syntax::Turtle), Case::Any),
     ext("turtle", FileKind::Rdf(Syntax::Turtle), Case::Any),
@@ -80,9 +82,9 @@ pub(crate) const ROWS: &[Row] = &[
     ext("owl", FileKind::Ontology, Case::Any),
     ext("ofn", FileKind::Rdf(Syntax::OwlFunctional), Case::Any),
     ext("owx", FileKind::Rdf(Syntax::OwlXml), Case::Any),
-    ext("rq", FileKind::Sparql, Case::Exact),
-    ext("sparql", FileKind::Sparql, Case::Exact),
-    ext("ru", FileKind::Sparql, Case::Exact),
+    ext("rq", FileKind::Sparql, Case::Any),
+    ext("sparql", FileKind::Sparql, Case::Any),
+    ext("ru", FileKind::Sparql, Case::Any),
     Row {
         pattern: Pattern::Name(CATALOG_FILE),
         kind: FileKind::Catalog,
@@ -133,12 +135,12 @@ pub(crate) fn is_rdf_file(path: &Path) -> bool {
 }
 
 /// Whether a path or URI names a SPARQL file: `.rq`, `.sparql` or `.ru`, in
-/// lower case.
+/// any letter case.
 pub(crate) fn is_sparql_name(path: &str) -> bool {
     FileKind::of(path) == Some(FileKind::Sparql)
 }
 
-/// A SPARQL file: `.rq`, `.sparql` or `.ru`, in lower case.
+/// A SPARQL file: `.rq`, `.sparql` or `.ru`, in any letter case.
 pub(crate) fn is_sparql_path(path: &Path) -> bool {
     FileKind::of_path(path) == Some(FileKind::Sparql)
 }
@@ -163,15 +165,40 @@ pub(super) fn is_watched_file(path: &Path) -> bool {
     FileKind::of_path(path).is_some()
 }
 
+/// The glob the client is asked to report changes of: every row, a row read
+/// in any case with a class per letter (`*.[tT][tT][lL]`).
+pub(crate) fn watched_glob() -> String {
+    let parts: Vec<String> = ROWS
+        .iter()
+        .map(|row| {
+            let (Pattern::Extension(text) | Pattern::Name(text)) = row.pattern;
+            let text: String = text
+                .chars()
+                .map(|c| match row.case {
+                    Case::Any if c.is_ascii_alphabetic() => {
+                        format!("[{c}{}]", c.to_ascii_uppercase())
+                    }
+                    _ => c.to_string(),
+                })
+                .collect();
+            match row.pattern {
+                Pattern::Extension(_) => format!("*.{text}"),
+                Pattern::Name(_) => text,
+            }
+        })
+        .collect();
+    format!("**/{{{}}}", parts.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::WATCHED_FILES;
     use crate::workspace::DocKind;
 
     /// The predicates as they were before the table (the RDF one under its
     /// new name), kept to check that every path keeps its kind, except
-    /// `.owl` and `.rdf`, which became RDF files on purpose.
+    /// `.owl` and `.rdf`, which became RDF files on purpose, and SPARQL
+    /// extensions not in lower case, which became SPARQL on purpose.
     mod before {
         use crate::syntax::Syntax;
         use std::path::Path;
@@ -203,18 +230,6 @@ mod tests {
         }
     }
 
-    /// The glob of every row, as `WATCHED_FILES` writes it.
-    fn glob() -> String {
-        let parts: Vec<String> = ROWS
-            .iter()
-            .map(|row| match row.pattern {
-                Pattern::Extension(ext) => format!("*.{ext}"),
-                Pattern::Name(name) => name.to_string(),
-            })
-            .collect();
-        format!("**/{{{}}}", parts.join(","))
-    }
-
     /// The row's text in another letter case.
     fn upper(row: &Row) -> String {
         match row.pattern {
@@ -230,9 +245,140 @@ mod tests {
         }
     }
 
+    /// The row's text with its first letter in upper case.
+    fn mixed(row: &Row) -> String {
+        let (Pattern::Extension(text) | Pattern::Name(text)) = row.pattern;
+        let text = text[..1].to_ascii_uppercase() + &text[1..];
+        match row.pattern {
+            Pattern::Extension(_) => format!("a.{text}"),
+            Pattern::Name(_) => text,
+        }
+    }
+
+    /// Whether `path` matches `glob` in the LSP glob grammar: `**/`, `*`,
+    /// `{a,b}` (not nested) and `[...]`.
+    fn glob_matches(glob: &str, path: &str) -> bool {
+        if let Some(rest) = glob.strip_prefix("**/") {
+            return glob_matches(rest, path)
+                || path
+                    .split_once('/')
+                    .is_some_and(|(_, tail)| glob_matches(glob, tail));
+        }
+        if let Some(group) = glob.strip_prefix('{') {
+            let (alternatives, rest) = group.split_once('}').unwrap();
+            return alternatives
+                .split(',')
+                .any(|alt| glob_matches(&format!("{alt}{rest}"), path));
+        }
+        if let Some(rest) = glob.strip_prefix('*') {
+            return glob_matches(rest, path)
+                || path
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c != '/' && glob_matches(glob, &path[c.len_utf8()..]));
+        }
+        let Some(c) = path.chars().next() else {
+            return glob.is_empty();
+        };
+        let (fits, rest) = match glob.strip_prefix('[') {
+            Some(class) => {
+                let (class, rest) = class.split_once(']').unwrap();
+                (class.contains(c), rest)
+            }
+            None => (glob.starts_with(c), glob.get(c.len_utf8()..).unwrap_or("")),
+        };
+        fits && glob_matches(rest, &path[c.len_utf8()..])
+    }
+
+    /// The fixture's name for a kind.
+    fn kind_name(kind: FileKind) -> String {
+        match kind {
+            FileKind::Rdf(s) => format!(
+                "rdf/{}",
+                match s {
+                    Syntax::Turtle => "turtle",
+                    Syntax::TriG => "trig",
+                    Syntax::NTriples => "ntriples",
+                    Syntax::NQuads => "nquads",
+                    Syntax::JsonLd => "jsonld",
+                    Syntax::RdfXml => "rdfxml",
+                    Syntax::OwlFunctional => "ofn",
+                    Syntax::OwlXml => "owx",
+                }
+            ),
+            FileKind::Sparql => "sparql".into(),
+            FileKind::Ontology => "ontology".into(),
+            FileKind::Catalog => "catalog".into(),
+            FileKind::Json => "json".into(),
+        }
+    }
+
+    /// `data/file-kinds.json`, the table the clients read, is this table:
+    /// row for row, in order, and the `languageId` of a document's row gives
+    /// the server that row's kind.
     #[test]
-    fn watched_files_is_the_glob_of_the_table() {
-        assert_eq!(WATCHED_FILES, glob());
+    fn the_table_is_the_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/file-kinds.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let fixture: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        assert_eq!(fixture.len(), ROWS.len());
+        for (row, entry) in ROWS.iter().zip(&fixture) {
+            let (pattern, matched) = match row.pattern {
+                Pattern::Extension(ext) => (ext, "extension"),
+                Pattern::Name(name) => (name, "name"),
+            };
+            let case = match row.case {
+                Case::Any => "any",
+                Case::Exact => "exact",
+            };
+            let language = entry["languageId"].as_str().unwrap();
+            let seen = serde_json::json!({
+                "pattern": pattern,
+                "match": matched,
+                "kind": kind_name(row.kind),
+                "case": case,
+                "languageId": language,
+            });
+            assert_eq!(entry, &seen);
+            let uri = format!("file:///w/{}", lower(row));
+            let doc = match row.kind {
+                FileKind::Rdf(s) => DocKind::Rdf(s),
+                FileKind::Sparql => DocKind::Sparql,
+                FileKind::Ontology => DocKind::Rdf(Syntax::of_content("")),
+                FileKind::Catalog | FileKind::Json => continue,
+            };
+            assert_eq!(DocKind::of(Some(language), &uri, ""), doc, "{uri}");
+        }
+    }
+
+    /// The client reports a change of a file exactly when the server reads
+    /// that kind of file: each row in lower, upper and mixed case, and names
+    /// of no kind.
+    #[test]
+    fn a_name_is_watched_exactly_when_the_table_gives_it_a_kind() {
+        let glob = watched_glob();
+        let others = [
+            "notes.txt",
+            "a.xml",
+            "ttl",
+            "a.ttl.bak",
+            "a.tt",
+            "a.ttll",
+            "Catalog-v001.xml",
+            "catalog.xml",
+            "a.jso",
+        ];
+        let names = ROWS
+            .iter()
+            .flat_map(|row| [lower(row), upper(row), mixed(row)])
+            .chain(others.iter().map(|s| s.to_string()));
+        for name in names {
+            for path in [name.clone(), format!("w/sub/{name}")] {
+                let kind = FileKind::of(&path);
+                assert_eq!(glob_matches(&glob, &path), kind.is_some(), "{path} {glob}");
+            }
+        }
+        assert!(glob_matches(&glob, "w/Data.TTL"), "{glob}");
     }
 
     /// Changed on purpose with the `Ontology` rows: `from_extension` reads
@@ -314,9 +460,9 @@ mod tests {
             ("a.rq", Some(Sparql)),
             ("/w/q.sparql", Some(Sparql)),
             ("/w/u.ru", Some(Sparql)),
-            ("a.RQ", None),
-            ("/w/q.Sparql", None),
-            ("/w/u.RU", None),
+            ("a.RQ", Some(Sparql)),
+            ("/w/q.Sparql", Some(Sparql)),
+            ("/w/u.RU", Some(Sparql)),
             ("a.json", Some(Json)),
             ("/w/A.JSON", Some(Json)),
             ("/w/turtle-lsp.json", Some(Json)),
@@ -346,10 +492,24 @@ mod tests {
                 "{path}"
             );
             assert_eq!(is_catalog(p), kind == Some(Catalog), "{path}");
-            assert_eq!(is_sparql_name(path), before::is_sparql_name(path), "{path}");
-            assert_eq!(is_sparql_path(p), before::is_sparql_name(path), "{path}");
+            let sparql = kind == Some(Sparql);
+            let any_case = |old: bool| old || sparql;
+            assert_eq!(
+                is_sparql_name(path),
+                any_case(before::is_sparql_name(path)),
+                "{path}"
+            );
+            assert_eq!(
+                is_sparql_path(p),
+                any_case(before::is_sparql_name(path)),
+                "{path}"
+            );
             assert_eq!(is_import_source(p), before::is_import_source(p), "{path}");
-            assert_eq!(is_watched_file(p), before::is_watched_file(p), "{path}");
+            assert_eq!(
+                is_watched_file(p),
+                any_case(before::is_watched_file(p)),
+                "{path}"
+            );
         }
     }
 }

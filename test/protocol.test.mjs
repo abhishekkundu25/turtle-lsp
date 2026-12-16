@@ -183,6 +183,30 @@ describe("cancellation", () => {
 })
 
 describe("file watchers", () => {
+  // A matcher for the LSP glob grammar a watcher uses: `**/`, `*`, `?`, `{a,b}`
+  // and `[...]`, matched against a whole relative path.
+  function globMatcher(glob) {
+    let re = ""
+    for (let i = 0; i < glob.length; i++) {
+      const c = glob[i]
+      if (glob.startsWith("**/", i)) {
+        re += "(?:.*/)?"
+        i += 2
+      } else if (c === "*") re += "[^/]*"
+      else if (c === "?") re += "[^/]"
+      else if (c === "{") re += "(?:"
+      else if (c === "}") re += ")"
+      else if (c === ",") re += "|"
+      else if (c === "[") {
+        const end = glob.indexOf("]", i)
+        re += glob.slice(i, end + 1)
+        i = end
+      } else re += c.replace(/[.+^$()|\\]/g, "\\$&")
+    }
+    const compiled = new RegExp(`^${re}$`)
+    return (p) => compiled.test(p)
+  }
+
   test("the client is asked for RDF files, queries, JSON contexts and every deletion (folders)", async () => {
     const s = await startServer({
       capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
@@ -196,14 +220,37 @@ describe("file watchers", () => {
       const { registrations } = reg.params
       assert.deepEqual(registrations.map((r) => r.method), ["workspace/didChangeWatchedFiles"])
       const watchers = registrations[0].registerOptions.watchers
-      const files = watchers.find((w) => w.kind === undefined).globPattern
+      const files = globMatcher(watchers.find((w) => w.kind === undefined).globPattern)
       for (const ext of ["ttl", "turtle", "trig", "nt", "nq", "jsonld", "json", "rdf", "owl", "rq", "sparql", "ru"]) {
-        assert.ok(files.includes(`*.${ext}`), `${ext} is not watched: ${files}`)
+        assert.ok(files(`w/a.${ext}`), `${ext} is not watched`)
       }
-      assert.ok(files.includes("catalog-v001.xml"), files)
+      assert.ok(files("w/catalog-v001.xml"))
       // A deleted or renamed folder takes its files with it, and a file glob
       // does not report that: deletions of anything are asked for (kind 4).
       assert.ok(watchers.some((w) => w.globPattern === "**/*" && w.kind === 4), JSON.stringify(watchers))
+    } finally {
+      await s.stop()
+    }
+  })
+
+  test("the watcher the server registers matches every file kind in any letter case the table reads", async () => {
+    const s = await startServer({
+      capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+    })
+    try {
+      let reg
+      for (let i = 0; i < 80 && !reg; i++) {
+        reg = s.serverRequests.find((r) => r.method === "client/registerCapability")
+        if (!reg) await sleep(25)
+      }
+      const watchers = reg.params.registrations[0].registerOptions.watchers
+      const files = globMatcher(watchers.find((w) => w.kind === undefined).globPattern)
+      for (const name of ["Data.TTL", "Onto.OWL", "ctx.JSON", "a.ttl", "catalog-v001.xml", "q.RQ", "u.Ru", "o.Ofn"]) {
+        assert.ok(files(`w/sub/${name}`), `${name} is not watched`)
+      }
+      for (const name of ["notes.txt", "Catalog-v001.xml", "a.ttl.bak", "x.xml"]) {
+        assert.equal(files(`w/${name}`), false, `${name} is watched`)
+      }
     } finally {
       await s.stop()
     }
