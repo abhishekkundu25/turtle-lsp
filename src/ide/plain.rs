@@ -32,7 +32,7 @@ pub(super) fn plain_text(md: &str) -> String {
             s.find(":_ ").map(|q| q + 1)
         };
         if let (Some(p), Some(q)) = (open, close)
-            && q > p + 1
+            && q > p
         {
             s = format!("{}{}{}", &s[..p], &s[p + 1..q], &s[q + 1..]);
         }
@@ -86,6 +86,30 @@ mod tests {
                 "- _From the built-in vocabulary:_ rdf:_3, ex:a_b",
                 "- From the built-in vocabulary: rdf:_3, ex:a_b",
             ),
+            // The other lines of hover's Inferred section and its notes.
+            (
+                "\n\n**Inferred:** _reasoning is running_",
+                "\n\nInferred: reasoning is running",
+            ),
+            (
+                "- **ex:A** · _no proof found_\n- **ex:B** · _proof search stopped at its time limit_",
+                "- ex:A · no proof found\n- ex:B · proof search stopped at its time limit",
+            ),
+            (
+                "- **ex:C19**\n- _and 5 more_\n\n_The proof is still being worked out; hover again._",
+                "- ex:C19\n- and 5 more\n\nThe proof is still being worked out; hover again.",
+            ),
+            (
+                "\n\n_TurbOWL inferred more than 5 triples (`turtle.reasoning.maxTriples`): \
+                 only those were read, so this list may be incomplete._",
+                "\n\nTurbOWL inferred more than 5 triples (turtle.reasoning.maxTriples): \
+                 only those were read, so this list may be incomplete.",
+            ),
+            (
+                "\n\n_From the my_onto vocabulary_\n  - `ex:b a ex:B` · _base_",
+                "\n\nFrom the my_onto vocabulary\n  - ex:b a ex:B · base",
+            ),
+            ("__", ""),
         ] {
             assert_eq!(plain_text(md), plain, "{md}");
         }
