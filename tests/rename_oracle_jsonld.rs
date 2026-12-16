@@ -350,3 +350,133 @@ fn a_map_key_is_no_use_of_the_index_property() {
     );
     assert_eq!(w.prepare("a.jsonld", "\"regular\"", 3), Ok(None));
 }
+
+/// A1/S3/S3-01: a context file whose own `@context` names another context.
+#[test]
+fn a_prefix_of_a_context_file_that_names_another_context_is_renamed_everywhere() {
+    let files = [
+        (
+            "base.jsonld",
+            r#"{"@context": {"schema": "https://schema.org/"}}"#,
+        ),
+        (
+            "ctx.jsonld",
+            r#"{"@context": ["base.jsonld", {"ex": "http://example.org/", "knows": {"@id": "ex:knows", "@type": "@id"}}]}"#,
+        ),
+        (
+            "doc.jsonld",
+            r#"{"@context": "ctx.jsonld", "@id": "ex:a", "knows": "ex:b", "schema:name": "A"}"#,
+        ),
+        (
+            "other.jsonld",
+            r#"{"@context": "ctx.jsonld", "@id": "ex:c", "knows": "ex:a"}"#,
+        ),
+    ];
+    let doc = [
+        "<http://example.org/a> <http://example.org/knows> <http://example.org/b> .",
+        "<http://example.org/a> <https://schema.org/name> \"A\" .",
+    ];
+    let other = ["<http://example.org/c> <http://example.org/knows> <http://example.org/a> ."];
+    let mut w = Workspace::new("ctx-names-ctx", &files);
+    w.assert_graph("doc.jsonld", &doc);
+    w.assert_graph("other.jsonld", &other);
+    let outcome = w.rename("doc.jsonld", "ex:a", 1, "ns");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec![
+            "ctx.jsonld".into(),
+            "doc.jsonld".into(),
+            "other.jsonld".into()
+        ])
+    );
+    w.assert_graph("doc.jsonld", &doc);
+    w.assert_graph("other.jsonld", &other);
+    // No use keeps the old prefix.
+    for (name, text) in files {
+        assert_eq!(
+            w.text(name),
+            text.replace("\"ex\"", "\"ns\"").replace("\"ex:", "\"ns:"),
+            "{name}"
+        );
+    }
+}
+
+/// A1/A2/A2-02 (A1/S3/S3-05): a prefix of the same name in another context
+/// is another prefix; what is written with it stays.
+#[test]
+fn a_prefix_rename_leaves_another_contexts_terms() {
+    let doc = r#"{"@context": {"ex": "http://a/"}, "@id": "urn:s", "ex:p": {"@context": {"ex": "http://b/", "ex:q": {"@type": "@id"}}, "@type": "ex:T", "ex:q": "urn:o"}}"#;
+    let graph = [
+        "<urn:s> <http://a/p> _:b0 .",
+        "_:b0 <http://b/q> <urn:o> .",
+        "_:b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://b/T> .",
+    ];
+    let mut w = Workspace::new("two-prefixes", &[("a.jsonld", doc)]);
+    w.assert_graph("a.jsonld", &graph);
+    let outcome = w.rename("a.jsonld", "\"ex\": \"http://a/\"", 2, "z");
+    assert_eq!(outcome, Outcome::Edited(vec!["a.jsonld".into()]));
+    w.assert_graph("a.jsonld", &graph);
+    assert_eq!(
+        w.text("a.jsonld"),
+        doc.replace("\"ex\": \"http://a/\"", "\"z\": \"http://a/\"")
+            .replace("\"ex:p\"", "\"z:p\"")
+    );
+}
+
+/// A1/S3/S3-03: a definition no use goes through has the IRI too.
+#[test]
+fn an_unused_definition_follows_an_iri_rename() {
+    let onto = "@prefix ex: <http://example.org/> .\nex:name a ex:Property .\n";
+    let context = r#"{"@context": {"ex": "http://example.org/", "name": "ex:name"}}"#;
+    let data = r#"{"@context": ["context.jsonld", {"title": "ex:name", "fullName": {"@id": "http://example.org/name"}}], "@id": "ex:a", "name": "A"}"#;
+    let renamed = |text: &str| {
+        text.replace("ex:name", "ex:label")
+            .replace("example.org/name", "example.org/label")
+    };
+    // The document uses one of three terms of the IRI, the one of the
+    // context file: the two of its own context follow.
+    let mut w = Workspace::new(
+        "unused-def",
+        &[
+            ("onto.ttl", onto),
+            ("context.jsonld", context),
+            ("data.jsonld", data),
+        ],
+    );
+    let outcome = w.rename("onto.ttl", "ex:name", 4, "ex:label");
+    assert_eq!(
+        outcome,
+        Outcome::Edited(vec![
+            "context.jsonld".into(),
+            "data.jsonld".into(),
+            "onto.ttl".into()
+        ])
+    );
+    w.assert_graph(
+        "data.jsonld",
+        &["<http://example.org/a> <http://example.org/label> \"A\" ."],
+    );
+    assert_eq!(w.text("context.jsonld"), renamed(context));
+    assert_eq!(w.text("data.jsonld"), renamed(data));
+}
+
+/// B1/S3/S3-N1: the two equal copies of a protected term's definition are
+/// renamed together, so the second is still the first defined again.
+#[test]
+fn a_protected_term_defined_twice_is_renamed_in_both_copies() {
+    let context = r#"{"@version": 1.1, "@protected": true, "ex": "http://example.org/",
+      "child": {"@id": "ex:child", "@context": {"name": "ex:name", "full": {"@id": "ex:full", "@nest": "name"}}}}"#;
+    let text = format!(
+        "{{\n  \"@context\": [\n    {context},\n    {context}\n  ],\n  \"@id\": \"ex:a\",\n  \"child\": {{\"@id\": \"ex:b\", \"name\": \"B\"}}\n}}\n"
+    );
+    let mut w = Workspace::new("protected-copies", &[("d.jsonld", &text)]);
+    let graph = [
+        "<http://example.org/a> <http://example.org/child> <http://example.org/b> .",
+        "<http://example.org/b> <http://example.org/name> \"B\" .",
+    ];
+    w.assert_graph("d.jsonld", &graph);
+    let outcome = w.rename("d.jsonld", "\"name\": \"B\"", 3, "label");
+    assert_eq!(outcome, Outcome::Edited(vec!["d.jsonld".into()]));
+    w.assert_graph("d.jsonld", &graph);
+    assert_eq!(w.text("d.jsonld"), text.replace("\"name\"", "\"label\""));
+}
