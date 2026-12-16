@@ -1336,22 +1336,35 @@ check("a renamed buffer turtle_lsp does not serve walks no root", function()
   assert(ok, err)
 end)
 
--- vim.NIL is how vim.lsp.config takes a key away. Neovim then starts no new
--- client of the configuration (it wants a table), but the running ones stay.
-check("a config without root markers: a rename keeps the client and raises no error", function()
+-- A configuration whose root_markers is set to vim.NIL: Neovim starts no
+-- new client of it by file type (it wants a table), but the running clients
+-- stay, and the plugin, which then does not know the roots, keeps each
+-- buffer with its client.
+check("a config without root markers: a rename or a detach keeps the client and raises no error", function()
   local base = temp_dir()
   local markers = vim.lsp.config["turtle_lsp"].root_markers
   local ok, err = pcall(function()
     vim.fn.mkdir(base .. "/p/.git", "p")
     vim.fn.writefile({ triple }, base .. "/p/a.ttl")
+    local rdf = { '<?xml version="1.0"?>', '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>' }
+    vim.fn.writefile(rdf, base .. "/p/o.owl")
+    vim.fn.writefile(rdf, base .. "/p/q.owl")
     local b, c = open(base .. "/p/a.ttl")
+    local o, co = open(base .. "/p/o.owl")
     vim.lsp.config("turtle_lsp", { root_markers = vim.NIL })
+    vim.api.nvim_set_current_buf(b)
     vim.v.errmsg = ""
     local renamed_ok, why = pcall(vim.cmd, "silent file " .. vim.fn.fnameescape(base .. "/p/b.ttl"))
     assert(renamed_ok and vim.v.errmsg == "", "rename: " .. tostring(why) .. " " .. vim.v.errmsg)
-    vim.wait(100)
+    vim.lsp.buf_detach_client(o, co.id)
+    vim.wait(200)
+    assert(vim.v.errmsg == "", "detach: " .. vim.v.errmsg)
     local cs = clients_of(b)
     assert(#cs == 1 and cs[1].id == c.id, "the renamed buffer's clients: " .. #cs)
+    cs = clients_of(o)
+    assert(#cs == 1 and cs[1].id == co.id, "the detached ontology buffer's clients: " .. #cs)
+    local q_ok, q_why = pcall(open, base .. "/p/q.owl")
+    assert(q_ok and vim.v.errmsg == "", "open: " .. tostring(q_why) .. " " .. vim.v.errmsg)
   end)
   vim.lsp.config("turtle_lsp", { root_markers = markers })
   wipe_under(base)

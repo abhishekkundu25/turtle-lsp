@@ -39,11 +39,12 @@ local function xml(buf)
   return name:match("%.owl$") or name:match("%.rdf$") or name:match("%.owx$")
 end
 
--- The root of `buf` by the root markers; nil when it has none, or the
--- configuration has no root markers (vim.NIL takes them away).
-local function marked_root(buf)
+-- Whether `buf`'s name has `client`'s root. With root markers that are not
+-- a table (a configuration set to vim.NIL), the plugin does not know the
+-- roots: every client keeps its buffers.
+local function same_root(client, buf)
   local markers = vim.lsp.config.turtle_lsp.root_markers
-  return type(markers) == "table" and vim.fs.root(buf, markers) or nil
+  return type(markers) ~= "table" or client.root_dir == vim.fs.root(buf, markers)
 end
 
 -- Whether `buf` is an ontology buffer the client should serve now.
@@ -109,7 +110,7 @@ vim.api.nvim_create_autocmd("LspDetach", {
       end
       -- The root of its name unchanged: the same client again (no other
       -- client serves a buffer outside any project).
-      if wanted(args.buf) and client.root_dir == marked_root(args.buf) then
+      if wanted(args.buf) and same_root(client, args.buf) then
         vim.lsp.buf_attach_client(args.buf, client.id)
       else
         start_xml(args.buf)
@@ -126,15 +127,13 @@ local roots = vim.api.nvim_create_augroup("turtle_lsp_roots", { clear = true })
 vim.api.nvim_create_autocmd("BufFilePost", {
   group = roots,
   callback = function(args)
-    local clients = vim.lsp.get_clients({ bufnr = args.buf, name = "turtle_lsp", _uninitialized = true })
-    -- Without root markers the plugin does not know the roots: the clients stay.
-    if not vim.lsp.is_enabled("turtle_lsp") or #clients == 0 or type(vim.lsp.config.turtle_lsp.root_markers) ~= "table" then
+    if not vim.lsp.is_enabled("turtle_lsp") then
       return
     end
-    local root = marked_root(args.buf)
     local moved = false
-    for _, c in ipairs(clients) do
-      if c.root_dir ~= root then
+    -- A buffer the plugin does not serve has no client here: no root walk.
+    for _, c in ipairs(vim.lsp.get_clients({ bufnr = args.buf, name = "turtle_lsp", _uninitialized = true })) do
+      if not same_root(c, args.buf) then
         vim.lsp.buf_detach_client(args.buf, c.id)
         moved = true
       end

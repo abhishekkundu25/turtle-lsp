@@ -20,7 +20,8 @@ return {
   -- another such file; a file type set again (twice in one tick, too) starts
   -- no second one.
   root_dir = function(buf, on_dir)
-    local dir = vim.fs.root(buf, vim.lsp.config.turtle_lsp.root_markers)
+    local markers = vim.lsp.config.turtle_lsp.root_markers
+    local dir = type(markers) == "table" and vim.fs.root(buf, markers) or nil
     if dir then
       return on_dir(dir)
     end
