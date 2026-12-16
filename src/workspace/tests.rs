@@ -1271,6 +1271,84 @@ fn a_prefix_file_in_another_letter_case_is_treated_the_same_on_every_volume() {
     }
 }
 
+/// Found by the replay oracle on Windows: a prefixes.ttl is saved, and
+/// within one tick of the file system's clock it is written again with
+/// other text of the same length (in place, or deleted and made again).
+/// Its modification time and its length are those of the save, and the
+/// event is still a change: what the file says counts, not its stamp.
+#[test]
+fn a_prefix_file_rewritten_within_one_tick_of_the_clock_is_read_again() {
+    let one = "@prefix ex: <http://example.org/one#> .\n";
+    let two = "@prefix ex: <http://example.org/two#> .\n";
+    for deleted_first in [false, true] {
+        let root = TempDir::new("prefix-same-stamp");
+        let pf = write(&root.0, "prefixes.ttl", one);
+        let a = write(&root.0, "a.ttl", "ex:Thing a ex:Class .\n");
+        let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+        ws.index_paths(vec![pf.clone(), a.clone()]);
+        ws.open_doc(uri(&pf), one.into(), 1);
+        ws.change_doc(&uri(&pf), 2, vec![full(two)], Encoding::Utf16);
+        std::fs::write(&pf, two).unwrap();
+        let fx = ws.save_doc(&uri(&pf));
+        apply_reparse(&mut ws, fx);
+        assert!(ws.knowledge().is_described("http://example.org/two#Thing"));
+
+        let saved_at = std::fs::metadata(&pf).unwrap().modified().unwrap();
+        let mut events = vec![(pf.clone(), Change::Changed)];
+        if deleted_first {
+            std::fs::remove_file(&pf).unwrap();
+            events = vec![(pf.clone(), Change::Deleted), (pf.clone(), Change::Created)];
+        }
+        std::fs::write(&pf, one).unwrap();
+        let file = std::fs::File::options().write(true).open(&pf).unwrap();
+        file.set_modified(saved_at).unwrap();
+        drop(file);
+        let fx = ws.files_changed(&events);
+        apply_reparse(&mut ws, fx);
+        assert!(
+            ws.knowledge().is_described("http://example.org/one#Thing"),
+            "deleted first: {deleted_first}"
+        );
+        // The same event again, the file as it is: no change.
+        let echo = ws.files_changed(&[(pf, Change::Changed)]);
+        assert_eq!(echo, Effects::default(), "deleted first: {deleted_first}");
+    }
+}
+
+/// Found by the replay oracle with a clock that does not move: a
+/// prefixes.ttl is deleted and made again as it was (a checkout and back),
+/// and before any event comes a file below it is read, without the
+/// prefixes. The events come late and find the file saying what it said;
+/// they are a change all the same, for what was read meanwhile.
+#[test]
+fn a_prefix_file_deleted_and_made_again_as_it_was_reaches_what_was_read_meanwhile() {
+    let root = TempDir::new("prefix-gone-and-back");
+    let one = "@prefix ex: <http://example.org/one#> .\n";
+    let pf = write(&root.0, "prefixes.ttl", one);
+    let a = write(&root.0, "a.ttl", "ex:a ex:p ex:b .\n");
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![pf.clone(), a.clone()]);
+    ws.files_changed(&[(pf.clone(), Change::Changed)]);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+
+    std::fs::remove_file(&pf).unwrap();
+    // An event elsewhere empties the folder cache; then `a.ttl` is read.
+    let other = write(
+        &root.0,
+        "other/prefixes.ttl",
+        "@prefix o: <http://o.org/> .\n",
+    );
+    ws.files_changed(&[(other, Change::Created)]);
+    std::fs::write(&a, "ex:a ex:p ex:c .\n").unwrap();
+    ws.files_changed(&[(a.clone(), Change::Changed)]);
+    assert_eq!(undeclared(&mut ws, &a), 3, "read while the file was gone");
+
+    std::fs::write(&pf, one).unwrap();
+    let fx = ws.files_changed(&[(pf.clone(), Change::Deleted), (pf, Change::Created)]);
+    apply_reparse(&mut ws, fx);
+    assert_eq!(undeclared(&mut ws, &a), 0);
+}
+
 /// The name rule holds after the first lookup too. On a volume that
 /// ignores letter case, `prefixes.ttl` still opens the file after it was
 /// renamed to `Prefixes.ttl`, with the stamp it had: the rename is the end

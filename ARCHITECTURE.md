@@ -369,8 +369,10 @@ was read with prefixes or a context that changed since.
 return nothing.
 
 A `prefixes.ttl` has two states. The saved one is the file's
-(`PrefixEntry`, with its stamp): the closed files read it, and a save or a
-change on disk updates it. The live one is the open buffer's
+(`PrefixEntry`): the closed files read it, and a save or a change on disk
+updates it. Whether an event is a change is told by what the file says,
+not by its modification time and length: two writes within one tick of
+the file system's clock have one stamp. The live one is the open buffer's
 (`Workspace::live_prefixes`, by directory): the open documents below it
 read it as you type. An edit outdates only the open documents whose
 prefixes it changes. The name is `prefixes.ttl` exactly
