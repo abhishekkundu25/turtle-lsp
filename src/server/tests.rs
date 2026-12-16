@@ -1432,6 +1432,60 @@ fn a_shacl_thread_that_cannot_start_stops_the_validation_and_says_why() {
     assert!(server.shacl.is_current(&outcome));
 }
 
+/// A query run whose thread cannot start is answered once, with the
+/// error: its progress ends, its lens runs the query again, and a cancel
+/// after it answers nothing more.
+#[test]
+fn a_query_thread_that_cannot_start_answers_its_request_once() {
+    let (here, host) = wire::memory();
+    let (mut server, _, _) = Server::configure(
+        here,
+        json!({"capabilities": {
+            "window": {"workDoneProgress": true},
+            "workspace": {"codeLens": {"refreshSupport": true}}
+        }}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    server.merge_index(Ok(Vec::new()));
+    let uri = "file:///w/q.rq";
+    server
+        .handle(notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "sparql", "version": 1, "text": "ASK {}"}}),
+        ))
+        .unwrap();
+    let command = |id: i32, command: &str| {
+        Message::Request(Request::new(
+            id.into(),
+            "workspace/executeCommand".into(),
+            json!({"command": command, "arguments": [uri]}),
+        ))
+    };
+    worker::failing_starts(|| server.handle(command(1, run_query::RUN_QUERY))).unwrap();
+    server.handle(command(2, run_query::CANCEL_QUERY)).unwrap();
+    let sent: Vec<Message> = host.try_iter().collect();
+    let answers = sent
+        .iter()
+        .filter(|m| matches!(m, Message::Response(r) if r.id == 1.into()))
+        .count();
+    assert_eq!(answers, 1, "{sent:?}");
+    let mut lenses = [CodeLens {
+        range: Range::default(),
+        command: Some(lsp_types::Command::new(
+            run_query::RUN_QUERY_TITLE.into(),
+            run_query::RUN_QUERY.into(),
+            None,
+        )),
+        data: None,
+    }];
+    server.queries.lenses(uri, &mut lenses);
+    assert_eq!(
+        lenses[0].command.as_ref().unwrap().command,
+        run_query::RUN_QUERY
+    );
+}
+
 /// Each answer is the text of the `Value` the same result makes (what
 /// lsp-server wrote): the result itself, not wrapped or reordered.
 #[test]

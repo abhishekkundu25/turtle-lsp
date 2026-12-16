@@ -87,7 +87,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Run the SPARQL query of a document over the workspace (the "▶ Run query"
@@ -417,6 +417,7 @@ impl State {
         }
         let out = self.done_tx.clone();
         let stem = self.stem_for(&uri);
+        let start_uri = uri.clone();
         let job = Arc::new(job);
         let failed = job.clone();
         self.spawn
@@ -434,15 +435,30 @@ impl State {
                     });
                 },
             )
-            .map_err(|e| (ErrorCode::InternalError, e.to_string()))?;
+            .map_err(|e| {
+                // As a stop: the run is gone; the caller answers the error.
+                let _ = self.stop(&start_uri, "Could not start", c, p);
+                (ErrorCode::InternalError, e.to_string())
+            })?;
         Ok(None)
     }
 
     /// A run finished: show it and answer its request (unless it was
     /// replaced or cancelled meanwhile).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn on_done(&mut self, done: Done, c: &mut Client, p: &mut Progress) {
-        if self.running.get(&done.uri).map(|r| r.id) != Some(done.id) {
+    pub(crate) fn on_done(&mut self, mut done: Done, c: &mut Client, p: &mut Progress) {
+        let accepted = self.running.get(&done.uri).map(|r| r.id) == Some(done.id);
+        if let Results::File(run) = &done.report.results {
+            // The run's own file becomes the results document, or goes.
+            let shown = run.with_file_name(format!("{}.md", self.stem_for(&done.uri)));
+            done.report.results = if accepted && std::fs::rename(run, &shown).is_ok() {
+                Results::File(shown)
+            } else {
+                let _ = std::fs::remove_file(run);
+                Results::None
+            };
+        }
+        if !accepted {
             return;
         }
         let name = file_name(&done.uri);
@@ -616,7 +632,8 @@ fn stem(uri: &str) -> String {
 }
 
 /// Run `job` and put its results where [`Job::target`] says: the result
-/// object, or the results document `<folder>/<stem>.md`.
+/// object, or a file of this run's own in the folder, `<stem>.<pid>.<n>.md.tmp`,
+/// that [`State::on_done`] renames to `<stem>.md` if it accepts the run.
 fn execute(job: &Job, stem: &str) -> Report {
     let start = Instant::now();
     let docs: Vec<_> = job.docs.iter().collect();
@@ -673,8 +690,10 @@ fn execute(job: &Job, stem: &str) -> Report {
             ))
         }
         Target::Folder(dir) => {
+            static RUNS: AtomicU64 = AtomicU64::new(0);
             let md = document(job, &outcome, inferred, elapsed);
-            let path = dir.join(format!("{stem}.md"));
+            let n = RUNS.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("{stem}.{}.{n}.md.tmp", std::process::id()));
             match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, md)) {
                 Ok(()) => Results::File(path),
                 Err(_) => Results::None,
@@ -826,6 +845,7 @@ fn capitalize(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn names_and_stems() {
@@ -923,5 +943,195 @@ mod tests {
         assert_eq!(r.summary, "cancelled");
         assert!(matches!(r.results, Results::None));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A client's end, for the runs' answers.
+    fn client() -> (Client, Progress, crate::server::wire::Outbox) {
+        let (tx, out) = crate::server::wire::memory();
+        (Client::new(tx), Progress::new(false), out)
+    }
+
+    const Q: &str = "file:///w/q.rq";
+
+    /// A run of `q.rq` named `name`, its results document in `dir`.
+    fn run(dir: &Path, name: &str) -> Job {
+        Job {
+            uri: Q.into(),
+            name: name.into(),
+            text: "ASK {}".into(),
+            base: Q.into(),
+            prefixes: Arc::default(),
+            docs: Vec::new(),
+            timeout: None,
+            max_rows: None,
+            max_buffered_rows: None,
+            inference: Inference::default(),
+            cancel: Arc::default(),
+            target: Target::Folder(dir.to_owned()),
+        }
+    }
+
+    /// Start run `n` of `q.rq`, answering request `n`, as a newer run or
+    /// the client does: its thread is the test's, so the outcome the start
+    /// sends is dropped, and [`outcome`] makes the one that arrives.
+    fn start(s: &mut State, n: u64, dir: &Path, c: &mut Client, p: &mut Progress) {
+        let job = run(dir, "");
+        job.cancel.store(true, Ordering::Relaxed);
+        let id = RequestId::from(i32::try_from(n).unwrap());
+        assert!(matches!(s.start(id, Q.into(), job, c, p), Ok(None)));
+        let _ = s.results().try_iter().count();
+    }
+
+    /// What run `n`'s thread sends, made now: it got past its last cancel
+    /// check, then wrote its results.
+    fn outcome(n: u64, dir: &Path) -> Done {
+        Done {
+            id: n,
+            uri: Q.into(),
+            report: execute(&run(dir, &format!("run {n}")), "q"),
+        }
+    }
+
+    /// The files in `dir`, and the run whose results `q.md` holds.
+    fn shown(dir: &Path) -> (Vec<String>, Option<String>) {
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        let md = std::fs::read_to_string(dir.join("q.md")).ok();
+        (
+            files,
+            md.and_then(|m| Some(m.lines().next()?.trim_start_matches("# ").to_owned())),
+        )
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("turtle-lsp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Run 1 got past its last cancel check when run 2 replaced it; run 2
+    /// finished first and its document is shown. Run 1's late outcome
+    /// leaves that document as it is.
+    #[test]
+    fn a_replaced_run_never_writes_over_the_newer_result() {
+        let dir = temp("replaced-run");
+        let mut s = State::new(Delivery::Document, &[], Spawn::Inline);
+        let (mut c, mut p, _out) = client();
+        start(&mut s, 1, &dir, &mut c, &mut p);
+        start(&mut s, 2, &dir, &mut c, &mut p);
+        s.on_done(outcome(2, &dir), &mut c, &mut p);
+        s.on_done(outcome(1, &dir), &mut c, &mut p);
+        assert_eq!(shown(&dir), (vec!["q.md".into()], Some("run 2".into())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Three runs of one document, their outcomes in every order (each
+    /// after its start), and a cancel at every point or none: the results
+    /// document is the last accepted run's, each request has one answer,
+    /// and no other file is left.
+    #[test]
+    fn whatever_order_outcomes_arrive_in_the_file_is_the_last_accepted_run_s() {
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            Start(u64),
+            Outcome(u64),
+            Cancel,
+        }
+        fn orders(
+            done: &mut Vec<Event>,
+            started: u64,
+            arrived: &mut [bool; 3],
+            all: &mut Vec<Vec<Event>>,
+        ) {
+            if done.len() == 6 {
+                all.push(done.clone());
+                return;
+            }
+            if started < 3 {
+                done.push(Event::Start(started + 1));
+                orders(done, started + 1, arrived, all);
+                done.pop();
+            }
+            for n in 0..started {
+                if !arrived[n as usize] {
+                    arrived[n as usize] = true;
+                    done.push(Event::Outcome(n + 1));
+                    orders(done, started, arrived, all);
+                    done.pop();
+                    arrived[n as usize] = false;
+                }
+            }
+        }
+        let mut all = Vec::new();
+        orders(&mut Vec::new(), 0, &mut [false; 3], &mut all);
+        assert_eq!(all.len(), 15);
+        let root = temp("run-orders");
+        let mut case = 0;
+        for order in &all {
+            for at in 0..=order.len() + 1 {
+                let mut events = order.clone();
+                if at <= order.len() {
+                    events.insert(at, Event::Cancel);
+                }
+                case += 1;
+                let dir = root.join(case.to_string());
+                let mut s = State::new(Delivery::Document, &[], Spawn::Inline);
+                let (mut c, mut p, out) = client();
+                // The model: the run going on, the last accepted one, the
+                // answers of each request.
+                let (mut running, mut accepted, mut answers) = (None, None, [0; 3]);
+                for &e in &events {
+                    match e {
+                        Event::Start(n) => {
+                            if let Some(old) = running.replace(n) {
+                                answers[old as usize - 1] += 1;
+                            }
+                            start(&mut s, n, &dir, &mut c, &mut p);
+                        }
+                        Event::Outcome(n) => {
+                            if running == Some(n) {
+                                running = None;
+                                accepted = Some(n);
+                                answers[n as usize - 1] += 1;
+                            }
+                            s.on_done(outcome(n, &dir), &mut c, &mut p);
+                        }
+                        Event::Cancel => {
+                            if let Some(old) = running.take() {
+                                answers[old as usize - 1] += 1;
+                            }
+                            s.cancel(Q, &mut c, &mut p);
+                        }
+                    }
+                }
+                assert_eq!(answers, [1; 3], "{events:?}");
+                let sent: Vec<RequestId> = out
+                    .try_iter()
+                    .filter_map(|m| match m {
+                        lsp_server::Message::Response(r) => Some(r.id),
+                        _ => None,
+                    })
+                    .collect();
+                for n in 1..=3 {
+                    let id = RequestId::from(n);
+                    assert_eq!(
+                        sent.iter().filter(|r| **r == id).count(),
+                        1,
+                        "{events:?}: {sent:?}"
+                    );
+                }
+                let expected = match accepted {
+                    Some(n) => (vec!["q.md".to_owned()], Some(format!("run {n}"))),
+                    None => (Vec::new(), None),
+                };
+                assert_eq!(shown(&dir), expected, "{events:?}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

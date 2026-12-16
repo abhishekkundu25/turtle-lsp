@@ -278,17 +278,17 @@ pub(super) fn stdio() -> io::Result<(Sender<Out>, Receiver<Message>, IoThreads)>
 }
 
 /// What the server sent, for a host that reads it in the same thread.
-pub(super) struct Outbox(Receiver<Out>);
+pub(crate) struct Outbox(Receiver<Out>);
 
 impl Outbox {
     /// The messages sent since the last call.
-    pub(super) fn try_iter(&self) -> impl Iterator<Item = Message> + '_ {
+    pub(crate) fn try_iter(&self) -> impl Iterator<Item = Message> + '_ {
         self.0.try_iter().filter_map(Out::into_message)
     }
 }
 
 /// A sender for the server and the outbox it fills.
-pub(super) fn memory() -> (Sender<Out>, Outbox) {
+pub(crate) fn memory() -> (Sender<Out>, Outbox) {
     let (tx, rx) = unbounded();
     (tx, Outbox(rx))
 }
