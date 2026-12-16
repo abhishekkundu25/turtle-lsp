@@ -92,7 +92,7 @@ pub(super) fn file_part(uri: &str) -> &str {
 /// Whether the document key `key` names a view of a file and not the file:
 /// a `file:` URI with a query or a fragment, as an editor gives a revision
 /// it shows in a diff.
-pub(super) fn is_view(key: &str) -> bool {
+pub(crate) fn is_view(key: &str) -> bool {
     key.starts_with("file:") && file_part(key).len() < key.len()
 }
 

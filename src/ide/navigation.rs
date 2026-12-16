@@ -14,7 +14,7 @@ use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::navigation;
 use crate::sparql::features as sparql_features;
 use crate::workspace::{
-    SparqlFreshness, find_prefix_file, normalize_uri, path_to_uri, uri_to_path,
+    SparqlFreshness, find_prefix_file, is_view, normalize_uri, path_to_uri, uri_to_path,
 };
 use lsp_types::{
     AnnotatedTextEdit, ChangeAnnotation, ChangeAnnotationIdentifier, DocumentChanges,
@@ -126,12 +126,15 @@ impl Session<'_> {
 
     /// `textDocument/prepareRename`: `Err` refuses with its message (a
     /// JSON-LD term of a bundled or remote context), `Ok(None)` is nothing
-    /// to rename at `pos` or no document at `uri`.
+    /// to rename at `pos`, no document at `uri` or a view of a file.
     pub(crate) fn prepare_rename(
         &mut self,
         uri: &str,
         pos: Position,
     ) -> Result<Option<PrepareRenameResponse>, String> {
+        if is_view(uri) {
+            return Ok(None);
+        }
         let rdfxml = self.rdfxml();
         match self.doc(uri) {
             Some(Doc::Rdf(a)) => navigation::prepare_rename(&a, self.enc, pos, rdfxml),
@@ -141,7 +144,7 @@ impl Session<'_> {
     }
 
     /// `textDocument/rename`: `Err` refuses with its message, `Ok(None)` is
-    /// no document at `uri`. Renaming an RDF term renames it in the
+    /// no document at `uri` or a view of a file, which is read-only. Renaming an RDF term renames it in the
     /// workspace's SPARQL documents too; a JSON-LD term is renamed as a
     /// term, not as its IRI.
     pub(crate) fn rename(
@@ -150,6 +153,9 @@ impl Session<'_> {
         pos: Position,
         new_name: &str,
     ) -> Result<Option<WorkspaceEdit>, String> {
+        if is_view(uri) {
+            return Ok(None);
+        }
         let Some((u, doc)) = self.find(uri) else {
             return Ok(None);
         };
@@ -513,6 +519,48 @@ mod tests {
             [ttl.as_str(), rq.as_str(), view.as_str()],
             "{from_view:?}"
         );
+    }
+
+    /// Decision D1: a view of a file (a revision in a diff) is never a
+    /// rename target, so no rename starts in one, whatever its kind: a
+    /// query term, an RDF term, a prefix that `prefixes.ttl` declares and a
+    /// term of a JSON-LD context file. The same rename from the file works.
+    #[test]
+    fn rename_is_not_offered_in_a_view() {
+        let dir = Dir::new("rename-view");
+        dir.write("prefixes.ttl", "@prefix ex: <http://example.org/> .\n");
+        dir.write(
+            "ctx.jsonld",
+            r#"{"@context": {"name": "http://ex.org/name"}}"#,
+        );
+        let shared = "ex:a ex:p ex:o .\n";
+        let json = r#"{"@context": "ctx.jsonld", "@id": "http://ex.org/a", "name": "A"}"#;
+        let cases = [
+            ("q.rq", QUERY, at(QUERY, "ex:p", 3, false), "ex:q"),
+            ("a.ttl", TTL, at(TTL, "ex:p", 3, false), "ex:q"),
+            ("b.ttl", shared, at(shared, "ex:p", 1, false), "fx"),
+            ("a.jsonld", json, at(json, "\"name\"", 2, false), "label"),
+        ];
+        let settings = Settings::default();
+        let mut wrong = Vec::new();
+        for (name, text, pos, new_name) in cases {
+            let file = dir.write(name, text);
+            let view = format!("{file}?rev=1");
+            let mut ws = workspace(&dir);
+            ws.open_doc(file.clone(), text.into(), 1);
+            ws.open_doc(view.clone(), text.into(), 1);
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            let from_file = (
+                s.prepare_rename(&file, pos).map(|r| r.is_some()),
+                s.rename(&file, pos, new_name).map(|e| e.is_some()),
+            );
+            assert_eq!(from_file, (Ok(true), Ok(true)), "{name}");
+            let from_view = (s.prepare_rename(&view, pos), s.rename(&view, pos, new_name));
+            if from_view != (Ok(None), Ok(None)) {
+                wrong.push(format!("{name}: {from_view:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "renamed from a view: {wrong:#?}");
     }
 
     #[test]

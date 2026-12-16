@@ -478,7 +478,8 @@ mod tests {
 
     /// A view of a context file (a revision in a diff) is not the file: a
     /// term renamed in the view is renamed there alone. The documents that
-    /// use the file keep the term the file still defines.
+    /// use the file keep the term the file still defines. (The session
+    /// offers no rename in a view; this is the feature below it.)
     #[test]
     fn a_rename_in_a_view_of_a_context_file_edits_the_view_alone() {
         let dir = TempDir::new("view-rename");

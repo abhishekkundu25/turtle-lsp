@@ -72,13 +72,13 @@ use prefixes::{PrefixEntry, is_prefix_uri};
 pub(crate) use sparql_files::SPARQL_REFRESHES;
 use sparql_files::SparqlFile;
 pub(crate) use sparql_files::SparqlFreshness;
+use uri::file_part;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use uri::real;
 pub(crate) use uri::{
-    as_uri, canonical, file_key, file_path_of, file_uri_name, file_url_of, normalize_uri,
+    as_uri, canonical, file_key, file_path_of, file_uri_name, file_url_of, is_view, normalize_uri,
     path_to_uri, uri_to_path,
 };
-use uri::{file_part, is_view};
 
 pub(crate) const PREFIX_FILE: &str = "prefixes.ttl";
 pub(crate) const SKIP_DIRS: &[&str] = &[
