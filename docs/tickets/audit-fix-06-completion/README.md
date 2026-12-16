@@ -30,7 +30,7 @@ class test the ticket or the oracle ticket names.
 | 08 | [The Turtle slot comes from one walk of the statement](08-turtle-slots.md) | `A1/S8/S8-1`, `A1/S8/S8-5`, `B1/S8/B5`, `B2/T2/T2-18`, `B2/T2/T2-03` | done | — | **`src/features/completion.rs`** (~:76-83, ~:243-252, ~:901-943), `test/trig.test.mjs` |
 | 09 | [A SPARQL item replaces what was typed and nothing else](09-sparql-edits.md) | `B2/T2/T2-19`, `B2/T2/T2-06`, `A1/A1/A1-06` | done | — | **`src/sparql/features/completion.rs`** (~:79-232), `src/features/embedded.rs` (~:557-604, if needed), `test/sparql-completion.test.mjs`, `test/shacl-sparql-editor.test.mjs` |
 | 10 | [SPARQL slots inside paths, collections and after GRAPH](10-sparql-slots.md) | `B1/S2/S2b-4`, `B1/S2/S2b-5` | done | — | **`src/sparql/features/completion.rs`** (~:330-410, ~:473-537), `test/sparql-completion.test.mjs` |
-| 11 | [The completion oracle](11-completion-oracle.md) | — | todo | 01-10 | `tests/completion_oracle.rs` (new), **`tests/chaos.rs`** (~:838-858) |
+| 11 | [The completion oracle](11-completion-oracle.md) | — | done | 01-10 | `tests/completion_oracle.rs` (new), **`tests/chaos.rs`** (~:838-858) |
 | 12 | [Close-out, PR 06](12-close-out.md) | — | todo | 01-11 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 M (net deletion), 02 M,
@@ -217,3 +217,42 @@ the ticket leaves room:
 - `every_item_at_every_offset_adds_no_error` now accepts attribute names
   with a value written in them; its exemption is left only for a tag still
   being typed.
+
+Ticket 11. `tests/completion_oracle.rs` sweeps one small document per
+syntax: the cursor at every character boundary of the whole document,
+and at the end of each prefix of it cut at a token boundary (the nested
+sweep, every offset of every cut, is quadratic; the two sweeps cover the
+same places in under 3 s). Where the ticket leaves room:
+
+- N-Triples and N-Quads offer nothing (`features::completes`): for them
+  the oracle asserts that no item is offered at any offset, against the
+  acceptance line "none is 0".
+- Property 3 compares the kinds of error (a message with what it quotes
+  replaced by `_`) with those of the placeholders the syntax allows best
+  there (the fewest errors): a name, an IRI or a literal; the word as it
+  was, when the item only adds to it; no attribute, for an attribute item.
+  A keyword's errors count only within it, its operands being still to
+  type; at the end of a cut text, one that runs from the keyword to the
+  end of the text is not counted (the full sweep covers the same
+  offsets). A term's, and an extending item's, count up to the next word.
+- Named allowances: an XML element's "needs the attribute" while its tag
+  is typed; a prefix item (`owl:`) is checked with a local name after it,
+  but not in a prefix declaration; an attribute item with a value written
+  in it (as in `tests/chaos.rs`); `rdf:li` reads back as `rdf:_n`;
+  `rdf:Description` reads back as no term; in the cut sweep a term that
+  reads back as nothing (its tag not closed) is counted, not failed.
+- Reverts tried: 01 (`attr_name_at` accepting the place right after a
+  value) trips property 3; 07 (the comment gate) trips property 4 (a
+  comment makes no error); 09 trips property 3 (`PREFIX DELETE DATA <…>`,
+  `GROUP BY BY`). No revert trips properties 1 or 2.
+- What the oracle found, none of it among the 32 findings, each fixed in
+  its own `06/11:` commit with a unit test on the reduced input: an item
+  joined to the token at the cursor (`true2020`; `features::completion::
+  spaced`); Turtle and TriG offering terms past an object and directives
+  after a graph name; OWL Functional offering terms on a constructor's
+  name and before a string; SPARQL offering keywords where a prologue IRI
+  goes, `WHERE`/`FROM`/`NAMED` out of order, functions after `AS`, `IN`
+  before an operand, aggregates in an aggregate, and `UNION` after
+  anything but a group of its own.
+- `xml_completions_keep_the_parse` (`tests/chaos.rs`) checks an
+  attribute-name item with a value written in it; its exemption is gone.
