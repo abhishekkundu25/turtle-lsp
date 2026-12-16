@@ -237,6 +237,9 @@ pub struct FixOutcome {
     pub files: Vec<BatchFile>,
     /// How many fixes were applied.
     pub applied: usize,
+    /// How many fixes the run could still apply when it stopped: more than
+    /// 0 only when it stopped at [`MAX_FIX_ROUNDS`].
+    pub(crate) left: usize,
 }
 
 /// Analyse `files` as one workspace: per file its diagnostics with their
@@ -422,7 +425,10 @@ fn query_in(
 /// ones only with `include_unsafe`. A fix with an edit that overlaps or
 /// abuts one another fix of the round takes waits for the next round,
 /// analysed afresh: each fix's edits keep token boundaries only against the
-/// text it was computed on.
+/// text it was computed on. Whole lines inserted at one offset (prefix
+/// declarations) go in together, in the order of their diagnostics. After
+/// [`MAX_FIX_ROUNDS`] rounds the run stops and [`FixOutcome::left`] counts
+/// the fixes it could still apply.
 ///
 /// Files marked context are part of the workspace but are not fixed: their
 /// own problems are skipped, a fix that would edit one is not applied, and
@@ -453,13 +459,14 @@ fn fix_all_in(
     // Any encoding works here; edits are mapped back to byte offsets.
     let enc = Encoding::Utf16;
     let mut files = files.to_vec();
-    let mut applied = 0;
+    let (mut applied, mut left) = (0, 0);
     let mut loaded = None;
-    for _ in 0..MAX_FIX_ROUNDS {
+    // One round past the cap only counts what the last one left.
+    for round in 0..=MAX_FIX_ROUNDS {
         let mut input = Input::new(&files, settings, enc, disk, loaded.take(), true);
         loaded = input.imports.clone();
-        // (file index, start, end, new text) of the edits taken this round.
-        let mut taken: Vec<(usize, usize, usize, String)> = Vec::new();
+        let mut round_edits = EditTransaction::new(&files);
+        let (mut taken, mut waiting) = (0, 0);
         let lines = LineIndexes::new(&files);
         // No fix writes RDF/XML (only an editor's rename does), OWL
         // Functional syntax or OWL/XML (nothing does): such a file is neither
@@ -487,28 +494,135 @@ fn fix_all_in(
                 {
                     continue;
                 }
-                let clash = edits.iter().any(|(i, s, e, _)| {
-                    taken
-                        .iter()
-                        .any(|(j, ts, te, _)| i == j && s <= te && ts <= e)
-                });
-                if clash {
-                    continue;
+                match round_edits.add(edits) {
+                    Added::Taken => taken += 1,
+                    Added::Waits => waiting += 1,
+                    Added::Nothing => {}
                 }
-                taken.extend(edits);
-                applied += 1;
             }
         }
-        if taken.is_empty() {
+        if round == MAX_FIX_ROUNDS {
+            left = taken + waiting;
+        }
+        if taken == 0 || round == MAX_FIX_ROUNDS {
             break;
         }
-        taken.sort_by_key(|t| std::cmp::Reverse((t.0, t.1)));
-        for (i, s, e, new) in taken {
-            files[i].text.replace_range(s..e, &new);
+        applied += taken;
+        let texts = round_edits.commit();
+        for (f, text) in files.iter_mut().zip(texts) {
+            if let Some(text) = text {
+                f.text = text;
+            }
         }
     }
     files.retain(|f| !f.context);
-    FixOutcome { files, applied }
+    FixOutcome {
+        files,
+        applied,
+        left,
+    }
+}
+
+/// What [`EditTransaction::add`] did with a fix.
+enum Added {
+    /// Its edits go in this round.
+    Taken,
+    /// An edit of it meets an edit of another fix: the next round offers
+    /// it again, for the text this round leaves.
+    Waits,
+    /// It changes nothing: it writes the text that is there, or only edits
+    /// another fix of the round makes too.
+    Nothing,
+}
+
+/// The edits of one round of [`fix_all`]: per file, the edits taken, by
+/// start. A fix goes in whole or not at all. Two edits of different fixes
+/// never overlap or touch, with one exception: whole lines inserted at one
+/// offset, which stay in the order they came in.
+struct EditTransaction<'a> {
+    files: &'a [BatchFile],
+    taken: Vec<FileEdits>,
+}
+
+/// The edits taken in one file: start to the edits there (end, new text),
+/// in the order taken. More than one at a start only for inserts and the
+/// edits of one fix.
+type FileEdits = std::collections::BTreeMap<usize, Vec<(usize, String)>>;
+
+impl<'a> EditTransaction<'a> {
+    fn new(files: &'a [BatchFile]) -> EditTransaction<'a> {
+        EditTransaction {
+            files,
+            taken: files.iter().map(|_| Default::default()).collect(),
+        }
+    }
+
+    /// Take the edits of one fix, as [`edits_of`] gives them.
+    fn add(&mut self, edits: Vec<(usize, usize, usize, String)>) -> Added {
+        // One line and its break: it reads the same whatever else is
+        // inserted at its offset. Any other insert was made for the
+        // neighbours it has now (a blank line after the first `PREFIX`, the
+        // comma of a JSON member).
+        let whole_line = |t: &str| {
+            t.strip_suffix('\n')
+                .is_some_and(|line| !line.trim_end_matches('\r').contains(['\n', '\r']))
+        };
+        let mut new = Vec::new();
+        for (i, s, e, text) in edits {
+            if self.files[i].text.get(s..e) == Some(text.as_str()) {
+                continue;
+            }
+            // The taken edits of a file do not overlap, so the one that
+            // starts last at or before this one's end is the only one that
+            // can meet it.
+            let near = self.taken[i].range(..=e).next_back();
+            let Some((_, there)) = near.filter(|(_, there)| there.iter().any(|(te, _)| *te >= s))
+            else {
+                new.push((i, s, e, text));
+                continue;
+            };
+            let at_start = near.is_some_and(|(ts, _)| *ts == s);
+            if at_start && there.iter().any(|(te, t)| *te == e && *t == text) {
+                // Another fix makes this edit already.
+            } else if at_start
+                && s == e
+                && whole_line(&text)
+                && there.iter().all(|(te, t)| *te == e && whole_line(t))
+            {
+                new.push((i, s, e, text));
+            } else {
+                return Added::Waits;
+            }
+        }
+        if new.is_empty() {
+            return Added::Nothing;
+        }
+        for (i, s, e, text) in new {
+            self.taken[i].entry(s).or_default().push((e, text));
+        }
+        Added::Taken
+    }
+
+    /// The new text of each file an edit changes, built once.
+    fn commit(self) -> Vec<Option<String>> {
+        let build = |(f, edits): (&BatchFile, FileEdits)| {
+            if edits.is_empty() {
+                return None;
+            }
+            let mut out = String::with_capacity(f.text.len());
+            let mut at = 0;
+            for (start, there) in edits {
+                for (end, text) in there {
+                    out.push_str(&f.text[at..start.max(at)]);
+                    out.push_str(&text);
+                    at = end.max(at);
+                }
+            }
+            out.push_str(&f.text[at..]);
+            Some(out)
+        };
+        self.files.iter().zip(self.taken).map(build).collect()
+    }
 }
 
 /// The imports the input does not declare itself: in the order
@@ -1558,6 +1672,164 @@ mod tests {
             assert_eq!(r.files[0].problems[0].fixes.is_empty(), !fixes);
             assert!(took < limit, "fixes={fixes}: {took:.2}s");
         }
+    }
+
+    /// The well-known prefixes of [`thirty_undeclared_prefixes_are_declared_by_one_fix_all`].
+    const THIRTY: [(&str, &str); 30] = [
+        ("acl", "http://www.w3.org/ns/auth/acl#"),
+        ("as", "https://www.w3.org/ns/activitystreams#"),
+        ("bibo", "http://purl.org/ontology/bibo/"),
+        ("cc", "http://creativecommons.org/ns#"),
+        ("cnt", "http://www.w3.org/2011/content#"),
+        ("csvw", "http://www.w3.org/ns/csvw#"),
+        ("dash", "http://datashapes.org/dash#"),
+        ("dcat", "http://www.w3.org/ns/dcat#"),
+        ("dcterms", "http://purl.org/dc/terms/"),
+        ("doap", "http://usefulinc.com/ns/doap#"),
+        ("dqv", "http://www.w3.org/ns/dqv#"),
+        ("earl", "http://www.w3.org/ns/earl#"),
+        ("foaf", "http://xmlns.com/foaf/0.1/"),
+        ("gr", "http://purl.org/goodrelations/v1#"),
+        ("hydra", "http://www.w3.org/ns/hydra/core#"),
+        ("ldp", "http://www.w3.org/ns/ldp#"),
+        ("oa", "http://www.w3.org/ns/oa#"),
+        ("org", "http://www.w3.org/ns/org#"),
+        ("owl", "http://www.w3.org/2002/07/owl#"),
+        ("prov", "http://www.w3.org/ns/prov#"),
+        ("qb", "http://purl.org/linked-data/cube#"),
+        ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
+        ("schema", "http://schema.org/"),
+        ("sh", "http://www.w3.org/ns/shacl#"),
+        ("sioc", "http://rdfs.org/sioc/ns#"),
+        ("skos", "http://www.w3.org/2004/02/skos/core#"),
+        ("sosa", "http://www.w3.org/ns/sosa/"),
+        ("time", "http://www.w3.org/2006/time#"),
+        ("vann", "http://purl.org/vocab/vann/"),
+        ("void", "http://rdfs.org/ns/void#"),
+    ];
+
+    /// A1/S10/S10-2: the declarations of 30 undeclared prefixes all go to
+    /// one offset. One call declares them all, in the order of their uses.
+    #[test]
+    fn thirty_undeclared_prefixes_are_declared_by_one_fix_all() {
+        let text: String = THIRTY
+            .iter()
+            .map(|(p, _)| format!("<http://x/s> <http://x/p> {p}:x .\n"))
+            .collect();
+        let out = fix_all(&[file("a.ttl", &text)], &Settings::default(), false);
+        let declared: String = THIRTY
+            .iter()
+            .map(|(p, ns)| format!("@prefix {p}: <{ns}> .\n"))
+            .collect();
+        assert_eq!(out.files[0].text, format!("{declared}{text}"));
+        assert_eq!((out.applied, out.left), (30, 0));
+        let r = report(&out.files, &Options::default());
+        let undeclared = |p: &&Problem| code(p) == Some("undeclared-prefix");
+        assert_eq!(r.files[0].problems.iter().filter(undeclared).count(), 0);
+    }
+
+    /// Each use of an undeclared prefix offers the same declaration: it is
+    /// written once, and counted once.
+    #[test]
+    fn many_uses_of_one_undeclared_prefix_get_one_declaration() {
+        let text: String = (0..50)
+            .map(|i| format!("<http://x/s{i}> foaf:name \"n\" ; dcterms:title \"t\" .\n"))
+            .collect();
+        let out = fix_all(&[file("a.ttl", &text)], &Settings::default(), false);
+        let fixed = &out.files[0].text;
+        assert_eq!(fixed.matches("@prefix foaf: ").count(), 1, "{fixed}");
+        assert_eq!(fixed.matches("@prefix dcterms: ").count(), 1, "{fixed}");
+        assert_eq!(out.applied, 2);
+    }
+
+    /// Two inserts at one offset go in together only when each is a whole
+    /// line. A query without a prologue gets its first `PREFIX` line with a
+    /// blank line after it, and a JSON-LD context its members one by one:
+    /// those wait a round, and the texts are the ones a fix at a time gives.
+    #[test]
+    fn inserts_that_are_not_whole_lines_wait_for_the_next_round() {
+        let settings = Settings::default();
+        let query = "SELECT * { ?s foaf:name ?n ; dcterms:title ?t ; skos:prefLabel ?l }\n";
+        let out = fix_all(&[file("q.rq", query)], &settings, false);
+        assert_eq!(
+            out.files[0].text,
+            format!(
+                "PREFIX foaf: <http://xmlns.com/foaf/0.1/>\n\
+                 PREFIX dcterms: <http://purl.org/dc/terms/>\n\
+                 PREFIX skos: <http://www.w3.org/2004/02/skos/core#>\n\n{query}"
+            )
+        );
+        assert_eq!((out.applied, out.left), (3, 0));
+        let doc = r#"{"@context": {}, "foaf:name": "n", "dcterms:title": "t"}"#;
+        let out = fix_all(&[file("a.jsonld", doc)], &settings, true);
+        assert_eq!(
+            out.files[0].text,
+            r#"{"@context": {"dcterms": "http://purl.org/dc/terms/", "foaf": "http://xmlns.com/foaf/0.1/"}, "foaf:name": "n", "dcterms:title": "t"}"#
+        );
+        assert_eq!((out.applied, out.left), (2, 0));
+    }
+
+    /// A fix whose edit writes the text that is there changes nothing: it
+    /// is not counted. Here the prefix's namespace holds the `x` of the
+    /// unknown `schema:xname`, so "did you mean 'name'" is written
+    /// `ex:name`, as it is.
+    #[test]
+    fn a_fix_that_writes_the_same_text_is_not_counted() {
+        let text = "@prefix ex: <http://schema.org/x> .\n<http://x/a> ex:name \"a\" .\n";
+        let out = fix_all(&[file("a.ttl", text)], &Settings::default(), true);
+        assert_eq!((out.applied, out.files[0].text.as_str()), (0, text));
+    }
+
+    /// The rounds are capped. A JSON-LD context takes one new member per
+    /// round (they are no whole lines), so 25 undefined prefixes leave 5
+    /// after one call, and the outcome says so.
+    #[test]
+    fn a_run_stopped_by_the_round_cap_counts_what_is_left() {
+        // `prov:x` would get a rename of its own ("did you mean 'n'").
+        let members: String = THIRTY
+            .iter()
+            .filter(|(p, _)| *p != "prov")
+            .take(25)
+            .map(|(p, _)| format!(", \"{p}:x\": 1"))
+            .collect();
+        let doc = format!(r#"{{"@context": {{"ex": "http://example.org/"}}{members}}}"#);
+        let out = fix_all(&[file("a.jsonld", &doc)], &Settings::default(), true);
+        assert_eq!((out.applied, out.left), (20, 5));
+        let again = fix_all(&out.files, &Settings::default(), true);
+        assert_eq!((again.applied, again.left), (5, 0));
+    }
+
+    /// B2/T3/b2-T3-12: N independent fixes in one file are applied in time
+    /// in proportion to N: each edit is looked up among the taken ones by
+    /// its offset, and the text is built once. Double the labels, at most
+    /// 2.2 times the time plus 5 ms (as the other short timing tests); the
+    /// best of three runs each. N is 10,000, where a run takes about 20 ms
+    /// and the analysis stays in the processor's cache; the pairwise scan
+    /// and the splice per edit this guards took 0.2 s there and 0.8 s at
+    /// 20,000.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_independent_label_fixes_scale_linearly() {
+        let settings = Settings::default();
+        let best = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| format!("<http://x/s{i}> rdfs:label \" n{i} \" .\n"))
+                .collect();
+            let files = [file("a.ttl", &format!("{RDFS}{text}"))];
+            let run = || {
+                let start = std::time::Instant::now();
+                let out = fix_all(&files, &settings, true);
+                assert_eq!(out.applied, n);
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (best(10_000), best(20_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "10,000 labels: {small:.3}s, 20,000 labels: {big:.3}s, ratio {:.2}",
+            big / small
+        );
     }
 
     /// B2/T5/b2-T5-9: a clean check of N files takes time in proportion to

@@ -95,6 +95,13 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
                 s(changed)
             );
         }
+        if outcome.left > 0 {
+            eprintln!(
+                "{} fixable problem{} left; run check --fix again",
+                outcome.left,
+                s(outcome.left)
+            );
+        }
     }
 
     let format = a.format.unwrap_or(Format::Concise);

@@ -20,7 +20,7 @@ class test the ticket or the oracle ticket names.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [One fix round applies every fix that does not conflict](01-fix-round.md) | `A1/S10/S10-2`, `B2/T3/b2-T3-12` | todo | — | **`src/batch.rs`** (~:42, ~:235-240, ~:447-512), `src/cli/check.rs` (~:90-98), `test/cli.test.mjs` |
+| 01 | [One fix round applies every fix that does not conflict](01-fix-round.md) | `A1/S10/S10-2`, `B2/T3/b2-T3-12` | done | — | **`src/batch.rs`** (~:42, ~:235-240, ~:447-512), `src/cli/check.rs` (~:90-98), `test/cli.test.mjs` |
 | 02 | [A fix that does not remove its diagnostic is not applied again](02-fix-progress.md) | `B1/S10/S10b-1` | todo | 01 | **`src/batch.rs`** (`fix_all_in`, round end), `src/jsonld/lint.rs` (~:128), **`src/jsonld/source.rs`** (one field), `test/cli.test.mjs` |
 | 03 | [`check --fix` fixes only what the run reports](03-fix-filters.md) | `B1/S10/S10b-2`, `B1/S10/S10b-8` | todo | 02 | **`src/batch.rs`** (~:44-49, ~:438-452, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` |
 | 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | todo | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
@@ -109,6 +109,31 @@ One implementer can take 01, 02, 03 in order; the others are independent.
 - `cli::files::write_back` (PR 01 keeps its signature): `check --fix`
   writes through it; no edit here. "The active layer" is PR 01's one
   active source per file in `Knowledge`.
+
+## Departures
+
+- **01, inserts at one offset.** The spec lets any two inserts at one
+  offset go in together. Only whole lines do (the text is one line and its
+  line break): each fix's insert is made as if it were the only one, and
+  the others do not compose. A query without a prologue gets
+  `PREFIX p: <ns>` and a blank line per fix, an empty JSON-LD `@context`
+  two members with no comma between them, a document without `@context`
+  two `@context` members. Those inserts still take one round each, so a
+  JSON-LD context with more than 20 undefined prefixes stops at the round
+  cap, and the run says how many are left. Turtle and TriG declarations,
+  and `PREFIX` lines after the first, are whole lines.
+  `inserts_that_are_not_whole_lines_wait_for_the_next_round` pins the
+  texts.
+- **01, the round cap.** The run that stops at `MAX_FIX_ROUNDS` analyses
+  the workspace once more to count `FixOutcome.left` (21 analyses, not
+  20). A run that ends by itself does no extra analysis. The cap test uses
+  real fixes: 25 undefined JSON-LD prefixes in one context.
+- **01, the timing test** runs at 10,000 and 20,000 labels with the 5 ms
+  allowance of the other short timing tests, not at a size where a run
+  takes 20 ms at least: above about 1 MB of text the analysis itself grows
+  by more than 2.2 per doubling on a loaded machine (memory, not the
+  fixer). The edits of the round are added and built in linear time at
+  every size measured (10,000 to 160,000).
 
 ## Coverage
 

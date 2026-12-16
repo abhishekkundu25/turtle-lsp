@@ -220,6 +220,7 @@ test("check: --fix applies the safe fixes, --unsafe-fixes the renames too", (t) 
   assert.equal(r.lines.length, 1)
   assert.match(r.lines[0], /warning\[unknown-term\]/)
   assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.doesNotMatch(r.err, /left/, "the rename needs --unsafe-fixes: this run cannot apply it")
   const u = run(ws, ["check", "--fix", "--unsafe-fixes"])
   assert.equal(u.code, 0)
   assert.equal(u.out, "")
@@ -250,6 +251,46 @@ test("check --fix: a file whose name a URI must escape is fixed too", (t) => {
   assert.match(r.err, /Applied 1 fix in 1 file/)
   assert.equal(r.code, 0, r.out)
   assert.match(read(ws, "notes [draft]^2.ttl"), /^@prefix rdfs: /)
+})
+
+// Each declaration goes to the top of the file: a round took one of them,
+// and the run stopped after 20 rounds without a word (S10-2).
+test("check --fix: more than 20 fixes at one place are applied in one run", (t) => {
+  const names = ["acl", "as", "bibo", "cc", "cnt", "csvw", "dash", "dcat", "dcterms", "doap", "dqv", "earl", "foaf", "gr", "hydra",
+    "ldp", "oa", "org", "owl", "prov", "qb", "rdfs", "schema", "sh", "sioc", "skos", "sosa", "time", "vann", "void"]
+  const text = names.map((p) => `<http://example.org/s> <http://example.org/p> ${p}:x .\n`).join("")
+  const ws = workspace(t, { "a.ttl": text })
+  const r = run(ws, ["check", "--fix", "--select", "undeclared-prefix"])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.err, /Applied 30 fixes in 1 file/)
+  assert.doesNotMatch(r.err, /left/)
+  const fixed = read(ws, "a.ttl")
+  assert.deepEqual(fixed.split("\n").slice(0, 30).map((l) => l.split(" ")[1]), names.map((p) => `${p}:`))
+  assert.ok(fixed.startsWith("@prefix acl: <http://www.w3.org/ns/auth/acl#> .\n@prefix as: <https://www.w3.org/ns/activitystreams#> .\n"))
+  assert.ok(fixed.endsWith(`@prefix void: <http://rdfs.org/ns/void#> .\n${text}`))
+  const again = run(ws, ["check", "--fix", "--select", "undeclared-prefix"])
+  assert.doesNotMatch(again.err, /Applied/)
+  assert.equal(read(ws, "a.ttl"), fixed)
+})
+
+// A JSON-LD context takes one new member per round, so the 20 rounds leave
+// 5 of 25 undefined prefixes: the run says so, and the next one adds them.
+test("check --fix: a run stopped by the round cap says how many fixable problems are left", (t) => {
+  const names = ["acl", "as", "bibo", "cc", "cnt", "csvw", "dash", "dcat", "dcterms", "doap", "dqv", "earl", "foaf", "gr", "hydra",
+    "ldp", "oa", "org", "owl", "qb", "rdfs", "schema", "sh", "sioc", "skos"]
+  const doc = `{"@context": {"ex": "http://example.org/"}${names.map((p) => `, "${p}:x": 1`).join("")}}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  const members = () => Object.keys(JSON.parse(read(ws, "a.jsonld"))["@context"]).length
+  const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
+  assert.equal(r.code, 0, "warnings alone pass, as before")
+  assert.match(r.err, /Applied 20 fixes in 1 file\n5 fixable problems left; run check --fix again\n/)
+  assert.equal(members(), 21)
+  assert.equal(r.lines.filter((l) => l.includes("warning[jsonld-undefined-prefix]")).length, 5)
+  const again = run(ws, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
+  assert.match(again.err, /Applied 5 fixes in 1 file/)
+  assert.doesNotMatch(again.err, /left/)
+  assert.equal(members(), 26)
+  assert.equal(again.out, "")
 })
 
 test("check: columns count code points", (t) => {
