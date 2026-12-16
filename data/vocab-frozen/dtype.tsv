@@ -10,7 +10,7 @@ term	Enumeration	C		DTYPE Enumeration		owl:Thing
 term	hasMember	P		has member	
 term	isInvalid	P		is invalid				xsd:boolean
 term	literal	P		literal				xsd:string
-term	numericUnion	C		numeric union	A datatype that is the union of numeric xsd data types. "numericUnion" is equivalent to the xsd specification that uses an xsd:union of memberTypes="xsd:decimal xsd:double xsd:float xsd:integer".	rdfs:Resource
+term	numericUnion	D		numeric union	A datatype that is the union of numeric xsd data types. "numericUnion" is equivalent to the xsd specification that uses an xsd:union of memberTypes="xsd:decimal xsd:double xsd:float xsd:integer".	rdfs:Resource
 term	order	P		order				xsd:nonNegativeInteger
 term	orderIndex	P		order index				xsd:nonNegativeInteger
 term	position	P		position				xsd:nonNegativeInteger

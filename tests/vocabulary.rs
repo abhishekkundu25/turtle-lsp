@@ -627,3 +627,62 @@ fn three_corpus_files_get_only_the_listed_unknown_terms() {
         .collect();
     assert_listed(&counts, &expected);
 }
+
+/// Kind `D` (a datatype, typed `rdfs:Datatype`) of `data/vocab.tsv`: each
+/// frozen extract and each correction is in the list with its kinds, `D`
+/// included, and no term more; a `D` row of a vocabulary with no fetched
+/// source is `D` in its extract or its correction. The fetched sources'
+/// rows are what `tools/check-vocab.sh` checks.
+#[test]
+fn datatype_rows_come_from_their_extract_or_correction() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let mut list: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut prefix = String::new();
+    for line in read("vocab.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "@ns" => prefix = f[1].to_string(),
+            "term" => {
+                list.insert((prefix.clone(), f[1].to_string()), f[2].to_string());
+            }
+            _ => {}
+        }
+    }
+    let rows: Vec<Vec<String>> = read("vocab-sources.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect();
+    let fetched: Vec<&str> = rows
+        .iter()
+        .filter(|r| r[3] != "tsv")
+        .map(|r| r[0].as_str())
+        .collect();
+    // (prefix, local) -> kind, from the extracts and the corrections.
+    let mut recorded: BTreeMap<(String, String), String> = BTreeMap::new();
+    for r in rows.iter().filter(|r| r[3] == "tsv") {
+        for line in read(&format!("vocab-frozen/{}.tsv", r[0])).lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            recorded.insert((r[0].clone(), f[1].to_string()), f[2].to_string());
+        }
+    }
+    for line in read("vocab-patches.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f[0] == "add" {
+            recorded.insert((f[1].to_string(), f[2].to_string()), f[4].to_string());
+        }
+    }
+    for (term, kind) in &recorded {
+        assert_eq!(list.get(term), Some(kind), "{term:?}");
+    }
+    let mut datatypes = 0;
+    for (term, kind) in &list {
+        if fetched.contains(&term.0.as_str()) {
+            continue;
+        }
+        assert!(recorded.contains_key(term), "{term:?} is in no extract");
+        datatypes += usize::from(kind == "D");
+    }
+    assert!(datatypes > 20, "{datatypes} datatypes");
+}

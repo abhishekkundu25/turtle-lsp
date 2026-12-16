@@ -1379,7 +1379,7 @@ term	Datatype	C		Datatype	Describes facets of a datatype.
 term	Dialect	C		Dialect Description	A Dialect Description provides hints to parsers about how to parse a linked file.
 term	Direction	C		Direction	The class of table/text directions.
 term	ForeignKey	C		Foreign Key Definition	Describes relationships between Columns in one or more Tables.
-term	JSON	C		JSON	A literal containing JSON.	xsd:string
+term	JSON	D		JSON	A literal containing JSON.	xsd:string
 term	NumericFormat	C		Numeric Format	If the datatype is a numeric type, the format property indicates the expected format for that number. Its value must be either a single string or an object with one or more properties.
 term	Row	C		Row	A Row represents a horizontal arrangement of cells within a Table.
 term	Schema	C		Schema	A Schema is a definition of a tabular format that may be common to multiple tables.
@@ -1452,7 +1452,7 @@ term	textDirection	P		text direction	An atomic property that must have a single 
 term	title	P		title	For a Transformation A natural language property that describes the format that will be generated from the transformation. For a Column: A natural language property that provides possible alternative names for the column.
 term	transformations	P		transformations	An array property of transformation definitions that provide mechanisms to transform the tabular data into other formats.			Transformation
 term	trim	P		trim	An atomic property that, if the boolean `true`, sets the trim flag to `true` and if the boolean `false` to `false`.		Dialect	xsd:boolean
-term	uriTemplate	C		uri template		xsd:string
+term	uriTemplate	D		uri template		xsd:string
 term	url	P		url	For a Table: This link property gives the single URL of the CSV file that the table is held in, relative to the location of the metadata document.			xsd:anyURI
 term	valueUrl	P		valueUrl	An URI template property that is used to map the values of cells into URLs.			uriTemplate
 term	virtual	P		virtual	A boolean atomic property taking a single value which indicates whether the column is a virtual column not present in the original source		Column	xsd:boolean
@@ -5453,15 +5453,15 @@ term	Text	C		Text	Examples include books, letters, dissertations, poems, newspap
 term	Agent	C		Agent	A resource that acts or has the power to act.
 term	AgentClass	C		Agent Class	A group of agents.	rdfs:Class
 term	BibliographicResource	C		Bibliographic Resource	A book, article, or other documentary resource.
-term	Box	C		DCMI Box	The set of regions in space defined by their geographic coordinates according to the DCMI Box Encoding Scheme.
+term	Box	D		DCMI Box	The set of regions in space defined by their geographic coordinates according to the DCMI Box Encoding Scheme.
 term	DCMIType	I		DCMI Type Vocabulary	The set of classes specified by the DCMI Type Vocabulary, used to categorize the nature or genre of the resource.
 term	DDC	I		DDC	The set of conceptual resources specified by the Dewey Decimal Classification.
 term	FileFormat	C		File Format	A digital resource format.	MediaType
 term	Frequency	C		Frequency	A rate at which something recurs.
 term	IMT	I		IMT	The set of media types specified by the Internet Assigned Numbers Authority.
-term	ISO3166	C		ISO 3166	The set of codes listed in ISO 3166-1 for the representation of names of countries.
-term	ISO639-2	C		ISO 639-2	The three-letter alphabetic codes listed in ISO639-2 for the representation of names of languages.
-term	ISO639-3	C		ISO 639-3	The set of three-letter codes listed in ISO 639-3 for the representation of names of languages.
+term	ISO3166	D		ISO 3166	The set of codes listed in ISO 3166-1 for the representation of names of countries.
+term	ISO639-2	D		ISO 639-2	The three-letter alphabetic codes listed in ISO639-2 for the representation of names of languages.
+term	ISO639-3	D		ISO 639-3	The set of three-letter codes listed in ISO 639-3 for the representation of names of languages.
 term	Jurisdiction	C		Jurisdiction	The extent or range of judicial, law enforcement, or other authority.	LocationPeriodOrJurisdiction
 term	LCC	I		LCC	The set of conceptual resources specified by the Library of Congress Classification.
 term	LCSH	I		LCSH	The set of labeled concepts specified by the Library of Congress Subject Headings.
@@ -5475,24 +5475,24 @@ term	MediaTypeOrExtent	C		Media Type or Extent	A media type or extent.
 term	MethodOfAccrual	C		Method of Accrual	A method by which resources are added to a collection.
 term	MethodOfInstruction	C		Method of Instruction	A process that is used to engender knowledge, attitudes, and skills.
 term	NLM	I		NLM	The set of conceptual resources specified by the National Library of Medicine Classification.
-term	Period	C		DCMI Period	The set of time intervals defined by their limits according to the DCMI Period Encoding Scheme.
+term	Period	D		DCMI Period	The set of time intervals defined by their limits according to the DCMI Period Encoding Scheme.
 term	PeriodOfTime	C		Period of Time	An interval of time that is named or defined by its start and end dates.	LocationPeriodOrJurisdiction
 term	PhysicalMedium	C		Physical Medium	Examples include paper, canvas, or DVD.	MediaType
 term	PhysicalResource	C		Physical Resource	A material thing.
-term	Point	C		DCMI Point	The set of points in space defined by their geographic coordinates according to the DCMI Point Encoding Scheme.
+term	Point	D		DCMI Point	The set of points in space defined by their geographic coordinates according to the DCMI Point Encoding Scheme.
 term	Policy	C		Policy	A plan or course of action by an authority, intended to influence and determine decisions, actions, and other matters.
 term	ProvenanceStatement	C		Provenance Statement	Any changes in ownership and custody of a resource since its creation that are significant for its authenticity, integrity, and interpretation.
-term	RFC1766	C		RFC 1766	The set of tags, constructed according to RFC 1766, for the identification of languages.
-term	RFC3066	C		RFC 3066	RFC 3066 has been obsoleted by RFC 4646.
-term	RFC4646	C		RFC 4646	RFC 4646 obsoletes RFC 3066.
-term	RFC5646	C		RFC 5646	RFC 5646 obsoletes RFC 4646.
+term	RFC1766	D		RFC 1766	The set of tags, constructed according to RFC 1766, for the identification of languages.
+term	RFC3066	D		RFC 3066	RFC 3066 has been obsoleted by RFC 4646.
+term	RFC4646	D		RFC 4646	RFC 4646 obsoletes RFC 3066.
+term	RFC5646	D		RFC 5646	RFC 5646 obsoletes RFC 4646.
 term	RightsStatement	C		Rights Statement	A statement about the intellectual property rights (IPR) held in or over a resource, a legal document giving official permission to do something with a resource, or a statement about access rights.
 term	SizeOrDuration	C		Size or Duration	Examples include a number of pages, a specification of length, width, and breadth, or a period in hours, minutes, and seconds.	MediaTypeOrExtent
 term	Standard	C		Standard	A reference point against which other things can be evaluated or compared.
 term	TGN	I		TGN	The set of places specified by the Getty Thesaurus of Geographic Names.
 term	UDC	I		UDC	The set of conceptual resources specified by the Universal Decimal Classification.
-term	URI	C		URI	The set of identifiers constructed according to the generic syntax for Uniform Resource Identifiers as specified by the Internet Engineering Task Force.
-term	W3CDTF	C		W3C-DTF	The set of dates and times constructed according to the W3C Date and Time Formats Specification.
+term	URI	D		URI	The set of identifiers constructed according to the generic syntax for Uniform Resource Identifiers as specified by the Internet Engineering Task Force.
+term	W3CDTF	D		W3C-DTF	The set of dates and times constructed according to the W3C Date and Time Formats Specification.
 term	abstract	P		Abstract	A summary of the resource.	dc11:description description
 term	accessRights	P		Access Rights	Access Rights may include information regarding access or restrictions based on privacy, security, or other policies.	dc11:rights rights
 term	accrualMethod	P		Accrual Method	Recommended practice is to use a value from the Collection Description Accrual Method Vocabulary [[DCMI-ACCRUALMETHOD](https://dublincore.org/groups/collections/accrual-method/)].		dcmitype:Collection
@@ -6948,14 +6948,14 @@ term	SimpleCodeList	C		Simple Code List		CodeList
 term	ValueReference	C		Value Reference		owl:Thing
 term	code	P		code				xsd:anySimpleType
 term	compositeOf	P		composite of	
-term	dateUnion	C		date union	A datatype that is the union of date datatypes.	rdfs:Resource
+term	dateUnion	D		date union	A datatype that is the union of date datatypes.	rdfs:Resource
 term	defaultObjectValue	P		default object value	The property "dtype:defaultValue" is a general property for specifying an object value in situations where none is specified.
 term	defaultValue	P		default value	
 term	derivedFrom	P		derived from	
 term	hasMember	P		has member	
 term	isInvalid	P		is invalid				xsd:boolean
 term	literal	P		literal				xsd:string
-term	numericUnion	C		numeric union	A datatype that is the union of numeric xsd data types. "numericUnion" is equivalent to the xsd specification that uses an xsd:union of memberTypes="xsd:decimal xsd:double xsd:float xsd:integer".	rdfs:Resource
+term	numericUnion	D		numeric union	A datatype that is the union of numeric xsd data types. "numericUnion" is equivalent to the xsd specification that uses an xsd:union of memberTypes="xsd:decimal xsd:double xsd:float xsd:integer".	rdfs:Resource
 term	objectValue	P		object value	The property "dtype:objectValue" is a general property for specifying an object value in situations where none is specified.
 term	order	P		order				xsd:nonNegativeInteger
 term	orderIndex	P		order index				xsd:nonNegativeInteger
@@ -8301,7 +8301,7 @@ term	asKML	P		as KML	The KML serialization of a Geometry	hasSerialization	Geomet
 term	asWKT	P		as WKT	The WKT serialization of a Geometry	hasSerialization	Geometry	wktLiteral
 term	coordinateDimension	P		coordinate dimension	The number of measurements or axes needed to describe the position of this Geometry in a coordinate system.		Geometry	xsd:integer
 term	defaultGeometry	P		default geometry	The default Geometry to be used in spatial calculations. It is usually the most detailed Geometry.	hasGeometry	Feature	Geometry
-term	dggsLiteral	C		DGGS Literal	A textual serialization of a Discrete Global Grid (DGGS) Geometry object.
+term	dggsLiteral	D		DGGS Literal	A textual serialization of a Discrete Global Grid (DGGS) Geometry object.
 term	dimension	P		dimension	The topological dimension of this geometric object, which must be less than or equal to the coordinate dimension. In non-homogeneous collections, this will return the largest topological dimension of the contained objects.		Geometry	xsd:integer
 term	ehContains	P		contains	States that the subject SpatialObject spatially contains the object SpatialObject. DE-9IM: T*TFF*FF*		SpatialObject	SpatialObject
 term	ehCoveredBy	P		covered by	States that the subject SpatialObject is spatially covered by the object SpatialObject. DE-9IM: TFF*TFT**		SpatialObject	SpatialObject
@@ -8311,8 +8311,8 @@ term	ehEquals	P		equals	States that the subject SpatialObject spatially equals t
 term	ehInside	P		inside	States that the subject SpatialObject is spatially inside the object SpatialObject. DE-9IM: TFF*FFT**		SpatialObject	SpatialObject
 term	ehMeet	P		meet	States that the subject SpatialObject spatially meets the object SpatialObject. DE-9IM: FT******* ^ F**T***** ^ F***T****		SpatialObject	SpatialObject
 term	ehOverlap	P		overlap	States that the subject SpatialObject spatially overlaps the object SpatialObject. DE-9IM: T*T***T**		SpatialObject	SpatialObject
-term	geoJSONLiteral	C		GeoJSON Literal	A GeoJSON serialization of a Geometry object.
-term	gmlLiteral	C		GML Literal	A GML serialization of a Geometry object.
+term	geoJSONLiteral	D		GeoJSON Literal	A GeoJSON serialization of a Geometry object.
+term	gmlLiteral	D		GML Literal	A GML serialization of a Geometry object.
 term	hasArea	P		has area	The area of a Spatial Object.	hasSize	SpatialObject
 term	hasBoundingBox	P		has bounding box	The minimum or smallest bounding or enclosing box of a given Feature.	hasGeometry	Feature	Geometry
 term	hasCentroid	P		has centroid	The arithmetic mean position of all the Geometry points of a given Feature.	hasGeometry	Feature	Geometry
@@ -8334,7 +8334,7 @@ term	hasSpatialResolution	P		has spatial resolution	The spatial resolution of a 
 term	hasVolume	P		has volume	The volume of a three-dimensional Spatial Object.	hasSize	SpatialObject
 term	isEmpty	P		is empty	(true) if this geometric object is the empty Geometry. If true, then this geometric object represents the empty point set for the coordinate space.		Geometry	xsd:boolean
 term	isSimple	P		is simple	(true) if this geometric object has no anomalous geometric points, such as self intersection or self tangency.		Geometry	xsd:boolean
-term	kmlLiteral	C		KML Literal	A KML serialization of a Geometry object.
+term	kmlLiteral	D		KML Literal	A KML serialization of a Geometry object.
 term	rcc8dc	P		disconnected	States that the subject SpatialObject is spatially disjoint from the object SpatialObject. DE-9IM: FFTFFTTTT		SpatialObject	SpatialObject
 term	rcc8ec	P		externally connected	States that the subject SpatialObject spatially meets the object SpatialObject. DE-9IM: FFTFTTTTT		SpatialObject	SpatialObject
 term	rcc8eq	P		equals	States that the subject SpatialObject spatially equals the object SpatialObject. DE-9IM: TFFFTFFFT		SpatialObject	SpatialObject
@@ -8352,7 +8352,7 @@ term	sfOverlaps	P		overlaps	States that the subject SpatialObject spatially over
 term	sfTouches	P		touches	States that the subject SpatialObject spatially touches the object SpatialObject. DE-9IM: FT******* ^ F**T***** ^ F***T****		SpatialObject	SpatialObject
 term	sfWithin	P		within	States that the subject SpatialObject is spatially within the object SpatialObject. DE-9IM: T*F**F***		SpatialObject	SpatialObject
 term	spatialDimension	P		spatial dimension	The number of measurements or axes needed to describe the spatial position of this Geometry in a coordinate system.		Geometry	xsd:integer
-term	wktLiteral	C		Well-known Text Literal	A Well-known Text serialization of a Geometry object.
+term	wktLiteral	D		Well-known Text Literal	A Well-known Text serialization of a Geometry object.
 @ns	gn	http://www.geonames.org/ontology#	https://www.geonames.org/ontology#
 term	A	I			country, state, region ...
 term	A.ADM1	I		first-order administrative division	a primary administrative division of a country, such as a state in the United States
@@ -9281,7 +9281,7 @@ term	result	P		result	an RDF graph obtained from an information resource by dire
 term	transformation	P		transformation	relates a source document to a transformation, usually represented in XSLT, that relates the source document syntax to the RDF graph syntax		RootNode	Transformation
 term	transformationProperty	P		transformationProperty	relates a transformation to the algorithm specified by the property that computes an RDF graph from an XML document node		Transformation	TransformationProperty
 @ns	gs1	https://ref.gs1.org/voc/	https://gs1.org/voc/	https://www.gs1.org/voc/
-term	AI	C		GS1 Application Identifier	A Data Type that corresponds to GS1 Application Identifiers defined in the GS1 General Specifications
+term	AI	D		GS1 Application Identifier	A Data Type that corresponds to GS1 Application Identifiers defined in the GS1 General Specifications
 term	ALARM_CONDITION	I		Alarm condition	Indicates the reporting of an alarm condition detected by a sensor device
 term	AbsoluteHumidity	I		Absolute humidity	The ratio of the mass of water vapour in a sample of moist air to the volume of the sample. SI Units: kilogram per cubic metre
 term	AbsorbedDose	I		Absorbed dose	The energy absorbed per unit mass of the patient from the decay of a radionuclide given to a patient for diagnostic or therapeutic purposes. SI Units: gray
@@ -11984,7 +11984,7 @@ term	Operation	I		Operation	An operation.
 term	PartialCollectionView	C		PartialCollectionView	A PartialCollectionView describes a partial view of a Collection. Multiple PartialCollectionViews can be connected with the the next/previous properties to allow a client to retrieve all members of the collection.	Resource
 term	Resource	I		Hydra Resource	The class of dereferenceable resources by means a client can attempt to dereference; however, the received responses should still be verified.
 term	Rfc3986	I		RFC 3986 based	States that the base Uri should be established using RFC 3986 reference resolution algorithm specified in section 5.
-term	Rfc6570Template	C		RFC6570 IRI template	An IRI template as defined by RFC6570.			xsd:string
+term	Rfc6570Template	D		RFC6570 IRI template	An IRI template as defined by RFC6570.			xsd:string
 term	Status	I		Status code description	Additional information about a status code that might be returned.
 term	SupportedProperty	I		Supported Property	A property known to be supported by a Hydra class.
 term	TemplatedLink	C		Templated Link	A templated link.	Resource rdf:Property
@@ -12699,8 +12699,8 @@ term	priorVersion	P		priorVersion	The annotation property that indicates the pre
 term	propertyChainAxiom	P		propertyChainAxiom	The property that determines the n-tuple of properties that build a sub property chain of a given property.		ObjectProperty	rdf:List
 term	propertyDisjointWith	P		propertyDisjointWith	The property that determines that two given properties are disjoint.		rdf:Property	rdf:Property
 term	qualifiedCardinality	P		qualifiedCardinality	The property that determines the cardinality of an exact qualified cardinality restriction.		Restriction	xsd:nonNegativeInteger
-term	rational	C		rational	The value space of owl:rational is the set of all rational numbers. It is a subset of the value space of owl:real, and it contains the value space of xsd:decimal.
-term	real	C		real	The value space of owl:real is the set of all real numbers.
+term	rational	D		rational	The value space of owl:rational is the set of all rational numbers. It is a subset of the value space of owl:real, and it contains the value space of xsd:decimal.
+term	real	D		real	The value space of owl:real is the set of all real numbers.
 term	sameAs	P		sameAs	The property that determines that two given individuals are equal.		Thing	Thing
 term	someValuesFrom	P		someValuesFrom	The property that determines the class that an existential property restriction refers to.		Restriction	rdfs:Class
 term	sourceIndividual	P		sourceIndividual	The property that determines the subject of a negative property assertion.		NegativePropertyAssertion	Thing
@@ -14514,12 +14514,12 @@ term	BigIntegerType	C		Big Integer Type	<p>A <em>Big Integer</em> is an integer 
 term	BinaryPrefix	C		Binary Prefix	<p>A <em>Binary Prefix</em> is a prefix for multiples of units in data processing, data transmission, and digital information, notably the bit and the byte, to indicate multiplication by a power of 2. </p>	Prefix
 term	BinaryTree	C		Binary Tree Type	<p>A <em>Binary Tree</em> is a data type that defines the properties of data structures that represent binary trees. A binary tree is a tree in which each node has at most 2 children. </p>	Tree
 term	BitEncodingType	C		Bit Encoding	<p>A <em>Bit Encoding Type</em> is an encoding type for the correspondence between the two possible values of a bit, 0 or 1, and some interpretation.	Encoding
-term	BitField	C			<p>A bit field is a common idiom used in computer programming to store a set of Boolean datatype flags compactly, as a series of bits. The bit field is stored in an integral type of known, fixed bit-width.	xsd:string
+term	BitField	D			<p>A bit field is a common idiom used in computer programming to store a set of Boolean datatype flags compactly, as a series of bits. The bit field is stored in an integral type of known, fixed bit-width.	xsd:string
 term	BooleanEncodingType	C		Boolean Encoding Type		Encoding
 term	BooleanType	C		Boolean Type	A boolean data type can take on only two values.	OrdinalType
 term	BooleanTypeEnumeratedValue	C		boolean value	Specifies how a boolean value is expressed	EnumeratedValue
 term	ByteEncodingType	C		Byte Encoding	This class contains the various ways that information may be encoded into bytes.	Encoding
-term	CRC32	C		CRC-32		xsd:integer
+term	CRC32	D		CRC-32		xsd:integer
 term	CardinalityType	C		Cardinality Type	In mathematics, the cardinality of a set is a measure of the number of elements of the set. For example, the set $A = {2, 4, 6}$ contains 3 elements, and therefore $A$ has a cardinality of 3.	EnumeratedValue
 term	CartesianCoordinates	C		Cartesian Coordinate Type	A set of variables which fix a geometric object. If the coordinates are distances measured along perpendicular axes, they are known as Cartesian coordinates.	Coordinates
 term	CartesianCoordinatesType	C		Cartesian Coordinate Type	<p>A set of variables which fix a geometric object. If the coordinates are distances measured along perpendicular axes, they are known as Cartesian coordinates. </p>	CompositeDatatype
@@ -14603,7 +14603,7 @@ term	IntervalScale	C		Interval scale	<p>The interval type allows for the degree 
 term	KinestheticCue	C		Kinesthetic Cue		ModalCue
 term	LargeObject	C		Large object	A 'LargeObject' datatype is used to store blocks of unstructured data (such as text, graphic images, video clips, and sound waveforms). They often are used to allow efficient, random, piece-wise access to the data.	CompositeDatatype
 term	LargeObjectType	C		Large object	A 'LargeObject' datatype is used to store blocks of unstructured data (such as text, graphic images, video clips, and sound waveforms). They often are used to allow efficient, random, piece-wise access to the data.	CompositeDatatype
-term	LatexString	C		Latex String	A type of string in which some characters may be wrapped with '$' and '$ characters for LaTeX rendering.	xsd:string
+term	LatexString	D		Latex String	A type of string in which some characters may be wrapped with '$' and '$ characters for LaTeX rendering.	xsd:string
 term	LimitType	C		Limit type		EnumeratedValue
 term	List	C		List	A sub-type of 'AbstractDataItem'.	DataItem
 term	LocalCoordinateSystem	C		Local Coordinate System	A "Trajectory Coordinate System" with the following instance(s): "Local vertical curvilinear coordinate system", "Local vertical local horizontal coordinate system", "Vehicle centered local vertical curvilinear coordinate system".	TrajectoryCoordinateSystem
@@ -14739,7 +14739,7 @@ term	TwoTupleType	C		Two-Tuple Type	A 2-tuple is called a pair. For example, a c
 term	TypeList	C		Type list	A sub-type of 'QUDT Datatype'.	Datatype
 term	TypeMatrix	C		Type matrix	Members of this class are matrix data structures that describe the datatypes of a class of matrices.	Matrix
 term	TypeVector	C		Type vector	<p>A <em>Type Vector</em> is a vector whose elements are data types. They are used to specify the type of each component of a vector or class of vectors. </p>	Vector
-term	UCUMcs	C		case-sensitive UCUM code	Lexical pattern for the case-sensitive version of UCUM code	xsd:string
+term	UCUMcs	D		case-sensitive UCUM code	Lexical pattern for the case-sensitive version of UCUM code	xsd:string
 term	Unit	C		Unit	A unit of measure, or unit, is a particular quantity value that has been chosen as a scale for measuring other quantities the same kind (more generally of equivalent dimension).	Concept Verifiable
 term	UnsignedBigIntegerType	C		Unsigned Big Integer Type	An Unsgned Big Integer is an unsigned integer that can be represented in eight octets (64 bits) of machine memory.	BigIntegerType UnsignedIntegerType
 term	UnsignedIntegerType	C		Unsigned Integer Type	Unsgned Integers are integers that are either strictly non-negative or non-positive.	IntegerDatatype UnsignedType
@@ -14907,7 +14907,7 @@ term	hasUnit	P		has unit	<p>This property relates a factor unit to its unit or s
 term	hasUnitSystem	P		has unit system				SystemOfUnits
 term	hasVocabulary	P		has vocabulary	
 term	height	P		height				xsd:string
-term	hexbinary	C		hexbinary		xsd:string
+term	hexbinary	D		hexbinary		xsd:string
 term	iconicCue	P		iconic cue		modalCue
 term	iconicCueEnumeration	P		iconic cue enumeration		modalCueEnumeration
 term	id	P		qudt id	<p>The "qudt:id" is an identifier string that uniquely identifies a QUDT concept. The identifier is constructed using a prefix.			xsd:string
@@ -16275,19 +16275,19 @@ term	P61233	P		is hierarchic finding aid of	Relates a resource to a resource tha
 term	Alt	C		Alt	The class of containers of alternatives.	rdfs:Container
 term	Bag	C		Bag	The class of unordered containers.	rdfs:Container
 term	CompoundLiteral	C		CompoundLiteral	A class representing a compound literal.	rdfs:Resource
-term	HTML	C		HTML	The datatype of RDF literals storing fragments of HTML content	rdfs:Literal
-term	JSON	C		JSON	The datatype of RDF literals storing JSON content.	rdfs:Literal
+term	HTML	D		HTML	The datatype of RDF literals storing fragments of HTML content	rdfs:Literal
+term	JSON	D		JSON	The datatype of RDF literals storing JSON content.	rdfs:Literal
 term	List	C		List	The class of RDF Lists.	rdfs:Resource
-term	PlainLiteral	C		PlainLiteral	The class of plain (i.e. untyped) literal values, as used in RIF and OWL 2	rdfs:Literal
+term	PlainLiteral	D		PlainLiteral	The class of plain (i.e. untyped) literal values, as used in RIF and OWL 2	rdfs:Literal
 term	Property	C		Property	The class of RDF properties.	rdfs:Resource
 term	Seq	C		Seq	The class of ordered containers.	rdfs:Container
 term	Statement	C		Statement	The class of RDF statements.	rdfs:Resource
-term	XMLLiteral	C		XMLLiteral	The datatype of XML literal values.	rdfs:Literal
-term	dirLangString	C		dirLangString	The class of directional language-tagged string literal values.	rdfs:Literal
+term	XMLLiteral	D		XMLLiteral	The datatype of XML literal values.	rdfs:Literal
+term	dirLangString	D		dirLangString	The class of directional language-tagged string literal values.	rdfs:Literal
 term	direction	P		direction	The base direction component of a CompoundLiteral.		CompoundLiteral
 term	first	P		first	The first item in the subject RDF list.		List	rdfs:Resource
 term	langRange	P		langRange	The facet rdf:langRange can be used to refer to a subset of strings containing the language tag.
-term	langString	C		langString	The datatype of language-tagged string values	rdfs:Literal
+term	langString	D		langString	The datatype of language-tagged string values	rdfs:Literal
 term	language	P		language	The language component of a CompoundLiteral.		CompoundLiteral
 term	nil	I		nil	The empty list, with no items in it. If the rest of a list is nil then the list has no more items in it.
 term	object	P		object	The object of the subject RDF statement.		Statement	rdfs:Resource
@@ -20740,9 +20740,9 @@ term	day	P		day	Day position in a calendar-clock system. The range of this prope
 term	dayOfWeek	P		day of week	El día de la semana, cuyo valor es un miembro de la clase 'día de la semana'.		GeneralDateTimeDescription	DayOfWeek
 term	dayOfYear	P		day of year	The number of the day within the year		GeneralDateTimeDescription	xsd:nonNegativeInteger
 term	days	P		days duration	length of, or element of the length of, a temporal extent expressed in days		GeneralDurationDescription	xsd:decimal
-term	generalDay	C		Generalized day	Day of month - formulated as a text string with a pattern constraint to reproduce the same lexical form as gDay, except that values up to 99 are permitted, in order to support calendars with more than 31 days in a month.
-term	generalMonth	C		Generalized month	Month of year - formulated as a text string with a pattern constraint to reproduce the same lexical form as gMonth, except that values up to 20 are permitted, in order to support calendars with more than 12 months in the year.
-term	generalYear	C		Generalized year	Year number - formulated as a text string with a pattern constraint to reproduce the same lexical form as gYear, but not restricted to values from the Gregorian calendar.
+term	generalDay	D		Generalized day	Day of month - formulated as a text string with a pattern constraint to reproduce the same lexical form as gDay, except that values up to 99 are permitted, in order to support calendars with more than 31 days in a month.
+term	generalMonth	D		Generalized month	Month of year - formulated as a text string with a pattern constraint to reproduce the same lexical form as gMonth, except that values up to 20 are permitted, in order to support calendars with more than 12 months in the year.
+term	generalYear	D		Generalized year	Year number - formulated as a text string with a pattern constraint to reproduce the same lexical form as gYear, but not restricted to values from the Gregorian calendar.
 term	hasBeginning	P		has beginning	Beginning of a temporal entity	hasTime	TemporalEntity	Instant
 term	hasDateTimeDescription	P		has Date-Time description	Value of DateTimeInterval expressed as a structured value. The beginning and end of the interval coincide with the limits of the shortest element in the description.		DateTimeInterval	GeneralDateTimeDescription
 term	hasDuration	P		has duration	Duration of a temporal entity, expressed as a scaled value or nominal value	hasTemporalDuration		Duration
