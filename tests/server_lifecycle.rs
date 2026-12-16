@@ -444,10 +444,10 @@ fn requests_that_change_nothing_do_not_move_the_refresh_deadline() {
     assert!(first <= 300.0, "{first}");
     // The control: a second edit that moves the described set inside the
     // pause does move the deadline.
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    std::thread::sleep(std::time::Duration::from_millis(150));
     change_b(&mut client, 3, "ex:missing ex:p 2 . ex:more ex:p 3 .\n");
     let armed = client.server.due_in_ms().unwrap();
-    assert!(armed > 280.0, "an edit debounces: {armed}");
+    assert!(armed > 225.0, "an edit debounces: {armed}");
     // Requests that change nothing do not: the deadline comes nearer by
     // the time that passed, whatever the client asks meanwhile.
     for i in 1..=16 {
