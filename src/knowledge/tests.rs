@@ -612,6 +612,10 @@ fn terms_in_finds_local_names_with_a_colon() {
         assert!(got.iter().any(|g| g == want), "{want} not in {got:?}");
     }
     assert!(!got.iter().any(|g| g == "ex:x/y:z"), "{got:?}");
+    // Gone with the text that said them.
+    put_ttl(&mut k, "a", "ex:b a owl:Class .\n");
+    assert_eq!(names(k.terms_in("http://ex.org/")), ["ex:b"]);
+    assert!(k.colon_namespaces.is_empty());
 }
 
 /// A1/A3/A3-10: the terms of several namespaces asked at once are those

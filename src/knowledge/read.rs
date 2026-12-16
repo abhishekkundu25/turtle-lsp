@@ -22,6 +22,12 @@ pub(crate) struct Description<'a> {
     pub(crate) spans: &'a [Span],
 }
 
+/// Whether a namespace is empty or ends at a delimiter (`#`, `/`, `:`),
+/// as the index's namespaces do.
+fn delimited(ns: &str) -> bool {
+    ns.is_empty() || ns.ends_with(['#', '/', ':'])
+}
+
 impl Knowledge {
     fn postings(&self, index: Index) -> &FxHashMap<u64, Posting> {
         match index {
@@ -430,35 +436,66 @@ impl Knowledge {
     /// that holds no `#` or `/` (a `:` it may hold). For a namespace that
     /// does not end in `#`, `/` or `:`, every IRI starting with it.
     pub(crate) fn terms_in(&self, ns: &str) -> Vec<Iri> {
-        self.terms_by_namespace(&[ns]).pop().unwrap_or_default()
+        if !delimited(ns) {
+            return self.terms_by_namespace(&[ns]).pop().unwrap_or_default();
+        }
+        let mut terms = Vec::new();
+        self.delimited_terms(ns, &mut terms);
+        terms
     }
 
-    /// [`Knowledge::terms_in`] of each of `nss`, in one pass over the
-    /// index's namespaces and over the terms of each that some of `nss`
-    /// cut inside (the `…/obo/` of `…/obo/GO_`) once, whatever their
-    /// number: a term finds those by looking up its heads.
+    /// Adds to `to` the terms of `ns`, which ends at a delimiter, and of
+    /// the namespaces that extend it by a tail ending in `:`
+    /// ([`Knowledge::colon_namespaces`]).
+    fn delimited_terms(&self, ns: &str, to: &mut Vec<Iri>) {
+        let mut add = |key: &str| {
+            if let Some(n) = Iri::get(key).and_then(|k| self.namespaces.get(&k)) {
+                to.extend(n.terms.iter().copied());
+            }
+        };
+        add(ns);
+        if ns.is_empty() || self.colon_namespaces.is_empty() {
+            return;
+        }
+        let root = if ns.ends_with(':') {
+            super::colon_root(ns)
+        } else {
+            ns
+        };
+        for key in self.colon_namespaces.get(root).into_iter().flatten() {
+            if key.len() > ns.len() && key.starts_with(ns) {
+                add(key);
+            }
+        }
+    }
+
+    /// [`Knowledge::terms_in`] of each of `nss`. A namespace that ends at a
+    /// delimiter is looked up, with those that extend it by a tail ending
+    /// in `:` ([`Knowledge::colon_namespaces`]). Those that end elsewhere
+    /// (OBO `…/GO_`) take one pass over the index's namespaces together,
+    /// in which the terms of a namespace they cut inside (`…/obo/`) are
+    /// read once, each finding them by looking up its heads.
     pub(crate) fn terms_by_namespace(&self, nss: &[&str]) -> Vec<Vec<Iri>> {
-        let delimited = |ns: &str| ns.is_empty() || ns.ends_with(['#', '/', ':']);
         let mut out = vec![Vec::new(); nss.len()];
-        let mut asked: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
-        for (i, ns) in nss.iter().enumerate() {
-            asked.entry(ns).or_default().push(i);
+        let mut inner: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (i, &ns) in nss.iter().enumerate() {
+            if delimited(ns) {
+                self.delimited_terms(ns, &mut out[i]);
+            } else {
+                inner.entry(ns).or_default().push(i);
+            }
+        }
+        if inner.is_empty() {
+            return out;
         }
         let longest_first = |mut v: Vec<usize>| {
             v.sort_unstable_by(|a, b| b.cmp(a));
             v.dedup();
             v
         };
-        let lengths = longest_first(asked.keys().map(|ns| ns.len()).collect());
-        // Those that end inside an index namespace, the heads of each that
-        // the index may hold (up to a `#`, `/` or `:`, or empty), and
-        // their lengths.
-        let inner: FxHashMap<&str, &[usize]> = asked
-            .iter()
-            .filter(|(ns, _)| !delimited(ns))
-            .map(|(ns, to)| (*ns, to.as_slice()))
-            .collect();
-        let inner_lengths = longest_first(inner.keys().map(|ns| ns.len()).collect());
+        let lengths = longest_first(inner.keys().map(|ns| ns.len()).collect());
+        // The heads of each that the index may hold: up to a `#`, `/` or
+        // `:`, or empty.
         let parents: FxHashSet<&str> = inner
             .keys()
             .flat_map(|ns| {
@@ -466,35 +503,23 @@ impl Knowledge {
                 std::iter::once("").chain(cuts)
             })
             .collect();
-        let mut whole = Vec::new();
         for (key, n) in &self.namespaces {
             let k = key.as_str();
-            // Those asked that hold every term of `k`: `k`, a namespace it
-            // extends by a tail ending in `:` with no `#` or `/` (whose
-            // terms' local names hold a colon), or one ending elsewhere.
-            whole.clear();
+            // Every term of a namespace that extends one of them.
             for &l in lengths.iter().filter(|&&l| l <= k.len()) {
-                let Some(to) = k.get(..l).and_then(|ns| asked.get(ns)) else {
-                    continue;
-                };
-                let (ns, tail) = k.split_at(l);
-                let holds = tail.is_empty()
-                    || (!ns.is_empty()
-                        && (!delimited(ns) || (tail.ends_with(':') && !tail.contains(['#', '/']))));
-                if holds {
-                    whole.extend_from_slice(to);
+                if let Some(to) = k.get(..l).and_then(|ns| inner.get(ns)) {
+                    for &i in to {
+                        out[i].extend(n.terms.iter().copied());
+                    }
                 }
-            }
-            for &i in &whole {
-                out[i].extend(n.terms.iter().copied());
             }
             if !parents.contains(k) {
                 continue;
             }
             for &t in &n.terms {
-                for &l in inner_lengths.iter().filter(|&&l| l < t.len()) {
+                for &l in lengths.iter().filter(|&&l| l < t.len()) {
                     if let Some(to) = t.get(..l).and_then(|head| inner.get(head)) {
-                        for &i in *to {
+                        for &i in to {
                             out[i].push(t);
                         }
                     }
