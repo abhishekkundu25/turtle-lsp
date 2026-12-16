@@ -528,7 +528,10 @@ check("a node's error mark goes when its file is fixed: the graph's answer lists
   const key = uri.toString()
   let id = 1_000_000
   // Asks the way the page does, and reads the diagnostics sent with the answer.
-  const ask = async () => (await probe.receive({ type: "request", id: id++, method: "turtle/graph", params: { layout: { iterations: 0 } } }), probe.diagnostics[key])
+  // The answer keys files by the server's spelling of the URI (`file:///C:/…` on
+  // Windows, where VS Code writes `file:///c%3A/…`): find the entry by its file.
+  const forFile = (all) => Object.entries(all ?? {}).find(([u]) => vscode.Uri.parse(u).toString() === key)?.[1]
+  const ask = async () => (await probe.receive({ type: "request", id: id++, method: "turtle/graph", params: { layout: { iterations: 0 } } }), forFile(probe.diagnostics))
   const doc = await vscode.workspace.openTextDocument(uri)
   const clean = doc.getText()
   const whole = () => new vscode.Range(new vscode.Position(0, 0), doc.positionAt(doc.getText().length))
