@@ -324,8 +324,10 @@ pub(crate) fn describe_iri(
             place(&a.uri, a.origin.as_deref(), line)
         })
         .collect();
-    text_label = text_label.or_else(|| k.label(iri).map(str::to_string));
-    comment = comment.or_else(|| k.comment(iri).map(str::to_string));
+    // A document's label and comment are text; the built-in vocabulary's
+    // are written in Markdown.
+    text_label = text_label.or_else(|| k.label(iri).filter(|l| *l != label).map(as_text));
+    comment = comment.or_else(|| k.comment(iri).map(as_text));
     let types = k.types(iri);
     if !types.is_empty() {
         out.push_str(&format!(" · {}", shorts(&types, prefixes)));
@@ -336,10 +338,10 @@ pub(crate) fn describe_iri(
     if let Some(l) = text_label
         && l != label
     {
-        out.push_str(&format!("\n\n**{}**", as_text(&l)));
+        out.push_str(&format!("\n\n**{l}**"));
     }
     if let Some(c) = comment {
-        out.push_str(&format!("\n\n{}", as_text(&c)));
+        out.push_str(&format!("\n\n{c}"));
     }
     let (domains, ranges) = (k.domains(iri), k.ranges(iri));
     let mut dr = Vec::new();
