@@ -791,6 +791,120 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The subjects of the loaded import whose key ends with `end`.
+    fn subjects(done: &Done, end: &str) -> Vec<String> {
+        let l = done
+            .loaded
+            .iter()
+            .find(|l| l.key.ends_with(end))
+            .unwrap_or_else(|| panic!("{end}: {:?}", done.status));
+        l.analysis
+            .parsed
+            .triples
+            .iter()
+            .map(|t| format!("{:?}", t.s))
+            .collect()
+    }
+
+    #[test]
+    fn a_redirected_jsonld_import_resolves_against_its_final_url_fresh_and_cached() {
+        let root = tmp("redirected-jsonld");
+        let cache = root.join("cache");
+        let redirect = |to: &str| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let (base, log) = serve_with(move |path| match path {
+            "/redir/rel.jsonld" => redirect("/moved/rel.jsonld"),
+            "/redir/rel.ttl" => redirect("/moved/rel.ttl"),
+            "/moved/rel.jsonld" => document(
+                "application/ld+json",
+                r##"{"@id": "#T", "@type": "http://www.w3.org/2002/07/owl#Class"}"##,
+            ),
+            "/moved/rel.ttl" => document(
+                "text/turtle",
+                "<#T> a <http://www.w3.org/2002/07/owl#Class> .\n",
+            ),
+            _ => NOT_FOUND.into(),
+        });
+        let (jsonld, turtle) = (
+            format!("{base}/redir/rel.jsonld"),
+            format!("{base}/redir/rel.ttl"),
+        );
+        let mut j = job(
+            &[&jsonld, &turtle],
+            &[],
+            vec![root.clone()],
+            Some(cache.clone()),
+        );
+        j.req.network = true;
+        for pass in ["fresh", "cached"] {
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            assert_eq!(
+                subjects(&done, "rel.jsonld"),
+                [format!("Iri(\"{base}/moved/rel.jsonld#T\")")],
+                "{pass}"
+            );
+            assert_eq!(
+                subjects(&done, "rel.ttl"),
+                [format!("Iri(\"{base}/moved/rel.ttl#T\")")],
+                "{pass}"
+            );
+            j.req.network = false;
+        }
+        assert_eq!(
+            log.lock().unwrap().len(),
+            4,
+            "the second pass reads the cache"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A cache written by the released version (12-A): a Turtle copy with
+    /// its header line is read; a JSON-LD copy whose sidecar does not say it
+    /// is an import's (a context's, or the old format) is fetched again, and
+    /// is unresolved offline.
+    #[test]
+    fn a_cache_written_by_the_released_version_is_read_as_before_or_fetched_again() {
+        let root = tmp("old-cache");
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let (base, log) = serve_with(|path| match path {
+            "/j" => document(
+                "application/ld+json",
+                r#"{"@id": "urn:x:fetched", "@type": "urn:x:C"}"#,
+            ),
+            _ => NOT_FOUND.into(),
+        });
+        let (t, j) = (format!("{base}/t"), format!("{base}/j"));
+        fs::write(
+            cache.join(format!("{}.ttl", hash_name(&t))),
+            crate::fetch::with_header(&t, "<urn:x:old> a <urn:x:C> .\n"),
+        )
+        .unwrap();
+        let old = cache.join(format!("{}.jsonld", hash_name(&j)));
+        fs::write(&old, r#"{"@id": "urn:x:old", "@type": "urn:x:C"}"#).unwrap();
+        fs::write(
+            old.with_extension("url"),
+            format!("{}\n", crate::fetch::header_line(&j)),
+        )
+        .unwrap();
+        let mut job = job(&[&t, &j], &[], vec![root.clone()], Some(cache.clone()));
+        let done = resolve(&job, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(subjects(&done, "/t"), ["Iri(\"urn:x:old\")"]);
+        assert!(
+            done.loaded.iter().all(|l| !l.key.ends_with("/j")),
+            "{:?}",
+            done.status
+        );
+        job.req.network = true;
+        let done = resolve(&job, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(subjects(&done, "/j"), ["Iri(\"urn:x:fetched\")"]);
+        assert_eq!(*log.lock().unwrap(), ["/j"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_fetched_trig_or_jsonld_document_is_cached_and_read_in_its_syntax() {
         use crate::syntax::Syntax;

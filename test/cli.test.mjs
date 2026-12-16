@@ -463,6 +463,46 @@ test("check: an import answered with HTTP 300 is not cached as loaded", async (t
   assert.deepEqual(hits, ["/book", "/book"], second.out + second.err)
 })
 
+test("check: a context cached for a URL does not stand in for the ontology an import negotiates there", async (t) => {
+  const hits = []
+  const web = http.createServer((req, res) => {
+    const jsonld = req.headers.accept.startsWith("application/ld+json")
+    hits.push(jsonld ? "context" : "ontology")
+    res.setHeader("Vary", "Accept")
+    if (jsonld) {
+      res.setHeader("content-type", "application/ld+json")
+      res.end('{"@context": {"title": "http://example.org/title"}}')
+    } else {
+      res.setHeader("content-type", "text/turtle")
+      res.end("<http://example.org/Book> a <http://www.w3.org/2002/07/owl#Class> .\n")
+    }
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const url = `http://127.0.0.1:${web.address().port}/doc`
+  const ctx = JSON.stringify({ "@context": url, "@id": "urn:one", title: "Example" })
+  const main = `@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix ex: <http://example.org/> .\n<http://ex.com/main> a owl:Ontology ; owl:imports <${url}> .\nex:x a ex:Book .\n`
+  const undescribed = /undescribed-term\].*ex:Book/
+  // Context then import, and import then context, over one cache each; then
+  // both again offline.
+  for (const order of [["ctx.jsonld", "main.ttl"], ["main.ttl", "ctx.jsonld"]]) {
+    const ws = workspace(t, {})
+    hits.length = 0
+    for (const f of order) {
+      for (const g of order) fs.rmSync(path.join(ws, g), { force: true })
+      fs.writeFileSync(path.join(ws, f), f === "main.ttl" ? main : ctx)
+      const r = await runAsync(ws, ["check", "--root", ws, "--network", f])
+      if (f === "main.ttl") assert.doesNotMatch(r.out, undescribed, `${order}: ${r.out}${r.err}`)
+      else assert.doesNotMatch(r.out + r.err, /context|error/i, `${order}: ${r.out}${r.err}`)
+    }
+    assert.deepEqual(hits.sort(), ["context", "ontology"], order.join(" "))
+    for (const f of order) fs.writeFileSync(path.join(ws, f), f === "main.ttl" ? main : ctx)
+    const offline = await runAsync(ws, ["check", "--root", ws])
+    assert.doesNotMatch(offline.out, /undescribed-term\].*ex:Book|unresolved-import|context/, `${order} offline: ${offline.out}`)
+    assert.equal(hits.length, 2)
+  }
+})
+
 test("check: a timeout in turtle-lsp.json that no duration can hold exits 2 with a message, not a panic", (t) => {
   const ws = workspace(t, { "a.ttl": "<http://x/a> <http://x/b> <http://x/c> .\n", "turtle-lsp.json": '{"query":{"timeoutSeconds":1e300}}' })
   const r = run(ws, ["check"])

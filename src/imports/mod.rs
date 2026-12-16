@@ -711,7 +711,7 @@ pub use catalog::parse_catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use load::fs_policy;
 pub use load::sniff;
-pub(crate) use load::{fs_policy_path, is_network_path};
+pub(crate) use load::{fs_policy_path, is_network_path, jsonld_copy_base};
 pub use ntriples::{functional_to_ntriples, owl_xml_to_ntriples, rdf_xml_to_ntriples};
 
 /// Whether web fetches may reach internal addresses: set by the environment

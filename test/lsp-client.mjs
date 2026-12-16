@@ -53,8 +53,9 @@ export function defaultCacheDir() {
 }
 
 // Files in a cache dir that are not a finished import (`imports/<64 hex>.<ext>`
-// for ttl, trig, nt, nq), JSON-LD document (`imports/<64 hex>.jsonld`, with the
-// `.url` file that names its URL beside it) or query results
+// for ttl, trig, nt, nq), JSON-LD document (`imports/<64 hex>.jsonld`, or
+// `.context.jsonld` for a context, with the `.url` file that names its URL
+// beside it) or query results
 // (`query-results/<name>.md`), e.g. a temp file left by an interrupted write.
 // Paths relative to `dir`.
 export function strayCacheFiles(dir) {
@@ -65,11 +66,11 @@ export function strayCacheFiles(dir) {
     .map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name)))
   const kept = new Set(files)
   return files.filter((f) => {
-    if (/^imports[\\/][0-9a-f]{64}\.(ttl|trig|nt|nq|jsonld)$/.test(f)) return false
+    if (/^imports[\\/][0-9a-f]{64}\.(ttl|trig|nt|nq|jsonld|context\.jsonld)$/.test(f)) return false
     // The results of "Run query", one per query file name.
     if (/^query-results[\\/][^\\/]+\.md$/.test(f)) return false
     // The URL file of a JSON-LD document, only beside the document it belongs to.
-    return !(/^imports[\\/][0-9a-f]{64}\.url$/.test(f) && kept.has(f.replace(/\.url$/, ".jsonld")))
+    return !(/^imports[\\/][0-9a-f]{64}(\.context)?\.url$/.test(f) && kept.has(f.replace(/\.url$/, ".jsonld")))
   })
 }
 

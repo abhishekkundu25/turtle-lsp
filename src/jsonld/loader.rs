@@ -202,6 +202,9 @@ mod desktop {
     use std::time::{Duration, Instant, SystemTime};
 
     const ACCEPT: &str = "application/ld+json, application/json;q=0.9";
+    /// The extension of a cached context: an import of the same URL, which
+    /// may negotiate another representation, is cached as `<hash>.jsonld`.
+    pub(super) const CONTEXT_EXTENSION: &str = "context.jsonld";
     /// A failed fetch is not tried again for this long.
     const RETRY_FETCH_AFTER: Duration = Duration::from_secs(300);
     /// Documents and failures kept in memory; the least recently used go first.
@@ -478,15 +481,20 @@ mod desktop {
         /// The cached copy of `url`, with its final URL (which a `.url`
         /// file beside it names, and, on its first line, the URL it was
         /// fetched from: a copy that names another URL is not this one's).
+        /// A context has a name of its own; one the released version wrote
+        /// under the import's name is still read, an import's copy is not.
         fn cached(&self, url: &str) -> Option<(RemoteDocument, Stamp)> {
-            let path = fetch::cache_file_as(self.cache.as_ref()?, url, "jsonld");
-            let side = std::fs::read_to_string(fetch::sidecar(&path)).ok()?;
-            let final_url = fetch::read_sidecar(&side, url)?;
+            let dir = self.cache.as_ref()?;
+            let (path, side) = [CONTEXT_EXTENSION, "jsonld"].iter().find_map(|ext| {
+                let path = fetch::cache_file_as(dir, url, ext);
+                let side = fetch::Sidecar::read(&path).filter(|s| s.url == url && !s.import)?;
+                Some((path, side))
+            })?;
             let text = read_limited(&path).ok()?;
             let stamp = Stamp::of(&path)?;
             Some((
                 RemoteDocument {
-                    url: final_url.unwrap_or_else(|| url.to_string()),
+                    url: side.final_url,
                     text: text.into(),
                 },
                 stamp,
@@ -499,14 +507,15 @@ mod desktop {
             if !fetch::cacheable(url) {
                 return None;
             }
-            let path = fetch::cache_file_as(dir, url, "jsonld");
+            let path = fetch::cache_file_as(dir, url, CONTEXT_EXTENSION);
             // The document first: a new `.url` file beside an old document would vouch for it.
             fetch::write_atomic(&path, doc.text.as_bytes()).ok()?;
-            fetch::write_atomic(
-                &fetch::sidecar(&path),
-                fetch::sidecar_text(url, &doc.url).as_bytes(),
-            )
-            .ok()?;
+            let sidecar = fetch::Sidecar {
+                url: url.to_string(),
+                final_url: doc.url.clone(),
+                import: false,
+            };
+            sidecar.write(&path).ok()?;
             Stamp::of(&path)
         }
 
@@ -747,7 +756,7 @@ mod tests {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod desktop_tests {
-    use super::desktop::MEMO_ENTRIES;
+    use super::desktop::{CONTEXT_EXTENSION, MEMO_ENTRIES};
     use super::*;
     use crate::fetch::{Policy, cache_file_as};
     use std::path::PathBuf;
@@ -774,13 +783,14 @@ mod desktop_tests {
     /// A cache entry as the loader writes it: the document and the `.url` file
     /// that names the URL it was fetched from and where it came to rest.
     fn write_cached(dir: &std::path::Path, url: &str, text: &str, final_url: &str) {
-        let path = cache_file_as(dir, url, "jsonld");
+        let path = cache_file_as(dir, url, CONTEXT_EXTENSION);
         std::fs::write(&path, text).unwrap();
-        std::fs::write(
-            crate::fetch::sidecar(&path),
-            crate::fetch::sidecar_text(url, final_url),
-        )
-        .unwrap();
+        let sidecar = crate::fetch::Sidecar {
+            url: url.into(),
+            final_url: final_url.into(),
+            import: false,
+        };
+        sidecar.write(&path).unwrap();
     }
 
     fn loopback() -> Policy {
@@ -949,7 +959,7 @@ mod desktop_tests {
         assert_eq!(arrived, url);
         let doc = l.load(&url).unwrap();
         assert!(doc.text.contains("ex.org"));
-        assert!(cache_file_as(&cache.0, &url, "jsonld").is_file());
+        assert!(cache_file_as(&cache.0, &url, CONTEXT_EXTENSION).is_file());
         assert_eq!(*log.lock().unwrap(), ["/ctx.jsonld"]);
         // Nothing else is announced.
         assert!(done.try_recv().is_err());
@@ -1038,7 +1048,7 @@ mod desktop_tests {
         let l = DesktopLoader::new(Some(cache.0.clone()), true);
         let doc = l.load(url).unwrap();
         assert!(doc.text.contains("@context"));
-        assert!(cache_file_as(&cache.0, url, "jsonld").is_file());
+        assert!(cache_file_as(&cache.0, url, CONTEXT_EXTENSION).is_file());
         let offline = DesktopLoader::new(Some(cache.0.clone()), false);
         assert_eq!(offline.load(url).unwrap(), doc);
         // schema.org's home page is HTML linking to its context.
@@ -1057,15 +1067,16 @@ mod desktop_tests {
         let l = DesktopLoader::new(Some(cache.0.clone()), false);
         // A document without the file that names its URL (an entry of an
         // older version, or one put there by hand).
-        let path = cache_file_as(&cache.0, url, "jsonld");
+        let path = cache_file_as(&cache.0, url, CONTEXT_EXTENSION);
         std::fs::write(&path, r#"{"@context": {}}"#).unwrap();
         assert_eq!(l.load(url), Err(LoadError::NetworkNotAllowed));
         // One written for another URL that hashed to the same name.
-        std::fs::write(
-            crate::fetch::sidecar(&path),
-            crate::fetch::sidecar_text("https://example.org/other", "https://example.org/other"),
-        )
-        .unwrap();
+        let other = crate::fetch::Sidecar {
+            url: "https://example.org/other".into(),
+            final_url: "https://example.org/other".into(),
+            import: false,
+        };
+        other.write(&path).unwrap();
         assert_eq!(l.load(url), Err(LoadError::NetworkNotAllowed));
         // Its own entry is served.
         write_cached(&cache.0, url, r#"{"@context": {}}"#, url);
@@ -1127,6 +1138,29 @@ mod desktop_tests {
         assert!(off.memo_len() <= MEMO_ENTRIES);
     }
 
+    /// A cache written by the released version (12-A): a context under the
+    /// old name, with its sidecar, is still found; an import's copy there
+    /// (its sidecar says `import`) is no context.
+    #[test]
+    fn a_context_cached_by_the_released_version_is_found_and_an_import_copy_is_not_one() {
+        let cache = TempDir::new("old-name");
+        let (ctx, imp) = ("https://example.org/ctx", "https://example.org/onto");
+        for (url, sidecar) in [
+            (ctx, format!("{}\n", crate::fetch::header_line(ctx))),
+            (
+                imp,
+                format!("{}\n\nimport\n", crate::fetch::header_line(imp)),
+            ),
+        ] {
+            let path = cache_file_as(&cache.0, url, "jsonld");
+            std::fs::write(&path, r#"{"@context": {"a": "http://ex.org/a"}}"#).unwrap();
+            std::fs::write(path.with_extension("url"), sidecar).unwrap();
+        }
+        let l = DesktopLoader::new(Some(cache.0.clone()), false);
+        assert!(l.load(ctx).unwrap().text.contains("ex.org/a"));
+        assert_eq!(l.load(imp), Err(LoadError::NetworkNotAllowed));
+    }
+
     #[test]
     fn a_remembered_document_is_read_again_when_its_cache_file_changes() {
         let cache = TempDir::new("mtime");
@@ -1150,7 +1184,7 @@ mod desktop_tests {
         );
         assert!(l.load(url).unwrap().text.contains("ex.org/bee"));
         // Removed: no longer served.
-        std::fs::remove_file(cache_file_as(&cache.0, url, "jsonld")).unwrap();
+        std::fs::remove_file(cache_file_as(&cache.0, url, CONTEXT_EXTENSION)).unwrap();
         assert_eq!(l.load(url), Err(LoadError::NetworkNotAllowed));
     }
 

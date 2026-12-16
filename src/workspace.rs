@@ -477,6 +477,11 @@ impl Workspace {
         } else {
             Standing::Workspace
         };
+        // A cached JSON-LD import is read against the URL it came from.
+        let base = (standing == Standing::CachedImport)
+            .then(|| uri_to_path(&uri))
+            .flatten()
+            .and_then(|p| crate::imports::jsonld_copy_base(&p));
         // The open text is the one source of its file, whatever its kind.
         let supersedes = standing.registered();
         let changed = supersedes
@@ -506,6 +511,7 @@ impl Workspace {
                 query: None,
                 standing,
                 kept: Kept::default(),
+                base,
             },
         );
         if changed && kind == DocKind::Sparql {

@@ -56,6 +56,12 @@ before(async () => {
       // RDF/XML type a `.owl` name gets, or plain text (raw GitHub files).
       res.writeHead(200, { "content-type": FUNCTIONAL_SERVED[req.url] })
       res.end(req.url.startsWith("/cut") ? CUT_FUNCTIONAL : functionalAt(req.url))
+    } else if (req.url === "/old-ld") {
+      res.writeHead(302, { location: "/book-ld" })
+      res.end()
+    } else if (req.url === "/book-ld") {
+      res.writeHead(200, { "content-type": "application/ld+json" })
+      res.end('{"@id": "#Book", "@type": "http://www.w3.org/2002/07/owl#Class"}')
     } else if (req.url.startsWith("/flip-")) {
       // Not found the first time, found after.
       const seen = flipped.has(req.url)
@@ -463,6 +469,38 @@ test("the quick fix fetches one import on request; its cached copy is what defin
     await s.stop()
   }
   assert.equal(hits.length, before + 1)
+})
+
+test("a cached JSON-LD import opened from definition names its terms by their web IRI and finds their references", async () => {
+  const before = hits.length
+  const book = `${base}/book-ld#Book`
+  const w = importsWorkspace("open-jsonld", [`${base}/old-ld`])
+  const text = `${w.text}<http://example.com/x> a <${book}> .\n`
+  fs.writeFileSync(fileURLToPath(w.uri), text)
+  const pos = positionOf(text, "#Book>", 2)
+  const s = await start(w.ws, w.cache, { imports: { network: true } })
+  try {
+    s.open(w.uri, text)
+    await hoverUntil(s, w.uri, pos, "owl:Class")
+    const locs = await s.request("textDocument/definition", { textDocument: { uri: w.uri }, position: pos })
+    assert.equal(locs.length, 1, JSON.stringify(locs))
+    const copy = fs.readFileSync(fileURLToPath(locs[0].uri), "utf8")
+    s.open(locs[0].uri, copy, "jsonld")
+    await s.diagnosticsFor(locs[0].uri)
+    const at = positionOf(copy, "#Book", 2)
+    // Its relative IRI resolves against the URL it was read from, as in the import.
+    const hover = await hoverText(s, locs[0].uri, at)
+    assert.ok(hover.includes(`<${book}>`), hover)
+    const refs = await s.request("textDocument/references", {
+      textDocument: { uri: locs[0].uri },
+      position: at,
+      context: { includeDeclaration: false },
+    })
+    assert.ok(refs.some((r) => r.uri === w.uri), JSON.stringify(refs))
+  } finally {
+    await s.stop()
+  }
+  assert.deepEqual(hits.slice(before).map((h) => h.url), ["/old-ld", "/book-ld"])
 })
 
 test("a fetch on request that fails keeps the diagnostic and the fix, and asking again retries at once", async () => {

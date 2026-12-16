@@ -250,9 +250,11 @@ pub(super) fn load(
         guessed,
     } = fetched;
     // What the cache holds is what is parsed, so its lines are the file's.
-    let text = match format {
-        Format::JsonLd => text,
-        _ => stamped(&url, &text),
+    // A JSON-LD document's relative IRIs resolve against where it was
+    // read from; the other texts say so on their own @base line.
+    let (text, base) = match format {
+        Format::JsonLd => (text, final_url.as_str()),
+        _ => (stamped(&url, &text), base),
     };
     let mut parsed = match parse(text.as_bytes(), format, base, guessed) {
         Ok(p) => p,
@@ -449,7 +451,7 @@ fn stamped(_url: &str, text: &str) -> String {
 /// written, if it was.
 #[cfg(not(target_arch = "wasm32"))]
 fn store(dir: &Path, url: &str, final_url: &str, format: Format, text: &str) -> Option<PathBuf> {
-    use crate::fetch::{cache_file_as, cacheable, sidecar, sidecar_text, write_atomic};
+    use crate::fetch::{Sidecar, cache_file_as, cacheable, write_atomic};
     if !cacheable(url) {
         return None;
     }
@@ -457,7 +459,12 @@ fn store(dir: &Path, url: &str, final_url: &str, format: Format, text: &str) -> 
     // The document first: a new `.url` file beside an old document would vouch for it.
     write_atomic(&path, text.as_bytes()).ok()?;
     if format == Format::JsonLd {
-        write_atomic(&sidecar(&path), sidecar_text(url, final_url).as_bytes()).ok()?;
+        let sidecar = Sidecar {
+            url: url.to_string(),
+            final_url: final_url.to_string(),
+            import: true,
+        };
+        sidecar.write(&path).ok()?;
     }
     for ext in CACHE_EXTENSIONS {
         if ext != format.cache_extension() {
@@ -479,24 +486,40 @@ fn store(
     None
 }
 
-/// Whether the cache file `path`, whose content is `bytes`, was written for
-/// `url`: its header line (or, for JSON, its sidecar) names that URL.
+/// Whether the cache file `path`, whose content is `bytes`, is the import
+/// copy of `url`: its header line names that URL, or, for JSON, its sidecar
+/// names it and says it is an import's (a context's is not, nor one the
+/// released version wrote). For JSON, `Some` holds the URL it was read
+/// from, its base.
 #[cfg(not(target_arch = "wasm32"))]
-fn belongs_to(path: &Path, bytes: &[u8], url: &str) -> bool {
-    use crate::fetch::{header_matches, read_sidecar, sidecar};
+fn belongs_to(path: &Path, bytes: &[u8], url: &str) -> Option<Option<String>> {
     if path.extension().is_some_and(|e| e == "jsonld") {
-        std::fs::read_to_string(sidecar(path))
-            .ok()
-            .and_then(|t| read_sidecar(&t, url))
-            .is_some()
+        let s = crate::fetch::Sidecar::read(path).filter(|s| s.url == url && s.import)?;
+        Some(Some(s.final_url))
     } else {
-        header_matches(bytes, url)
+        crate::fetch::header_matches(bytes, url).then_some(None)
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn belongs_to(_path: &Path, _bytes: &[u8], _url: &str) -> bool {
-    false
+fn belongs_to(_path: &Path, _bytes: &[u8], _url: &str) -> Option<Option<String>> {
+    None
+}
+
+/// The URL the cached JSON-LD import copy at `path` was read from: the base
+/// it is read against when opened.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn jsonld_copy_base(path: &Path) -> Option<String> {
+    if path.extension()? != "jsonld" {
+        return None;
+    }
+    let s = crate::fetch::Sidecar::read(path).filter(|s| s.import)?;
+    Some(s.final_url)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn jsonld_copy_base(_path: &Path) -> Option<String> {
+    None
 }
 
 /// Load an ontology file; its analysis is named by the file's URI. `origin` is
@@ -520,16 +543,21 @@ fn load_file(
         return Ok((o.clone(), false));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if let Some(origin) = origin
-        && !belongs_to(path, &bytes, origin)
-    {
-        return Err(format!("the cache file does not name {origin}"));
-    }
+    let read_from = match origin {
+        Some(origin) => belongs_to(path, &bytes, origin)
+            .ok_or_else(|| format!("the cache file does not name {origin}"))?,
+        None => None,
+    };
     // Bad bytes win over the syntax, as for a fetched document: the sniff
     // reads only the head, with bad bytes replaced.
     utf8(&bytes)?;
     let (format, guessed) = format_of(&path.to_string_lossy(), &bytes)?;
-    let mut o = parse(&bytes, format, base, guessed)?;
+    let mut o = parse(
+        &bytes,
+        format,
+        read_from.as_deref().unwrap_or(base),
+        guessed,
+    )?;
     // Locations open the file; hover names the URL a cached copy came from.
     let a = Arc::get_mut(&mut o.analysis).expect("fresh analysis");
     match path_to_uri(path) {

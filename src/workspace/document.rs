@@ -31,6 +31,9 @@ pub(crate) struct Doc {
     /// For an RDF document: the findings of the checks it keeps between
     /// edits ([`Workspace::diagnostics`](super::Workspace::diagnostics)).
     pub(super) kept: Kept,
+    /// The base it is read against, when it is not its URI: the URL a
+    /// cached JSON-LD import was read from (its sidecar says).
+    pub(super) base: Option<String>,
 }
 
 /// What an open document is to the workspace.
@@ -301,10 +304,15 @@ pub(super) fn analyze_open(
             },
         };
         let (u, ext) = (uri.to_string(), external.clone());
-        let a = match parsed {
+        let mut a = match parsed {
             Some(p) => Analysis::with_parse(u, text, ext, keep_tokens, p, lines),
-            None => Analysis::with_lines(u, text, ext, keep_tokens, syntax, loader, lines),
+            None => {
+                let u = doc.base.clone().unwrap_or(u);
+                Analysis::with_lines(u, text, ext, keep_tokens, syntax, loader, lines)
+            }
         };
+        // Read against its base, located at its URI, as the import is.
+        a.uri = uri.to_string();
         if !(reparse.check && path == ParsePath::Spliced) {
             return (a, None);
         }
