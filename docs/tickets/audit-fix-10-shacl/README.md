@@ -217,7 +217,11 @@ Each has a recommendation the ticket is written for.
   class test). A contradiction through `sh:not` has no right answer and
   still depends on the order: `ex:A sh:targetNode ex:x ; sh:not ex:B .
   ex:B sh:targetNode ex:x ; sh:node ex:A .` gives 1 result with `ex:A`
-  first and 0 with `ex:B` first; the class test leaves it out.
+  first and 0 with `ex:B` first; the class test leaves it out. The order
+  bookkeeping after a check runs only while a check was relied on or an
+  answer is provisional, and the three stop flags are read as one: on 64k
+  instances with 45 property shapes the run retires 1.4% fewer
+  instructions than the base, not 1.1% more.
 - **09:** with several `sh:path` on one property shape, the stored path
   is the first one, as the model and the validator read it; it was the
   last one that is an IRI. A sequence of one member is no path (ticket

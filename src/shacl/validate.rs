@@ -1055,6 +1055,8 @@ thread_local! {
     static ROWS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Nodes looked at to find the subclasses of a class.
     static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Checks whose answers [`Run::settle`] looked at.
+    static SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {
@@ -1106,6 +1108,8 @@ struct Run<'r, 'g, 'a> {
     exhausted: bool,
     /// The root focus node being validated ran out of shape checks.
     cut: bool,
+    /// `stopped`, `exhausted` or `cut`: read on every step, so one flag.
+    halt: bool,
     /// Unknown answers met so far: each failure, depth cut and check of an
     /// incomplete shape. A check during which it moved is unknown, unless a
     /// logical constraint settled it ([`Run::settled`]).
@@ -1475,9 +1479,6 @@ impl Run<'_, '_, '_> {
             }
         }
         self.stack.pop();
-        let depth = 1 << self.stack.len();
-        let relied = self.relied & depth != 0;
-        self.relied &= !depth;
         let verdict = if self.halted() {
             Verdict::Unknown
         } else if sink.taken() > taken {
@@ -1489,6 +1490,23 @@ impl Run<'_, '_, '_> {
         } else {
             Verdict::Conforms
         };
+        // With no check relied on and no answer logged, there is nothing to
+        // settle: a shape graph without recursion never pays for it.
+        if self.relied != 0 || !self.provisional.is_empty() {
+            self.settle(si, focus, logged, verdict);
+        }
+        verdict
+    }
+
+    /// After the check of `si` on `focus` gave `verdict`: when it was relied
+    /// on and does not conform, the answers logged since `logged` took it to
+    /// conform and are dropped; at the root, the answers still logged stay.
+    fn settle(&mut self, si: ShapeIx, focus: Id, logged: usize, verdict: Verdict) {
+        #[cfg(test)]
+        SETTLED.with(|c| c.set(c.get() + 1));
+        let depth = 1 << self.stack.len();
+        let relied = self.relied & depth != 0;
+        self.relied &= !depth;
         // The answers found since then took it to conform.
         if relied && verdict != Verdict::Conforms {
             for key in self.provisional.drain(logged..) {
@@ -1509,7 +1527,6 @@ impl Run<'_, '_, '_> {
                 }
             }
         }
-        verdict
     }
 
     /// Validate root focus node `focus` against root shape `si`: its
@@ -1791,7 +1808,7 @@ impl Run<'_, '_, '_> {
     /// What a query that gave no answer means for `node`'s validation.
     fn query_failed(&mut self, node: Id, why: Fail) {
         match why {
-            Fail::Cancelled => self.stopped = true,
+            Fail::Cancelled => self.stop(),
             Fail::TooMany => {}
             Fail::Failed(message) => self.fail(node, message),
         }
@@ -1850,7 +1867,7 @@ impl Run<'_, '_, '_> {
         };
         let query = |run: &mut Self, value: Option<Id>, sink: &mut Sink| {
             if (run.cancel)() {
-                run.stopped = true;
+                run.stop();
                 return;
             }
             if run.halted() || sink.full() {
@@ -2011,7 +2028,9 @@ impl Run<'_, '_, '_> {
             {
                 Some(Ok(map)) => Some(map),
                 Some(Err(Fail::Cancelled)) => {
+                    // Fields, not `stop`: `batched` is borrowed.
                     self.stopped = true;
+                    self.halt = true;
                     None
                 }
                 // Too many solutions, a failure, or a query that cannot be
@@ -2508,6 +2527,7 @@ fn report_known(
         since_poll: 0,
         exhausted: false,
         cut: false,
+        halt: false,
         unknowns: 0,
         failures: compiled.failures.clone(),
         min_batch,
@@ -2586,6 +2606,7 @@ fn report_known(
                 // Its other focus nodes would likely cost as much: the next
                 // root shape is validated.
                 run.cut = false;
+                run.halt = run.exhausted;
                 capped = false;
                 continue 'shapes;
             }

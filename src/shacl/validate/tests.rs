@@ -2790,6 +2790,20 @@ fn recursive_shapes_give_the_same_results_in_any_order() {
     }
 }
 
+/// Only a check that rested on a recursive reference, or that ran while a
+/// provisional answer was logged, has answers to settle: 46,000 checks
+/// of a shape graph without recursion settle none, and `rec1` does.
+#[test]
+fn a_shape_graph_without_recursion_settles_nothing() {
+    let settled = |body: &str| {
+        SETTLED.with(|c| c.set(0));
+        bounded(body, Budget::default(), || false).unwrap();
+        SETTLED.with(|c| c.get())
+    };
+    assert_eq!(settled(&many_valid(1_000)), 0);
+    assert!(settled(&REC1.join("\n")) > 0);
+}
+
 /// `n` persons in a ring, each with a name and three friends, under a
 /// shape that asks every friend to be a person too; then an organisation
 /// with no name.
