@@ -488,11 +488,13 @@ fn top_keywords(
             if where_done {
                 MODIFIERS.to_vec()
             } else if groups_after.iter().all(|g| g.close.is_some()) {
-                let mut w = vec!["WHERE", "FROM", "NAMED"];
-                if prev_kw == Some("SELECT") {
-                    w.extend(["DISTINCT", "REDUCED"]);
+                match prev_kw {
+                    // Before the projection; `NAMED` after `FROM`.
+                    Some("SELECT") => vec!["DISTINCT", "REDUCED"],
+                    Some("DISTINCT" | "REDUCED") => vec![],
+                    Some("FROM") => vec!["NAMED"],
+                    _ => vec!["WHERE", "FROM"],
                 }
-                w
             } else {
                 vec![]
             }
@@ -509,8 +511,9 @@ fn top_keywords(
         _ => match prev_kw {
             Some("INSERT") => vec!["DATA"],
             Some("DELETE") => vec!["DATA", "WHERE"],
+            Some("USING") => vec!["NAMED"],
             _ if groups_after.iter().all(|g| g.close.is_some()) => {
-                vec!["INSERT", "DELETE", "USING", "NAMED", "WHERE"]
+                vec!["INSERT", "DELETE", "USING", "WHERE"]
             }
             _ => vec![],
         },
@@ -776,6 +779,51 @@ mod tests {
         // After the IRI, the prologue goes on.
         let o = offered("PREFIX ex: <http://example.org/>\n|");
         assert!(o.iter().any(|l| l == "SELECT"), "{o:?}");
+    }
+
+    /// Oracle finding S2: before the projection only `DISTINCT` or
+    /// `REDUCED`; `NAMED` only after `FROM` or `USING`.
+    #[test]
+    fn the_select_clause_takes_its_keywords_in_order() {
+        let has = |text: &str, yes: &[&str], no: &[&str]| {
+            let o = offered(text);
+            for w in yes {
+                assert!(o.iter().any(|l| l == w), "{w} in {text}: {o:?}");
+            }
+            for w in no {
+                assert!(!o.iter().any(|l| l == w), "no {w} in {text}: {o:?}");
+            }
+        };
+        has(
+            "SELECT | ?s WHERE { ?s ?p ?o }",
+            &["DISTINCT"],
+            &["WHERE", "FROM", "NAMED"],
+        );
+        has(
+            "SELECT DISTINCT | ?s WHERE { ?s ?p ?o }",
+            &[],
+            &["WHERE", "FROM", "NAMED"],
+        );
+        has(
+            "SELECT ?s | WHERE { ?s ?p ?o }",
+            &["WHERE", "FROM"],
+            &["NAMED", "DISTINCT"],
+        );
+        has(
+            "SELECT ?s FROM | WHERE { ?s ?p ?o }",
+            &["NAMED"],
+            &["WHERE"],
+        );
+        has(
+            "DELETE { ?s ?p ?o } | WHERE { ?s ?p ?o }",
+            &["USING", "WHERE"],
+            &["NAMED"],
+        );
+        has(
+            "DELETE { ?s ?p ?o } USING | WHERE { ?s ?p ?o }",
+            &["NAMED"],
+            &["WHERE"],
+        );
     }
 
     #[test]
