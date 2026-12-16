@@ -362,13 +362,11 @@ impl Drop for Editor {
     }
 }
 
+/// The `file:` URI of `path`, as the other integration tests make it: on
+/// Windows with the drive (also from the `\\?\C:\` form that
+/// `canonicalize` gives), and percent-encoded everywhere.
 fn uri_of(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for part in path.components().skip(1) {
-        uri.push('/');
-        uri.push_str(&part.as_os_str().to_string_lossy());
-    }
-    uri
+    url::Url::from_file_path(path).unwrap().to_string()
 }
 
 /// What `turtle-lsp check --format json` reports in `root`: lines by the
