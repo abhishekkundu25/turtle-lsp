@@ -882,6 +882,84 @@ mod tests {
         assert_eq!(d.dropped, []);
     }
 
+    /// A property-valued index and the keys of index and language maps
+    /// make no copy of an IRI per item or per key: the bytes a parse
+    /// allocates do not grow with the length of the namespace, whether one
+    /// map has many items or many maps have one. Past the IRI budget, a
+    /// new index property is refused like any new IRI.
+    #[test]
+    fn index_and_language_maps_copy_no_iri_per_item() {
+        use crate::owx::timing::work::counted;
+        let n = 2_000;
+        let context = |ns: &str, index: &str| {
+            format!(
+                r#""@context": {{"ex": "{ns}", "by": "ex:by", "p": {{"@id": "ex:p", "@container": "@index", "@index": "{index}"}}, "l": {{"@id": "ex:l", "@container": "@language"}}}}"#
+            )
+        };
+        let one_map = |ns: &str| {
+            let items: Vec<_> = (0..n)
+                .map(|i| format!(r#""ex:k{i}": {{"@id": "urn:o{i}"}}"#))
+                .collect();
+            format!(
+                r#"{{{}, "@id": "urn:s", "p": {{{}}}}}"#,
+                context(ns, "ex:by"),
+                items.join(",")
+            )
+        };
+        let many_maps = |ns: &str| {
+            let nodes: Vec<_> = (0..n)
+                .map(|i| {
+                    format!(r#"{{"@id": "urn:s{i}", "p": {{"ex:k{i}": {{"@id": "urn:o{i}"}}}}}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{{}, "@graph": [{}]}}"#,
+                context(ns, "by"),
+                nodes.join(",")
+            )
+        };
+        let languages = |ns: &str| {
+            let keys: Vec<_> = (0..n).map(|i| format!(r#""ex:k{i}": "x""#)).collect();
+            format!(
+                r#"{{{}, "@id": "urn:s", "l": {{{}}}}}"#,
+                context(ns, "by"),
+                keys.join(",")
+            )
+        };
+        let short = "http://example.org/".to_string();
+        let long = format!("http://example.org/{}/", "n".repeat(8 * 1024));
+        let bytes = |text: &str| {
+            // A first parse interns the IRIs.
+            drop(parse(text, None, &NoNetwork::default()));
+            counted(|| parse(text, None, &NoNetwork::default())).1.bytes
+        };
+        for (what, doc) in [
+            ("one index map", &one_map as &dyn Fn(&str) -> String),
+            ("many index maps", &many_maps),
+            ("a language map", &languages),
+        ] {
+            let (a, b) = (bytes(&doc(&short)), bytes(&doc(&long)));
+            assert!(
+                b < a + 32 * long.len() as u64,
+                "{what}: {b} bytes under the long namespace, {a} under the short"
+            );
+        }
+        // Many maps whose index property is no term: one error past the
+        // budget, and no more bytes than the IRIs the budget allows (each
+        // made as a string, then shared: twice their bytes).
+        let terms = many_maps(&long);
+        let text = terms.replacen(r#""@index": "by""#, r#""@index": "ex:by""#, 1);
+        let p = parse(&text, None, &NoNetwork::default());
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors.first());
+        let budget =
+            (text.len() * crate::syntax::IRI_BYTES_PER_BYTE + crate::syntax::MIN_IRI_BYTES) as u64;
+        let (a, b) = (bytes(&terms), bytes(&text));
+        assert!(
+            b < a + 3 * budget,
+            "{b} bytes, {a} with a term, budget {budget}"
+        );
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{

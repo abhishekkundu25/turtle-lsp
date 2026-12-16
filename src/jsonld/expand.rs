@@ -535,18 +535,23 @@ impl<'a> Expander<'a, '_, '_, '_> {
             IriOr::Iri(x, colon) => IriOr::Iri(x, self.form_at(span, colon)),
             IriOr::Null => IriOr::Null,
             IriOr::Refused => {
-                if !std::mem::replace(&mut self.over_budget, true) {
-                    self.errors.push(SyntaxError::new(
-                        span,
-                        format!(
-                            "the IRIs are over {IRI_BYTES_PER_BYTE} bytes per byte of text: what needs a new IRI from here on is dropped"
-                        ),
-                        Severity::Error,
-                        super::context::DIAGNOSTIC_CODE,
-                    ));
-                }
+                self.refused(span);
                 IriOr::Refused
             }
+        }
+    }
+
+    /// A new IRI at `span` is refused: the budget's error, once.
+    fn refused(&mut self, span: Span) {
+        if !std::mem::replace(&mut self.over_budget, true) {
+            self.errors.push(SyntaxError::new(
+                span,
+                format!(
+                    "the IRIs are over {IRI_BYTES_PER_BYTE} bytes per byte of text: what needs a new IRI from here on is dropped"
+                ),
+                Severity::Error,
+                super::context::DIAGNOSTIC_CODE,
+            ));
         }
     }
 
@@ -1116,8 +1121,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             let mut out = Vec::new();
             for lm in map_entries(map) {
                 let lang: &'a str = &lm.key;
-                let none = lang == "@none"
-                    || expand_iri(ctx, lang, false, true).as_deref() == Some("@none");
+                let none = is_alias_with(ctx, lang, "@none");
                 let language = (!none).then(|| (Arc::from(lang), Some(lm.key_inner)));
                 for item in items_of(&lm.value) {
                     match &item.value {
@@ -1211,6 +1215,25 @@ impl<'a> Expander<'a, '_, '_, '_> {
             .unwrap_or_else(|| Arc::from("@index"));
         let by_id_or_type =
             container.contains(Container::ID) || container.contains(Container::TYPE);
+        // 13.8.3.7.2.2: the property of a property-valued index, once per
+        // map. A term's is the context's IRI; any other is a new one.
+        let index_prop: Option<Arc<str>> =
+            if !container.contains(Container::INDEX) || &*index_key == "@index" {
+                None
+            } else if let Some(d) = ctx.term(&index_key) {
+                d.iri.clone()
+            } else if self.iri_bytes > self.iri_budget {
+                self.refused(p.span);
+                None
+            } else {
+                match expand_iri(ctx, &index_key, false, true) {
+                    Some(x) if !self.charge(x.len()) => {
+                        self.refused(p.span);
+                        None
+                    }
+                    x => x.map(Arc::from),
+                }
+            };
         let mut out = Vec::new();
         for im in map_entries(map) {
             let index: &'a str = &im.key;
@@ -1226,8 +1249,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             {
                 map_ctx = self.scoped(&map_ctx, &sc, ispan, false);
             }
-            let expanded_index = expand_iri(ctx, index, false, true);
-            let none = expanded_index.as_deref() == Some("@none");
+            let none = is_alias_with(ctx, index, "@none");
             // The type a `@type` map's key gives its items.
             let mut typed = None;
             if container.contains(Container::TYPE) {
@@ -1256,14 +1278,14 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         im.key_span,
                         im.key_inner,
                     );
-                    let Some(prop_iri) = expand_iri(ctx, &index_key, false, true) else {
+                    let Some(prop_iri) = index_prop.clone() else {
                         continue;
                     };
                     match &mut item {
                         Item::Node(n) => n.props.insert(
                             0,
                             Property {
-                                iri: Arc::from(prop_iri),
+                                iri: prop_iri,
                                 key: ispan,
                                 form: Form::Iri,
                                 items: vec![re],
