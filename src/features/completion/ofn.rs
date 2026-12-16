@@ -100,6 +100,7 @@ pub(super) fn complete(
             snippet(item);
         }
     }
+    super::spaced(&mut items, replace, text, e.word.end as usize);
     debug_assert!(items.len() <= LIMIT);
     CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
@@ -388,6 +389,21 @@ mod tests {
              Declaration(NamedIndividual(:p1))\n\
              {axioms}\n)\n"
         )
+    }
+
+    /// Oracle finding (glue): a term written where a string starts at the
+    /// cursor is spaced from it (`:Pump"pump"` is no token).
+    #[test]
+    fn an_item_is_not_joined_to_the_string_at_the_cursor() {
+        let at = at_doc(&onto("AnnotationAssertion(:note :Pump |\"pump\")"));
+        let items = at.items();
+        assert!(!items.is_empty());
+        for item in items {
+            let Some(CompletionTextEdit::Edit(e)) = &item.text_edit else {
+                panic!("no edit")
+            };
+            assert!(e.new_text.ends_with(' '), "{:?}", e.new_text);
+        }
     }
 
     #[test]

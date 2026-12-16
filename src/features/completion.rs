@@ -297,6 +297,7 @@ pub(crate) fn complete_in(
             true
         });
     }
+    spaced(&mut items, replace, text, end);
     CompletionResponse::List(CompletionList {
         is_incomplete: incomplete,
         items,
@@ -917,6 +918,23 @@ pub(crate) fn items<E: Into<Option<TextEdit>>>(
         .collect()
 }
 
+/// The items whose edit is `replace`, which ends at byte `end` of `text`
+/// where a token starts that they would join (`true2020`, `:Pump"pump"`):
+/// each is written with a space after it.
+pub(crate) fn spaced(items: &mut [CompletionItem], replace: Range, text: &str, end: usize) {
+    let joins = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '"' | '\'');
+    if !text[end..].starts_with(joins) {
+        return;
+    }
+    for item in items {
+        if let Some(CompletionTextEdit::Edit(e)) = &mut item.text_edit
+            && e.range == replace
+        {
+            e.new_text.push(' ');
+        }
+    }
+}
+
 /// Fill in documentation lazily so the list itself stays small.
 pub(crate) fn resolve(mut item: CompletionItem, k: &Knowledge) -> CompletionItem {
     let Some(iri) = item
@@ -1288,6 +1306,29 @@ pub(crate) mod tests {
                 (i.label, e.range)
             })
             .collect()
+    }
+
+    /// Oracle finding (glue): an item written where a token starts at the
+    /// cursor is spaced from it, not joined to it (`true2020`).
+    #[test]
+    fn an_item_is_not_joined_to_the_token_at_the_cursor() {
+        let text = "@prefix ex: <http://example.org/> .\nex:s ex:p 2020 .\n";
+        let items = items_at(text, "ex:p ");
+        let item = items.iter().find(|i| i.label == "true").expect("true");
+        let Some(CompletionTextEdit::Edit(e)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        assert_eq!(e.new_text, "true ");
+        // Before a delimiter, no space.
+        let items = items_at(
+            "@prefix ex: <http://example.org/> .\nex:s ex:p .\n",
+            "ex:p ",
+        );
+        let item = items.iter().find(|i| i.label == "true").expect("true");
+        let Some(CompletionTextEdit::Edit(e)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        assert_eq!(e.new_text, "true");
     }
 
     /// The items offered at the end of the first `needle` of `text`.
