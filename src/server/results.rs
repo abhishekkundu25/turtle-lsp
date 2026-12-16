@@ -172,8 +172,8 @@ impl<'a> Difference<'a> {
         if hi < self.start || hi == 0 || (hi == self.start && space(Some(hi))) {
             return Some(span);
         }
-        let to = |at: usize| (at - self.old_end + self.new_end) as u32;
-        let end = self.old_end - self.slack;
+        let (end, new_end) = (self.old_end - self.slack, self.new_end - self.slack);
+        let to = |at: usize| (at - end + new_end) as u32;
         let after = lo > end || (lo == end && space((to(lo) as usize).checked_sub(1)));
         after.then(|| Span::new(to(lo), to(hi)))
     }
