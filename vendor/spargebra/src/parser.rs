@@ -1096,8 +1096,13 @@ fn variable() -> Variable {
 parser! {
     //See https://www.w3.org/TR/turtle/#sec-grammar
     grammar parser(state: &mut ParserState) for str {
-        // peg parses a second time to report an error: each pass gets the whole fuel.
-        rule refuel() = { state.visits = 0; }
+        // peg parses a second time to report an error: each pass gets the whole fuel
+        // and starts with no blank node label used.
+        rule refuel() = {
+            state.visits = 0;
+            state.used_bnodes.clear();
+            state.currently_used_bnodes.clear();
+        }
         rule fuel() = {? state.burn() }
 
         pub rule QueryUnit() -> Query = refuel() q:Query() { q }
@@ -1254,10 +1259,9 @@ parser! {
 
         rule GroupClause() -> (Vec<Variable>, Vec<(Expression,Variable)>) = i("GROUP") _ i("BY") _ c:GroupCondition_item()+ {
             let mut projections: Vec<(Expression,Variable)> = Vec::new();
-            let clauses = c.into_iter().map(|(e, vo)| {
-                if let Expression::Variable(v) = e {
-                    v
-                } else {
+            let clauses = c.into_iter().map(|(e, vo)| match (e, vo) {
+                (Expression::Variable(v), None) => v,
+                (e, vo) => {
                     let v = vo.unwrap_or_else(variable);
                     projections.push((e, v.clone()));
                     v
@@ -2380,9 +2384,18 @@ parser! {
         rule StrReplaceExpression() -> Expression =
             i("REPLACE") _ "(" _ a:Expression() _ "," _ b:Expression() _ "," _ c:Expression() _ d:("," _ d:Expression() _ { d })? ")" { Expression::FunctionCall(Function::Replace, [a, b, c].into_iter().chain(d).collect()) }
 
-        rule ExistsFunc() -> Expression = i("EXISTS") _ p:GroupGraphPattern() { Expression::Exists(Box::new(p)) }
+        rule ExistsFunc() -> Expression = i("EXISTS") _ s:Exists_open() p:GroupGraphPattern() Exists_close(s) { Expression::Exists(Box::new(p)) }
 
-        rule NotExistsFunc() -> Expression = i("NOT") _ i("EXISTS") _ p:GroupGraphPattern() { Expression::Not(Box::new(Expression::Exists(Box::new(p)))) }
+        rule NotExistsFunc() -> Expression = i("NOT") _ i("EXISTS") _ s:Exists_open() p:GroupGraphPattern() Exists_close(s) { Expression::Not(Box::new(Expression::Exists(Box::new(p)))) }
+        // The group of an EXISTS does not end the basic graph pattern around it: the labels
+        // that pattern used before the group stay usable after it.
+        rule Exists_open() -> HashSet<BlankNode> = { state.currently_used_bnodes.clone() }
+        rule Exists_close(open: HashSet<BlankNode>) = {
+            for b in open {
+                state.used_bnodes.remove(&b);
+                state.currently_used_bnodes.insert(b);
+            }
+        }
 
         rule Aggregate() -> AggregateExpression =
             i("COUNT") _ "(" _ distinct:Distinct() "*" _ ")" { AggregateExpression::CountSolutions { distinct } } /

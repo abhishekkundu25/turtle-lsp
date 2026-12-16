@@ -964,6 +964,43 @@ fn a_blank_node_shared_by_two_data_blocks_is_marked() {
     assert_eq!(d[0].2, "_:b");
 }
 
+/// B1/S2/S2b-1: the parser's second pass, which finds the expected tokens,
+/// starts with no label used, so a label does not change the message.
+#[test]
+fn a_blank_node_label_does_not_hide_the_expected_tokens() {
+    let labelled = diags("ASK { _:b <urn:p> 1 . ?s <urn:q> }");
+    let anonymous = diags("ASK { [] <urn:p> 1 . ?s <urn:q> }");
+    assert_eq!(labelled.len(), 1, "{labelled:?}");
+    assert_eq!(labelled[0].1, anonymous[0].1);
+    assert_eq!(labelled[0].2, anonymous[0].2);
+    let message = |text: &str| doc(text).diagnostics()[0].message.clone();
+    let shown = message("ASK { _:b <urn:p> 1 . ?s <urn:q> }");
+    assert!(!shown.contains("unreported"), "{shown}");
+    assert_eq!(shown, message("ASK { [] <urn:p> 1 . ?s <urn:q> }"));
+}
+
+/// B1/S2/S2b-2: an `EXISTS` group inside a pattern does not end that
+/// pattern, so a label before and after it is one blank node; a label both
+/// inside the group and outside it is still two patterns sharing it.
+#[test]
+fn a_blank_node_label_on_both_sides_of_filter_exists_is_one_pattern() {
+    for text in [
+        "ASK { _:b <urn:p> ?x FILTER EXISTS { ?x <urn:q> 1 } _:b <urn:q> 2 }",
+        "ASK { _:b <urn:p> ?x FILTER NOT EXISTS { ?x <urn:q> 1 } _:b <urn:q> 2 }",
+        "ASK { _:b <urn:p> ?x BIND(EXISTS { ?x <urn:q> 1 } AS ?e) _:b <urn:q> 2 }",
+    ] {
+        assert_eq!(diags(text), [], "{text}");
+    }
+    for text in [
+        "ASK { _:b <urn:p> ?x FILTER EXISTS { _:b <urn:q> 1 } }",
+        "ASK { ?x <urn:p> 1 FILTER EXISTS { _:b <urn:q> 1 } _:b <urn:q> 2 }",
+    ] {
+        let d = diags(text);
+        assert_eq!(d.len(), 1, "{text}: {d:?}");
+        assert_eq!(d[0].0, "syntax", "{text}");
+    }
+}
+
 #[test]
 fn diagnostics_stay_on_character_boundaries() {
     for text in [

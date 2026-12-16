@@ -1,0 +1,41 @@
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix : <http://www.w3.org/2001/sw/DataAccess/tests/data-r2/syntax-sparql3/manifest#> .
+@prefix rdfs:	<http://www.w3.org/2000/01/rdf-schema#> .
+@prefix mf:     <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#> .
+@prefix qt:     <http://www.w3.org/2001/sw/DataAccess/tests/test-query#> .
+@prefix dawgt:   <http://www.w3.org/2001/sw/DataAccess/tests/test-dawg#> .
+@prefix sparql: <http://www.w3.org/ns/sparql#> .
+
+<>  rdf:type mf:Manifest ;
+    rdfs:label "Syntax 3" ;
+    mf:specVersion sparql:version-1.0 ;
+    rdfs:comment "Syntax tests syntax-sparql3" ;
+    # Of this manifest of the DAWG data-r2 tests, only the blank node label
+    # tests are vendored.
+    mf:entries
+    ( :blabel-cross-filter :blabel-cross-graph-bad
+    :blabel-cross-optional-bad :blabel-cross-union-bad ) .
+
+:blabel-cross-filter  mf:name  "syn-blabel-cross-filter" ;
+	 rdf:type   mf:PositiveSyntaxTest ;
+	 mf:action  <syn-blabel-cross-filter.rq> ;
+     dawgt:approvedBy <http://lists.w3.org/Archives/Public/public-rdf-dawg/2007AprJun/att-0012/2007-04-10-dawg-minutes.html#item06> ;
+	 dawgt:approval dawgt:Approved .
+
+:blabel-cross-graph-bad  mf:name  "syn-blabel-cross-graph-bad" ;
+	 rdf:type   mf:NegativeSyntaxTest ;
+	 mf:action  <syn-blabel-cross-graph-bad.rq> ;
+     dawgt:approvedBy <http://lists.w3.org/Archives/Public/public-rdf-dawg/2007AprJun/att-0012/2007-04-10-dawg-minutes.html#item06> ;
+	 dawgt:approval dawgt:Approved .
+
+:blabel-cross-optional-bad  mf:name  "syn-blabel-cross-optional-bad" ;
+	 rdf:type   mf:NegativeSyntaxTest ;
+	 mf:action  <syn-blabel-cross-optional-bad.rq> ;
+     dawgt:approvedBy <http://lists.w3.org/Archives/Public/public-rdf-dawg/2007JulSep/att-0118/04-dawg-minutes.html> ;
+	 dawgt:approval dawgt:Approved .
+
+:blabel-cross-union-bad  mf:name  "syn-blabel-cross-union-bad" ;
+	 rdf:type   mf:NegativeSyntaxTest ;
+	 mf:action  <syn-blabel-cross-union-bad.rq> ;
+     dawgt:approvedBy <http://lists.w3.org/Archives/Public/public-rdf-dawg/2007JulSep/att-0118/04-dawg-minutes.html> ;
+	 dawgt:approval dawgt:Approved .

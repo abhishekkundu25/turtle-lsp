@@ -175,7 +175,9 @@ pub(crate) fn locate(text: &str, parser: SparqlParser, update: bool) -> SyntaxEr
             off -= 1;
         }
     }
-    let vague = keyword.is_some() || items.iter().all(|i| *i == "[_]");
+    // `<unreported>`: the parser kept no list (it found none on its second pass).
+    let vague =
+        keyword.is_some() || items.iter().all(|i| *i == "[_]") || expected == "<unreported>";
     let pname = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '%');
     if items.contains(&"Prefix not found") && off <= text.len() {
         // Reported at the end of the prefixed name.

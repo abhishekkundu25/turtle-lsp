@@ -111,6 +111,45 @@ fn select_with_aggregates() {
     assert_eq!(shown(&s), [["ex:carol", "2"], ["ex:alice", "1"]]);
 }
 
+/// A1/S2/S2-5: `GROUP BY (?v AS ?alias)` groups by the alias, bound to `?v`.
+#[test]
+fn group_by_a_variable_as_an_alias_binds_the_alias() {
+    let d = people();
+    let s = select(
+        &[&d],
+        "SELECT ?g WHERE { ?g0 ex:age ?a } GROUP BY (?g0 AS ?g) ORDER BY ?g",
+    );
+    assert_eq!(s.variables, ["g"]);
+    assert_eq!(shown(&s), [["ex:alice"], ["ex:bob"], ["ex:carol"]]);
+}
+
+/// Every form of a group condition parses, and its alias, when it has one,
+/// is bound in the projection.
+#[test]
+fn every_group_condition_binds_its_alias() {
+    let d = people();
+    for (condition, rows) in [
+        ("?p", 3),
+        ("(?p AS ?g)", 3),
+        ("(?a + 0 AS ?g)", 3),
+        ("(STR(?p))", 3),
+        ("(STR(?p) AS ?g)", 3),
+        ("STR(?p)", 3),
+        ("<http://www.w3.org/2001/XMLSchema#string>(?p)", 3),
+        ("(<http://www.w3.org/2001/XMLSchema#string>(?p) AS ?g)", 3),
+    ] {
+        let projected = if condition.contains("?g") {
+            "?g"
+        } else {
+            "(COUNT(*) AS ?n)"
+        };
+        let q = format!("SELECT {projected} WHERE {{ ?p ex:age ?a }} GROUP BY {condition}");
+        let s = select(&[&d], &q);
+        assert_eq!(s.rows.len(), rows, "{q}");
+        assert!(s.rows.iter().all(|r| r[0].is_some()), "{q}");
+    }
+}
+
 #[test]
 fn ask_true_and_false() {
     let d = people();

@@ -1,6 +1,7 @@
 //! Runs the vendored W3C SPARQL 1.1 (query, update, federation) and SPARQL
-//! 1.2 syntax suites against the SPARQL document layer: what the server shows
-//! in a `.rq` / `.ru` file.
+//! 1.2 syntax suites, and the SPARQL 1.0 blank node label tests
+//! (`sparql10/syntax-sparql3`, `syn-blabel-cross-*`), against the SPARQL
+//! document layer: what the server shows in a `.rq` / `.ru` file.
 //!
 //! - Positive syntax tests, and the queries and updates of evaluation tests:
 //!   no error diagnostic, no error token, and the formatter's output parses

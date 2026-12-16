@@ -1,7 +1,7 @@
 # spargebra 0.4.7, patched
 
 This folder holds spargebra 0.4.7 as published on crates.io (oxigraph commit
-in `.cargo_vcs_info.json`, `lib/spargebra`), with five patches,
+in `.cargo_vcs_info.json`, `lib/spargebra`), with seven patches,
 applied in this order. Both `Cargo.toml` files use it through `[patch.crates-io]`. spargebra is licensed
 MIT OR Apache-2.0; we use it under MIT (`LICENSE-MIT`, copied from
 `vendor/spareval`, which has the same oxigraph licence text).
@@ -114,6 +114,42 @@ SPARQL tokens match longest.
   make a name (`LIMIT 1`, `FILTER(`, `DISTINCT-1`, `a<x>`) is unchanged.
 - The test is `a_keyword_that_starts_a_prefixed_name_is_the_name` in
   `src/sparql/tests.rs`.
+
+## Blank node labels per pattern
+
+`blank-node-scopes.patch` (on top of the fifth, same tree layout) keeps the
+labels a query has used to the pass and the pattern they belong to.
+
+- peg parses a second time to report an error, with the same state. The
+  label sets were cleared only for an update (`Update_clear`), so in a
+  query's second pass the first `_:b` was "already used" and failed there:
+  every syntax error of a query with a label read `expected <unreported>`.
+  `refuel`, which starts each pass, now clears both sets.
+- `GroupGraphPattern` closes the label scope at both of its braces, also
+  the braces of an `EXISTS` group, which do not end the basic graph pattern
+  around them. `ASK { _:b :p ?x FILTER EXISTS { ?x :q 1 } _:b :q 2 }` was
+  an error. `ExistsFunc` and `NotExistsFunc` now save the labels the open
+  pattern used before the group (`Exists_open`) and give them back to it
+  after the group (`Exists_close`). A label used both inside the group and
+  outside it is still an error. Neither action fails.
+- The tests are `a_blank_node_label_does_not_hide_the_expected_tokens` and
+  `a_blank_node_label_on_both_sides_of_filter_exists_is_one_pattern` in
+  `src/sparql/tests.rs`, and the DAWG `syn-blabel-cross-*` tests
+  (`tests/w3c/sparql-tests/sparql10/syntax-sparql3`) in
+  `tests/w3c_sparql.rs`.
+
+## `GROUP BY (?v AS ?alias)`
+
+`group-alias.patch` (on top of the sixth, same tree layout) keeps the alias
+of a grouped variable.
+
+- `GroupClause` grouped by the variable itself whenever the grouped
+  expression was one, and dropped the alias: `SELECT ?g { ?s ?p ?o } GROUP
+  BY (?s AS ?g)` was "The SELECT contains a variable that is unbound". When
+  an alias is written, the expression is bound to it and the group is by
+  the alias, as for any other expression.
+- The tests are `group_by_a_variable_as_an_alias_binds_the_alias` and
+  `every_group_condition_binds_its_alias` in `src/query/tests.rs`.
 
 ## Review rule for a patch
 
