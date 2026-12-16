@@ -95,16 +95,16 @@ in place. The workspace is kept in the browser between visits.
   One tab owns the workspace through a Web Lock. A second tab shows it
   read-only and takes over when the first closes. Only changes are written,
   after a 300 ms pause or at most 2 s from the first change.
-  `body[data-saved]` reports the state. On `pagehide`, the owner can save
-  a batch still waiting for its timer in the layout record. On load,
-  the editor restores the edits and retries with the original revisions.
+  `body[data-saved]` reports the state. On `pagehide` the owner starts
+  the waiting write, but Chrome can end the page before it completes.
 - **Save All and leaving.** Save All tries the unsaved disk files, then
   flushes browser storage. If that fails, it gives the reason and suggests
-  a download or export. The store's `atRisk` is true after a failed write,
-  while conflicts remain, or when a tab without write access has changes
-  it has not kept. For the owner, a write waiting for its timer or in
-  progress does not by itself set `atRisk`. The page asks before leaving
-  if `atRisk` is true or a linked file has unsaved changes.
+  a download or export. The store's `atRisk` is true after a failed write
+  and while any text this tab changed is not kept: waiting for its
+  timer, being written, refused or in conflict. A read-only tab counts
+  only the changes it made before it lost the workspace. The page asks
+  before leaving if `atRisk` is true or a linked file has unsaved
+  changes.
 - **Reopening a linked folder.** Add new disk files and leave files
   missing from disk in the workspace. For each file present in both
   places, compare the editor text and the current disk text with the last

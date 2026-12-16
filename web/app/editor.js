@@ -1744,7 +1744,7 @@ async function main() {
   else resetWorkspace(WORKSPACE)
   changed({ tree: true, tabs: true, problems: true, status: true })
   // Hand over what is waiting to be written when the page goes.
-  addEventListener("pagehide", () => ws.flush(true))
+  addEventListener("pagehide", () => ws.flush())
   document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && ws.flush())
   try {
     if (!localStorage.getItem(INTRO_SEEN)) (localStorage.setItem(INTRO_SEEN, "1"), intro())

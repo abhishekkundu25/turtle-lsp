@@ -154,23 +154,13 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     update()
     if (!kept) return null
     for (const f of kept.files) revs.set(f.path, f.rev ?? 1)
-    const { pending, ...layout } = kept.layout
-    if (pending) {
-      for (const f of [...pending.put, ...pending.del]) {
-        revs.set(f.path, f.rev)
-        dirty.add(f.path)
-      }
-      kept.files = kept.files.filter((f) => !dirty.has(f.path)).concat(pending.put)
-      layoutDirty = true
-      changed()
-    }
-    return { ...layout, files: kept.files.map(({ path, text, disk }) => ({ path, text, disk })) }
+    return { ...kept.layout, files: kept.files.map(({ path, text, disk }) => ({ path, text, disk })) }
   }
 
   // One transaction with what changed now. A refused write keeps its changes
   // waiting; a conflict keeps the files of the write as conflicts (nothing of
   // it was written).
-  async function write(leaving) {
+  async function write() {
     const paths = [...dirty]
     const withLayout = layoutDirty
     const put = []
@@ -179,14 +169,6 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
       const f = source.file(path)
       if (f) put.push({ path, text: f.text, disk: f.disk, rev: revs.get(path) ?? 0 })
       else if (revs.has(path)) del.push({ path, rev: revs.get(path) })
-    }
-    // A page that is going away cannot wait for revision checks. Keep the
-    // batch with the layout and let the next owner run those checks.
-    if (leaving && paths.length && kept()) {
-      const tx = (await db.open(name, version)).transaction("meta", "readwrite")
-      tx.objectStore("meta").put({ ...source.layout(), pending: { put, del } }, "layout")
-      tx.commit()
-      return
     }
     const req = { put, del, layout: withLayout ? source.layout() : undefined }
     dirty.clear()
@@ -223,14 +205,14 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
   }
 
   /** Write what changed now; whether everything written so far is kept. */
-  async function flush(leaving = false) {
+  async function flush() {
     clearTimeout(timer)
     if (ownership === "reader") return false
     if (writing) {
       await writing
       return waiting() ? flush() : kept()
     }
-    if (waiting()) await write(leaving)
+    if (waiting()) await write()
     return kept()
   }
 
@@ -282,9 +264,9 @@ export function createWorkspaceStore({ source, name = db.NAME, version = db.VERS
     get conflicts() {
       return [...conflicts]
     },
-    /** Leaving would lose changes. An owner's pending write can still flush on pagehide. */
+    /** Leaving now could lose text: a write was refused, or text here is not kept yet. */
     get atRisk() {
-      return !kept() || (!this.writable && this.unsaved.length > 0)
+      return !kept() || this.unsaved.length > 0
     },
     /** The files whose text here is not kept: waiting, being written, refused or in conflict. */
     get unsaved() {

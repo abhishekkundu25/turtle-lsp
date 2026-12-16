@@ -78,13 +78,17 @@ changes only ticket 03.
 ## Departures from the plan
 
 - **02.** In Chrome a reload during the 300 ms pause could end the page
-  before the revision checks completed. Starting a normal write at
-  `beforeunload` still lost an edit in one of two runs. On `pagehide` the
-  store now commits the waiting batch to the existing layout record.
-  The next load restores the edits and queues them with their original
-  revisions. This took 32 added source lines against an estimate of 25.
-  Save All uses the result of `flush()` after a retry. Only
-  `beforeunload` needs the `atRisk` getter.
+  before the revision checks completed, so a write that only waits for
+  its timer is not safe. `atRisk` is therefore true whenever `unsaved`
+  is not empty, also for the owner: a reload right after typing asks
+  first. This replaces the plan's "no question inside the debounce"
+  (spec story 7). A first version kept the waiting batch in the layout
+  record on `pagehide` and restored it on load; review found that a page
+  which stayed after `pagehide` restored stale text over newer revisions,
+  and that a read-only tab asked for files it had not edited. That
+  mechanism was removed. Save All uses the result
+  of `flush()` after a retry. Only `beforeunload` needs the `atRisk`
+  getter.
 - **07.** All 38 applicable cases fit in one file. On the base, reopening
   a linked folder lost the edit, moving it produced a false deletion
   warning, and refused browser storage gave both “No unsaved changes” on
@@ -103,9 +107,10 @@ changes only ticket 03.
 
 ## Follow-ups
 
-- **02.** Move the transaction for the pending batch behind `store.js`.
-  The reload test covers a write waiting for its timer. Check separately
-  what happens if the page closes while a transaction is already running.
+- **02.** Spec story 7 (no question when leaving right after typing)
+  needs a write that Chrome completes after the page is gone. Neither a
+  write started at `beforeunload` nor a batch kept in the layout record
+  did that safely.
 - PR 03's ticket 05 and PR 04's ticket 06 can use the shared `WorkerHost`.
 - An anonymous blank node's `turtle/graph` id still changes when a blank
   node is added above it in the same file (12): the parser numbers them in

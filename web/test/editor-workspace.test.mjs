@@ -487,7 +487,41 @@ test("a browser save that fails is said, and leaving asks", async () => {
   }
 })
 
-test("leaving while a browser save waits for its timer keeps the edit without asking", async () => {
+test("a reload right after typing keeps the text or asks first", async () => {
+  const ctx = await newContext()
+  try {
+    const { page } = await open(ctx)
+    await openFile(page, "data/people.ttl")
+    await saved(page)
+    await at(page, "id:bob")
+    await page.keyboard.type("# kept\n")
+    assert.equal(await page.locator("body").getAttribute("data-saved"), "false")
+    const leaving = Promise.race([page.waitForEvent("dialog"), page.waitForEvent("load").then(() => null)])
+    await page.evaluate(() => setTimeout(() => location.reload(), 0))
+    const prompt = await leaving
+    if (prompt) {
+      assert.equal(prompt.type(), "beforeunload")
+      await prompt.dismiss()
+    } else await page.locator("body[data-ready=true]").waitFor()
+    assert.match(await text(page, "data/people.ttl"), /# kept\nid:bob/)
+  } finally {
+    await ctx.close()
+  }
+})
+
+// The page hears `pagehide` and stays (kept in the back-forward cache, or an
+// unload that did not happen). Returns `data-saved` just before.
+const hideAndStay = (page) =>
+  page.evaluate(() => {
+    const state = document.body.dataset.saved
+    dispatchEvent(new PageTransitionEvent("pagehide"))
+    return state
+  })
+// What a settled write left: "true", "error", "conflict" or "readonly".
+const settledState = (page) =>
+  page.waitForFunction(() => document.body.dataset.saved !== "false", null, { timeout: 10_000 }).then((h) => h.evaluate(() => document.body.dataset.saved))
+
+test("a page that stays after pagehide keeps writing, and a reload shows its latest text", async () => {
   const ctx = await newContext()
   try {
     const { page } = await open(ctx)
@@ -496,12 +530,70 @@ test("leaving while a browser save waits for its timer keeps the edit without as
     const dialogs = []
     page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
     await at(page, "id:bob")
-    await page.keyboard.type("# kept\n")
-    assert.equal(await page.locator("body").getAttribute("data-saved"), "false")
+    await page.keyboard.type("# first\n")
+    assert.equal(await hideAndStay(page), "false")
+    await page.keyboard.type("# second\n")
+    await saved(page)
     await page.reload()
     await page.locator("body[data-ready=true]").waitFor()
+    const latest = /# first\n# second\nid:bob/.test(await text(page, "data/people.ttl"))
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob")
+    await page.keyboard.type("# third\n")
+    assert.deepEqual({ latest, next: await settledState(page), dialogs }, { latest: true, next: "true", dialogs: [] })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a newer write from another tab is not hidden by a reload", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await openFile(first.page, "data/people.ttl")
+    await saved(first.page)
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# from the first tab\n")
+    assert.equal(await hideAndStay(first.page), "false")
+
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    await notice.getByRole("button", { name: "Edit here" }).click()
+    await second.page.locator("#toast", { hasText: "You can edit here now" }).waitFor()
+    await openFile(second.page, "data/people.ttl")
+    await at(second.page, "id:bob")
+    await second.page.keyboard.type("# from the second tab\n")
+    const written = await settledState(second.page)
+    await first.page.close()
+    second.page.on("dialog", (d) => d.accept())
+    await second.page.reload()
+    await second.page.locator("body[data-ready=true]").waitFor()
+    const latest = /# from the first tab\n# from the second tab\nid:bob/.test(await text(second.page, "data/people.ttl"))
+    assert.deepEqual({ written, latest, next: await settledState(second.page) }, { written: "true", latest: true, next: "true" })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test("a read-only tab does not ask before leaving when it changed nothing", async () => {
+  const ctx = await newContext()
+  try {
+    const first = await open(ctx)
+    await openFile(first.page, "data/people.ttl")
+    await saved(first.page)
+    await at(first.page, "id:bob")
+    await first.page.keyboard.type("# from the first tab\n")
+    assert.equal(await hideAndStay(first.page), "false")
+
+    const second = await open(ctx)
+    const notice = second.page.getByRole("dialog", { name: "Open in another tab" })
+    // A click: Chrome asks before leaving only a page the user acted on.
+    await notice.getByRole("button", { name: "Read only" }).click()
+    const dialogs = []
+    second.page.on("dialog", (d) => (dialogs.push(d.type()), d.accept()))
+    await second.page.reload()
+    await second.page.locator("body[data-ready=true]").waitFor()
     assert.deepEqual(dialogs, [])
-    assert.match(await text(page, "data/people.ttl"), /# kept\nid:bob/)
   } finally {
     await ctx.close()
   }
@@ -701,7 +793,7 @@ test("the workspace store: a refused write puts text at risk until a retry succe
       indexedDB.deleteDatabase(name)
       return { waiting, during, refused, retried: store.atRisk }
     })
-    assert.deepEqual(out, { waiting: false, during: false, refused: true, retried: false })
+    assert.deepEqual(out, { waiting: true, during: true, refused: true, retried: false })
   } finally {
     await ctx.close()
   }
