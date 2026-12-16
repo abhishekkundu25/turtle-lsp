@@ -1128,6 +1128,42 @@ mod tests {
         )
     }
 
+    /// A cycle of term definitions is one error, at the term it returns
+    /// to: every term on it is left out, as if not written, and a term
+    /// defined by an earlier context keeps that definition.
+    #[test]
+    fn a_cycle_of_terms_is_one_error_and_defines_none_of_them() {
+        let predicates = |p: &Parsed| -> Vec<String> {
+            let mut t: Vec<String> = p.triples.iter().map(|t| t.p.to_string()).collect();
+            t.sort();
+            t
+        };
+        for (text, want) in [
+            (
+                r#"{"@context": {"a": "b", "b": "a", "c": "http://example.org/c"}, "@id": "urn:s", "a": 1, "b": 2, "c": 3}"#,
+                vec!["http://example.org/c"],
+            ),
+            (
+                r#"{"@context": {"a": "b", "b": "c", "c": "a", "d": "http://example.org/d"}, "@id": "urn:s", "a": 1, "d": 4}"#,
+                vec!["http://example.org/d"],
+            ),
+            (
+                r#"{"@context": {"@vocab": "http://example.org/", "a": "b", "b": "a"}, "@id": "urn:s", "a": 1, "b": 2}"#,
+                vec!["http://example.org/a", "http://example.org/b"],
+            ),
+            (
+                r#"{"@context": [{"a": "http://example.org/"}, {"a": "a:x"}], "@id": "urn:s", "a:y": 1}"#,
+                vec!["http://example.org/y"],
+            ),
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            let got = errors(text, &d.parsed);
+            assert_eq!(got.len(), 1, "{text}: {:?}", d.parsed.errors);
+            assert_eq!(got[0].1, "a", "{text}");
+            assert_eq!(predicates(&d.parsed), want, "{text}");
+        }
+    }
+
     #[test]
     fn one_bad_term_definition_leaves_the_others_defined() {
         let good = parse(

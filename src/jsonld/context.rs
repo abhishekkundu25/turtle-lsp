@@ -1978,6 +1978,7 @@ impl<'l> Processor<'l> {
                 ),
             ));
         }
+        let reentry = defined.get(term) == Some(&false);
         let saved = self.enter(f.local, e);
         let term_at = self.term_at.replace(e.key_inner);
         self.depth += 1;
@@ -1987,18 +1988,24 @@ impl<'l> Processor<'l> {
         self.term_at = term_at;
         // The definition in error is left out, as if it was not written:
         // the term is what it was, and nothing waits for it. Not past a
-        // limit, which every later definition would pass again.
+        // limit, which every later definition would pass again. A cycle is
+        // the error of the term it returns to: the terms on the way are left
+        // out with it, and the error stops there.
+        let cycle = matches!(&r, Err(e) if e.code == ErrorCode::CyclicIriMapping);
         if let Err(error) = &r
             && self.isolate
             && self.site.is_none()
             && error.code != ErrorCode::ContextOverflow
             && self.steps <= MAX_CONTEXT_STEPS
+            && !(cycle && reentry)
         {
             if previous.is_some() {
                 result.terms.set(term, previous);
             }
             defined.insert(term, true);
-            self.errors.extend(std::mem::replace(&mut r, Ok(())).err());
+            if !cycle || error.span == e.key_inner {
+                self.errors.extend(std::mem::replace(&mut r, Ok(())).err());
+            }
         }
         self.site = saved;
         r
