@@ -604,7 +604,8 @@ enum Added {
 /// start. A fix goes in whole or not at all. Two edits of different fixes
 /// never overlap or touch, with one exception: whole lines inserted at one
 /// offset, which stay in the order they came in. In a file whose syntax its
-/// content gives, one fix a round edits the start that decides it.
+/// content gives, a fix that edits the start that decides it is the only
+/// fix of its round there.
 struct EditTransaction<'a> {
     files: &'a [BatchFile],
     taken: Vec<FileEdits>,
@@ -635,11 +636,12 @@ impl<'a> EditTransaction<'a> {
         };
         // A `.owl` or `.rdf` file is read as its start says. Each fix was
         // checked alone to keep that (`refactor::keeps_kind`), two together
-        // were not: there, one fix a round edits the start the sniff reads.
+        // were not: there, a fix that edits the start the sniff reads is
+        // the only fix of its round (an edit there moves the text after it).
         let alone = |i: usize, s: usize| {
-            s < SNIFF_BYTES
-                && Syntax::by_content(&self.files[i].uri)
-                && self.taken[i].range(..SNIFF_BYTES).next().is_some()
+            Syntax::by_content(&self.files[i].uri)
+                && !self.taken[i].is_empty()
+                && (s < SNIFF_BYTES || self.taken[i].range(..SNIFF_BYTES).next().is_some())
         };
         let (mut new, mut shared) = (Vec::new(), false);
         for (i, s, e, text) in edits {
@@ -2003,6 +2005,16 @@ mod tests {
             (out.applied, out.files[0].text.as_str()),
             (2, "\n<s> <p> <o> .\n")
         );
+        // The second removal starts past the bytes the sniff reads, but
+        // the first moves it into them: an edit there is the only fix of
+        // its round.
+        let a = "@prefix a: <http://a/> .\n";
+        let pad = format!("{}\n", " ".repeat(SNIFF_BYTES - a.len() - 1));
+        let far = format!("{a}{pad}@prefix b: <http://b/> .\n<s> <p> <o> .\n");
+        assert_eq!(far.find("@prefix b"), Some(SNIFF_BYTES));
+        let out = fix_all(&[file("a.owl", &far)], &settings, false);
+        let r = report(&out.files, &Options::default());
+        assert_eq!((out.applied, r.files[0].kind), (1, "turtle"));
     }
 
     /// The rounds are capped. A JSON-LD context takes one new member per
