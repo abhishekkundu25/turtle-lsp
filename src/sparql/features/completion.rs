@@ -417,7 +417,15 @@ fn context(q: &SparqlAnalysis, at: u32) -> Context {
             _ => vec![],
         },
         _ => match slot {
-            Slot::Subject => {
+            // A pattern starts after `{`, `.`, `}`, a `FILTER( )` or a
+            // triple; not after `GRAPH` or `SERVICE`, nor in a bracket.
+            Slot::Subject
+                if prev.is_none_or(|p| match p.kind {
+                    TokenKind::Keyword => false,
+                    TokenKind::Punct => closed_expr || matches!(p.text(q.text()), "{" | "." | "}"),
+                    _ => true,
+                }) =>
+            {
                 let mut w = PATTERN.to_vec();
                 if prev.is_some_and(|p| is_punct(q, p, "{")) {
                     w.push("SELECT");
@@ -538,6 +546,23 @@ fn slot_at(
                 };
             }
             ")" if closed_expr => return Slot::Subject,
+            // Only a property path has these in a pattern.
+            "/" | "|" | "^" | "!" => return Slot::Predicate,
+            // A path's brackets, or a collection: as the place of the
+            // first `(` of a run says.
+            "(" => {
+                let toks = q.doc.tokens();
+                let before = &toks[..toks.partition_point(|t| t.span.end <= prev.span.start)];
+                let outer = before
+                    .iter()
+                    .rev()
+                    .find(|t| t.kind != TokenKind::Comment && !is_punct(q, t, "("));
+                let at = outer.map_or(0, |t| t.span.end);
+                return match slot_at(q, st, g, outer, false, at) {
+                    Slot::Predicate => Slot::Predicate,
+                    _ => Slot::Object,
+                };
+            }
             _ => {}
         },
         TokenKind::Keyword => return Slot::Subject,
@@ -687,8 +712,13 @@ mod tests {
 
     /// The items offered at `|` in `text`.
     fn items(text: &str) -> Vec<lsp_types::CompletionItem> {
-        let at = text.find('|').unwrap();
-        let text = text.replace('|', "");
+        items_at(text, "|")
+    }
+
+    /// The items offered at `cursor` in `text`.
+    fn items_at(text: &str, cursor: &str) -> Vec<lsp_types::CompletionItem> {
+        let at = text.find(cursor).unwrap();
+        let text = text.replacen(cursor, "", 1);
         let q = SparqlAnalysis::new("file:///q.rq".into(), &text, Arc::new(PrefixMap::default()));
         let mut k = Knowledge::default();
         let a = Arc::new(Analysis::new(
@@ -914,6 +944,58 @@ mod tests {
         }
         // A subquery can start a group.
         has(&offered(&format!("{EX}SELECT * WHERE {{ |")), &["SELECT"]);
+    }
+
+    /// Story 37: after a path operator, and inside a path's brackets, a
+    /// predicate: `a`, the properties first, no pattern keyword. `§` is
+    /// the cursor (`|` is the operator).
+    #[test]
+    fn a_path_position_is_a_predicate() {
+        let mut wrong = Vec::new();
+        for path in [
+            "ex:worksFor/§",
+            "ex:worksFor/ex:§",
+            "ex:worksFor|§",
+            "^§",
+            "!§",
+            "!(ex:name|§)",
+            "(ex:worksFor/§) ?o",
+            "(§",
+        ] {
+            let text = format!("{EX}SELECT * WHERE {{ ?s a ex:Person . ?s {path} }}");
+            let got: Vec<String> = items_at(&text, "§").into_iter().map(|i| i.label).collect();
+            let first_term = got.iter().find(|l| l.starts_with("ex:") && l.len() > 3);
+            let ok = (path.ends_with("ex:§") || got.iter().any(|l| l == "a"))
+                && first_term.is_some_and(|l| l == "ex:worksFor" || l == "ex:name")
+                && !got.iter().any(|l| l == "OPTIONAL" || l == "FILTER");
+            if !ok {
+                wrong.push(format!("{path}: {:?}", &got[..got.len().min(12)]));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Story 38: pattern keywords where a pattern can start, and not in a
+    /// collection, in a triple term or after `GRAPH`.
+    #[test]
+    fn pattern_keywords_only_where_a_pattern_starts() {
+        for text in [
+            "SELECT * WHERE { ?s ex:worksFor ( | ) }",
+            "SELECT * WHERE { ?s ex:worksFor <<( | )>> }",
+            "SELECT * WHERE { GRAPH | }",
+            "SELECT * WHERE { SERVICE | }",
+        ] {
+            lacks(&offered(&format!("{EX}{text}")), &["OPTIONAL", "FILTER"]);
+        }
+        for text in [
+            "SELECT * WHERE { | }",
+            "SELECT * WHERE { ?s ex:p ?o . | }",
+            "SELECT * WHERE { { ?s ex:p ?o } | }",
+            "SELECT * WHERE { ?s ex:p ?o FILTER(?o > 1) | }",
+            "SELECT * WHERE { ?s ex:p ?o | }",
+        ] {
+            has(&offered(&format!("{EX}{text}")), &["OPTIONAL", "FILTER"]);
+        }
     }
 
     #[test]

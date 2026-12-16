@@ -29,7 +29,7 @@ class test the ticket or the oracle ticket names.
 | 07 | [Turtle offers nothing in a comment, an open string or a directive's name](07-turtle-gate.md) | `A1/A4/A4-08`, `A1/S8/S8-4`, `B2/T2/T2-02`, `B1/S8/B4`, `B2/T2/T2-12` | done | — | **`src/features/completion.rs`** (~:150-205, ~:829-841), `test/prefix-import.test.mjs` |
 | 08 | [The Turtle slot comes from one walk of the statement](08-turtle-slots.md) | `A1/S8/S8-1`, `A1/S8/S8-5`, `B1/S8/B5`, `B2/T2/T2-18`, `B2/T2/T2-03` | done | — | **`src/features/completion.rs`** (~:76-83, ~:243-252, ~:901-943), `test/trig.test.mjs` |
 | 09 | [A SPARQL item replaces what was typed and nothing else](09-sparql-edits.md) | `B2/T2/T2-19`, `B2/T2/T2-06`, `A1/A1/A1-06` | done | — | **`src/sparql/features/completion.rs`** (~:79-232), `src/features/embedded.rs` (~:557-604, if needed), `test/sparql-completion.test.mjs`, `test/shacl-sparql-editor.test.mjs` |
-| 10 | [SPARQL slots inside paths, collections and after GRAPH](10-sparql-slots.md) | `B1/S2/S2b-4`, `B1/S2/S2b-5` | todo | — | **`src/sparql/features/completion.rs`** (~:330-410, ~:473-537), `test/sparql-completion.test.mjs` |
+| 10 | [SPARQL slots inside paths, collections and after GRAPH](10-sparql-slots.md) | `B1/S2/S2b-4`, `B1/S2/S2b-5` | done | — | **`src/sparql/features/completion.rs`** (~:330-410, ~:473-537), `test/sparql-completion.test.mjs` |
 | 11 | [The completion oracle](11-completion-oracle.md) | — | todo | 01-10 | `tests/completion_oracle.rs` (new), **`tests/chaos.rs`** (~:838-858) |
 | 12 | [Close-out, PR 06](12-close-out.md) | — | todo | 01-11 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 

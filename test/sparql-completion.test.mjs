@@ -167,3 +167,12 @@ test("completion stays bounded in a long query", async () => {
   assert.ok(itemsOf(res).length <= 1000)
   has(res, "ex:name")
 })
+
+test("after a path operator a predicate is offered; after GRAPH no pattern keyword", async () => {
+  const path = `${EX}SELECT * WHERE { ?s ex:p/ }\n`
+  const res = await q.complete(path, "ex:p/")
+  has(res, "a")
+  hasNot(res, "OPTIONAL", "FILTER", "true")
+  const graph = `${EX}SELECT * WHERE { GRAPH  }\n`
+  hasNot(await q.complete(graph, "GRAPH "), "OPTIONAL", "FILTER", "BIND")
+})
