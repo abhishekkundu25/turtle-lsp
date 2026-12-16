@@ -142,12 +142,18 @@ fn a_plain_literal_without_a_language_is_read_as_in_functional_syntax() {
 #[test]
 fn a_literal_with_another_datatype_does_not_use_the_language() {
     labels_read_as(
-        &[
-            &format!("<Literal xml:lang=\"en\" datatypeIRI=\"{XSD}integer\">1</Literal>"),
-            &format!("<Literal datatypeIRI=\"{RDF}langString\">x</Literal>"),
-        ],
-        &["\"1\"^^xsd:integer", "\"x\"^^rdf:langString"],
+        &[&format!(
+            "<Literal xml:lang=\"en\" datatypeIRI=\"{XSD}integer\">1</Literal>"
+        )],
+        &["\"1\"^^xsd:integer"],
     );
+    // B1/S6/S6-N2: `rdf:langString` takes the language in scope (its
+    // `datatypeIRI` is a reference, which the Functional form lacks).
+    let text = doc(&label(&format!(
+        "<Literal xml:lang=\"en\" datatypeIRI=\"{RDF}langString\">the label</Literal>"
+    )));
+    let theirs = functional(&ofn(&ofn_label("\"the label\"@en")));
+    assert_eq!(triples(&clean(&text)), triples(&theirs));
 }
 
 /// The `rdf:PlainLiteral` without an `@` and without a language: a plain
@@ -348,6 +354,80 @@ fn an_xml_lang_that_is_no_language_tag_is_an_error_at_its_value() {
         "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\nAnnotationAssertion(rdfs:label :A \"own\"@en)\nDeclaration(Class(:A))\n)",
     );
     assert_eq!(triples(&p), triples(&theirs)[1..]);
+}
+
+/// B1/S6/S6-N1: a typed literal does not use the language, so one under an
+/// `xml:lang` in error is mapped; the error stays at the tag.
+#[test]
+fn a_typed_literal_under_a_broken_xml_lang_maps() {
+    let text = format!(
+        "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:lang=\"x y\" ontologyIRI=\"http://example.org/o\">\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n{TABLE2}{}\n</Ontology>\n",
+        label(&format!(
+            "<Literal datatypeIRI=\"{XSD}integer\">5</Literal>"
+        ))
+    );
+    let p = read(&text, Some(URL));
+    let e = errors(&text, &p);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!((e[0].0, e[0].1), (CODE, "x y"));
+    let theirs = functional(&ofn(&ofn_label("\"5\"^^xsd:integer")));
+    assert_eq!(triples(&p), triples(&theirs)[1..]);
+}
+
+/// The literal of each language in scope on the root (none, a tag, one in
+/// error) and
+/// each datatype (none, `rdf:PlainLiteral`, `rdf:langString`, another):
+/// what it maps to, or that its item gives nothing, and its errors.
+#[test]
+fn each_language_and_datatype_of_a_literal() {
+    let integer = format!("{XSD}integer");
+    let plain = format!("{RDF}PlainLiteral");
+    let lang_string = format!("{RDF}langString");
+    // (xml:lang, datatypeIRI, the Functional literal or none, errors)
+    let rows: [(&str, &str, Option<&str>, usize); 12] = [
+        ("", "", Some("\"5\""), 0),
+        ("", &plain, Some("\"5\""), 0),
+        ("", &lang_string, None, 1),
+        ("", &integer, Some("\"5\"^^xsd:integer"), 0),
+        ("en", "", Some("\"5\"@en"), 0),
+        ("en", &plain, Some("\"5\"@en"), 0),
+        ("en", &lang_string, Some("\"5\"@en"), 0),
+        ("en", &integer, Some("\"5\"^^xsd:integer"), 0),
+        ("x y", "", None, 1),
+        ("x y", &plain, None, 1),
+        ("x y", &lang_string, None, 1),
+        ("x y", &integer, Some("\"5\"^^xsd:integer"), 1),
+    ];
+    for (lang, datatype, theirs, n) in rows {
+        let root = match lang {
+            "" => String::new(),
+            l => format!(" xml:lang=\"{l}\""),
+        };
+        let attrs = match datatype {
+            "" => String::new(),
+            d => format!(" datatypeIRI=\"{d}\""),
+        };
+        let text = format!(
+            "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"{root} ontologyIRI=\"http://example.org/o\">\n<Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n{TABLE2}{}\n</Ontology>\n",
+            label(&format!("<Literal{attrs}>5</Literal>"))
+        );
+        let p = read(&text, Some(URL));
+        let errors: Vec<_> = (p.errors.iter())
+            .filter(|e| e.severity == crate::syntax::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), n, "{lang:?} {datatype:?}: {:?}", p.errors);
+        // The label's triple (a broken root has no header triple).
+        let labels = |p: &Parsed| -> Vec<_> {
+            (triples(p).into_iter())
+                .filter(|t| t.1.as_str() == format!("{RDFS}label"))
+                .collect()
+        };
+        let want = match theirs {
+            Some(l) => labels(&functional(&ofn(&ofn_label(l)))),
+            None => Vec::new(),
+        };
+        assert_eq!(labels(&p), want, "{lang:?} {datatype:?}");
+    }
 }
 
 // ---- datatypeIRI ----

@@ -866,7 +866,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
         if let Some(d) = self.datatype_of(i) {
             let datatype = self.iri(d)?;
             self.roles.insert(d as u32, Role::Datatype);
-            if datatype == v.plain_literal {
+            // `rdf:langString` with no language is an error of the item
+            // ([`Mapper::plain_literals`]).
+            if datatype == v.plain_literal || datatype == v.lang_string && lang.is_some() {
                 // With a language, the text whole; else split at its last
                 // `@`, its tag checked before the item was mapped
                 // ([`Mapper::plain_literals`]); with no `@`, a plain
@@ -914,7 +916,8 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             let Some(d) = self.datatype_of(j) else {
                 continue;
             };
-            if self.iri(d)? != self.v.plain_literal {
+            let datatype = self.iri(d)?;
+            if datatype != self.v.plain_literal && datatype != self.v.lang_string {
                 continue;
             }
             let Literal {
@@ -924,6 +927,15 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             } = self.source.literal(self.doc, j);
             if lang.is_some() {
                 continue;
+            }
+            if datatype == self.v.lang_string {
+                let message = "An rdf:langString has a language: write it \"text\"@tag";
+                return Ok(Err(SyntaxError::new(
+                    string,
+                    message,
+                    Severity::Error,
+                    S::CODE,
+                )));
             }
             let message = match lexical.rsplit_once('@') {
                 None => {

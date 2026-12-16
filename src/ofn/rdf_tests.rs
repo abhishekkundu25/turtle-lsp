@@ -338,6 +338,23 @@ fn literals_typed_tagged_plain_and_escaped() {
 /// tag has no row in Table 1: an error at its quoted string, its item
 /// gives nothing, and the items after it are mapped. The forms Table 1
 /// maps still map (above).
+/// B1/S6/S6-N2 (decision 11-C): `rdf:langString` with no language names
+/// no literal of RDF: an error at its string, and the item gives nothing.
+#[test]
+fn a_lang_string_with_no_language_is_an_error_and_gives_nothing() {
+    let text = in_ontology(
+        "SubClassOf(:A :B)\nAnnotationAssertion(rdfs:label :A \"abc\"^^rdf:langString)",
+    );
+    let p = parse(&text, None);
+    assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+    assert_eq!(at(&text, p.errors[0].span), "\"abc\"");
+    let mapped: Vec<_> = p.statements.iter().map(|s| at(&text, s.span)).collect();
+    assert_eq!(
+        mapped,
+        ["Ontology(<http://example.org/o>", "SubClassOf(:A :B)"]
+    );
+}
+
 #[test]
 fn an_invalid_plain_literal_is_an_error_and_gives_nothing() {
     for (string, message) in [

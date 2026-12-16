@@ -1532,20 +1532,27 @@ impl<'a> Reader<'a> {
 
     fn literal_body(&mut self, i: usize, tag: &Tag<'a>) -> R {
         // The scope of the element's own start tag, out of scope at its end.
-        let lang = match self.lang() {
-            Lang::None => None,
-            Lang::Tag(s) => Some(s),
-            Lang::Broken => {
-                self.tainted = true;
-                None
-            }
+        let (lang, broken) = match self.lang() {
+            Lang::None => (None, false),
+            Lang::Tag(s) => (Some(s), false),
+            Lang::Broken => (None, true),
         };
         let [datatype] = self.attrs(tag, ["datatypeIRI"])?;
+        // Only a literal that uses the language is broken by one in error:
+        // no datatype, `rdf:PlainLiteral` or `rdf:langString`.
+        let mut uses_lang = true;
         if let Some(a) = datatype {
             let w = self.collapsed(&a.value);
+            uses_lang = w
+                .text
+                .strip_prefix(RDF)
+                .is_some_and(|l| l == "PlainLiteral" || l == "langString");
             let value = self.any_uri(&w, self.base())?;
             self.joins(&w, value, self.joined());
             self.iri_node(&w, value);
+        }
+        if broken && uses_lang {
+            self.tainted = true;
         }
         let mut parts: Vec<(Span, Cow<'a, str>)> = Vec::new();
         loop {
