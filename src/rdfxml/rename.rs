@@ -2029,6 +2029,42 @@ mod tests {
         );
     }
 
+    /// The read-back check: a literal whose value changed is refused,
+    /// unless `rewritten` takes the new value of that triple; a change of
+    /// its datatype is refused all the same.
+    #[test]
+    fn a_changed_literal_is_kept_only_when_rewritten_says_so() {
+        let parse = |t: &str| {
+            crate::syntax::parse_with_base(
+                t,
+                &PrefixMap::default(),
+                crate::syntax::Syntax::Turtle,
+                None,
+            )
+        };
+        let text = "<urn:s> <urn:p> \"a\" .\n<urn:s> <urn:q> <urn:o> .\n";
+        let effect = Effect::Maps(Iri::intern("urn:o"), Iri::intern("urn:z"));
+        let after = text.replace("urn:o", "urn:z");
+        let (before, renamed) = (parse(text), parse(&after));
+        assert_eq!(
+            kept(text, &before, &after, &renamed, effect, &|_, _| false),
+            Ok(())
+        );
+        let changed = after.replace("\"a\"", "\"b\"");
+        let reparsed = parse(&changed);
+        let refused = kept(text, &before, &changed, &reparsed, effect, &|_, _| false);
+        assert_eq!(refused.map_err(|r| r.line), Err(1));
+        let first = |i: usize, now: &str| i == 0 && now == "b";
+        assert_eq!(
+            kept(text, &before, &changed, &reparsed, effect, &first),
+            Ok(())
+        );
+        let typed = after.replace("\"a\"", "\"b\"^^<urn:t>");
+        let reparsed = parse(&typed);
+        let refused = kept(text, &before, &typed, &reparsed, effect, &first);
+        assert_eq!(refused.map_err(|r| r.line), Err(1));
+    }
+
     /// A2-18: a rename that every use refuses (no prefix in scope for the
     /// new namespace) counted the lines from the start of the text for each
     /// use, to report one line. The line is counted for the refusal that is

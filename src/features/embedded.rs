@@ -748,6 +748,37 @@ mod tests {
         PARSED.with(|c| c.get())
     }
 
+    /// The read-back check takes a changed query literal only when the
+    /// query reads as the renamed one: the rename's own value passes; a
+    /// value that renames another term, or none, is refused; so is a
+    /// literal that is no query the rename parsed.
+    #[test]
+    fn a_query_literal_is_kept_only_as_the_renamed_query() {
+        let text = shapes(1);
+        let a = analysis(&text);
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let (old, new) = ("http://example.com/p0", "http://example.com/q0");
+        let effect = Effect::Maps(Iri::intern(old), Iri::intern(new));
+        let mut changes = std::collections::HashMap::new();
+        term_rename(&a, &k, Encoding::Utf8, old, new, &mut changes).unwrap();
+        let i = query_literals(&a)[0] as usize;
+        let value = "SELECT $this WHERE { $this ex:p0 ?o }";
+        let kept = |now: &str| query_kept(&a, i, now, effect);
+        assert!(kept(&value.replace("ex:p0", "ex:q0")));
+        assert!(kept(&value.replace("ex:p0", "<http://example.com/q0>")));
+        assert!(!kept(value), "the old name left");
+        assert!(!kept(&value.replace("ex:p0", "ex:r0")), "another name");
+        assert!(!kept(&value.replace("?o", "?x")), "another variable");
+        // A literal of another triple, which no rename parsed.
+        assert!(!query_kept(
+            &a,
+            i + 1,
+            &value.replace("ex:p0", "ex:q0"),
+            effect
+        ));
+    }
+
     /// Each feature call parsed every query it touched again (500 queries:
     /// a keystroke went from 1.1 to 2.9 ms). A query is parsed once per
     /// document, and again only when its prefixes change.
