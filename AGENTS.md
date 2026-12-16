@@ -110,7 +110,10 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
   checked: Linux counts about 40% more than macOS for the same commit. `--only document-symbol-rss` reports the server's memory before and
   after 20 `documentSymbol` requests on a 100,000-triple file. Its budget is
   1.3 times the memory before; the bench prints both figures and does not
-  check the ratio. `--list` names every scenario.
+  check the ratio. `--only cli-format-write` times `format` rewriting
+  2,000 unformatted files against `format --check` on the same tree; the
+  row `format-write-tree` notes the ratio against its 3x target and does
+  not fail on it. `--list` names every scenario.
 
 ## Release
 

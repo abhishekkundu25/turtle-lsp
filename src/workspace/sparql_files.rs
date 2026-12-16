@@ -79,7 +79,8 @@ impl Workspace {
     /// then the `.rq`, `.sparql` and `.ru` files under the roots that are not
     /// open (the indexing limits apply: the skipped directories,
     /// [`MAX_FILES`] files, [`MAX_FILE_BYTES`] per file), parsed with their
-    /// folder's prefixes. A file open as another kind is left out.
+    /// folder's prefixes. A file open as another kind is left out, and so is
+    /// an open view of a file (a revision): the file itself is read.
     ///
     /// The files are found and parsed on the first call and kept. They are
     /// kept current by [`Workspace::sparql_files_changed`] and
@@ -100,10 +101,11 @@ impl Workspace {
         &mut self,
         freshness: SparqlFreshness,
     ) -> Vec<Arc<SparqlAnalysis>> {
+        // A view of a query file is not the file's text: the file is read.
         let open: Vec<String> = self
             .open
             .iter()
-            .filter(|(_, d)| d.kind == DocKind::Sparql)
+            .filter(|(_, d)| d.kind == DocKind::Sparql && d.standing.registered())
             .map(|(u, _)| u.clone())
             .collect();
         let mut out: Vec<Arc<SparqlAnalysis>> =

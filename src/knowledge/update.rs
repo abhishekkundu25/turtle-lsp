@@ -219,42 +219,86 @@ impl Knowledge {
         facts: DocFacts,
     ) {
         debug_assert!(source != Source::External, "use add_external");
-        self.put(Key::Workspace(uri.to_string()), uri, source, a, facts);
+        if !self.put(Key::Workspace(uri.to_string()), uri, source, a, facts) {
+            return;
+        }
+        // The first source of this file from the workspace: an external
+        // source of the same file is held from now on.
+        for key in self.externals.get(uri).cloned().unwrap_or_default() {
+            if let Some(s) = self.take(&Key::External(key.clone())) {
+                self.held.insert(key, (s.analysis, s.facts));
+            }
+        }
     }
 
     pub fn remove(&mut self, uri: &str) {
-        self.take(&Key::Workspace(uri.to_string()));
+        if self.take(&Key::Workspace(uri.to_string())).is_none() {
+            return;
+        }
+        // An external source of the same file is the one read now.
+        for key in self.externals.get(uri).cloned().unwrap_or_default() {
+            if let Some((a, facts)) = self.held.remove(&key) {
+                self.put(Key::External(key.clone()), &key, Source::External, a, facts);
+            }
+        }
     }
 
     /// Add or replace a read-only source (e.g. an imported ontology) under
     /// `key`. Its facts count; it is never diagnosed, renamed or listed as a
-    /// workspace symbol.
+    /// workspace symbol. While a workspace source has the URI of its
+    /// analysis, it is held and not read.
     pub(crate) fn add_external(&mut self, key: &str, a: Arc<Analysis>) {
-        let k = Key::External(key.to_string());
-        if self.is_current(&k, Source::External, &a) {
-            return;
+        if !self.has_external(key, &a) {
+            let facts = DocFacts::new(&a);
+            self.add_external_prepared(key, a, facts);
         }
-        let facts = DocFacts::new(&a);
-        self.put(k, key, Source::External, a, facts);
     }
 
     /// [`Knowledge::add_external`] with facts computed beforehand (e.g. on a
     /// background thread).
     pub(crate) fn add_external_prepared(&mut self, key: &str, a: Arc<Analysis>, facts: DocFacts) {
-        let k = Key::External(key.to_string());
-        if self.is_current(&k, Source::External, &a) {
+        if self.has_external(key, &a) {
             return;
         }
-        self.put(k, key, Source::External, a, facts);
+        self.unlist_external(key);
+        let listed = self.externals.entry(a.uri.clone()).or_default();
+        listed.push(key.to_string());
+        let k = Key::External(key.to_string());
+        if self.by_key.contains_key(&Key::Workspace(a.uri.clone())) {
+            self.take(&k);
+            self.held.insert(key.to_string(), (a, facts));
+        } else {
+            self.put(k, key, Source::External, a, facts);
+        }
     }
 
-    /// Whether `key` is registered with exactly this analysis.
+    /// Whether `key` is registered with exactly this analysis, read or held.
     pub(crate) fn has_external(&self, key: &str, a: &Arc<Analysis>) -> bool {
         self.is_current(&Key::External(key.to_string()), Source::External, a)
+            || (self.held.get(key)).is_some_and(|(held, _)| Arc::ptr_eq(held, a))
     }
 
     pub(crate) fn remove_external(&mut self, key: &str) {
+        self.unlist_external(key);
         self.take(&Key::External(key.to_string()));
+    }
+
+    /// Take the external source `key` out of `externals` and `held`.
+    fn unlist_external(&mut self, key: &str) {
+        let held = self.held.remove(key);
+        let read = self.by_key.get(&Key::External(key.to_string()));
+        let Some(uri) = held
+            .map(|(a, _)| a.uri.clone())
+            .or_else(|| read.map(|&id| self.slot(id).analysis.uri.clone()))
+        else {
+            return;
+        };
+        if let Some(listed) = self.externals.get_mut(&uri) {
+            listed.retain(|k| k != key);
+            if listed.is_empty() {
+                self.externals.remove(&uri);
+            }
+        }
     }
 
     /// The analysis registered for workspace document `uri`.
@@ -291,7 +335,15 @@ impl Knowledge {
         })
     }
 
-    fn put(&mut self, key: Key, uri: &str, source: Source, a: Arc<Analysis>, mut facts: DocFacts) {
+    /// Register `a` under `key`. Whether the key is new.
+    fn put(
+        &mut self,
+        key: Key,
+        uri: &str,
+        source: Source,
+        a: Arc<Analysis>,
+        mut facts: DocFacts,
+    ) -> bool {
         if source == Source::External {
             facts.drop_curation();
         }
@@ -303,25 +355,27 @@ impl Knowledge {
         };
         // A new version keeps its source's id, so that what both versions
         // give (nearly all of it, on a keystroke) is left as it is.
-        let id = match self.by_key.get(&key) {
-            Some(&id) => id,
+        let (id, new) = match self.by_key.get(&key) {
+            Some(&id) => (id, false),
             None => {
                 let id = self.free.pop().unwrap_or_else(|| {
                     self.slots.push(None);
                     (self.slots.len() - 1) as DocId
                 });
                 self.by_key.insert(key, id);
-                id
+                (id, true)
             }
         };
         self.change(id, Some(slot));
+        new
     }
 
-    fn take(&mut self, key: &Key) {
-        if let Some(id) = self.by_key.remove(key) {
-            self.change(id, None);
-            self.free.push(id);
-        }
+    /// Remove the source under `key`: what it was.
+    fn take(&mut self, key: &Key) -> Option<Slot> {
+        let id = self.by_key.remove(key)?;
+        let old = self.change(id, None);
+        self.free.push(id);
+        old
     }
 
     /// What the change that moved [`Knowledge::generation`] to where it is
@@ -333,8 +387,8 @@ impl Knowledge {
     }
 
     /// Replace the version of source `id` that is registered (if any) with
-    /// `new` (`None`: remove it).
-    fn change(&mut self, id: DocId, new: Option<Slot>) {
+    /// `new` (`None`: remove it). The version that was registered.
+    fn change(&mut self, id: DocId, new: Option<Slot>) -> Option<Slot> {
         self.changes.clear();
         let old = self.slots[id as usize].as_ref();
         let ws = old
@@ -367,6 +421,7 @@ impl Knowledge {
             self.described_generation += 1;
         }
         self.generation += 1;
+        old
     }
 
     /// Change what source `id` contributes from `old` to `new` (an empty

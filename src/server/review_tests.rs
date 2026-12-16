@@ -334,6 +334,39 @@ fn a_deleted_folder_and_query_clear_their_workspace_diagnostics_at_once() {
     assert!(s.wsdiag.shows(&beside), "a folder named alike stays");
 }
 
+/// Decision D1: a view of a query file (a revision in a diff) is no
+/// workspace file. Closing it clears its diagnostics, as for a view of an
+/// RDF file; the file's own diagnostics are not shown under the view.
+#[test]
+fn closing_a_view_of_a_query_file_clears_its_diagnostics() {
+    let dir = Dir::new("wsdiag-view");
+    let query = dir.0.join("q.rq");
+    std::fs::write(&query, "SELECT WHERE {\n").unwrap();
+    let view = format!("{}?rev=1", path_to_uri(&query).unwrap());
+    let (mut s, host) = wsdiag_server(&dir.0);
+    s.notification(Notification::new(
+        "textDocument/didOpen".into(),
+        json!({"textDocument": {"uri": view, "languageId": "sparql", "version": 1,
+               "text": "SELECT * WHERE { ?s ?p ?o }\n"}}),
+    ));
+    let _ = host.try_iter().count();
+    s.notification(Notification::new(
+        "textDocument/didClose".into(),
+        json!({"textDocument": {"uri": view}}),
+    ));
+    let sent: Vec<Message> = host.try_iter().collect();
+    let last = sent.iter().rev().find_map(|m| match m {
+        Message::Notification(n)
+            if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == view =>
+        {
+            Some(n.params["diagnostics"].clone())
+        }
+        _ => None,
+    });
+    assert_eq!(last, Some(json!([])), "{sent:?}");
+    assert!(!s.wsdiag.shows(&view));
+}
+
 /// A folder of queries deleted while a pass runs: what the pass read
 /// before cannot show them again. Nothing indexed was below it, so
 /// knowledge did not change.

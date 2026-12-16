@@ -6,8 +6,8 @@ adds the prefix member. The rule from the audit-essentials spec holds here
 too: a written name must read back as the target IRI. Four cases break it:
 
 - A2-11: `Tokens::member_value` compares the raw key bytes
-  (`src/jsonld/context_edit.rs` ~:48-52, ~:70), so `"@context"` is not
-  found and a second `@context` is written before it. Compare
+  (`src/jsonld/context_edit.rs` ~:48-52, ~:70), so `"\u0040context"` is
+  not found and a second `@context` is written before it. Compare
   `json::value` of the key.
 - S3-15: with two `@context` members, `member_value` returns the first
   (~:56-79); JSON-LD reads the last (`Object::get`, `src/jsonld/json.rs`
@@ -33,7 +33,7 @@ Files: `src/jsonld/context_edit.rs`, **`src/features/completion/jsonld.rs`** (th
 - [ ] Red, A2-11: `src/jsonld/context_edit.rs` test
   `a_member_joins_the_context_object_that_is_there`, beside
   `a_null_context_keeps_its_reset` (~:334): beside
-  `"@context":{"name":"urn:name"}` the member goes into that object.
+  `"\u0040context":{"name":"urn:name"}` the member goes into that object.
   Fails on `main` (a second `@context`).
 - [ ] Red, S3-15: in the same file,
   `with_two_contexts_the_member_joins_the_last`: with two `@context` members the member goes into the

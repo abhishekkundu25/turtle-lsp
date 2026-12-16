@@ -217,6 +217,8 @@ pub(crate) struct SourceIndex {
     /// Sorted by start, outer before inner.
     scopes: Vec<Scope>,
     contexts: Vec<ActiveContext>,
+    /// The JSON of each `@json` literal: no part of it is JSON-LD.
+    json_literals: Vec<Span>,
 }
 
 impl SourceIndex {
@@ -246,6 +248,13 @@ impl SourceIndex {
             .iter()
             .position(|d| d.origin == Origin::Document && d.key.contains(offset))
             .map(|i| DefId(i as u32))
+    }
+
+    /// Whether `offset` is inside the value of a `@json` literal (a term
+    /// whose type is `@json`, or the `@value` beside `"@type": "@json"`).
+    pub(crate) fn in_json_literal(&self, offset: u32) -> bool {
+        let inside = |s: &Span| s.start < offset && offset < s.end;
+        self.json_literals.iter().any(inside)
     }
 
     /// Every scope, sorted by start, outer before inner.
@@ -394,6 +403,11 @@ impl Builder {
             return Some(UseKind::VocabRelative);
         }
         Some(UseKind::Relative)
+    }
+
+    /// The JSON at `span` is a `@json` literal.
+    pub(crate) fn json_literal(&mut self, span: Span) {
+        self.index.json_literals.push(span);
     }
 
     pub(crate) fn push_use(&mut self, u: Use) {

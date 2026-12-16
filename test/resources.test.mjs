@@ -17,7 +17,7 @@ import {
   strayCacheFiles,
   positionOf,
 } from "./lsp-client.mjs"
-import { cpuSeconds } from "./procs.mjs"
+import { cpuSeconds, leftRunning } from "./procs.mjs"
 
 const ws = path.join(fixtures, "workspace")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -27,13 +27,14 @@ const frame = (o) => {
 }
 
 // A server driven by raw frames, so a test can end the session any way it likes.
-function rawServer(cwd = ws, initializationOptions) {
+// `processId` names the client's process, as an editor does.
+function rawServer(cwd = ws, initializationOptions, processId) {
   const env = serverEnv()
   const proc = spawn(serverPath, [], { cwd, env, stdio: ["pipe", "ignore", "ignore"] })
   proc.stdin.on("error", () => {})
   const exited = new Promise((r) => proc.on("exit", (code) => r(code)))
   const send = (o) => proc.stdin.write(frame(o))
-  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { capabilities: {}, rootUri: uriOf(cwd), initializationOptions } })
+  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId, capabilities: {}, rootUri: uriOf(cwd), initializationOptions } })
   send({ jsonrpc: "2.0", method: "initialized", params: {} })
   const exitCode = async (ms = 5000) => {
     const code = await Promise.race([exited, sleep(ms).then(() => "running")])
@@ -233,6 +234,26 @@ test("the server exits when the editor goes away without shutdown", async () => 
   await sleep(300)
   s.proc.stdin.end()
   assert.notEqual(await s.exitCode(), "running", "server still running 5 s after stdin closed")
+})
+
+// b2-T6-16: the editor is gone, and what stands between it and the server (a
+// bridge, a remote shell) keeps the server's pipe open. The server asks about
+// the process `initialize` named.
+test("the server exits when the client process named in initialize is gone", { skip: process.platform === "win32" && "the client's process is not watched on Windows" }, async () => {
+  const editor = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] })
+  const gone = new Promise((r) => editor.once("exit", r))
+  const s = rawServer(ws, undefined, editor.pid)
+  try {
+    await sleep(300)
+    editor.kill()
+    await gone
+    // The pipe stays open: only the process says the client is gone.
+    assert.equal(await s.exitCode(10000), 1)
+    assert.deepEqual(await leftRunning(serverPath, [s.proc.pid]), [])
+  } finally {
+    editor.kill()
+    s.proc.kill()
+  }
 })
 
 test("the server exits when the editor goes away mid-request", async () => {

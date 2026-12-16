@@ -74,9 +74,32 @@ fn normalize_drive(path: PathBuf) -> PathBuf {
     path
 }
 
-/// One spelling per file. Clients differ (`file:///c%3A/x` from VS Code on
-/// Windows, `file:///C:/x` elsewhere); every document is keyed by this form.
+/// The key of the document a client names by `uri`: one spelling per file.
+/// Clients differ (`file:///c%3A/x` from VS Code on Windows, `file:///C:/x`
+/// elsewhere); every document is keyed by this form. A query and a fragment
+/// stay as written: `a.ttl?revision=1` is a document of its own, a view of
+/// the file ([`is_view`]), and not `a.ttl`.
 pub(crate) fn normalize_uri(uri: &str) -> String {
+    let file = file_part(uri);
+    file_key(file) + &uri[file.len()..]
+}
+
+/// `uri` up to its query and its fragment: for a `file:` URI, the file.
+pub(super) fn file_part(uri: &str) -> &str {
+    &uri[..uri.find(['?', '#']).unwrap_or(uri.len())]
+}
+
+/// Whether the document key `key` names a view of a file and not the file:
+/// a `file:` URI with a query or a fragment, as an editor gives a revision
+/// it shows in a diff.
+pub(crate) fn is_view(key: &str) -> bool {
+    key.starts_with("file:") && file_part(key).len() < key.len()
+}
+
+/// The file a `file:` URI names, in the one spelling of [`normalize_uri`]:
+/// a query and a fragment are no part of it (the context reference
+/// `ctx.jsonld#x` is the file `ctx.jsonld`).
+pub(crate) fn file_key(uri: &str) -> String {
     if !uri.starts_with("file:") {
         return uri.to_string();
     }

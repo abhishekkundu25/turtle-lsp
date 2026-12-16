@@ -174,6 +174,55 @@ test("requests before initialize get ServerNotInitialized; initialize then works
   await s.endsCleanly()
 })
 
+// b2-T6-11: a client may send these before `initialized` ($/setTrace when it
+// starts with tracing on, $/cancelRequest for a request it gave up on).
+test("notifications between the initialize answer and initialized are accepted", async () => {
+  const s = await session({ initialize: false })
+  s.init()
+  assert.equal((await s.response("init")).error, undefined)
+  s.notify("$/cancelRequest", { id: "early" })
+  s.notify("$/setTrace", { value: "verbose" })
+  s.request("too-early", "textDocument/hover", hoverParams)
+  assert.equal((await s.response("too-early")).error?.code, ServerNotInitialized)
+  s.notify("initialized", {})
+  await s.answersHover()
+  await s.endsCleanly()
+})
+
+test("exit between the initialize answer and initialized ends the process with 1", async () => {
+  const s = await session({ initialize: false })
+  s.init()
+  assert.equal((await s.response("init")).error, undefined)
+  s.notify("exit", null)
+  assert.deepEqual(await s.exit(), { code: 1, signal: null })
+})
+
+// X-1: half of an emoji (a paste or a selection cut inside a surrogate pair).
+// JSON.stringify writes it as the escape `\ud83d`, which is no JSON string to
+// a strict reader. The server reads U+FFFD there: one UTF-16 unit, as the
+// editor counts it, so every later position is still the editor's.
+test("a lone surrogate in a message does not end the session", async () => {
+  const s = await session()
+  const uri = "file:///protocol/surrogate.ttl"
+  const textDocument = { uri }
+  s.notify("textDocument/didOpen", { textDocument: { uri, languageId: "turtle", version: 1, text: '<urn:a> <urn:p> "x" .\n' } })
+  const line = '<urn:a> <urn:p> "\ud83d" . <urn:b> <urn:p> <urn:o> .'
+  assert.match(frame({ text: line }), /\\ud83d/, "the frame holds the escape")
+  s.notify("textDocument/didChange", { textDocument: { uri, version: 2 }, contentChanges: [{ text: line + "\n" }] })
+  await s.answersHover()
+  // A ranged change after the surrogate, at the editor's position.
+  const at = line.indexOf("<urn:b>") + 5
+  const range = { start: { line: 0, character: at }, end: { line: 0, character: at + 1 } }
+  s.notify("textDocument/didChange", { textDocument: { uri, version: 3 }, contentChanges: [{ range, text: "c" }] })
+  s.request("format", "textDocument/formatting", { textDocument, options: { tabSize: 2, insertSpaces: true } })
+  const edits = (await s.response("format")).result
+  assert.deepEqual(
+    edits.map((e) => e.newText),
+    ['<urn:a> <urn:p> "\ufffd" .\n\n<urn:c> <urn:p> <urn:o> .\n'],
+  )
+  await s.endsCleanly()
+})
+
 test("a request after shutdown is refused; exit still ends the process with 0", async () => {
   const s = await session()
   s.request("shutdown", "shutdown", null)
@@ -198,19 +247,20 @@ test("closing stdin ends the process", async () => {
   assert.equal(end.signal, null)
 })
 
-// Input the transport cannot read. Today each ends the session (exit 1, the
-// reason on stderr) without a response; the contract kept here is that it
-// neither hangs nor panics, and that what follows is not a crash.
+// Input the transport cannot read. A body it cannot decode is in a frame all
+// the same (`framed`): it is answered with an error and the next frame is
+// read. A header it cannot read ends the session (exit 1, the reason on
+// stderr): nothing says where the next frame starts. Neither hangs nor panics.
 const garbage = [
-  ["invalid JSON", frame("{not json"), true],
-  ["JSON that is not a message", frame("[1,2]"), true],
-  ["a body that is not UTF-8", Buffer.concat([Buffer.from("Content-Length: 4\r\n\r\n"), Buffer.from([0x7b, 0xff, 0xfe, 0x7d])]), true],
+  ["invalid JSON", frame("{not json"), true, ParseError],
+  ["JSON that is not a message", frame("[1,2]"), true, InvalidRequest],
+  ["a body that is not UTF-8", Buffer.concat([Buffer.from("Content-Length: 4\r\n\r\n"), Buffer.from([0x7b, 0xff, 0xfe, 0x7d])]), true, ParseError],
   ["a non-numeric Content-Length", "Content-Length: abc\r\n\r\n{}", false],
   ["a negative Content-Length", "Content-Length: -5\r\n\r\n{}", false],
   ["a header block without Content-Length", "X-Other: 1\r\n\r\n{}", false],
   ["a header line without CRLF", "Content-Length: 2\n\n{}", false],
 ]
-for (const [what, bytes, framed] of garbage) {
+for (const [what, bytes, framed, code] of garbage) {
   test(`${what}: no panic, no hang`, async () => {
     const s = await session()
     s.write(bytes)
@@ -221,16 +271,17 @@ for (const [what, bytes, framed] of garbage) {
     assert.equal(end.signal, null, `ended by ${end.signal}`)
     assert.ok([0, 1].includes(end.code), `exit code ${end.code}`)
   })
-  // What a robust server does with a well-framed body it cannot decode: say so
-  // and keep serving. Header damage cannot be recovered from.
+  // A well-framed body the server cannot decode: it says so, under a null id
+  // (the request's own is not known), and keeps serving.
   if (framed) {
-    test(`${what}: answered with an error, and the session carries on`, { todo: "protocol:undecodable-body" }, async () => {
+    test(`${what}: answered with an error, and the session carries on`, async () => {
       const s = await session()
       s.write(bytes)
       await sleep(200)
       const error = s.messages.find((m) => m.error)
       assert.ok(error, "no error response; the server ended the session")
-      assert.ok([ParseError, InvalidRequest].includes(error.error.code), JSON.stringify(error))
+      assert.equal(error.id, null)
+      assert.equal(error.error.code, code, JSON.stringify(error))
       await s.answersHover()
       await s.endsCleanly()
     })
@@ -246,8 +297,9 @@ test("a Content-Length far beyond any message: the client going away ends the pr
   assert.equal(end.signal, null)
 })
 
-// The length is believed and its buffer allocated and zeroed up front.
-test("a Content-Length of 512 MiB is refused without allocating it", { todo: "protocol:content-length-limit", skip: process.platform === "win32" }, async () => {
+// The length is a claim: the body is read as its bytes come, into no buffer
+// made first.
+test("a Content-Length of 512 MiB allocates nothing before its bytes come", { skip: process.platform === "win32" }, async () => {
   const s = await session()
   const rss = () => Number(execFileSync("ps", ["-o", "rss=", "-p", String(s.proc.pid)], { encoding: "utf8" })) / 1024
   const before = rss()

@@ -22,7 +22,10 @@ const turbowl = (diags) => diags.filter((d) => String(d.code).startsWith("turbow
 
 async function session(files, opts = {}) {
   const dir = tempDir("turtle-reasoning-")
-  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text)
+  for (const [f, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true })
+    fs.writeFileSync(path.join(dir, f), text)
+  }
   const s = await startServer({ cwd: dir, ...opts })
   // Requests wait for the initial index, so a run has been scheduled.
   await s.request("workspace/symbol", { query: "" })
@@ -222,6 +225,38 @@ test("progress: a run shows TurbOWL's progress, which ends with a count", async 
     const runs = ended()
     assert.ok(runs.length > 0, JSON.stringify(w.s.progress))
     assert.ok(runs.some((p) => /^\d+ errors? in \d+ files?$/.test(p.end)), JSON.stringify(runs))
+  } finally {
+    await w.end()
+  }
+})
+
+// A5-10: b.ttl is a workspace file and an import of app.ttl. Its open buffer
+// is its one source: the saved text is not reasoned over beside it.
+test("reasoning reads the unsaved text of an imported workspace file", async () => {
+  const OWL = "http://www.w3.org/2002/07/owl#"
+  const APP =
+    `<urn:o> <${OWL}imports> <b.ttl> , <node_modules/extra.ttl> .\n` +
+    `<urn:A> <${OWL}disjointWith> <urn:B> .\n<urn:x> <urn:p> <urn:Extra> .\n`
+  const SAVED = "<urn:x> a <urn:A> .\n"
+  // In a folder the index skips: its label is known once the imports are loaded.
+  const EXTRA = '<urn:Extra> <http://www.w3.org/2000/01/rdf-schema#label> "only the import says so" .\n'
+  const w = await session({ "app.ttl": APP, "b.ttl": SAVED, "node_modules/extra.ttl": EXTRA }, { initializationOptions: ON })
+  const [app, b] = [w.uri("app.ttl"), w.uri("b.ttl")]
+  try {
+    w.s.open(app, APP)
+    w.s.open(b, SAVED)
+    const position = { line: 2, character: APP.split("\n")[2].indexOf("urn:Extra") + 2 }
+    for (let i = 0; ; i++) {
+      const hover = await w.s.request("textDocument/hover", { textDocument: { uri: app }, position })
+      if (hover?.contents?.value?.includes("only the import says so")) break
+      assert.ok(i < 200, `the imports were not loaded: ${JSON.stringify(hover)}`)
+      await sleep(50)
+    }
+    // Unsaved: x is a B now, and y is the one contradiction.
+    w.s.change(b, "<urn:x> a <urn:B> .\n<urn:y> a <urn:A> , <urn:B> .\n")
+    const found = turbowl(await until(w.s, b, (d) => turbowl(d).some((f) => f.message.includes("urn:y"))))
+    assert.deepEqual(found.map((d) => [d.code, d.range.start.line]), [["turbowl/cax-dw", 1]], JSON.stringify(found))
+    assert.deepEqual(turbowl(await w.s.diagnosticsFor(app)), [])
   } finally {
     await w.end()
   }

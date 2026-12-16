@@ -902,3 +902,176 @@ fn escape_and_quoted_write_what_the_parser_reads_back() {
     }
     assert_eq!(escape("a\"b\\c\u{1f}"), r#"a\"b\\c\u001f"#);
 }
+
+/// What [`path_to`] says of the `|` in `marked`: the `{` of each object
+/// around it, the members it is inside, and what it is in.
+fn path(marked: &str) -> String {
+    let offset = marked.find('|').unwrap();
+    let text = marked.replacen('|', "", 1);
+    described(&text, &parse(&text), offset)
+}
+
+fn described(text: &str, doc: &JsonDoc, offset: usize) -> String {
+    let p = path_to(doc, text, offset as u32);
+    let written = |s: Span| &text[s.start as usize..s.end as usize];
+    let at = match p.at {
+        At::Key(None) => "key".to_string(),
+        At::Key(Some(m)) => format!("key {} as {}", m.key, written(key_word(m, text))),
+        At::Value {
+            member,
+            value,
+            in_array,
+        } => format!(
+            "{} of {}: {}",
+            if in_array { "item" } else { "value" },
+            member.key,
+            written(value.span)
+        ),
+        At::Comment => "comment".to_string(),
+        At::Outside => "outside".to_string(),
+    };
+    let objects: Vec<u32> = p.objects.iter().map(|o| o.open.start).collect();
+    let members: Vec<&str> = p.members.iter().map(|m| &*m.key).collect();
+    format!("{objects:?} {members:?} {at}")
+}
+
+/// The slot table: where the cursor is, read from the parser's members.
+#[test]
+fn path_to_reads_the_member_the_parser_reads() {
+    for (marked, expected) in [
+        // In a key, closed or not, and where a key goes.
+        (r#"{ "na|me": 1 }"#, "[0] [] key name as name"),
+        ("{ \"na|\n  \"x\": 1 }", "[0] [] key na as na"),
+        (r#"{ "a": 1, |"#, "[0] [] key"),
+        (r#"{|}"#, "[0] [] key"),
+        (r#"{ "a": 1, |"b": 2 }"#, "[0] [] key"),
+        (r#"{ "a": 1, "|b": 2 }"#, "[0] [] key b as b"),
+        (r#"{ "a": 1, "b|": 2 }"#, "[0] [] key b as b"),
+        (r#"{ "a": 1, fo|"#, "[0] [] key fo as fo"),
+        (r#"{ "a": 1, |fo"#, "[0] [] key fo as fo"),
+        (r#"{ "a\u0062|": 1 }"#, "[0] [] key ab as a\\u0062"),
+        // In a value: a string, a bare word, an item of the member's array.
+        (
+            r#"{ "@type": "Wi|dget" }"#,
+            r#"[0] [] value of @type: "Widget""#,
+        ),
+        (r#"{ "type": ["A", "|"#, r#"[0] ["type"] item of type: ""#),
+        (r#"{ "name": "A|"#, r#"[0] [] value of name: "A"#),
+        (r#"{ "a": 12| }"#, "[0] [] value of a: 12"),
+        (r#"{ "a": [[ "x|" ]] }"#, r#"[0] ["a"] outside"#),
+        (
+            r#"{ "a": "x\"y", "@type": "fo:B|"#,
+            r#"[0] [] value of @type: "fo:B"#,
+        ),
+        // After a key, after a colon, after a value: no key goes there.
+        (r#"{ "name"|: 1 }"#, "[0] [] outside"),
+        (r#"{ "name": | }"#, "[0] [] outside"),
+        (r#"{ "name": 1 | }"#, "[0] [] outside"),
+        (r#"{ "name": "x"| }"#, "[0] [] outside"),
+        (r#"{ "type": ["A", | ] }"#, r#"[0] ["type"] outside"#),
+        // The objects and members around: a context, an array, a nested object.
+        (
+            r#"{ "@context": { "na|" } }"#,
+            r#"[0, 14] ["@context"] key na as na"#,
+        ),
+        (
+            r#"{ "@context": [ "x", { "na|" } ] }"#,
+            r#"[0, 21] ["@context"] key na as na"#,
+        ),
+        (
+            r#"{ "@graph": [ { "na|" } ] }"#,
+            r#"[0, 14] ["@graph"] key na as na"#,
+        ),
+        (
+            r#"{ "a": { "b": { "c": 1, | } } }"#,
+            r#"[0, 7, 14] ["a", "b"] key"#,
+        ),
+        (r#"[ { "a|": 1 } ]"#, "[2] [] key a as a"),
+        // The parser's recovery: a member after a missing comma, an unclosed
+        // object inside a closed array.
+        ("{ \"a\": \"x\"\n \"b|\" }", "[0] [] key b as b"),
+        ("{ \"@type\": \"T\"\n \"b|\": 1 }", "[0] [] key b as b"),
+        (r#"{ "a": [ { "b": 1, | ], "c": 2 }"#, r#"[0, 9] ["a"] key"#),
+        // Comments are no strings; a cursor in one is in no slot.
+        (
+            r#"{ /* " */ "@type": "Wi|dget" }"#,
+            r#"[0] [] value of @type: "Widget""#,
+        ),
+        ("{ // \"\n  \"na|me\": 1 }", "[0] [] key name as name"),
+        (r#"{ "a": 1, /* "na| */ }"#, "[0] [] comment"),
+        ("{ \"a\": 1, // \"na|\n}", "[0] [] comment"),
+        ("{ \"a\": 1, // na|\n}", "[0] [] comment"),
+        ("{ \"a\": 1, // c\n |}", "[0] [] key"),
+        (r#"{ "a": 1, /* c */|"#, "[0] [] key"),
+        (r#"{ "a" /* c| */ : 1 }"#, "[0] [] comment"),
+        (r#"{ "a": [ 1, /* c| */ ] }"#, r#"[0] ["a"] comment"#),
+        // A bare word is the parser's tokens: it stops at a comment or a
+        // string, and a colon is part of it only before a word that is no
+        // JSON value.
+        (r#"{ "a": 1, /* c */ex|"#, "[0] [] key ex as ex"),
+        (r#"{ "a": 1, ex:na|me }"#, "[0] [] key ex as ex:name"),
+        (r#"{ "a": 1, e|x:name }"#, "[0] [] key ex as ex:name"),
+        (r#"{ "a": 1, ex:|name }"#, "[0] [] key ex as ex:name"),
+        (r#"{ 'x'ab|"#, "[0] [] value of x: ab"),
+        (r#"{ "a": 1, |/* c */"#, "[0] [] key"),
+        (r#"{ na|:123 }"#, "[0] [] key na as na"),
+        (r#"{ na|:true }"#, "[0] [] key na as na"),
+        (r#"{ na|: x }"#, "[0] [] key na as na"),
+        (r#"{ na|:"x" }"#, "[0] [] key na as na"),
+        (r#"{ na:12|3 }"#, "[0] [] value of na: 123"),
+        // Text the parser dropped, and text outside the top-level value.
+        (r#"{ "a": 1, [ 2, | ] }"#, "[0] [] outside"),
+        (r#"{ : { "na|" } }"#, "[0] [] outside"),
+        (r#"{ "a": 1 } |"#, "[] [] outside"),
+        (r#"|{ "a": 1 }"#, "[] [] outside"),
+        (r#""a|""#, "[] [] outside"),
+        ("|", "[] [] outside"),
+    ] {
+        assert_eq!(path(marked), expected, "{marked}");
+    }
+}
+
+/// An object that `skip` knows is in the tree with its span and no member,
+/// and the text after it is read as after the object.
+#[test]
+fn parse_skipping_leaves_out_the_inside_of_known_objects() {
+    let text =
+        r#"{ "a": { "b": [1, { "c": 2 }], "d": "}" }, "e": [ { "f": 1 }, { "g": 2 } ], "h": 3 }"#;
+    let whole = parse(text);
+    let ends = |open: u32| match open {
+        7 => Some(41),
+        50 => Some(60),
+        _ => None,
+    };
+    let doc = parse_skipping(text, &ends);
+    assert!(doc.errors.is_empty(), "{:?}", doc.errors);
+    let (whole, root) = (whole.root.unwrap(), doc.root.unwrap());
+    assert_eq!(root.span, whole.span);
+    let members = |j: &Json| j.as_object().unwrap().members.clone();
+    let (all, read) = (members(&whole), members(&root));
+    let keys: Vec<&str> = read.iter().map(|m| &*m.key).collect();
+    assert_eq!(keys, ["a", "e", "h"]);
+    // The skipped object: its span, its braces, no member.
+    let a = read[0].value.as_object().unwrap();
+    assert_eq!(read[0].value.span, all[0].value.span);
+    assert_eq!(
+        (a.open, a.close),
+        (Span::new(7, 8), Some(Span::new(40, 41)))
+    );
+    assert!(a.members.is_empty());
+    // In the array, the first object is skipped and the second is read.
+    let items = &read[1].value.as_array().unwrap().items;
+    assert!(members(&items[0]).is_empty());
+    assert_eq!(items[1], all[1].value.as_array().unwrap().items[1]);
+    assert_eq!(read[2], all[2]);
+}
+
+/// Past the place where the parser stopped reading, no slot is found.
+#[test]
+fn path_to_finds_nothing_where_the_parser_stopped() {
+    let mut text = "{ \"a\": 1, ".to_string();
+    assert_eq!(path(&format!("{text}|")), "[0] [] key");
+    text.push_str(&"/* c */ ".repeat(MAX_ERRORS + 1));
+    assert_eq!(path(&format!("{text}|")), "[] [] outside");
+    assert_eq!(path(&text.replacen(", ", ", |", 1)), "[0] [] key");
+}

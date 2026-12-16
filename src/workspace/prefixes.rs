@@ -10,9 +10,9 @@ use crate::syntax::{PrefixMap, Syntax};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Whether `uri` names a prefixes.ttl.
+/// Whether `uri` names a prefixes.ttl (the file, not a view of one).
 pub(super) fn is_prefix_uri(uri: &str) -> bool {
-    uri.ends_with(&format!("/{PREFIX_FILE}"))
+    uri.ends_with(&format!("/{PREFIX_FILE}")) && !super::is_view(uri)
 }
 
 /// A prefixes.ttl's prefixes, as read.

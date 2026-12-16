@@ -953,6 +953,7 @@ fn shutdown_waits_for_exit_and_says_how_it_ended() {
     for not in [
         Ended::ExitWithoutShutdown,
         Ended::ClientGone,
+        Ended::ClientProcessGone,
         Ended::ShutdownTimedOut,
     ] {
         assert!(!not.clean());
@@ -973,6 +974,8 @@ fn after_a_shutdown_timeout_the_reader_is_not_joined() {
         (joined, clean)
     };
     assert_eq!(join(Ended::ShutdownTimedOut), (false, false));
+    // So does the reader of a client whose process is gone behind a bridge.
+    assert_eq!(join(Ended::ClientProcessGone), (false, false));
     assert_eq!(join(Ended::Exit), (true, true));
     assert_eq!(join(Ended::ExitWithoutShutdown), (true, false));
     assert_eq!(join(Ended::ClientGone), (true, false));
@@ -1198,4 +1201,223 @@ fn guard_turns_a_panic_into_an_error() {
     let msg = r.unwrap_err();
     assert!(msg.contains("hover") && msg.contains("boom"), "{msg}");
     assert_eq!(guard("x", || 7), Ok(7));
+}
+
+/// b2-T6-7: an editor opens two revisions of one file as two buffers, under
+/// URIs that differ in the query. Each is its own document.
+#[test]
+fn one_revision_is_formatted_with_its_own_text() {
+    let mut e = embedded();
+    let (one, two) = ("file:///w/a.ttl?revision=1", "file:///w/a.ttl?revision=2");
+    open(
+        &mut e,
+        one,
+        "<http://example.org/first> <http://example.org/p> 1 .",
+    );
+    open(
+        &mut e,
+        two,
+        "<http://example.org/other> <http://example.org/p>  2.",
+    );
+    let names = |e: &mut Embedded, id, uri: &str| {
+        let symbols = ask(
+            e,
+            id,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        let names = symbols.as_array().into_iter().flatten();
+        names
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&mut e, 1, one), ["<http://example.org/first>"]);
+    assert_eq!(names(&mut e, 2, two), ["<http://example.org/other>"]);
+    let options = json!({"tabSize": 2, "insertSpaces": true});
+    let edits = ask(
+        &mut e,
+        3,
+        "textDocument/formatting",
+        json!({"textDocument": {"uri": one}, "options": options}),
+    );
+    for edit in edits.as_array().unwrap() {
+        let new = edit["newText"].as_str().unwrap();
+        assert!(
+            !new.contains("other") && !new.contains('2'),
+            "the other revision's text: {new}"
+        );
+    }
+    let edits = ask(
+        &mut e,
+        4,
+        "textDocument/formatting",
+        json!({"textDocument": {"uri": two}, "options": options}),
+    );
+    let new: Vec<_> = edits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["newText"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        new.concat(),
+        "<http://example.org/other> <http://example.org/p> 2 .\n"
+    );
+
+    // Closing one leaves the other open.
+    e.handle(vec![notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": two}}),
+    )]);
+    assert_eq!(names(&mut e, 5, one), ["<http://example.org/first>"]);
+    let position = json!({"textDocument": {"uri": one}, "position": {"line": 0, "character": 3}});
+    let hover = ask(&mut e, 6, "textDocument/hover", position);
+    assert!(
+        hover.to_string().contains("http://example.org/first"),
+        "{hover}"
+    );
+}
+
+/// The diagnostics of a document are published under the URI the client
+/// opened it with, whatever one spelling the server keys it by.
+#[test]
+fn a_revision_is_answered_under_the_clients_spelling() {
+    let mut e = embedded();
+    let uri = "file:///c%3A/x/a.ttl?r=1";
+    let sent = open(&mut e, uri, "<urn:a> <urn:p> .\n");
+    let errors = published(&sent, uri).expect("diagnostics under the client's URI");
+    assert!(!errors.is_empty());
+}
+
+/// b2-T1-11: a file the index holds as RDF is opened as SPARQL, and a
+/// query is typed into it. The buffer is the file's one source: a rename
+/// elsewhere plans no edit at the offsets of the saved triples, which would
+/// land in the query. Its triples leave the workspace (one validation and
+/// one reasoning run) and are back when the buffer closes.
+#[test]
+fn a_file_open_as_sparql_gets_no_edits_of_its_saved_rdf() {
+    let dir =
+        std::env::temp_dir().join(format!("turtle-lsp-open-as-sparql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::workspace::real(&dir);
+    let disk = "<urn:A> <urn:p> <urn:o> .\n";
+    std::fs::write(dir.join("saved.ttl"), disk).unwrap();
+    std::fs::write(dir.join("other.ttl"), "<urn:s> a <urn:A> .\n").unwrap();
+    std::fs::write(dir.join("q.rq"), "SELECT * { ?s ?p ?o }").unwrap();
+    let uri = |name: &str| path_to_uri(&dir.join(name)).unwrap();
+    let (saved, other, query) = (uri("saved.ttl"), uri("other.ttl"), uri("q.rq"));
+    let (here, _host) = wire::memory();
+    let root = path_to_uri(&dir).unwrap();
+    let (mut server, _, roots) = Server::configure(
+        here,
+        json!({"capabilities": {}, "workspaceFolders": [{"uri": root, "name": "w"}]}),
+        Spawn::Thread,
+    )
+    .unwrap();
+    server.notification(Notification::new(
+        "workspace/didChangeConfiguration".into(),
+        json!({"settings": {"turtle": {"reasoning": {"rules": "default"}}}}),
+    ));
+    let mut reader = Workspace::new(roots.clone(), Default::default());
+    server.merge_index(Ok(reader.parse_paths(Workspace::scan_roots(&roots))));
+
+    let ask = |server: &mut Server, method: &str, more: Value| -> Value {
+        let mut params =
+            json!({"textDocument": {"uri": other}, "position": {"line": 0, "character": 13}});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let answer = server.request(Request::new(1.into(), method.into(), params));
+        serde_json::from_str(&answer.unwrap().unwrap()).unwrap()
+    };
+    // The files a rename of `urn:A` in other.ttl edits, and those its references are in.
+    let renamed = |server: &mut Server| {
+        let edit = ask(server, "textDocument/rename", json!({"newName": "Long"}));
+        let mut files: Vec<String> = edit["changes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        files.sort();
+        files
+    };
+    let referenced = |server: &mut Server| {
+        let context = json!({"context": {"includeDeclaration": true}});
+        let found = ask(server, "textDocument/references", context);
+        let mut files: Vec<String> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["uri"].as_str().unwrap().to_string())
+            .collect();
+        files.sort();
+        files
+    };
+    let notify = |server: &mut Server, method: &str, text_document: Value, more: Value| {
+        let mut params = json!({ "textDocument": text_document });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        server.notification(Notification::new(method.into(), params));
+    };
+    let generations = |server: &Server| {
+        (
+            server.shacl.generation(),
+            server.reasoning_runs.generation(),
+        )
+    };
+    let both = [other.clone(), saved.clone()];
+    assert_eq!(renamed(&mut server), both);
+    assert_eq!(referenced(&mut server), both);
+
+    let before = generations(&server);
+    let opened = json!({"uri": saved, "languageId": "sparql", "version": 1, "text": disk});
+    notify(&mut server, "textDocument/didOpen", opened, json!({}));
+    assert_eq!(
+        generations(&server),
+        (before.0 + 1, before.1 + 1),
+        "the triples left"
+    );
+    let typed =
+        json!({"contentChanges": [{"text": "SELECT ?person WHERE { ?person <urn:name> ?name }"}]});
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"uri": saved, "version": 2}),
+        typed,
+    );
+    assert_eq!(renamed(&mut server), std::slice::from_ref(&other));
+    assert_eq!(referenced(&mut server), std::slice::from_ref(&other));
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+
+    // A query file the index never held: no data comes or goes.
+    let opened =
+        json!({"uri": query, "languageId": "sparql", "version": 1, "text": "ASK { ?s ?p ?o }"});
+    notify(&mut server, "textDocument/didOpen", opened, json!({}));
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"uri": query}),
+        json!({}),
+    );
+    assert_eq!(generations(&server), (before.0 + 1, before.1 + 1));
+
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"uri": saved}),
+        json!({}),
+    );
+    assert_eq!(
+        generations(&server),
+        (before.0 + 2, before.1 + 2),
+        "the triples are back"
+    );
+    assert_eq!(renamed(&mut server), both);
+    assert_eq!(referenced(&mut server), both);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

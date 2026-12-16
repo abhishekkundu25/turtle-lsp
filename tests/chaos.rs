@@ -24,8 +24,8 @@
 //! thread, the smallest stack a host gives its threads.
 
 use lsp_types::{
-    CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionParams, CompletionResponse,
-    Position, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+    CodeActionOrCommand, CodeActionParams, CompletionItem, CompletionItemKind, CompletionParams,
+    CompletionResponse, Position, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier,
     TextDocumentPositionParams, TextEdit, WorkspaceEdit,
 };
 use std::cell::RefCell;
@@ -3036,6 +3036,498 @@ fn mutated_jsonld(k: usize) {
             );
         }
     }
+}
+
+/// Half-typed JSON-LD for [`jsonld_completions_keep_the_document`], read at
+/// every offset: the inputs of the completion bugs of the 2026-12-15 audit
+/// (a key before its value, a key the object has, a value object, a `@json`
+/// literal, a key after a missing comma, a key without quotes or with an
+/// escape, a context that is escaped, written twice or not propagated).
+const JSON_HALF_TYPED: &[&str] = &[
+    r#"{"@context":{"name":"http://example.org/name"},na:123}"#,
+    r#"{"@context":{"name":"http://example.org/name"},na:-1.5e+10}"#,
+    r#"{"@context":{"name":"http://example.org/name"},na:true}"#,
+    r#"{"@context":{"name":"http://example.org/name"},na:null}"#,
+    r#"{"@context":{"name":"http://example.org/name"},na:"x"}"#,
+    r#"{"@context":{"name":"http://example.org/name"},na: 123}"#,
+    r#"{"@context":{"name":"http://example.org/name","na":"http://example.org/nameAlt"},"name":"one","na":"two"}"#,
+    r#"{"@context":{"name":"http://example.org/name","val":"@value","lang":"@language"},"name":{"@value":"v","@language":"en"}}"#,
+    r#"{"@context":{"name":"http://example.org/name"},"name":{"@value":"v","":"en"}}"#,
+    r#"{"@context":{"rdfs":"http://www.w3.org/2000/01/rdf-schema#","data":{"@id":"http://example.org/data","@type":"@json"}},"data":{"@context":{"keep":1},"rdfs:lab":0}}"#,
+    "{ \"@context\": {\"foaf\": \"http://xmlns.com/foaf/0.1/\"}, \"@id\": \"http://example.org/a\", \"foaf:mbox\": \"x\"\n \"foaf:na\" }",
+    "{ \"@context\": {\"foaf\": \"http://xmlns.com/foaf/0.1/\"}, \"@type\": \"foaf:Person\"\n \"foaf:na\" }",
+    r#"{ "@context": {"foaf": "http://xmlns.com/foaf/0.1/"}, "@id": "http://example.org/a", foaf:na }"#,
+    r#"{ "@context": {"foaf": "http://xmlns.com/foaf/0.1/"}, "foaf:na": 1, "@type": "foaf:P" }"#,
+    r#"{ "@context": {"@vocab": "http://xmlns.com/foaf/0.1/"}, "na": 1 }"#,
+    r#"{ "@context": { "name": "urn:name" }, "rdfs:lab": 1 }"#,
+    r#"{"@context": {"a": "http://a.example/"}, "@context": {"b": "http://b.example/"}, "@id": "http://example.org/a", "dcterms:tit": 1}"#,
+    r#"{"@context":{"@propagate":false,"foaf":"http://example.org/","child":"http://example.org/child"},"child":{"foaf:na":"v"}}"#,
+    r#"{"@context":{"@version":1.1,"@propagate":false},"http://example.org/c":{"foaf:na":"v"}}"#,
+    r#"{"@context":{"\u0040vocab":"http://example.org/"},"child":{"foaf:na":"v"}}"#,
+    r#"[{"rdfs:label":"a"},{"rdfs:lab":"b"}]"#,
+    "{ \"a\": 1, /* \"na */ \"foaf:na\": 2 // na\n, \"na\": 3 }",
+];
+
+/// Whether an edit that replaces bytes `s..e` of a JSON text with tokens
+/// `toks` replaces one word and nothing else: nothing, text inside one
+/// string, or a word without quotes, which takes in a colon only when a word
+/// that is no JSON value touches it on the right (`foaf:na`). A member's
+/// separator and its value are never part of it.
+fn replaces_one_word(toks: &[Tok], s: usize, e: usize) -> bool {
+    use jsonld::json::TokenKind as J;
+    if s == e {
+        return true;
+    }
+    let mut run = toks[toks.partition_point(|t| t.2 <= s)..].iter();
+    let Some(first) = run.next() else {
+        return false;
+    };
+    if first.0 == J::String as u8 {
+        return first.1 < s && e <= first.2;
+    }
+    let bare = [J::Number as u8, J::Literal as u8, J::Invalid as u8];
+    if first.1 != s || !bare.contains(&first.0) {
+        return false;
+    }
+    let mut end = first.2;
+    while end < e {
+        let (colon, word) = (run.next(), run.next());
+        let joined =
+            |c: &Tok, w: &Tok| (c.0, c.1, w.0, w.1) == (J::Colon as u8, end, J::Invalid as u8, c.2);
+        match (colon, word) {
+            (Some(c), Some(w)) if joined(c, w) => end = w.2,
+            _ => return false,
+        }
+    }
+    end == e
+}
+
+/// Completion `items` at byte `at` of JSON-LD `text` (document `a`),
+/// accepted: the item's text edit with its `additional_text_edits`. Each
+/// keeps the document:
+///
+/// 1. the edit replaces one word ([`replaces_one_word`]), so every member
+///    keeps its separator and its value, and the edits keep every token
+///    they do not replace ([`Lexed::edit`]);
+/// 2. the result has no `json-duplicate-key` the text did not have, and is
+///    JSON if the text was;
+/// 3. a key of a value object is one of its keywords (`@type`, `@language`,
+///    `@direction`, `@index`) or an alias of one: no property. Not a key of
+///    an object inside it, which expansion does not read;
+/// 4. the triple the word written is the predicate of (a key) or the object
+///    of (a type), if there is one, has the IRI the item names;
+/// 5. in a comment, and in the JSON of a `@json` literal, nothing is offered.
+///
+/// 2 and 4 are asked of an item that replaces a word of a text that is JSON
+/// and whose contexts load. An item written where nothing was typed is a
+/// member with no value yet, and what half-typed text reads as is not the
+/// item's doing.
+///
+/// A parse per item would be up to 200 per offset: the items accepted are
+/// the first to add each declaration, and the first, the middle and the
+/// last. Returns how many.
+fn jsonld_completions_keep_the_document(
+    text: &str,
+    a: &Analysis,
+    lexed: &Lexed,
+    enc: Encoding,
+    at: usize,
+    items: &[CompletionItem],
+) -> usize {
+    use jsonld::json::TokenKind as J;
+    let labels = || items.iter().map(|i| &*i.label).take(8).collect::<Vec<_>>();
+    // 5.
+    let comment = lexed.toks.iter().any(|t| {
+        let open = !text[t.1..t.2].starts_with("/*") || !text[t.1..t.2].ends_with("*/");
+        t.0 == J::Comment as u8 && t.1 < at && (at < t.2 || at == t.2 && open)
+    });
+    assert!(
+        !comment || items.is_empty(),
+        "at {at}, in a comment: {:?}",
+        labels()
+    );
+    // 3 and 5. The literal `at` is inside: its text, read as JSON, and its
+    // value.
+    let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).ok();
+    let literal = a.parsed.triples.iter().find_map(|t| {
+        let Node::Literal {
+            value, datatype, ..
+        } = &t.o
+        else {
+            return None;
+        };
+        let (s, e) = (t.o_span.start as usize, t.o_span.end as usize);
+        let json = datatype.as_str().ends_with("#JSON");
+        // How many objects and arrays of the literal's text `at` is inside.
+        let inside = lexed.toks.iter().filter(|t| s <= t.1 && t.2 <= at);
+        let depth: i32 = inside
+            .map(|t| {
+                let is = |kinds: [J; 2]| i32::from(kinds.iter().any(|k| *k as u8 == t.0));
+                is([J::LBrace, J::LBracket]) - is([J::RBrace, J::RBracket])
+            })
+            .sum();
+        (s < at && at < e).then(|| (read(&text[s..e]), value, json, depth))
+    });
+    if let Some((Some(written), value, json, depth)) = literal {
+        // A JSON literal's text is its JSON. Any other object is the value
+        // object that holds the literal, and its keys are JSON-LD.
+        if json && Some(&written) == read(value).as_ref() {
+            assert!(
+                items.is_empty(),
+                "at {at}, in a JSON literal: {:?}",
+                labels()
+            );
+        } else if let Some(object) = written.as_object() {
+            // Not in the key of the value itself (`@value` or an alias): the
+            // object is no value object without it.
+            let holds = |v: &serde_json::Value| match v {
+                serde_json::Value::String(s) => **s == **value,
+                _ => true,
+            };
+            let key = lexed.toks.iter().find(|t| t.1 < at && at <= t.2);
+            let key = key.and_then(|t| read(&text[t.1..t.2]));
+            let key = key.as_ref().and_then(|k| k.as_str());
+            let value_key = key.is_some_and(|k| object.get(k).is_some_and(holds));
+            let fits = |i: &&CompletionItem| {
+                let own = ["@type", "@language", "@direction", "@index"];
+                let named = |s: Option<&str>| s.is_some_and(|s| own.contains(&s));
+                match i.kind {
+                    Some(CompletionItemKind::PROPERTY) => false,
+                    Some(CompletionItemKind::KEYWORD) => {
+                        named(Some(&i.label)) || named(i.detail.as_deref())
+                    }
+                    _ => true,
+                }
+            };
+            let unfit: Vec<&str> = items
+                .iter()
+                .filter(|i| !fits(i))
+                .map(|i| &*i.label)
+                .collect();
+            // Its own keys: an object or an array inside it is the value
+            // of `@value` or `@type`, which have no key slot, or of a key
+            // expansion drops with its value (JSON-LD 1.1 expansion, step
+            // 13.4). That one is no part of the value object, which is
+            // valid without it, and no node object: it is not read, and
+            // what is offered in it is what any unread object is offered.
+            assert!(
+                value_key || depth != 1 || unfit.is_empty(),
+                "at {at}, in a value object: {unfit:?}"
+            );
+        }
+    }
+    // 4 is not asked where a context of the document is `null` or holds
+    // `null` (a reset): what a context reaches after one is not what the
+    // text nests, and a context scoped to a type resets the object's own.
+    let reset = lexed.toks.windows(3).enumerate().any(|(i, w)| {
+        let null = |t: &Tok| t.0 == J::Literal as u8 && &text[t.1..t.2] == "null";
+        let context = read(&text[w[0].1..w[0].2]).is_some_and(|k| k == "@context");
+        let items = lexed.toks[i + 3..].iter().scan(1i32, |depth, t| {
+            let (open, close) = ([J::LBrace, J::LBracket], [J::RBrace, J::RBracket]);
+            *depth += i32::from(open.iter().any(|k| *k as u8 == t.0));
+            *depth -= i32::from(close.iter().any(|k| *k as u8 == t.0));
+            (*depth > 0).then_some((*depth, t))
+        });
+        let holds_null =
+            w[2].0 == J::LBracket as u8 && items.into_iter().any(|(d, t)| d == 1 && null(t));
+        context && w[1].0 == J::Colon as u8 && (null(&w[2]) || holds_null)
+    });
+
+    let codes = |p: &Parsed, code: &str| p.errors.iter().filter(|e| e.code == code).count();
+    let offset = |p: Position| a.offset(enc, p);
+    let mut picked = vec![0, items.len() / 2, items.len().saturating_sub(1)];
+    let mut declared: Vec<&Vec<TextEdit>> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if let Some(edits) = &item.additional_text_edits
+            && !declared.contains(&edits)
+        {
+            declared.push(edits);
+            picked.push(i);
+        }
+    }
+    picked.sort_unstable();
+    picked.dedup();
+    let mut accepted = 0;
+    for item in picked.into_iter().filter_map(|i| items.get(i)) {
+        let Some(lsp_types::CompletionTextEdit::Edit(main)) = &item.text_edit else {
+            panic!("at {at}, '{}' has no text edit", item.label);
+        };
+        let why = |m: &str| format!("at {at}, accepting '{}' {m}", item.label);
+        let (Some(s), Some(e)) = (offset(main.range.start), offset(main.range.end)) else {
+            panic!("{}", why("edits outside the text"));
+        };
+        let (s, e) = (s as usize, e as usize);
+        // 1.
+        assert!(
+            replaces_one_word(&lexed.toks, s, e),
+            "{}",
+            why(&format!("replaces {:?}", &text[s..e]))
+        );
+        // Text written in a string rewrites that string, which stays one:
+        // the edit is the string's, whole. (Typed at the end of a string
+        // left open, the text is in it too.)
+        let string = lexed
+            .toks
+            .iter()
+            .find(|t| t.0 == J::String as u8 && t.1 < s && e <= t.2);
+        let mut spans = match string {
+            Some(t) => {
+                let new = format!("{}{}{}", &text[t.1..s], main.new_text, &text[e..t.2]);
+                let one = lexed.lex.tokens(&new);
+                assert!(
+                    one.len() == 1 && one[0].0 == J::String as u8,
+                    "{}",
+                    why(&format!("makes {:?} of {:?}", new, &text[t.1..t.2]))
+                );
+                vec![(t.1, t.2, new)]
+            }
+            None => vec![(s, e, main.new_text.clone())],
+        };
+        for x in item.additional_text_edits.iter().flatten() {
+            match (offset(x.range.start), offset(x.range.end)) {
+                (Some(from), Some(to)) => {
+                    spans.push((from as usize, to as usize, x.new_text.clone()))
+                }
+                _ => panic!("{}", why("declares outside the text")),
+            }
+        }
+        let spliced = spans
+            .iter()
+            .map(|(from, to, new)| (*from, *to, new.as_str()));
+        let out = match lexed.splice(spliced.collect(), true) {
+            Ok(out) => out,
+            Err(m) => panic!("{}", why(&m)),
+        };
+        let syntax = Syntax::JsonLd;
+        let re = Analysis::with_syntax(
+            doc_uri(syntax).into(),
+            &out,
+            a.external.clone(),
+            true,
+            syntax,
+        );
+        let (before, after) = (&a.parsed, &re.parsed);
+        let result = || format!("gives {out:?}");
+        accepted += 1;
+        // An item written where nothing was typed is a member with no value
+        // yet, which takes what follows for its value: what the text then
+        // reads as is not the item's doing. Nor is what a text that is not
+        // JSON reads as.
+        // Where a context of the document does not load or is wrong, no
+        // term reads as written, and the prefixes it declares look missing.
+        let read = codes(before, "json-syntax") + codes(before, "jsonld-context") == 0;
+        if s == e || !read {
+            continue;
+        }
+        // 2.
+        assert!(
+            codes(after, "json-duplicate-key") <= codes(before, "json-duplicate-key"),
+            "{}",
+            why(&format!("adds a duplicate key: {}", result()))
+        );
+        let errors: Vec<&str> = after.errors.iter().map(|e| e.message()).collect();
+        assert!(
+            codes(after, "json-syntax") == 0,
+            "{}",
+            why(&format!("breaks the JSON ({errors:?}): {}", result()))
+        );
+        // 4. The word is written at `s`, after what the other edits add
+        // before it: the triple whose predicate (a key) or object (a type)
+        // is written there has the item's IRI. Not asked of an item that
+        // replaces the key `@context` or `@type`, which takes the context
+        // (the one scoped to the type) away with it, or after a reset.
+        let named = item.data.as_ref().and_then(|d| d["iri"].as_str());
+        let scopes = ["@context", "@type"].contains(&&text[s..e]);
+        if let Some(iri) = named.filter(|_| !scopes && !reset) {
+            let moved: isize = spans[1..]
+                .iter()
+                .filter(|x| x.0 <= s)
+                .map(|(from, to, new)| new.len() as isize - (to - from) as isize)
+                .sum();
+            let word = (s as isize + moved) as u32 + u32::from(main.new_text.starts_with('"'));
+            // (A key of a type map is where its `rdf:type` triples are
+            // written too: those are not the key's.)
+            let wrote: Vec<&str> = after
+                .triples
+                .iter()
+                .filter_map(|t| {
+                    let types = t.p.as_str().ends_with("#type");
+                    match &t.o {
+                        _ if t.p_span.start == word && !types => Some(t.p.as_str()),
+                        Node::Iri(o) if t.o_span.start == word && types => Some(o.as_str()),
+                        _ => None,
+                    }
+                })
+                .collect();
+            assert!(
+                wrote.is_empty() || wrote.contains(&iri),
+                "{}",
+                why(&format!("writes {wrote:?}, not <{iri}>: {}", result()))
+            );
+        }
+    }
+    accepted
+}
+
+/// [`jsonld_completions_keep_the_document`] on what completion offers at
+/// the `|` of `marked`, or on `items` given in its place.
+fn jsonld_completion_check(marked: &str, items: Option<Vec<CompletionItem>>) {
+    let at = marked.find('|').unwrap();
+    let text = marked.replacen('|', "", 1);
+    let (syntax, enc) = (Syntax::JsonLd, Encoding::Utf8);
+    let a = Analysis::with_syntax(doc_uri(syntax).into(), &text, Arc::default(), true, syntax);
+    let k = Knowledge::default();
+    let pos = a.position(enc, at as u32);
+    let offered = || completion_items(Some(completion::complete(&a, &k, enc, pos)));
+    let items = items.unwrap_or_else(offered);
+    assert!(!items.is_empty(), "nothing is offered in {marked}");
+    let lexed = Lexed::new(&text, Lexer::Json);
+    jsonld_completions_keep_the_document(&text, &a, &lexed, enc, at, &items);
+}
+
+/// A property written at byte `at`, where nothing is typed.
+fn property_item(text: &str, at: usize) -> CompletionItem {
+    let before = &text[..at];
+    let line = before.matches('\n').count() as u32;
+    let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
+    let here = Position { line, character };
+    CompletionItem {
+        label: "name".into(),
+        kind: Some(CompletionItemKind::PROPERTY),
+        text_edit: Some(lsp_types::CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(here, here),
+            new_text: "name".into(),
+        })),
+        ..Default::default()
+    }
+}
+
+/// The chaos input of iteration 10371, seed 278230440, reduced: an object
+/// under a key of a value object that expansion drops (JSON-LD 1.1
+/// expansion, step 13.4: a key that expands to no IRI and no keyword, with
+/// its value). It is no part of the value object, which is valid without
+/// it, and no node object: it is not read. Its keys are not the value
+/// object's, so the check of those does not ask them, whatever is offered.
+#[test]
+fn the_value_object_check_asks_the_keys_of_the_value_object_only() {
+    for dropped in ["@x.y", "x", "@unknown"] {
+        let object = format!(r#"{{"@value":"v","{dropped}":{{"|":1,"@index":true}}}}"#);
+        jsonld_completion_check(&format!(r#"{{"http://example.com/p":{object}}}"#), None);
+    }
+    // In an array under such a key, too.
+    let marked = r#"{"http://example.com/p":{"@value":"v","x":[{"|":1}]}}"#;
+    jsonld_completion_check(marked, None);
+    let text = marked.replacen('|', "", 1);
+    let item = property_item(&text, marked.find('|').unwrap());
+    jsonld_completion_check(marked, Some(vec![item]));
+}
+
+/// A key of the value object itself is still asked: a property there fails
+/// the check, beside an object the check does not ask.
+#[test]
+#[should_panic(expected = "in a value object: [\"name\"]")]
+fn the_value_object_check_refuses_a_property_in_the_value_object() {
+    let marked = r#"{"http://example.com/p":{"@value":"v","x":{"a":1},"|":"w"}}"#;
+    let text = marked.replacen('|', "", 1);
+    let item = property_item(&text, marked.find('|').unwrap());
+    jsonld_completion_check(marked, Some(vec![item]));
+}
+
+#[test]
+fn jsonld_completions_keep_the_document_1() {
+    jsonld_completions(0);
+}
+
+#[test]
+fn jsonld_completions_keep_the_document_2() {
+    jsonld_completions(1);
+}
+
+#[test]
+fn jsonld_completions_keep_the_document_3() {
+    jsonld_completions(2);
+}
+
+#[test]
+fn jsonld_completions_keep_the_document_4() {
+    jsonld_completions(3);
+}
+
+/// How many offsets of a mutated text an iteration asks at.
+const JSON_OFFSETS: usize = 16;
+
+/// The sweep of [`jsonld_completions_keep_the_document`]. The first
+/// iterations ask for completion at every offset on a character boundary of
+/// one text each: the half-typed texts ([`JSON_HALF_TYPED`]), then the
+/// JSON-LD corpus. The iterations after that pass, when `CHAOS_ITERS` asks
+/// for more, each ask at [`JSON_OFFSETS`] offsets of a text of those,
+/// mutated.
+fn jsonld_completions(k: usize) {
+    let seed = env_or("CHAOS_SEED", 0x5EED_0021_u64);
+    let mut texts: Vec<String> = JSON_HALF_TYPED.iter().map(|t| t.to_string()).collect();
+    texts.extend(jsonld_corpus().into_iter().filter(|t| t.len() < 20_000));
+    let iters = env_or("CHAOS_ITERS", texts.len());
+    let knowledge = Knowledge::default();
+    let mut dog = Watchdog::new("jsonld-completion", seed, iters);
+    let mut accepted = 0;
+    for i in iterations(iters, k) {
+        let mut rng = Rng::at(seed, i);
+        let every = i < texts.len();
+        let text = match texts.get(i) {
+            Some(text) => text.clone(),
+            None => {
+                let source = &texts[rng.below(texts.len())];
+                mutate_with(&mut rng, source, JSON_SNIPPETS, false, Lexer::Json)
+            }
+        };
+        let text = &*text;
+        dog.start(i, text, "jsonld");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let syntax = Syntax::JsonLd;
+            let a =
+                Analysis::with_syntax(doc_uri(syntax).into(), text, Arc::default(), true, syntax);
+            let lexed = Lexed::new(text, Lexer::Json);
+            let enc = if rng.below(2) == 0 {
+                Encoding::Utf16
+            } else {
+                Encoding::Utf8
+            };
+            let offsets: Vec<usize> = if every {
+                let all = 0..=text.len();
+                all.filter(|&o| text.is_char_boundary(o)).collect()
+            } else {
+                let pick = |_| char_boundary(text, rng.below(text.len() + 1));
+                (0..JSON_OFFSETS).map(pick).collect()
+            };
+            let mut n = 0;
+            for at in offsets {
+                let pos = a.position(enc, at as u32);
+                let items = completion_items(Some(completion::complete(&a, &knowledge, enc, pos)));
+                n += jsonld_completions_keep_the_document(text, &a, &lexed, enc, at, &items);
+            }
+            n
+        }));
+        match r {
+            Ok(n) => accepted += n,
+            Err(e) => panic!(
+                "{}",
+                failure_report(
+                    "jsonld-completion",
+                    seed,
+                    iters,
+                    i,
+                    "jsonld",
+                    text,
+                    &panic_message(&*e)
+                )
+            ),
+        }
+    }
+    // The check ran: a shard of a whole pass accepts items. (With
+    // `CHAOS_ONLY` a shard runs one iteration or none, so the replay line
+    // of another shard's failure replays alone.)
+    let whole = iterations(iters, k) == shard(iters, k) && iters >= texts.len();
+    assert!(accepted > 0 || !whole, "no item was accepted");
 }
 
 const SPARQL_SNIPPETS: &[&str] = &[
