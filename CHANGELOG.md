@@ -468,6 +468,12 @@
   `SubClassOf(:Pump :Hose(:feeds :Hose))`.
 - **OWL Functional offers nothing right before a string.** Each term
   offered there was one operand too many.
+- **OWL Functional completion offers the project's prefixes.** A `.ofn`
+  file got only its own and the well-known prefixes; the prefixes of the
+  project's `prefixes.ttl` and of the `prefixes` setting were not offered.
+  They are now, with their namespaces' terms, and accepting one adds its
+  `Prefix(…)` line.
+  <!-- B1/S5/S5b-5 -->
 - **Turtle offers nothing in a comment or in a string not yet closed.** It
   offered terms there, and could add a `@prefix` line. An `sh:select`
   string not yet closed now gets no completion either; before, it got

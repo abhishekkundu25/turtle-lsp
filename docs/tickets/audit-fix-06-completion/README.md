@@ -263,11 +263,10 @@ same places in under 3 s). Where the ticket leaves room:
 ## Open points
 
 - **PR 07, ticket 06, part S5b-5** (project prefixes in OWL Functional
-  completion) lands in this PR after PR 07 merges. It edits
-  `src/features/completion/ofn.rs`, which this PR also edits. The code is
-  in `wt/d7c-pending/` of the planning scratchpad (`d7c.diff`, with the
-  whole `ofn.rs` and `test/project.test.mjs` as they are with it). It is
-  not applied here: PR 07 is not on `main` yet.
+  completion): done, in commit `07/06: OWL Functional completion offers
+  the project's prefixes (S5b-5)`. `Session::completion` passes
+  `Workspace::project_prefixes_for` of a `.ofn` document through
+  `completion::complete_with` to `ofn::complete`.
 - **Decision for the maintainer: completion in an `sh:select` string not
   yet closed** (user story 23). Ticket 07's gate holds the cursor in a
   string that is not closed, so such a string now gets no completion. On

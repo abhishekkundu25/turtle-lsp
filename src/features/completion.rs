@@ -132,6 +132,21 @@ pub(crate) fn complete_in(
     pos: Position,
     snippets: bool,
 ) -> CompletionResponse {
+    complete_with(a, k, enc, pos, snippets, &PrefixMap::default())
+}
+
+/// [`complete_in`], with `project` the project's prefixes where `a` is
+/// (`prefixes.ttl`, the setting): an OWL Functional document, which takes
+/// none as its own, is offered them as the well-known ones, each adding
+/// its declaration on accept.
+pub(crate) fn complete_with(
+    a: &Analysis,
+    k: &Knowledge,
+    enc: Encoding,
+    pos: Position,
+    snippets: bool,
+    project: &PrefixMap,
+) -> CompletionResponse {
     if !super::completes(a.parsed.syntax) {
         return CompletionResponse::Array(vec![]);
     }
@@ -143,7 +158,7 @@ pub(crate) fn complete_in(
     // family goes on below, on the tokens.
     match a.parsed.syntax {
         Syntax::JsonLd => return jsonld::complete(a, k, enc, offset),
-        Syntax::OwlFunctional => return ofn::complete(a, k, enc, offset, snippets),
+        Syntax::OwlFunctional => return ofn::complete(a, k, enc, offset, snippets, project),
         Syntax::OwlXml => return owx::complete(a, k, enc, offset, snippets),
         Syntax::RdfXml => return rdfxml::complete(a, k, enc, offset, snippets),
         Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {}

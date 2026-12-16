@@ -12,11 +12,12 @@
 //! - `prefix:` and part of a local name: the terms of that namespace, as in
 //!   Turtle (the bundled vocabulary's and those the workspace uses), of the
 //!   kinds the slot takes;
-//! - anything else: the keywords, then the prefixes (declared, and
-//!   well-known ones once something is typed), the terms of the declared
-//!   namespaces of the right kinds, and, from two characters typed,
-//!   vocabulary terms by local name. The keywords and prefixes keep their
-//!   places under the cap of 200 when the terms alone would fill it.
+//! - anything else: the keywords, then the prefixes (declared, the
+//!   project's, and well-known ones once something is typed), the terms
+//!   of the declared namespaces of the right kinds, and, from two
+//!   characters typed, vocabulary terms by local name. The keywords and
+//!   prefixes keep their places under the cap of 200 when the terms alone
+//!   would fill it.
 //!
 //! A term's kinds: an IRI of the reserved vocabulary has those section 2.4
 //! of the structural specification allows; else those its types in the
@@ -24,7 +25,8 @@
 //! its bundled vocabulary's (a class, any property, an individual); else
 //! any property for one used as a predicate, and any kind for the rest.
 //!
-//! A term whose prefix the document does not declare adds its
+//! A term whose prefix the document does not declare (the project's, from
+//! `prefixes.ttl` or the setting, or a well-known one) adds its
 //! `Prefix( … )` declaration on accept, after the others
 //! ([`crate::ofn::expected::Header`]). With snippets, a keyword is written
 //! with its operands as placeholders. A full IRI (`<http://…`) gets
@@ -54,6 +56,7 @@ pub(super) fn complete(
     enc: Encoding,
     offset: usize,
     snippets: bool,
+    project: &PrefixMap,
 ) -> CompletionResponse {
     let text: &str = &a.text;
     let Some(e) = expected::at(text, &a.parsed, offset as u32) else {
@@ -62,6 +65,15 @@ pub(super) fn complete(
     let typed = &text[e.word.start as usize..offset];
     let replace = a.range(enc, e.word);
     let prefixes = expected::prefixes(&a.parsed);
+    // The project's prefixes are written as the declared ones are, and add
+    // their declaration on accept; a declared name wins.
+    let known = if project.is_empty() {
+        std::borrow::Cow::Borrowed(&prefixes)
+    } else {
+        let mut known = project.clone();
+        known.extend(prefixes.iter().map(|(p, ns)| (p.clone(), ns.clone())));
+        std::borrow::Cow::Owned(known)
+    };
     // The terms, and the keywords and prefixes, which keep their places
     // under the cap: a slot of a large ontology has more than it of terms.
     let mut extras = Vec::new();
@@ -78,7 +90,7 @@ pub(super) fn complete(
             }
         }
     }
-    let Some(cands) = terms(k, typed, &e.iris, &prefixes, &mut extras) else {
+    let Some(cands) = terms_with(k, typed, &e.iris, &prefixes, &known, &mut extras) else {
         return CompletionResponse::Array(vec![]);
     };
     let at = super::typed_term(a, k, offset as u32);
@@ -129,6 +141,20 @@ pub(super) fn terms(
     prefixes: &PrefixMap,
     extras: &mut Vec<Candidate>,
 ) -> Option<Vec<Candidate>> {
+    terms_with(k, typed, iris, prefixes, prefixes, extras)
+}
+
+/// [`terms`], where `known` is `declared` and the prefixes that may be
+/// written undeclared (the project's): a prefix, and a term written with
+/// one, adds its declaration on accept, as a well-known one does.
+fn terms_with(
+    k: &Knowledge,
+    typed: &str,
+    iris: &Iris,
+    declared: &PrefixMap,
+    known: &PrefixMap,
+    extras: &mut Vec<Candidate>,
+) -> Option<Vec<Candidate>> {
     let slot = slot_of(iris);
     let fits = |iri: &str, vocab: Option<TermKind>| fits(k, iris, iri, vocab);
     let promoted = |_: Iri| false;
@@ -140,15 +166,19 @@ pub(super) fn terms(
         if *iris == Iris::None {
             return None;
         }
-        return prefixed_terms(k, pfx, local, slot, prefixes, Some(best), &fits);
+        let mut cands = prefixed_terms(k, pfx, local, slot, known, Some(best), &fits)?;
+        declare(&mut cands, declared, known);
+        return Some(cands);
     }
     let mut cands = Vec::new();
     if *iris != Iris::None {
         // The well-known prefixes once something is typed, as in Turtle.
-        prefix_candidates(extras, typed, prefixes, DIRECTIVE, false);
+        let from = extras.len();
+        prefix_candidates(extras, typed, known, DIRECTIVE, false);
+        declare(&mut extras[from..], declared, known);
         // The terms of the declared namespaces, read in one pass.
         let mut seen = FxHashSet::default();
-        let named: Vec<(&str, &str)> = prefixes
+        let named: Vec<(&str, &str)> = declared
             .iter()
             .map(|(p, ns)| (p.as_str(), ns.as_str()))
             .filter(|(_, ns)| seen.insert(*ns))
@@ -169,12 +199,29 @@ pub(super) fn terms(
                 &is_pn_local,
             ));
         }
-        local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
+        local_name_candidates(&mut cands, typed, slot, known, &fits);
+        declare(&mut cands, declared, known);
         // A term of a namespace in scope is found twice: keep the first.
         let mut labels = FxHashSet::default();
         cands.retain(|c| labels.insert(c.label.clone()));
     }
     Some(cands)
+}
+
+/// Each of `cands` written with a prefix that `known` binds and
+/// `declared` does not adds that declaration on accept.
+fn declare(cands: &mut [Candidate], declared: &PrefixMap, known: &PrefixMap) {
+    if known.len() == declared.len() {
+        return;
+    }
+    for c in cands {
+        if let Some((p, _)) = c.label.split_once(':')
+            && !declared.contains_key(p)
+            && let Some(ns) = known.get(p)
+        {
+            c.import = Some((p.to_string(), ns.clone()));
+        }
+    }
 }
 
 /// The terms `cands` and the other candidates `extras` (keywords,
@@ -1111,6 +1158,56 @@ mod tests {
         assert!(
             large <= 2.2 * small + 1.0,
             "150 prefixes, 6,000 terms {small:.2} ms; 300 and 12,000 {large:.2} ms"
+        );
+    }
+
+    /// B1/S5/S5b-5 (decision D7c): the project's prefixes (prefixes.ttl,
+    /// the setting), which the server passes beside the document, are
+    /// offered as the well-known ones are: the prefix, its namespace's
+    /// terms, and on accept the `Prefix(…)` line. A declared name wins.
+    #[test]
+    fn a_project_prefix_is_offered_and_declared_on_accept() {
+        let project: crate::syntax::PrefixMap = [
+            ("ws".to_string(), "http://ws.example.org/".to_string()),
+            (String::new(), "http://other.example.org/".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let ws = "@prefix ws: <http://ws.example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nws:Widget a owl:Class .\n";
+        let items = |text: &str| {
+            let at = at(text, &[("file:///w/ws.ttl", ws)]);
+            match super::super::complete_with(
+                &at.a,
+                &at.k,
+                Encoding::Utf16,
+                at.pos,
+                false,
+                &project,
+            ) {
+                CompletionResponse::List(l) => l.items,
+                CompletionResponse::Array(items) => items,
+            }
+        };
+        let item = |text: &str, label: &str| {
+            let items = items(text);
+            let labels: Vec<_> = items.iter().map(|i| i.label.clone()).collect();
+            items
+                .into_iter()
+                .find(|i| i.label == label)
+                .unwrap_or_else(|| panic!("{label} not in {labels:?}"))
+        };
+        let head = "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\n";
+        let line = "Prefix(ws:=<http://ws.example.org/>)\n";
+        let widget = item(&format!("{head}Declaration(Class(ws:|\n)\n"), "ws:Widget");
+        assert_eq!(added(&widget).2, line);
+        // Typed without its colon, the prefix itself, with its line.
+        let prefix = item(&format!("{head}Declaration(Class(w|\n)\n"), "ws:");
+        assert_eq!(added(&prefix).2, line);
+        // The document's `:` is not the project's.
+        let own = items(&format!("{head}Declaration(Class(:|\n)\n"));
+        assert!(
+            own.iter().all(|i| i.additional_text_edits.is_none()),
+            "{own:?}"
         );
     }
 

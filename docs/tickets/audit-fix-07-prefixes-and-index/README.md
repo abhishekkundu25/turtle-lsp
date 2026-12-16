@@ -25,7 +25,7 @@ class test the ticket or the oracle ticket names.
 | 03 | [One iterator finds the runs of directives](03-directive-runs.md) | `A1/S8/S8-6`, `A1/A4/A4-15`, `B2/T3/b2-T3-11`, `B2/T3/b2-T3-9` | done | — | **`src/features/prefixes.rs`** (new function after ~:495), **`src/features/refactor.rs`** (~:573-616), **`src/features/symbols.rs`** (~:36-49, ~:336-352), `test/display.test.mjs` |
 | 04 | [The declaration keyword is found by search, and the message uses it](04-declaration-keyword.md) | `A1/S1/S1-5`, `A1/S8/S8-10` | done | — | **`src/features/prefixes.rs`** (~:386-397), **`src/features/diagnostics.rs`** (~:652) |
 | 05 | [Two different IRIs are never shown as one name](05-shown-name.md) | `A1/A1/A1-07` | done | — | `src/features/hover.rs` (~:258-269), `test/query-request.test.mjs` |
-| 06 | [The terms of a namespace are a range](06-terms-in.md) | `A1/A3/A3-10`, `A1/A3/A3-13`, `B1/S5/S5b-5` | done (A3-10, A3-13); S5b-5 moved to PR 06, see [Departures](#departures) | — | **`src/knowledge/read.rs`** (~:435-449, one new function), **`src/features/completion.rs`** (~:366-412), **`src/features/completion/ofn.rs`** (~:16-19, ~:63, ~:115-158), `test/project.test.mjs` |
+| 06 | [The terms of a namespace are a range](06-terms-in.md) | `A1/A3/A3-10`, `A1/A3/A3-13`, `B1/S5/S5b-5` | done (A3-10, A3-13; S5b-5 in PR 06, commit `07/06: OWL Functional completion offers the project's prefixes (S5b-5)`) | — | **`src/knowledge/read.rs`** (~:435-449, one new function), **`src/features/completion.rs`** (~:366-412), **`src/features/completion/ofn.rs`** (~:16-19, ~:63, ~:115-158), `test/project.test.mjs` |
 | 07 | [One function says what a type makes its subject](07-term-kind.md) | `B1/S8/B6`, `A1/S10/S10-6`, `A1/A3/A3-4` | done | — | `src/knowledge/facts.rs`, `src/knowledge.rs`, **`src/features/symbols.rs`** (~:13-29), `src/features/hierarchy.rs` (~:44-68), **`src/features/completion.rs`** (~:886-899), **`src/features/completion/ofn.rs`** (~:264-290), `src/extensions/graph.rs` (~:894-903), `src/features/semantic.rs` (~:379-395, optional), `test/hierarchy.test.mjs`, `test/graph.test.mjs` |
 | 08 | [The vocabulary data records datatypes](08-vocab-datatype.md) | `A1/S7/S7-15` | done | — | `tools/build-vocab.mjs`, `tools/vocab-lib.mjs`, `data/vocab.tsv`, `src/vocab.rs`, `src/features/shacl_lint.rs` (~:330-361), `test/vocab-build.test.mjs`, `tests/vocabulary.rs`, `test/shacl-lint.test.mjs` |
 | 09 | [Type and instance lists are built with a set beside them](09-knowledge-sets.md) | `A1/A5/A5-8`, `B2/T2/T2-15`, `B2/T4/b2-T4-5` | done | — | **`src/knowledge/read.rs`** (~:294-320, ~:520-537), `src/features/completion/ranking.rs` (~:457-464, ~:513-529), `src/knowledge/tests.rs` |
@@ -160,8 +160,9 @@ edited by this PR.
   prefixes to Turtle and TriG only. The fix needs the project's prefixes
   passed from `Session::completion` through `complete_in` to
   `ofn::complete`, which is PR 06's completion seam. The code and its tests
-  (`completion/ofn.rs` and `test/project.test.mjs`) are written; they go to
-  PR 06 with that seam. The finding stays in row 06 above, so that the
+  (`completion/ofn.rs` and `test/project.test.mjs`) went to PR 06 with
+  that seam: commit `07/06: OWL Functional completion offers the project's
+  prefixes (S5b-5)`. The finding stays in row 06 above, so that the
   coverage scripts still find it in one ticket.
   A3-13 also differs from the ticket: a term goes to every namespace asked
   that holds it, not only to the longest, so the lists stay as they were.
