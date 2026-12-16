@@ -40,7 +40,7 @@ use super::worker::Spawn;
 use crate::analysis::SparqlAnalysis;
 use crate::clock::Instant;
 use crate::diagnose::{self, DiagnosticInputs, Doc};
-use crate::workspace::{is_rdf_file, is_sparql_path, path_to_uri, uri_to_path};
+use crate::workspace::{is_rdf_file, is_sparql_path, is_view, path_to_uri, uri_to_path};
 use lsp_types::Diagnostic;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -470,10 +470,14 @@ impl Server {
     }
 
     /// A document was closed: show its diagnostics as a closed file, as a
-    /// pass would. False when it is not a workspace file (or the setting is
-    /// off), and the caller clears them as usual.
+    /// pass would. False when it is not a workspace file (a view of a file
+    /// is none, or the setting is off), and the caller clears them as usual.
     pub(super) fn wsdiag_closed(&mut self, uri: &str) -> bool {
-        if !self.wsdiag.enabled || !self.index.merged() || !under(self.ws.roots(), uri) {
+        if !self.wsdiag.enabled
+            || !self.index.merged()
+            || is_view(uri)
+            || !under(self.ws.roots(), uri)
+        {
             return false;
         }
         self.wsdiag.yield_to_edit();
