@@ -1551,7 +1551,7 @@ impl Server {
     /// may give a document opened again the version of the last open.
     fn pull_diagnostics(&mut self, p: DocumentDiagnosticParams) -> DocumentDiagnosticReportResult {
         let uri = normalize_uri(p.text_document.uri.as_str());
-        let version = match (self.ws.opened(&uri), self.ws.version(&uri)) {
+        let version = match (self.ws.opened(&uri), self.ws.revision(&uri)) {
             (Some(open), Some(v)) => format!("{open}.{v}"),
             _ => "disk".to_string(),
         };

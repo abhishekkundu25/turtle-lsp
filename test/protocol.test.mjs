@@ -60,6 +60,28 @@ describe("pull diagnostics", () => {
     assert.deepEqual(s.published, [], "a pull client must not get publishDiagnostics")
   })
 
+  test("an older didChange does not replace newer text, and a repeated version is not reported unchanged", async () => {
+    const uri = scratch("versions")
+    const doc = (name) => `<http://example.org/${name}> <http://example.org/p> 1 .\n`
+    const change = (version, text) =>
+      s.notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] })
+    const names = async () =>
+      (await s.request("textDocument/documentSymbol", { textDocument: { uri } })).map((x) => x.name)
+    s.open(uri, doc("first"))
+    change(3, doc("latest"))
+    change(2, doc("stale"))
+    assert.deepEqual(await names(), ["<http://example.org/latest>"])
+
+    // Another text under the same version is still a change.
+    const before = await pull(uri)
+    assert.deepEqual(before.items.filter((d) => d.severity === 1), [])
+    change(3, doc("latest") + '"unterminated')
+    const after = await pull(uri, before.resultId)
+    assert.equal(after.kind, "full")
+    assert.ok(after.items.some((d) => d.severity === 1), JSON.stringify(after.items))
+    s.close(uri)
+  })
+
   test("a settings change invalidates reports and asks the client to refresh", async () => {
     const uri = scratch("refresh")
     s.open(uri, broken)

@@ -361,6 +361,13 @@ impl Workspace {
         self.open.get(uri).map(|d| d.version)
     }
 
+    /// How many changes the open document `uri` took since it was opened:
+    /// another text has another count, though a client may give two texts
+    /// one version.
+    pub(crate) fn revision(&self, uri: &str) -> Option<u32> {
+        self.open.get(uri).map(|d| d.revision)
+    }
+
     /// Which open of the workspace the open document `uri` is: a document
     /// closed and opened again has another, while the client may give it
     /// the same version for other text.
@@ -480,6 +487,7 @@ impl Workspace {
                 text,
                 version,
                 opened: self.opens,
+                revision: 0,
                 kind,
                 from,
                 analyzed: Analyzed::No,
@@ -513,6 +521,10 @@ impl Workspace {
         enc: Encoding,
     ) -> Effects {
         if let Some(doc) = self.open.get_mut(uri) {
+            if version < doc.version {
+                // Late: the text is already that of a newer version.
+                return Effects::default();
+            }
             // Each change's positions are in the text the changes before it
             // left. The line starts are those of the last analysis, or found
             // once, when the first ranged change comes, and moved along with
@@ -527,16 +539,10 @@ impl Workspace {
                         scratch = None;
                     }
                     Some(r) => {
-                        let lines = match doc.analyzed.starts() {
-                            Some(starts) => starts,
-                            None => scratch.get_or_insert_with(|| LineStarts::new(&doc.text)),
-                        };
-                        let (Some(s), Some(e)) = (
-                            lines.offset(&doc.text, enc, r.start),
-                            lines.offset(&doc.text, enc, r.end),
-                        ) else {
-                            continue;
-                        };
+                        let lines = doc.analyzed.starts(&doc.text, &mut scratch);
+                        // The start last: the next change is found from it.
+                        let e = lines.offset(&doc.text, enc, r.end);
+                        let s = lines.offset(&doc.text, enc, r.start);
                         let (s, e) = (s.min(e) as usize, e.max(s) as usize);
                         let range = s.min(doc.text.len())..e.min(doc.text.len());
                         doc.text.replace_range(range.clone(), &ch.text);
@@ -546,6 +552,7 @@ impl Workspace {
                 }
             }
             doc.version = version;
+            doc.revision += 1;
             doc.query = None;
             // A text whose syntax its content gives may now be in another:
             // what was analyzed is nothing to build on.

@@ -657,7 +657,7 @@ impl LineIndex {
         let head = self.marks.partition_point(|m| m.at < new[first]);
         let tail = self.marks.partition_point(|m| m.at < old_tail);
         let mut lines = LineIndex {
-            starts: starts.clone(),
+            starts: LineStarts(starts.0.clone(), None),
             wide: Vec::with_capacity(new.len()),
             marks: Vec::with_capacity(self.marks.len()),
         };
@@ -749,10 +749,10 @@ impl LineIndex {
     /// The UTF-8 column of UTF-16 column `w` on line `line`, the bytes
     /// `start..end` of `text`, as `line_index::LineIndex::to_utf8` gives it:
     /// `w` plus the bytes beyond their UTF-16 length of the characters that
-    /// start before `w`. Past `u32::MAX` it is `None`.
-    fn utf8_col(&self, text: &str, line: u32, (start, end): (usize, usize), w: u32) -> Option<u32> {
+    /// start before `w`; at most `u32::MAX`, which is past any line's end.
+    fn utf8_col(&self, text: &str, line: u32, (start, end): (usize, usize), w: u32) -> u32 {
         if !self.wide[line as usize] {
-            return Some(w);
+            return w;
         }
         let first = self.marks.partition_point(|m| (m.at as usize) < start);
         let marks = &self.marks[first..self.marks.partition_point(|m| (m.at as usize) < end)];
@@ -774,7 +774,7 @@ impl LineIndex {
             x += len;
         }
         scanned(x - from);
-        u32::try_from(want + (x - start) as u64 - units).ok()
+        u32::try_from(want + (x - start) as u64 - units).unwrap_or(u32::MAX)
     }
 }
 
@@ -870,7 +870,7 @@ pub(crate) fn offset_in(
     };
     let col = match enc {
         Encoding::Utf8 => pos.character,
-        Encoding::Utf16 => lines.utf8_col(text, pos.line, (start, end), pos.character)?,
+        Encoding::Utf16 => lines.utf8_col(text, pos.line, (start, end), pos.character),
     };
     Some(clamped(text, start, end, col))
 }
@@ -894,37 +894,29 @@ pub(crate) fn exact_offset_in(
 /// character boundary.
 fn clamped(text: &str, start: usize, end: usize, col: u32) -> u32 {
     let content_end = text[start..end].trim_end_matches(['\n', '\r']).len() + start;
-    let mut off = (start + col as usize).min(content_end);
+    let mut off = start.saturating_add(col as usize).min(content_end);
     while !text.is_char_boundary(off) {
         off -= 1;
     }
     off as u32
 }
 
-/// The byte column of UTF-16 column `col` on a line, given its characters
-/// with their byte offsets: each multi-byte character the column passes adds
-/// the bytes it has beyond its UTF-16 length. It stops at the first
-/// character at or past the column, so it reads no more than the column's
-/// worth of the line.
-fn utf16_to_bytes(chars: impl Iterator<Item = (usize, char)>, mut col: u32) -> Option<u32> {
-    for (at, c) in chars {
-        if col <= at as u32 {
-            break;
-        }
-        let bytes = c.len_utf8() as u32;
-        if bytes == 1 {
-            continue;
-        }
-        col = col.checked_add(bytes - c.len_utf16() as u32)?;
-    }
-    Some(col)
-}
-
 /// Where the lines of a text being edited start, kept current through each
 /// edit: a batch of edits converts its positions without indexing the text
-/// again per edit. Lines end at `\n`, `\r\n` and a lone `\r`.
+/// again per edit. Lines end at `\n`, `\r\n` and a lone `\r`. With them,
+/// the place the last UTF-16 position was found at.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LineStarts(Vec<u32>);
+pub(crate) struct LineStarts(Vec<u32>, Option<Cursor>);
+
+/// A place on a line: the UTF-16 code units from the line's start to byte
+/// `at` of the text, a character boundary in the line's content. It holds
+/// while every edit starts at or after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cursor {
+    line: u32,
+    utf16: u32,
+    at: u32,
+}
 
 impl LineStarts {
     pub(crate) fn new(text: &str) -> LineStarts {
@@ -933,36 +925,75 @@ impl LineStarts {
         let breaks = b.iter().enumerate();
         let breaks = breaks.filter_map(|(i, c)| matches!(c, b'\n' | b'\r').then_some(i + 1));
         let breaks = breaks.filter(|&x| starts_line(b, x)).map(|x| x as u32);
-        LineStarts(std::iter::once(0).chain(breaks).collect())
+        LineStarts(std::iter::once(0).chain(breaks).collect(), None)
     }
 
-    /// [`offset_in`], for the text these are the line starts of.
-    pub(crate) fn offset(&self, text: &str, enc: Encoding, pos: Position) -> Option<u32> {
+    /// [`offset_in`], for the text these are the line starts of. A UTF-16
+    /// column is counted from the place the last one was found at, forwards
+    /// or backwards, when that is on the same line and nearer than the
+    /// line's start: a batch of edits along one long line reads the line
+    /// once, whichever end it starts from.
+    pub(crate) fn offset(&mut self, text: &str, enc: Encoding, pos: Position) -> u32 {
         let line = pos.line as usize;
         let Some(&start) = self.0.get(line) else {
-            return Some(text.len() as u32);
+            return text.len() as u32;
         };
         let start = start as usize;
         let end = self.0.get(line + 1).map_or(text.len(), |&e| e as usize);
-        let col = match enc {
-            Encoding::Utf8 => pos.character,
-            // As [`LineIndex`] converts it: each multi-byte character the column
-            // passes adds the bytes it has beyond its UTF-16 length.
-            Encoding::Utf16 => utf16_to_bytes(text[start..end].char_indices(), pos.character)?,
+        if enc == Encoding::Utf8 {
+            return clamped(text, start, end, pos.character);
+        }
+        let end = clamped(text, start, end, u32::MAX) as usize;
+        let want = pos.character;
+        let (mut at, mut units) = match self.1 {
+            Some(c) if c.line == pos.line && c.utf16 - want.min(c.utf16) <= want => {
+                (c.at as usize, c.utf16)
+            }
+            _ => (start, 0),
         };
-        Some(clamped(text, start, end, col))
+        let from = at;
+        // The last character boundary with at most `want` code units before it.
+        if units > want {
+            for c in text[start..at].chars().rev() {
+                at -= c.len_utf8();
+                units -= c.len_utf16() as u32;
+                if units <= want {
+                    break;
+                }
+            }
+        } else {
+            for c in text[at..end].chars() {
+                if units + c.len_utf16() as u32 > want {
+                    break;
+                }
+                at += c.len_utf8();
+                units += c.len_utf16() as u32;
+            }
+        }
+        scanned(from.abs_diff(at));
+        self.1 = Some(Cursor {
+            line: pos.line,
+            utf16: units,
+            at: at as u32,
+        });
+        at as u32
     }
 
     /// The bytes `range` of the text were replaced by `new`, leaving `text`.
     pub(crate) fn replace(&mut self, text: &str, range: std::ops::Range<usize>, new: &str) {
         let (s, e) = (range.start as u32, range.end as u32);
+        // What is before the edit stays: the place found last, unless it is
+        // a line's start (the edit may join that line to the one before).
+        self.1 = self.1.filter(|c| c.at <= s && c.utf16 > 0);
         // A line start depends on the bytes on either side of it, so those
         // from `s` to the range's end are found again; later ones move by
-        // the change in length.
+        // the change in length, if it changed.
         let gone = self.0.partition_point(|&x| x < s.max(1))..self.0.partition_point(|&x| x <= e);
         let grown = new.len() as i64 - i64::from(e - s);
-        for x in &mut self.0[gone.end..] {
-            *x = (i64::from(*x) + grown) as u32;
+        if grown != 0 {
+            for x in &mut self.0[gone.end..] {
+                *x = (i64::from(*x) + grown) as u32;
+            }
         }
         let b = text.as_bytes();
         let added = (range.start.max(1)..=range.start + new.len())
@@ -1133,20 +1164,6 @@ fn same_lines(got: &Analysis, want: &Analysis) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn a_utf16_column_on_a_long_ascii_line_reads_no_more_than_the_column() {
-        let line = "a".repeat(100_000);
-        let visited = std::cell::Cell::new(0usize);
-        let chars = line
-            .char_indices()
-            .inspect(|_| visited.set(visited.get() + 1));
-        assert_eq!(utf16_to_bytes(chars, 5), Some(5));
-        // The column's characters and the one that ends the walk.
-        assert!(visited.get() <= 6, "visited {}", visited.get());
-        // Past a two-byte character the column moves on by its extra byte.
-        let line = "é".to_string() + &"a".repeat(100_000);
-        assert_eq!(utf16_to_bytes(line.char_indices(), 3), Some(4));
-    }
     use super::*;
 
     #[test]
@@ -1363,14 +1380,14 @@ mod tests {
     #[test]
     fn line_starts_convert_positions_as_the_line_index_does() {
         let text = "ab\r\n\u{e9}\u{1F600}x\n\n\u{4e2d}\r\r\nend";
-        let starts = LineStarts::new(text);
+        let mut starts = LineStarts::new(text);
         let lines = LineIndex::new(text);
         for line in 0..8 {
             for col in (0..12).chain([u32::MAX - 1, u32::MAX]) {
                 for enc in [Encoding::Utf8, Encoding::Utf16] {
                     let pos = Position::new(line, col);
                     assert_eq!(
-                        starts.offset(text, enc, pos),
+                        Some(starts.offset(text, enc, pos)),
                         offset_in(&lines, text, enc, pos),
                         "{enc:?} {line}:{col}"
                     );
@@ -1392,7 +1409,7 @@ mod tests {
         ];
         for (text, line_count) in texts {
             let lines = LineIndex::new(text);
-            let starts = LineStarts::new(text);
+            let mut starts = LineStarts::new(text);
             assert_eq!(starts.0.len(), line_count, "{text:?}");
             for enc in [Encoding::Utf8, Encoding::Utf16] {
                 for (o, _) in text.char_indices().chain([(text.len(), ' ')]) {
@@ -1406,7 +1423,7 @@ mod tests {
                     };
                     assert!(line_start <= o, "{text:?} {o}");
                     assert_eq!(offset_in(&lines, text, enc, pos), Some(want as u32));
-                    assert_eq!(starts.offset(text, enc, pos), Some(want as u32));
+                    assert_eq!(starts.offset(text, enc, pos), want as u32);
                 }
             }
         }
@@ -1477,7 +1494,9 @@ mod tests {
                         line: pos.line,
                         col: pos.character,
                     };
-                    lines.to_utf8(WideEncoding::Utf16, wide)?.col
+                    // Past `u32::MAX` it has no column: past the line's end.
+                    let col = lines.to_utf8(WideEncoding::Utf16, wide);
+                    col.map_or(u32::MAX, |lc| lc.col)
                 }
             };
             let (start, end) = (u32::from(line.start()), u32::from(line.end()));
@@ -1676,6 +1695,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_utf16_column_is_counted_from_the_line_start_or_the_place_found_last() {
+        // `é`, then 100,000 `a`: (the column, its byte offset, the bytes read).
+        let mut text = "\u{e9}".to_string() + &"a".repeat(100_000);
+        let mut starts = LineStarts::new(&text);
+        let read = |starts: &mut LineStarts, text: &str, col: u32| {
+            let mut at = 0;
+            let pos = Position::new(0, col);
+            let n = scanned_by(|| at = starts.offset(text, Encoding::Utf16, pos));
+            (at, n)
+        };
+        // From the line start: no more than the column.
+        assert_eq!(read(&mut starts, &text, 5), (6, 6));
+        // Forwards and backwards from the place found last.
+        assert_eq!(read(&mut starts, &text, 90_000), (90_001, 89_995));
+        assert_eq!(read(&mut starts, &text, 89_990), (89_991, 10));
+        // The line start is nearer.
+        assert_eq!(read(&mut starts, &text, 3), (4, 4));
+        // An edit after the place keeps it; an edit before it does not.
+        text.replace_range(10..11, "\u{e9}");
+        starts.replace(&text, 10..11, "\u{e9}");
+        assert_eq!(read(&mut starts, &text, 12), (14, 10));
+        text.replace_range(2..3, "b");
+        starts.replace(&text, 2..3, "b");
+        assert_eq!(read(&mut starts, &text, 12), (14, 14));
+    }
+
     /// A random number generator for the edit tests.
     fn xorshift(mut seed: u64) -> impl FnMut(usize) -> usize {
         move |n: usize| {
@@ -1689,6 +1735,69 @@ mod tests {
     /// A character boundary of `text` at random.
     fn boundary(text: &str, next: &mut impl FnMut(usize) -> usize) -> usize {
         text.floor_char_boundary(next(text.len() + 1))
+    }
+
+    /// [`LineStarts`] through batches of replacements, against a fresh
+    /// [`LineIndex`] of each text on the way: every position converts as
+    /// the index converts it, and the line starts after each replacement are
+    /// those of the text. The positions of a batch go along one line, down
+    /// it or up it, or anywhere, with columns up to `u32::MAX`.
+    #[test]
+    fn line_starts_agree_with_the_line_index_on_random_texts_and_edits() {
+        let pieces = [
+            "a",
+            "bc d",
+            "\u{e9}",
+            "\u{4e2d}",
+            "\u{1F600}",
+            "\u{7f}",
+            "\n",
+            "\r\n",
+            "\r",
+            "",
+        ];
+        for seed in 1..=3000u64 {
+            let mut next = xorshift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let some = |next: &mut dyn FnMut(usize) -> usize, most: usize| -> String {
+                (0..next(most))
+                    .map(|_| pieces[next(pieces.len())])
+                    .collect()
+            };
+            let mut text = some(&mut next, 40);
+            let mut starts = LineStarts::new(&text);
+            let enc = [Encoding::Utf8, Encoding::Utf16][next(2)];
+            let mut pos = Position::new(0, 0);
+            for step in 0..next(16) {
+                let fresh = LineIndex::new(&text);
+                let lines = fresh.starts.0.len();
+                let mut ends = [0; 2];
+                for end in &mut ends {
+                    let near = pos.character.min(u32::MAX - 8);
+                    pos = match next(8) {
+                        0 => Position::new(next(lines + 2) as u32, next(12) as u32),
+                        1 => Position::new(pos.line, u32::MAX - next(3) as u32),
+                        2 | 3 => Position::new(pos.line, near + next(8) as u32),
+                        4 | 5 => Position::new(pos.line, near.saturating_sub(next(8) as u32)),
+                        _ => Position::new(pos.line, next(24) as u32),
+                    };
+                    *end = starts.offset(&text, enc, pos);
+                    assert_eq!(
+                        Some(*end),
+                        offset_in(&fresh, &text, enc, pos),
+                        "seed {seed}, step {step}: {enc:?} {pos:?} in {text:?}"
+                    );
+                }
+                let range = ends[0].min(ends[1]) as usize..ends[0].max(ends[1]) as usize;
+                let new = some(&mut next, 3);
+                text.replace_range(range.clone(), &new);
+                starts.replace(&text, range.clone(), &new);
+                assert_eq!(
+                    starts.0,
+                    LineStarts::new(&text).0,
+                    "seed {seed}, step {step}: {range:?} -> {new:?} left {text:?}"
+                );
+            }
+        }
     }
 
     #[test]

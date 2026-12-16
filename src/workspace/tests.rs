@@ -1558,6 +1558,37 @@ fn change_doc_applies_ranged_changes_in_order() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Some clients send the largest column for "the end of the line": the
+/// change is applied there, in both encodings, whatever the line holds.
+#[test]
+fn a_column_of_u32_max_is_the_end_of_its_line() {
+    // (text, line, UTF-16 column, UTF-8 column, text with `X` from there to the line's end)
+    let cases = [
+        (
+            "ex:a ex:p \"\u{e9}\" .\nex:b ex:p 2 .\n",
+            (0, 12, 13),
+            "ex:a ex:p \"\u{e9}X\nex:b ex:p 2 .\n",
+        ),
+        (
+            "# \u{1F600} smile\r\nex:b ex:p 2 .\n",
+            (0, 5, 7),
+            "# \u{1F600} X\r\nex:b ex:p 2 .\n",
+        ),
+        ("ab\rcd\r", (1, 1, 1), "ab\rcX\r"),
+        ("ab\n\u{4e2d}d", (1, 1, 3), "ab\n\u{4e2d}X"),
+    ];
+    for (before, (line, utf16, utf8), after) in cases {
+        for (enc, col) in [(Encoding::Utf16, utf16), (Encoding::Utf8, utf8)] {
+            let mut ws = Workspace::default();
+            let uri = "file:///w/a.ttl";
+            ws.open_doc(uri.into(), before.into(), 1);
+            let to_the_end = ranged((line, col), (line, u32::MAX), "X");
+            ws.change_doc(uri, 2, vec![to_the_end], enc);
+            assert_eq!(ws.text(uri), Some(after), "{enc:?} {before:?}");
+        }
+    }
+}
+
 #[test]
 fn fifty_changes_in_one_notification_are_fifty_notifications_of_one() {
     let start =
@@ -2717,6 +2748,91 @@ fn timing_typing_in_the_middle_of_a_big_file_is_spliced() {
     let n = keys as u32;
     assert!(all * 5 < full * n * 3, "{msg}; {keys} spliced {all:?}");
     assert!(first.as_millis() < 200, "{msg}");
+}
+
+/// How long one `didChange` with `changes` takes on `text`, the best of
+/// five, and the text it leaves.
+#[cfg(not(debug_assertions))]
+fn batch_time(
+    text: &str,
+    changes: &[TextDocumentContentChangeEvent],
+) -> (std::time::Duration, String) {
+    let uri = "file:///w/a.ttl";
+    let run = || {
+        let mut ws = Workspace::default();
+        ws.open_doc(uri.into(), text.into(), 1);
+        let changes = changes.to_vec();
+        let t = std::time::Instant::now();
+        ws.change_doc(uri, 2, changes, Encoding::Utf16);
+        (t.elapsed(), ws.text(uri).unwrap().to_string())
+    };
+    (0..5).map(|_| run()).min().unwrap()
+}
+
+/// Whether twice the input took about twice the time: at most 2.2 times,
+/// and `slack_ms` more, because the larger text leaves a processor cache the
+/// smaller one fits in. A batch that takes quadratic time is hundreds of
+/// milliseconds over.
+#[cfg(not(debug_assertions))]
+fn about_twice(small: std::time::Duration, large: std::time::Duration, slack_ms: f64) -> bool {
+    large.as_secs_f64() * 1e3 <= 2.2 * small.as_secs_f64() * 1e3 + slack_ms
+}
+
+/// A Replace All on one long line (a minified file) sends one change per
+/// match, from the end of the line (Monaco) or from its start. Each change
+/// is found from the one before it, not from the start of the line: twice
+/// the matches on twice the line take about twice the time, not four times.
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_a_batch_of_edits_on_one_long_line_is_linear_in_utf16() {
+    // `# é`, then `n` words of eight bytes: the first letter of each becomes `b`.
+    let line = |n: usize, word: &str| format!("# \u{e9}{}\n", word.repeat(n));
+    let change = |k: usize| {
+        let col = 3 + 8 * k as u32 + 1;
+        ranged((0, col), (0, col + 1), "b")
+    };
+    for from_the_end in [true, false] {
+        let time = |n: usize| {
+            let mut changes: Vec<_> = (0..n).map(change).collect();
+            if from_the_end {
+                changes.reverse();
+            }
+            let (took, text) = batch_time(&line(n, " aaaaaaa"), &changes);
+            assert!(
+                text == line(n, " baaaaaa"),
+                "{n} from_the_end={from_the_end}"
+            );
+            took
+        };
+        let (small, large) = (time(8_000), time(16_000));
+        assert!(
+            about_twice(small, large, 1.0),
+            "from_the_end={from_the_end}: 8,000 edits {small:?}, 16,000 edits {large:?}"
+        );
+    }
+}
+
+/// A Replace All of a text by one of the same length moves no line: twice
+/// the edits over twice the lines take about twice the time.
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_equal_length_edits_do_not_move_the_later_lines() {
+    // One edit every 32 lines: `ex:s` becomes `ex:t`.
+    let time = |edits: usize| {
+        let text = "ex:s ex:p ex:o .\n".repeat(32 * edits);
+        let changes: Vec<_> = (0..edits as u32)
+            .map(|k| ranged((32 * k, 3), (32 * k, 4), "t"))
+            .collect();
+        let (took, after) = batch_time(&text, &changes);
+        assert_eq!(after.matches("ex:t").count(), edits);
+        assert_eq!(after.len(), text.len());
+        took
+    };
+    let (small, large) = (time(10_000), time(20_000));
+    assert!(
+        about_twice(small, large, 5.0),
+        "10,000 edits over 320,000 lines {small:?}, 20,000 over 640,000 {large:?}"
+    );
 }
 
 /// Typing in a label in the middle of PATO (20 MB of RDF/XML, from
