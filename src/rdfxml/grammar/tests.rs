@@ -490,8 +490,9 @@ fn a_nested_element_that_only_names_an_iri_is_an_object() {
 fn rdf_12_terms_read_as_oxrdfxml_reads_them() {
     let head = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:its="http://www.w3.org/2005/11/its" xmlns:ex="http://example.org/""#;
     for body in [
-        // its:dir: on text, on property attributes, inherited by them.
-        r#" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p><ex:r>u</ex:r><ex:s ex:t="v"/></rdf:Description></rdf:RDF>"#,
+        // its:dir: on text, on property attributes, inherited by them (text
+        // under an inherited one is a departure, below).
+        r#" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p><ex:s ex:t="v"/></rdf:Description></rdf:RDF>"#,
         // Without rdf:version 1.2, its:dir is not read.
         r#"><rdf:Description rdf:about="http://example.org/a" xml:lang="en" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p></rdf:Description></rdf:RDF>"#,
         r#" rdf:version="1.2-basic"><rdf:Description rdf:about="http://example.org/a" xml:lang="en" its:dir="ltr"><ex:p its:dir="rtl">t</ex:p></rdf:Description></rdf:RDF>"#,
@@ -504,6 +505,51 @@ fn rdf_12_terms_read_as_oxrdfxml_reads_them() {
         let p = agrees(&text, Some(BASE));
         spans_hold(&text, &p);
     }
+}
+
+/// A1/S4/S4-2, decision D7(a): RDF/XML 1.2 (5.1.2) gives text the
+/// direction in scope, inherited or its own, and `its:dir=""` takes the
+/// direction away; it is no error.
+#[test]
+fn inherited_its_dir_reaches_text_and_empty_clears_it() {
+    let text = r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" xmlns:its="http://www.w3.org/2005/11/its" rdf:version="1.2" its:dir="rtl" xml:lang="ar">
+  <rdf:Description rdf:about="http://example.org/s" ex:attr="A">
+    <ex:text>inherited</ex:text>
+    <ex:own its:dir="ltr">own</ex:own>
+    <ex:empty/>
+    <ex:reset its:dir="" ex:attr2="B"/>
+  </rdf:Description>
+</rdf:RDF>"#;
+    let p = parse(text, None);
+    spans_hold(text, &p);
+    assert_eq!(p.errors, []);
+    // `oxrdfxml` rejects `its:dir=""` (see the module doc).
+    assert!(theirs(text, None).is_err());
+    let literals: Vec<(&str, &str, Option<&str>, Option<Direction>)> = (p.triples.iter())
+        .filter_map(|t| match &t.o {
+            Node::Literal {
+                value, lang, dir, ..
+            } => Some((
+                t.p.as_str().rsplit('/').next().unwrap(),
+                &**value,
+                lang.map(|l| l.as_str()),
+                *dir,
+            )),
+            _ => None,
+        })
+        .collect();
+    let (ar, rtl, ltr) = (Some("ar"), Some(Direction::Rtl), Some(Direction::Ltr));
+    assert_eq!(
+        literals,
+        [
+            ("attr", "A", ar, rtl),
+            ("text", "inherited", ar, rtl),
+            ("own", "own", ar, ltr),
+            ("empty", "", ar, rtl),
+            ("attr2", "B", ar, None),
+        ]
+    );
 }
 
 #[test]
@@ -584,10 +630,27 @@ fn xml_literals_are_exclusive_canonical_xml() {
     assert_eq!(
         values,
         [
-            r#"<h:b xmlns:h="http://example.org/h" a="&lt;&quot;" z="1"><i xmlns="http://www.w3.org/1999/xhtml">x &amp; y</i><br xmlns="http://www.w3.org/1999/xhtml"></br></h:b>"#,
+            r#"<h:b xmlns:h="http://example.org/h" a="&lt;&quot;" z="1"><i xmlns="http://www.w3.org/1999/xhtml">x &amp; y</i><!-- c --><br xmlns="http://www.w3.org/1999/xhtml"></br></h:b>"#,
             ""
         ]
     );
+    // B1/S4/S4b-2: canonical XML with comments keeps a comment where it is
+    // and writes a processing instruction with one space after its target.
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">
+<rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal"><b>a</b><!-- kept? --><?pi  two  spaces ?><i/></ex:p></rdf:Description></rdf:RDF>"#;
+    let p = parse(text, None);
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let Node::Literal { value, .. } = &p.triples[0].o else {
+        panic!("{:?}", p.triples)
+    };
+    assert_eq!(&**value, "<b>a</b><!-- kept? --><?pi two  spaces ?><i></i>");
+    // Between two runs of text: in its place.
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal">a<!-- c -->b</ex:p></rdf:Description></rdf:RDF>"#;
+    let p = parse(text, None);
+    let Node::Literal { value, .. } = &p.triples[0].o else {
+        panic!("{:?}", p.triples)
+    };
+    assert_eq!(&**value, "a<!-- c -->b");
 }
 
 /// Texts `oxrdfxml` reads into another graph than this parser, on
@@ -669,6 +732,19 @@ fn oxrdfxml_departures() {
                 r#"{head}<rdf:Description rdf:about="http://example.org/a" rdf:version="1.2-basic"><ex:says rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s"><ex:p rdf:resource="http://example.org/o"/></rdf:Description></ex:says></rdf:Description></rdf:RDF>"#
             ),
         ),
+        (
+            // B1/S4/S4b-2: canonical XML with comments.
+            "a comment in an XML literal",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal"><b>a</b><!-- c --></ex:p></rdf:Description></rdf:RDF>"#
+            ),
+        ),
+        (
+            // A1/S4/S4-2, decision D7(a): RDF/XML 1.2 gives text the
+            // direction in scope.
+            "text under an inherited its:dir",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:its="http://www.w3.org/2005/11/its" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl"><ex:r>u</ex:r></rdf:Description></rdf:RDF>"#.to_string(),
+        ),
     ];
     for (name, text) in cases {
         let want = theirs(&text, None).unwrap_or_else(|e| panic!("{name}: oxrdfxml: {e}"));
@@ -703,6 +779,23 @@ fn oxrdfxml_reads_what_this_parser_reports() {
                 r#"{head}<rdf:Description rdf:about="http://example.org/s"><ex:p rdf:bagID="b" rdf:resource="http://example.org/o"/></rdf:Description></rdf:RDF>"#
             ),
             vec![("rdfxml-syntax", "rdf:bagID")],
+        ),
+        (
+            "rdf:Description as a property attribute (RDF/XML 7.2.2)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/s" rdf:Description="x"/></rdf:RDF>"#
+            ),
+            vec![("rdfxml-syntax", "rdf:Description")],
+        ),
+        (
+            "a property attribute on rdf:RDF (RDF/XML 7.2.9)",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" ex:p="v"><rdf:Description rdf:about="http://example.org/s"/></rdf:RDF>"#.to_string(),
+            vec![("rdfxml-syntax", "ex:p")],
+        ),
+        (
+            "rdf:about on rdf:RDF (RDF/XML 7.2.9)",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:about="http://example.org/x"><rdf:Description rdf:about="http://example.org/s" ex:p="v"/></rdf:RDF>"#.to_string(),
+            vec![("rdfxml-syntax", "rdf:about")],
         ),
         (
             "rdf:annotation and rdf:annotationNodeID on one element (RDF 1.2 XML 6.2.22)",
@@ -1765,6 +1858,8 @@ fn withdrawn_rdf_attributes_are_errors() {
         ("bagID", "bag1"),
         ("aboutEach", "http://example.org/b"),
         ("aboutEachPrefix", "http://example.org/"),
+        // A1/S4/S4-3: a node element's name is no attribute either.
+        ("Description", "x"),
     ] {
         let text = format!(
             r#"{EX_HEAD}><rdf:Description rdf:about="http://example.org/s" rdf:{attr}="{value}"><ex:p rdf:{attr}="{value}" rdf:resource="http://example.org/o"/></rdf:Description></rdf:RDF>"#
@@ -1783,6 +1878,80 @@ fn withdrawn_rdf_attributes_are_errors() {
             "{attr}"
         );
     }
+}
+
+/// A1/S4/S4-4 (decision 11-B): `rdf:RDF` takes `xml:lang`, `xml:base`,
+/// `its:` and `rdf:version` only (RDF 1.2 XML Syntax 7.2.9); any other
+/// attribute is an error, and gives nothing.
+#[test]
+fn attributes_on_rdf_rdf_are_errors() {
+    let text = format!(
+        r#"{EX_HEAD} rdf:about="http://example.org/x" ex:p="v"><rdf:Description rdf:about="http://example.org/s" ex:q="w"/></rdf:RDF>"#
+    );
+    let p = parse(&text, None);
+    spans_hold(&text, &p);
+    assert_eq!(
+        errors_at(&text, &p),
+        [("rdfxml-syntax", "rdf:about"), ("rdfxml-syntax", "ex:p")]
+    );
+    assert_eq!(
+        lines_of(&p),
+        ["<http://example.org/s> <http://example.org/q> \"w\""]
+    );
+}
+
+/// Each `rdf:` name of RDF/XML (7.2.2 to 7.2.5: the syntax terms, the node
+/// element name, `rdf:li` and the withdrawn terms) where the syntax refuses
+/// it, as a property attribute and on `rdf:RDF`: its error, or the triple
+/// a property attribute gives.
+#[test]
+fn every_rdf_name_is_refused_where_the_syntax_refuses_it() {
+    // (name, errors and triples as a property attribute of a node element,
+    // errors on `rdf:RDF`)
+    let rows: [(&str, usize, usize, usize); 19] = [
+        ("RDF", 1, 0, 1),
+        ("Description", 1, 0, 1),
+        ("li", 1, 0, 1),
+        ("aboutEach", 1, 0, 1),
+        ("aboutEachPrefix", 1, 0, 1),
+        ("bagID", 1, 0, 1),
+        ("ID", 1, 0, 1),
+        // Twice on one element: an XML error.
+        ("about", 1, 0, 1),
+        ("nodeID", 1, 0, 1),
+        ("resource", 1, 0, 1),
+        ("datatype", 1, 0, 1),
+        ("parseType", 1, 0, 1),
+        ("annotation", 1, 0, 1),
+        ("annotationNodeID", 1, 0, 1),
+        ("version", 0, 0, 0),
+        ("type", 0, 1, 1),
+        ("value", 0, 1, 1),
+        ("first", 0, 1, 1),
+        ("_1", 0, 1, 1),
+    ];
+    let mut got = Vec::new();
+    for (name, ..) in rows {
+        let value = if name == "version" {
+            "1.2"
+        } else {
+            "http://example.org/v"
+        };
+        let attr = format!(r#"rdf:{name}="{value}""#);
+        let text = format!(
+            r#"{EX_HEAD}><rdf:Description rdf:about="http://example.org/s" {attr}/></rdf:RDF>"#
+        );
+        let p = parse(&text, None);
+        spans_hold(&text, &p);
+        let on_node = (p.errors.len(), p.triples.len());
+        let text = format!(
+            r#"{EX_HEAD} {attr}><rdf:Description rdf:about="http://example.org/s"/></rdf:RDF>"#
+        );
+        let p = parse(&text, None);
+        spans_hold(&text, &p);
+        got.push((name, on_node.0, on_node.1, p.errors.len()));
+    }
+    assert_eq!(got, rows);
 }
 
 /// RDF 1.2 XML Syntax 6.2.15 to 6.2.22: a property element takes

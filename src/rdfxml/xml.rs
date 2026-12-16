@@ -831,6 +831,11 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// The spans of the document's comments read so far, in order.
+    pub(crate) fn comments(&self) -> &[Span] {
+        &self.comments
+    }
+
     /// The errors and the comment spans, once the scan is over.
     pub(crate) fn finish(self) -> (Vec<SyntaxError>, Vec<Span>) {
         (self.errors, self.comments)
