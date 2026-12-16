@@ -873,6 +873,14 @@ fn path_variable_has_either_sigil_and_strings_keep_their_text() {
     )
     .unwrap();
     assert_eq!((n, failures), (1, 0));
+    // A PATH outside the predicate position is the path's text there: the
+    // query does not parse, a failure.
+    let (n, _, failures) = report(
+        "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:sparql [ sh:select \"SELECT $this ?PATH WHERE { $this ?PATH ?o }\" ] ] .\nex:a ex:p 1 .",
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!((n, failures), (0, 1));
 }
 
 /// Issue #165: a SPARQL constraint reads the data graph as a set, so a
