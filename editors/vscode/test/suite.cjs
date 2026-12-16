@@ -497,6 +497,35 @@ check("a reveal from the graph opens the file at the range, and an edit refreshe
   }
 })
 
+check("a node's error mark goes when its file is fixed: the graph's answer lists the file with no diagnostics", async () => {
+  const api = await graphApi()
+  const probe = api.graph()
+  assert.ok(probe, "the graph panel is not open")
+  const uri = vscode.Uri.file(path.join(ws, "org.ttl"))
+  const key = uri.toString()
+  let id = 1_000_000
+  // Asks the way the page does, and reads the diagnostics sent with the answer.
+  const ask = async () => (await probe.receive({ type: "request", id: id++, method: "turtle/graph", params: { layout: { iterations: 0 } } }), probe.diagnostics[key])
+  const doc = await vscode.workspace.openTextDocument(uri)
+  const clean = doc.getText()
+  const whole = () => new vscode.Range(new vscode.Position(0, 0), doc.positionAt(doc.getText().length))
+  const broken = new vscode.WorkspaceEdit()
+  broken.replace(uri, whole(), `${clean}ex:broken ex:p .\n`)
+  assert.ok(await vscode.workspace.applyEdit(broken))
+  try {
+    await until("an error mark on org.ttl", async () => (await ask())?.some((d) => d.severity === 1))
+    const fixed = new vscode.WorkspaceEdit()
+    fixed.replace(uri, whole(), clean)
+    assert.ok(await vscode.workspace.applyEdit(fixed))
+    let last
+    await until("org.ttl with no diagnostics in the answer", async () => (last = await ask())?.length === 0, 5000).catch((err) => {
+      throw new Error(`${err.message}; last answer for org.ttl: ${JSON.stringify(last)}`)
+    })
+  } finally {
+    await doc.save()
+  }
+})
+
 check("closing the graph panel disposes it", async () => {
   const api = await graphApi()
   assert.ok(await vscode.window.tabGroups.close(graphTabs()), "the tab did not close")
