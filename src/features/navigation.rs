@@ -1040,7 +1040,6 @@ fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri,
         // and has no reference, so no statement the parse kept holds it
         // ([`recovered_names`] reads the same).
         let tokens = a.tokens_or_lexed();
-        let mut scope = Sweep::new(a);
         let mut skipped = Vec::new();
         for c in spans.iter().filter(|c| !held(c)) {
             let k = tokens.partition_point(|t| t.start as usize <= c.0);
@@ -1055,7 +1054,7 @@ fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri,
             }
             let text = &a.text[from..to];
             let relative = text.strip_prefix('<').is_some_and(|r| !has_scheme(r));
-            if relative || token_iri(text, scope.at(t.start), base).as_deref() != Some(&*old) {
+            if relative || !reads(a, t.start, text, &old, base) {
                 return false;
             }
             skipped.push((from, to, false));
@@ -1065,7 +1064,6 @@ fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri,
         names.dedup_by_key(|&mut (start, end, _)| (start, end));
     }
     let references = names.iter().filter(|n| n.2).count();
-    let mut scope = Sweep::new(a);
     let (mut edited, mut i) = (0, 0);
     while let Some(&(start, end, _)) = spans.get(i) {
         // The token the edit is in, and its text with every edit in it made
@@ -1092,11 +1090,40 @@ fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri,
         if !absolute || !one_token(a, from, to, &token) {
             return false;
         }
-        if token_iri(&token, scope.at(from as u32), base).as_deref() != Some(new.as_str()) {
+        if !reads(a, from as u32, &token, &new, base) {
             return false;
         }
     }
     edited == references
+}
+
+/// Whether Turtle-family token `token`, written at `offset` of `a`, reads
+/// `iri` as the parse reads it ([`token_iri`], with the prefixes in scope
+/// there): an IRI or a prefixed name with no escape is compared in place,
+/// with no copy of the prefixes.
+fn reads(a: &Analysis, offset: u32, token: &str, iri: &str, base: Option<&str>) -> bool {
+    if !token.contains('\\') {
+        let bracketed = token.strip_prefix('<').and_then(|t| t.strip_suffix('>'));
+        match bracketed {
+            Some(raw) if has_scheme(raw) && !raw.contains("/.") && !raw.contains(":.") => {
+                return raw == iri;
+            }
+            Some(_) => {}
+            None => {
+                let Some((prefix, local)) = token.split_once(':') else {
+                    return false;
+                };
+                let declared = (a.parsed.prefixes.iter().rev())
+                    .find(|p| p.name == prefix && p.span.end <= offset);
+                let ns = match declared {
+                    Some(p) => Some(p.iri.as_str()),
+                    None => a.external.get(prefix).map(String::as_str),
+                };
+                return ns.is_some_and(|ns| iri.strip_prefix(ns) == Some(local));
+            }
+        }
+    }
+    token_iri(token, &Scope::at(a, offset), base).as_deref() == Some(iri)
 }
 
 /// Whether the token after `before` is a declaration's prefix name or
@@ -1126,17 +1153,33 @@ fn declares(before: &[crate::syntax::lexer::Token]) -> bool {
 /// starts after it (a blank, `;`, `,`, `)`, `]`, `}`, a `.` before a blank,
 /// or anything after `>`).
 fn one_token(a: &Analysis, start: usize, end: usize, text: &str) -> bool {
-    let tokens = a.parsed.syntax.tokens(text);
-    let [t] = tokens.as_slice() else {
-        return false;
+    // A plain prefixed name (ASCII letters, digits, `_` and `-`) is one
+    // name token as written; anything else is lexed.
+    let word = |w: &str| {
+        w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     };
-    let whole = t.start == 0 && t.end as usize == text.len() && t.error().is_none();
-    if !whole || !matches!(t.kind, LexKind::Iri | LexKind::PName) {
-        return false;
-    }
+    let plain = text.split_once(':').is_some_and(|(prefix, local)| {
+        let starts = |w: &str, f: fn(&u8) -> bool| w.as_bytes().first().is_some_and(f);
+        (prefix.is_empty() || (starts(prefix, u8::is_ascii_alphabetic) && word(prefix)))
+            && starts(local, |b| b.is_ascii_alphanumeric() || *b == b'_')
+            && word(local)
+    });
+    let iri = if plain {
+        false
+    } else {
+        let tokens = a.parsed.syntax.tokens(text);
+        let [t] = tokens.as_slice() else {
+            return false;
+        };
+        let whole = t.start == 0 && t.end as usize == text.len() && t.error().is_none();
+        if !whole || !matches!(t.kind, LexKind::Iri | LexKind::PName) {
+            return false;
+        }
+        t.kind == LexKind::Iri
+    };
     let blank = |c: Option<char>| c.is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
     let (before, rest) = (&a.text[..start], &a.text[end..]);
-    let iri = t.kind == LexKind::Iri;
     let opens = (iri && a.text[start..].starts_with('<'))
         || blank(before.chars().next_back())
         || (before.ends_with(['(', '[', '{', ',', ';'])
@@ -1486,10 +1529,15 @@ pub(crate) fn rename_term(
         }
         if !reps.is_empty() {
             let uri = edited_uri(&other.uri)?;
-            changes
-                .entry(uri)
-                .or_default()
-                .extend(text_edits(other, enc, reps));
+            // The edits as they are, unless a JSON-LD rename gave some.
+            match changes.entry(uri) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(text_edits(other, enc, reps));
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    e.get_mut().extend(text_edits(other, enc, reps));
+                }
+            }
         }
         embedded::term_rename(other, k, enc, old, new_iri, changes)?;
     }
@@ -1606,7 +1654,10 @@ pub(crate) fn said_without_text(iri: &str) -> bool {
 /// or for the subject in its statement ([`said_without_text`]). The first
 /// such place.
 fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
-    let iri = Iri::get(old).filter(|_| said_without_text(old))?;
+    if !said_without_text(old) {
+        return None;
+    }
+    let iri = Iri::get(old)?;
     let written = a
         .refs_of(old)
         .filter(|r| matches!(r.form, Form::Iri | Form::PName { .. }));

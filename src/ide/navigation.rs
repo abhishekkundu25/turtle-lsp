@@ -410,9 +410,16 @@ impl Session<'_> {
             docs.push((doc, after, spans));
         }
         let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
-        // The documents read again so far, by URI.
-        let mut listed: FxHashSet<String> =
-            docs.iter().map(|(d, ..)| d.uri().to_string()).collect();
+        // The documents read again so far, by URI: made only when a
+        // prefixes.ttl or a context file is edited, for the documents it
+        // serves.
+        let users: Vec<String> = (contexts.keys())
+            .flat_map(|u| self.ws.context_users_of(u))
+            .collect();
+        let mut listed: FxHashSet<String> = match rebound.is_empty() && users.is_empty() {
+            true => FxHashSet::default(),
+            false => docs.iter().map(|(d, ..)| d.uri().to_string()).collect(),
+        };
         if !rebound.is_empty() {
             let k = self.ws.knowledge();
             let mut served: Vec<Doc> = (k.docs())
@@ -429,9 +436,6 @@ impl Session<'_> {
                 }
             }
         }
-        let users: Vec<String> = (contexts.keys())
-            .flat_map(|u| self.ws.context_users_of(u))
-            .collect();
         for u in users {
             // A view of a file is no part of the workspace's graph.
             if !is_view(&u)
