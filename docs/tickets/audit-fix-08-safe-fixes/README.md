@@ -27,7 +27,7 @@ class test the ticket or the oracle ticket names.
 | 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | todo | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
 | 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | todo | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
 | 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | todo | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
-| 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | todo | — | `src/imports/mod.rs` (~:613-640) |
+| 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | done | — | `src/imports/mod.rs` (~:613-640) |
 | 09 | [The fix oracle](09-fix-oracle.md) | — | todo | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
 | 10 | [Close-out, PR 08](10-close-out.md) | — | todo | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
