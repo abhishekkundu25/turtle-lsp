@@ -338,9 +338,11 @@ impl Session<'_> {
     /// it edits.
     fn verify(&mut self, edit: &WorkspaceEdit, effect: Effect) -> Result<(), String> {
         let enc = self.enc;
-        // Each document to read again, with its text after the edit
-        // (`None`: the edit leaves its text as it is).
-        let mut docs: Vec<(Doc, Option<String>)> = Vec::new();
+        // Each document to read again, with its text after the edit when
+        // this reads it, and the edits (`None` and none: the edit leaves its
+        // text as it is; a Turtle-family text is made from the edits only
+        // when it is parsed again).
+        let mut docs: Vec<(Doc, Option<String>, Vec<navigation::Cut>)> = Vec::new();
         // Each edited prefixes.ttl with the prefixes it binds otherwise.
         let mut rebound: Vec<(PathBuf, Rebound)> = Vec::new();
         // Each edited JSON-LD document, as a context file is asked for.
@@ -358,8 +360,11 @@ impl Session<'_> {
                     let Some(text) = path.and_then(|p| crate::workspace::read_text(&p)) else {
                         continue;
                     };
+                    let mut starts = crate::analysis::LineStarts::new(&text);
+                    let at = |p| Some(starts.offset(&text, enc, p));
                     if prefix_file.is_none() {
-                        let after = navigation::edited(&text, enc, edits)?;
+                        let spans = navigation::edit_spans(edits, at)?;
+                        let after = navigation::edited(&text, &spans);
                         contexts.insert(file_key(&u), Arc::from(after));
                         continue;
                     }
@@ -371,21 +376,26 @@ impl Session<'_> {
                     )))
                 }
             };
-            let after = navigation::edited(doc.text(), enc, edits)?;
-            if let Doc::Rdf(a) = &doc {
+            let spans = navigation::edit_spans(edits, |p| doc.offset(enc, p))?;
+            let read = match &doc {
+                Doc::Rdf(a) => a.parsed.syntax == Syntax::JsonLd || prefix_file.is_some(),
+                Doc::Sparql(_) => true,
+            };
+            let after = read.then(|| navigation::edited(doc.text(), &spans));
+            if let (Doc::Rdf(a), Some(after)) = (&doc, &after) {
                 if a.parsed.syntax == Syntax::JsonLd {
                     contexts.insert(file_key(&u), Arc::from(after.as_str()));
                 }
                 if let Some(path) = prefix_file {
                     let was = self.ws.over_settings(&a.text, &u);
-                    let now = self.ws.over_settings(&after, &u);
+                    let now = self.ws.over_settings(after, &u);
                     let names = was.keys().chain(now.keys());
                     let changed = names.filter(|n| was.get(*n) != now.get(*n));
                     let changed = changed.map(|n| (n.clone(), now.get(n).cloned()));
                     rebound.push((path, changed.collect::<FxHashMap<_, _>>()));
                 }
             }
-            docs.push((doc, Some(after)));
+            docs.push((doc, after, spans));
         }
         let mut dirs: FxHashMap<PathBuf, Option<PathBuf>> = FxHashMap::default();
         if !rebound.is_empty() {
@@ -398,9 +408,9 @@ impl Session<'_> {
             for doc in served {
                 let changed = self.rebound_for(doc.uri(), &rebound, &mut dirs);
                 if changed.is_some_and(|c| c.keys().any(|n| doc.names_prefix(n)))
-                    && !docs.iter().any(|(d, _)| d.uri() == doc.uri())
+                    && !docs.iter().any(|(d, ..)| d.uri() == doc.uri())
                 {
-                    docs.push((doc, None));
+                    docs.push((doc, None, Vec::new()));
                 }
             }
         }
@@ -410,15 +420,14 @@ impl Session<'_> {
         for u in users {
             // A view of a file is no part of the workspace's graph.
             if !is_view(&u)
-                && !docs.iter().any(|(d, _)| d.uri() == u)
+                && !docs.iter().any(|(d, ..)| d.uri() == u)
                 && let Some((_, doc @ Doc::Rdf(_))) = self.find(&u)
             {
-                docs.push((doc, None));
+                docs.push((doc, None, Vec::new()));
             }
         }
         let mut renamed = Vec::with_capacity(docs.len());
-        for (doc, after) in &docs {
-            let after = after.as_deref().unwrap_or(doc.text());
+        for (doc, after, spans) in &docs {
             // The prefixes from outside, with those its prefixes.ttl binds
             // otherwise now.
             let external = |was: &Arc<PrefixMap>, changed: Option<&Rebound>| match changed {
@@ -436,8 +445,14 @@ impl Session<'_> {
             };
             let changed = self.rebound_for(doc.uri(), &rebound, &mut dirs);
             renamed.push(match doc {
-                Doc::Rdf(a) => navigation::Renamed::Rdf(a, after, external(&a.external, changed)),
+                Doc::Rdf(a) => navigation::Renamed::Rdf(
+                    a,
+                    after.as_deref(),
+                    external(&a.external, changed),
+                    spans,
+                ),
                 Doc::Sparql(q) => {
+                    let after = after.as_deref().unwrap_or(q.text());
                     navigation::Renamed::Sparql(q, after, external(&q.external, changed))
                 }
             });
@@ -595,6 +610,14 @@ impl Doc {
         match self {
             Doc::Rdf(a) => &a.text,
             Doc::Sparql(q) => q.text(),
+        }
+    }
+
+    /// The byte offset of `pos`, from the line index of the analysis.
+    fn offset(&self, enc: Encoding, pos: Position) -> Option<u32> {
+        match self {
+            Doc::Rdf(a) => a.offset(enc, pos),
+            Doc::Sparql(q) => q.offset(enc, pos),
         }
     }
 

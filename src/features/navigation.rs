@@ -4,10 +4,11 @@
 
 use super::embedded;
 use super::prefixes::{Binding, Scope, Sweep, binding, recovered_names, uses_of};
-use crate::analysis::{Analysis, Encoding, LineStarts, SparqlAnalysis};
+use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
 use crate::rdfxml::rename as rdfxml_rename;
+use crate::syntax::lexer::Kind as LexKind;
 use crate::syntax::names::{is_pn_local, is_pn_prefix};
 use crate::syntax::{
     Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError, has_scheme,
@@ -800,37 +801,54 @@ fn prefix_plan<'a>(
 type PrefixPlan<'a> = Vec<(&'a Analysis, bool, Vec<Span>)>;
 
 /// A document as a rename leaves it, for [`verified`]: its analysis before,
-/// its text after, and the prefixes it then takes from outside (its
-/// prefixes.ttl and the settings).
+/// its text after, the prefixes it then takes from outside (its
+/// prefixes.ttl and the settings). An RDF document has the edits that make
+/// its text ([`edit_spans`]; none for one the rename reads again unedited),
+/// and the text after when the caller has made it.
 pub(crate) enum Renamed<'a> {
-    Rdf(&'a Analysis, &'a str, Arc<PrefixMap>),
+    Rdf(&'a Analysis, Option<&'a str>, Arc<PrefixMap>, &'a [Cut<'a>]),
     Sparql(&'a SparqlAnalysis, &'a str, Arc<PrefixMap>),
 }
 
-/// `text` with the `edits` of a rename applied (their positions in `enc`),
-/// an edit written twice applied once. `Err` when two of them overlap,
-/// which no client applies.
-pub(crate) fn edited(text: &str, enc: Encoding, edits: &[TextEdit]) -> Result<String, String> {
-    let mut starts = LineStarts::new(text);
-    let mut at = |p| starts.offset(text, enc, p) as usize;
-    let mut spans: Vec<(usize, usize, &str)> = edits
-        .iter()
-        .map(|e| (at(e.range.start), at(e.range.end), e.new_text.as_str()))
-        .collect();
+/// An edit of a text, in bytes: `.0..1` becomes `.2`.
+pub(crate) type Cut<'e> = (usize, usize, &'e str);
+
+/// The `edits` of a rename in bytes of the text, which `at` gives for a
+/// position, sorted, an edit written twice once. `Err` when two of them
+/// overlap, which no client applies, or one is not in the text.
+pub(crate) fn edit_spans<'e>(
+    edits: &'e [TextEdit],
+    mut at: impl FnMut(Position) -> Option<u32>,
+) -> Result<Vec<Cut<'e>>, String> {
+    let mut at = |p| {
+        at(p)
+            .map(|o| o as usize)
+            .ok_or("can't rename: an edit is not in the text")
+    };
+    let mut spans: Vec<Cut> = Vec::with_capacity(edits.len());
+    for e in edits {
+        spans.push((at(e.range.start)?, at(e.range.end)?, e.new_text.as_str()));
+    }
     spans.sort_unstable();
     spans.dedup();
+    let overlap = |w: &[Cut]| w[1].0 < w[0].1;
+    if spans.iter().any(|(start, end, _)| end < start) || spans.windows(2).any(overlap) {
+        return Err("can't rename: two edits of the rename overlap".into());
+    }
+    Ok(spans)
+}
+
+/// `text` with `spans` ([`edit_spans`]) made.
+pub(crate) fn edited(text: &str, spans: &[Cut]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
-    for (start, end, new) in spans {
-        if start < done || end < start {
-            return Err("can't rename: two edits of the rename overlap".into());
-        }
+    for &(start, end, new) in spans {
         out.push_str(&text[done..start]);
         out.push_str(new);
         done = end;
     }
     out.push_str(&text[done..]);
-    Ok(out)
+    out
 }
 
 /// Whether a rename keeps its promise: each of `docs` (the documents it
@@ -851,9 +869,28 @@ pub(crate) fn verified(
     effect: rdfxml_rename::Effect,
     loader: &dyn crate::jsonld::ContextLoader,
 ) -> Result<(), String> {
-    let wrong = |d: &Renamed| -> Option<String> {
+    // A document its tokens prove needs no parse; the others are parsed at
+    // the same time.
+    let proved = |d: &&Renamed| match (d, effect) {
+        (Renamed::Rdf(a, _, external, spans), rdfxml_rename::Effect::Maps(old, new)) => {
+            proved_by_tokens(a, spans, external, old, new)
+        }
+        _ => false,
+    };
+    let docs: Vec<&Renamed> = docs.iter().filter(|d| !proved(d)).collect();
+    let wrong = |d: &&Renamed| -> Option<String> {
         let (uri, kept) = match d {
-            Renamed::Rdf(a, after, external) => {
+            Renamed::Rdf(a, after, external, spans) => {
+                #[cfg(test)]
+                REPARSED.with(|c| c.set(c.get() + 1));
+                let made;
+                let after = match after {
+                    Some(after) => *after,
+                    None => {
+                        made = edited(&a.text, spans);
+                        made.as_str()
+                    }
+                };
                 let reparsed = match a.parsed.syntax {
                     Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => return None,
                     Syntax::JsonLd => {
@@ -889,11 +926,184 @@ pub(crate) fn verified(
         };
         kept.err().map(|r| refused(uri, r))
     };
-    match docs {
+    match docs.as_slice() {
+        [] => None,
         [one] => wrong(one),
         many => many.par_iter().find_map_first(wrong),
     }
     .map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// RDF documents this thread's [`verified`] has parsed again.
+    static REPARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the term rename of `old` to `new` that made `spans` in `a` (a
+/// Turtle or TriG document, its prefixes from outside now `external`) is
+/// proved by its tokens: `a` then reads as before with `new` for `old`, and
+/// needs no second parse. It is when the prefixes from outside are as they
+/// were and the edits in each token they touch turn one token that reads
+/// `old` (a reference of the parse, or a name of a statement error
+/// recovery skipped, [`recovered_uses`]) into one IRI or prefixed-name
+/// token that reads `new` with the prefixes in force there, an absolute
+/// IRI or a prefixed name, which the text around it leaves one token
+/// ([`one_token`]); and every reference of `old`, all of them IRIs or
+/// prefixed names, is edited. The
+/// tokens are then those of before but these, of the same kinds: the same
+/// statements, with `new` where `old` was. The vocabulary a production
+/// implies with no token of its own (`a`, a collection, a literal's
+/// datatype) is RDF's or XSD's: a rename of these is not proved.
+fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri, new: Iri) -> bool {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    let outside = |i: Iri| i.starts_with(RDF) || i.starts_with(XSD);
+    if !matches!(a.parsed.syntax, Syntax::Turtle | Syntax::TriG)
+        || spans.is_empty()
+        || *external != *a.external
+        || outside(old)
+        || outside(new)
+    {
+        return false;
+    }
+    // The tokens that read `old`: each reference (true), and with a syntax
+    // error the names of the skipped statements.
+    let mut names: Vec<(usize, usize, bool)> = Vec::new();
+    for r in a.refs_of(&old) {
+        if !matches!(r.form, Form::Iri | Form::PName { .. }) {
+            return false;
+        }
+        names.push((r.span.start as usize, r.span.end as usize, true));
+    }
+    // An edit no reference holds: with a syntax error, it may be in a name
+    // of a skipped statement.
+    names.sort_unstable();
+    let held = |c: &Cut| {
+        let k = names.partition_point(|n| n.0 <= c.0);
+        k.checked_sub(1).is_some_and(|k| c.1 <= names[k].1)
+    };
+    let errors = a
+        .parsed
+        .errors
+        .iter()
+        .any(|e| e.severity == Severity::Error);
+    let base = a
+        .parsed
+        .base
+        .as_deref()
+        .or(a.parsed.document_base.as_deref());
+    if errors && !spans.iter().all(held) {
+        // The token of each: a name, no declaration's, that reads `old`
+        // and has no reference, so no statement the parse kept holds it
+        // ([`recovered_names`] reads the same).
+        let tokens = a.tokens_or_lexed();
+        let mut scope = Sweep::new(a);
+        let mut skipped = Vec::new();
+        for c in spans.iter().filter(|c| !held(c)) {
+            let k = tokens.partition_point(|t| t.start as usize <= c.0);
+            let Some(k) = k.checked_sub(1) else {
+                return false;
+            };
+            let t = tokens[k];
+            let (from, to) = (t.start as usize, t.end as usize);
+            let name = matches!(t.kind, LexKind::Iri | LexKind::PName);
+            if c.1 > to || !name || declares(&tokens[..k]) {
+                return false;
+            }
+            let text = &a.text[from..to];
+            let relative = text.strip_prefix('<').is_some_and(|r| !has_scheme(r));
+            if relative || token_iri(text, scope.at(t.start), base).as_deref() != Some(&*old) {
+                return false;
+            }
+            skipped.push((from, to, false));
+        }
+        names.extend(skipped);
+        names.sort_unstable();
+        names.dedup_by_key(|&mut (start, end, _)| (start, end));
+    }
+    let references = names.iter().filter(|n| n.2).count();
+    let mut scope = Sweep::new(a);
+    let (mut edited, mut i) = (0, 0);
+    while let Some(&(start, end, _)) = spans.get(i) {
+        // The token the edit is in, and its text with every edit in it made
+        // (a rename writes only what differs).
+        let k = names.partition_point(|n| n.0 <= start);
+        let Some(&(from, to, reference)) = k.checked_sub(1).map(|k| &names[k]) else {
+            return false;
+        };
+        if end > to {
+            return false;
+        }
+        let mut token = String::new();
+        let mut at = from;
+        while let Some(&(s, e, text)) = spans.get(i).filter(|c| c.0 >= from && c.1 <= to) {
+            token.push_str(&a.text[at..s]);
+            token.push_str(text);
+            (at, i) = (e, i + 1);
+        }
+        token.push_str(&a.text[at..to]);
+        edited += usize::from(reference);
+        // A relative IRI reads with the base in force there, which the
+        // last `@base` may not be.
+        let absolute = token.strip_prefix('<').is_none_or(has_scheme);
+        if !absolute || !one_token(a, from, to, &token) {
+            return false;
+        }
+        if token_iri(&token, scope.at(from as u32), base).as_deref() != Some(new.as_str()) {
+            return false;
+        }
+    }
+    edited == references
+}
+
+/// Whether the token after `before` is a declaration's prefix name or
+/// IRI, or a base IRI.
+fn declares(before: &[crate::syntax::lexer::Token]) -> bool {
+    use LexKind::{BaseDirective, Comment, PName, PrefixDirective, SparqlBase, SparqlPrefix};
+    let mut kinds = before
+        .iter()
+        .rev()
+        .map(|t| t.kind)
+        .filter(|k| *k != Comment);
+    matches!(
+        (kinds.next(), kinds.next()),
+        (
+            Some(PrefixDirective | SparqlPrefix | BaseDirective | SparqlBase),
+            _
+        ) | (Some(PName), Some(PrefixDirective | SparqlPrefix))
+    )
+}
+
+/// Whether `text`, written for the token at bytes `start..end` of `a`, is
+/// one IRI or prefixed-name token there, and the tokens around it are as
+/// they were. The lexer reads no state from one token to the next, and
+/// none reads past a blank; so the text must lex alone as that one token,
+/// and stand where a token ends before it (a blank, `(`, `[`, `{`, `,`,
+/// `;`, `^^`, or an IRI for an IRI) and where one starts after it (a blank,
+/// `;`, `,`, `)`, `]`, `}`, a `.` before a blank, or anything after `>`).
+fn one_token(a: &Analysis, start: usize, end: usize, text: &str) -> bool {
+    let tokens = a.parsed.syntax.tokens(text);
+    let [t] = tokens.as_slice() else {
+        return false;
+    };
+    let whole = t.start == 0 && t.end as usize == text.len() && t.error().is_none();
+    if !whole || !matches!(t.kind, LexKind::Iri | LexKind::PName) {
+        return false;
+    }
+    let blank = |c: Option<char>| c.is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let (before, rest) = (&a.text[..start], &a.text[end..]);
+    let iri = t.kind == LexKind::Iri;
+    let opens = (iri && a.text[start..].starts_with('<'))
+        || blank(before.chars().next_back())
+        || before.ends_with(['(', '[', '{', ',', ';'])
+        || before.ends_with("^^");
+    let next = rest.chars().next();
+    let closes = iri
+        || blank(next)
+        || matches!(next, Some(';' | ',' | ')' | ']' | '}'))
+        || (next == Some('.') && blank(rest[1..].chars().next()));
+    opens && closes
 }
 
 /// An error of `after` that `before` does not have, when it has more
@@ -1531,6 +1741,123 @@ mod tests {
         ] {
             assert!(renamed_iri(old, name, &prefixes).is_ok(), "{name}");
         }
+    }
+
+    /// The read-back check of `text` (file:///w/a.ttl) after the term
+    /// rename of `old` to `new` made `edits` (each the first `needle` after
+    /// the one before, and its new text): its answer, whether the tokens
+    /// proved it, and how many parses it made.
+    fn read_back(
+        text: &str,
+        edits: &[(&str, &str)],
+        old: &str,
+        new: &str,
+    ) -> (Result<(), String>, bool, usize) {
+        let a = Analysis::new("file:///w/a.ttl".into(), text, Arc::default(), true);
+        let mut spans = Vec::new();
+        let mut from = 0;
+        for (needle, written) in edits {
+            let at = from + text[from..].find(needle).unwrap();
+            spans.push((at, at + needle.len(), *written));
+            from = at + needle.len();
+        }
+        let (old, new) = (Iri::intern(old), Iri::intern(new));
+        let proved = proved_by_tokens(&a, &spans, &a.external, old, new);
+        let before = REPARSED.with(|c| c.get());
+        let docs = [Renamed::Rdf(&a, None, a.external.clone(), &spans)];
+        let effect = rdfxml_rename::Effect::Maps(old, new);
+        let got = verified(&docs, effect, &crate::jsonld::NoNetwork::default());
+        (got, proved, REPARSED.with(|c| c.get()) - before)
+    }
+
+    /// A term rename whose edits each replace one token by one token that
+    /// reads the new IRI is read back with no parse; one the tokens do not
+    /// prove is parsed again and answered as before: refused where the
+    /// graph changes. The cases the proof must not take: a new name that
+    /// lexes as two tokens, a prefix not declared there, an edit in a
+    /// string, in a comment or in a prefix declaration, a name glued to the
+    /// next one by a `.`, a use left as it was, a relative IRI.
+    #[test]
+    fn a_term_rename_proved_by_its_tokens_is_not_parsed_again() {
+        const HEAD: &str = "@prefix ex: <http://example.org/> .\n";
+        let (old, new) = ("http://example.org/old", "http://example.org/new");
+        let text = format!(
+            "{HEAD}ex:old ex:p <http://example.org/old>, ex:o ;\n  ex:q (ex:old) .\nex:s ex:p \"1\"^^ex:old .\n"
+        );
+        let all = [
+            ("ex:old", "ex:new"),
+            ("<http://example.org/old>", "ex:new"),
+            ("ex:old", "<http://example.org/new>"),
+            ("ex:old", "ex:new"),
+        ];
+        assert_eq!(read_back(&text, &all, old, new), (Ok(()), true, 0));
+        // A rename writes only what differs, inside the token.
+        let short = format!("{HEAD}ex:old ex:p ex:old .\n");
+        let inside = [("old", "new"), ("old", "new")];
+        assert_eq!(read_back(&short, &inside, old, new), (Ok(()), true, 0));
+        // An edit past the token: parsed, and kept.
+        let past = [("old ex:p", "new ex:p"), ("old", "new")];
+        assert_eq!(read_back(&short, &past, old, new), (Ok(()), false, 1));
+        let refused = |text: &str, edits: &[(&str, &str)], why: &str| {
+            let (got, proved, parses) = read_back(text, edits, old, new);
+            assert!(!proved, "{why}: proved");
+            assert_eq!(parses, 1, "{why}");
+            assert!(got.is_err(), "{why}: {got:?}");
+        };
+        let mut two = all;
+        two[0].1 = "ex:new ex:o";
+        refused(&text, &two, "two tokens");
+        let mut undeclared = all;
+        undeclared[1].1 = "nope:new";
+        refused(&text, &undeclared, "an undeclared prefix");
+        refused(
+            &text,
+            &[("ex:old", "ex:new"), ("<http://example.org/old>", "ex:new")],
+            "a use left",
+        );
+        let string = format!("{HEAD}ex:old ex:p \"ex:old\" .\n");
+        refused(
+            &string,
+            &[("ex:old", "ex:new"), ("ex:old", "ex:new")],
+            "in a string",
+        );
+        let declared = format!("{HEAD}ex:old ex:p ex:o .\n");
+        refused(
+            &declared,
+            &[
+                ("<http://example.org/>", "<http://other.org/>"),
+                ("ex:old", "ex:new"),
+            ],
+            "a prefix declaration",
+        );
+        let glued = format!("{HEAD}ex:s ex:p <http://example.org/old>.ex:t ex:p ex:o .\n");
+        refused(
+            &glued,
+            &[("<http://example.org/old>", "ex:new")],
+            "glued by a dot",
+        );
+        // A comment changes no graph: parsed, and kept.
+        let comment = format!("{HEAD}ex:old ex:p ex:o . # ex:old\n");
+        let edits = [("ex:old", "ex:new"), ("ex:old", "ex:new")];
+        assert_eq!(read_back(&comment, &edits, old, new), (Ok(()), false, 1));
+        // With a syntax error: a name of a skipped statement is proved as a
+        // reference is; the IRI of a declaration is no name.
+        let broken = format!("{HEAD}ex:old ex:p ex:o .\nex:x ex:p ex:o ,, ex:old .\n");
+        let edits = [("ex:old", "ex:new"), ("ex:old", "ex:new")];
+        assert_eq!(read_back(&broken, &edits, old, new), (Ok(()), true, 0));
+        let declaring =
+            format!("{HEAD}@prefix o: <http://example.org/old> .\nex:old ex:p ex:o ,, .\n");
+        let edits = [
+            ("<http://example.org/old>", "<http://example.org/new>"),
+            ("ex:old", "ex:new"),
+        ];
+        assert!(!read_back(&declaring, &edits, old, new).1);
+        // A relative IRI reads with the base in force, which the proof
+        // does not know: parsed.
+        let relative = "<old> <p> <o> .\n";
+        let edits = [("<old>", "<new>")];
+        let got = read_back(relative, &edits, "file:///w/old", "file:///w/new");
+        assert_eq!(got, (Ok(()), false, 1));
     }
 
     /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a

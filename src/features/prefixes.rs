@@ -262,26 +262,32 @@ pub(crate) fn uses_of(a: &Analysis, name: &str) -> Vec<Span> {
 }
 
 /// After a syntax error, calls `f` with each prefixed-name and IRI token
-/// of `a` but those of a declaration (a prefix's name and IRI, a base IRI),
-/// with its prefix for a prefixed name: a statement skipped by error
-/// recovery records no uses or references, but its names are among these.
-/// Without a syntax error nothing is skipped, the recorded uses are all of
-/// them, and `f` is never called: false.
+/// of `a` from the end of the last statement before the first error (the
+/// statements before it are read in full), but those of a declaration (a
+/// prefix's name and IRI, a base IRI), with its prefix for a prefixed name:
+/// a statement skipped by error recovery records no uses or references,
+/// but its names are among these. Without a syntax error nothing is
+/// skipped, the recorded uses are all of them, and `f` is never called:
+/// false.
 pub(crate) fn recovered_names<'a>(
     a: &'a Analysis,
     mut f: impl FnMut(Span, Option<&'a str>),
 ) -> bool {
-    if !a
+    let errors = a
         .parsed
         .errors
         .iter()
-        .any(|e| e.severity == Severity::Error)
-    {
+        .filter(|e| e.severity == Severity::Error);
+    let Some(first) = errors.map(|e| e.span.start).min() else {
         return false;
-    }
+    };
+    let statements = &a.parsed.statements;
+    let read = statements.partition_point(|s| s.span.end <= first);
+    let from = read.checked_sub(1).map_or(0, |i| statements[i].span.end);
+    let tokens = a.tokens_or_lexed();
     // The two tokens before, comments left out.
     let mut before = [Kind::Comment; 2];
-    for t in a.tokens_or_lexed().iter() {
+    for t in &tokens[tokens.partition_point(|t| t.start < from)..] {
         let declared = match before {
             [_, Kind::PrefixDirective | Kind::SparqlPrefix] => t.kind == Kind::PName,
             [Kind::PrefixDirective | Kind::SparqlPrefix, Kind::PName]
