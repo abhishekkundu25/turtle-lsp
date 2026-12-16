@@ -81,16 +81,7 @@ impl Session<'_> {
             Doc::Rdf(a) => a,
             Doc::Sparql(q) => return Some(sparql_features::code_actions(&q, k, enc, p, lazy)),
         };
-        let only = p.context.only.as_deref();
-        let mut actions: Vec<_> = quickfix::code_actions(&a, k, enc, p)
-            .into_iter()
-            .filter(|c| match c {
-                CodeActionOrCommand::CodeAction(c) => {
-                    c.kind.as_ref().is_none_or(|k| refactor::wanted(only, k))
-                }
-                CodeActionOrCommand::Command(_) => true,
-            })
-            .collect();
+        let mut actions = quickfix::code_actions(&a, k, enc, p);
         actions.extend(refactor::code_actions(&a, enc, p, lazy));
         actions.extend(crate::imports::fetch_actions(&a, enc, p));
         Some(actions)

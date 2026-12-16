@@ -1,5 +1,5 @@
-//! Completion in OWL/XML, the one edit turtle-lsp makes in an OWL/XML
-//! document.
+//! Completion in OWL/XML. (Rename edits OWL/XML too, in
+//! `features::navigation`.)
 //!
 //! What may come at the cursor is [`crate::owx::expected`]'s, read from the
 //! elements open there, so it holds while the document is half typed:

@@ -709,6 +709,15 @@ pub fn code_actions(
         actions.extend(fixes.into_iter().map(CodeActionOrCommand::CodeAction));
     }
     actions.extend(fixer.add_all_missing().map(CodeActionOrCommand::CodeAction));
+    // Of the kinds `context.only` asks for, as the other sources filter.
+    let only = params.context.only.as_deref();
+    actions.retain(|c| match c {
+        CodeActionOrCommand::CodeAction(c) => c
+            .kind
+            .as_ref()
+            .is_none_or(|k| super::refactor::wanted(only, k)),
+        CodeActionOrCommand::Command(_) => true,
+    });
     actions
 }
 
@@ -748,6 +757,32 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn only_filters_inside_the_quick_fix_source() {
+        let text = "@prefix a: <http://a/> .\nfoaf:x a:p a:o .\n";
+        let a = Analysis::new("file:///t/doc.ttl".into(), text, Arc::default(), true);
+        let k = Knowledge::default();
+        let asked = |only: Option<Vec<CodeActionKind>>| {
+            let params = CodeActionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: a.uri.parse().unwrap(),
+                },
+                range: Range::default(),
+                context: CodeActionContext {
+                    diagnostics: diagnostics(&a, &k, Encoding::Utf8),
+                    only,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            code_actions(&a, &k, Encoding::Utf8, &params).len()
+        };
+        assert!(asked(None) > 0);
+        assert_eq!(asked(Some(vec![CodeActionKind::QUICKFIX])), asked(None));
+        assert_eq!(asked(Some(vec![CodeActionKind::REFACTOR])), 0);
     }
 
     /// A term whose text is not at its span ([`crate::syntax::Form::Anchor`])

@@ -114,7 +114,7 @@ pub(crate) enum Parsed<T> {
 }
 
 /// The arguments one by one, with `--name=value` split into name and value.
-struct Args<'a> {
+pub(super) struct Args<'a> {
     items: std::slice::Iter<'a, String>,
     /// The value of the last `--name=value`, not yet taken.
     inline: Option<String>,
@@ -122,13 +122,13 @@ struct Args<'a> {
     only_paths: bool,
 }
 
-enum Item {
+pub(super) enum Item {
     Flag(String),
     Path(String),
 }
 
 impl<'a> Args<'a> {
-    fn new(args: &'a [String]) -> Args<'a> {
+    pub(super) fn new(args: &'a [String]) -> Args<'a> {
         Args {
             items: args.iter(),
             inline: None,
@@ -136,7 +136,7 @@ impl<'a> Args<'a> {
         }
     }
 
-    fn next(&mut self) -> Result<Option<Item>, String> {
+    pub(super) fn next(&mut self) -> Result<Option<Item>, String> {
         if let Some(v) = self.inline.take() {
             let flag = "the previous flag";
             return Err(format!("{flag} takes no value (got '{v}')"));
@@ -161,7 +161,7 @@ impl<'a> Args<'a> {
     }
 
     /// The value of `flag`: after `=`, or the next argument.
-    fn value(&mut self, flag: &str) -> Result<String, String> {
+    pub(super) fn value(&mut self, flag: &str) -> Result<String, String> {
         if let Some(v) = self.inline.take() {
             return Ok(v);
         }
@@ -233,7 +233,7 @@ fn stdin(paths: &mut Vec<PathBuf>, name: Option<PathBuf>) -> Result<Option<PathB
     Ok(Some(name))
 }
 
-fn unknown(flag: &str, command: &str) -> String {
+pub(super) fn unknown(flag: &str, command: &str) -> String {
     format!("unknown option '{flag}' (see 'turtle-lsp {command} --help')")
 }
 
