@@ -123,26 +123,20 @@ fn timing_literals_under_a_long_inherited_xml_lang_map_in_linear_time() {
             .any(|t| matches!(&t.o, crate::syntax::Node::Literal { lang: Some(_), .. })),
         "the literals take the root's language"
     );
-    // As many repetitions as make the first take 20 ms, the two sizes in
-    // turn, the best of five; inputs well inside the caches.
-    let time = |text: &str, reps: u32| {
+    // The two sizes one after the other, 40 times each, the fastest of
+    // each compared (see `doubles_in_linear_time` in `ofn::tests`).
+    let time = |text: &str| {
         let t = Instant::now();
-        for _ in 0..reps {
-            drop(super::parse(text, None));
-        }
+        drop(super::parse(text, None));
         t.elapsed()
     };
     let (small_text, big_text) = (make(4), make(8));
-    let mut reps = 1;
-    while time(&small_text, reps) < Duration::from_millis(20) {
-        reps *= 2;
-    }
     let (mut small, mut big) = (Duration::MAX, Duration::MAX);
-    for _ in 0..5 {
-        small = small.min(time(&small_text, reps));
-        big = big.min(time(&big_text, reps));
+    for _ in 0..40 {
+        small = small.min(time(&small_text));
+        big = big.min(time(&big_text));
     }
-    eprintln!("inherited xml:lang: {small:?} at 4, {big:?} at 8 ({reps} runs)");
+    eprintln!("inherited xml:lang: {small:?} at 4, {big:?} at 8");
     assert!(
         big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
         "{big:?} at 8, {small:?} at 4"

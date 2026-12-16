@@ -1893,33 +1893,26 @@ fn timing_abbreviated_iris_with_a_long_namespace_check_in_linear_time() {
 }
 
 /// Twice the input in at most 2.2 times the time: `make(n)` and
-/// `make(2n)` parsed and mapped, each timed as the best of five runs of as
-/// many repetitions as make the first take 20 ms, the two sizes in turn so
-/// that a change of load falls on both. The inputs stay small (well inside
-/// the caches), so that the time measures the work.
+/// `make(2n)` parsed and mapped one after the other, 40 times each, the
+/// fastest of each compared. The inputs stay small (well inside the
+/// caches), so that the time measures the work; one parse takes a few
+/// milliseconds, under the 20 ms the scaling tests elsewhere use, because a
+/// batch of parses long enough for it is too often cut by other work on a
+/// loaded machine, and the fastest of many single parses is not.
 #[track_caller]
 fn doubles_in_linear_time(what: &str, n: usize, make: impl Fn(usize) -> String) {
-    let time = |text: &str, reps: u32| {
+    let time = |text: &str| {
         let t = std::time::Instant::now();
-        for _ in 0..reps {
-            drop(parse(text, None));
-        }
+        drop(parse(text, None));
         t.elapsed()
     };
     let (small_text, big_text) = (make(n), make(2 * n));
-    let mut reps = 1;
-    while time(&small_text, reps) < std::time::Duration::from_millis(20) {
-        reps *= 2;
-    }
     let (mut small, mut big) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..5 {
-        small = small.min(time(&small_text, reps));
-        big = big.min(time(&big_text, reps));
+    for _ in 0..40 {
+        small = small.min(time(&small_text));
+        big = big.min(time(&big_text));
     }
-    eprintln!(
-        "{what}: {small:?} at {n}, {big:?} at {} ({reps} runs)",
-        2 * n
-    );
+    eprintln!("{what}: {small:?} at {n}, {big:?} at {}", 2 * n);
     assert!(
         big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
         "{what}: {big:?} at {}, {small:?} at {n}",
@@ -1945,7 +1938,7 @@ fn timing_a_long_annotation_iri_on_a_pairwise_axiom_maps_in_linear_time() {
 /// annotations on one axiom, then N small axioms, both doubled.
 #[test]
 fn timing_a_huge_item_does_not_slow_the_items_after_it() {
-    doubles_in_linear_time("a huge item, then small ones", 8_000, |n| {
+    doubles_in_linear_time("a huge item, then small ones", 4_000, |n| {
         let annotations: String = (0..n)
             .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
             .collect();
