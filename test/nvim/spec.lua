@@ -86,12 +86,17 @@ end
 local function open(path)
   vim.cmd.edit(vim.fn.fnameescape(path))
   local buf = vim.api.nvim_get_current_buf()
+  -- Initialized, and not one a disable is stopping.
+  local function served()
+    return vim.tbl_filter(function(c)
+      return c.initialized and not c:is_stopped()
+    end, vim.lsp.get_clients({ bufnr = buf, name = "turtle_lsp" }))[1]
+  end
   local attached = vim.wait(TIMEOUT, function()
-    return #vim.lsp.get_clients({ bufnr = buf, name = "turtle_lsp" }) > 0
-      and vim.lsp.get_clients({ bufnr = buf, name = "turtle_lsp" })[1].initialized
+    return served() ~= nil
   end, 20)
   assert(attached, "client did not attach/initialize within timeout")
-  return buf, vim.lsp.get_clients({ bufnr = buf, name = "turtle_lsp" })[1]
+  return buf, served()
 end
 
 local function wait_diagnostics(buf)
@@ -154,6 +159,83 @@ local function problems(diags)
     return d.severity <= vim.diagnostic.severity.WARN
   end, diags)
 end
+
+-- The turtle_lsp clients attached to `b`, started or not, and not stopping.
+local function clients_of(b)
+  return vim.tbl_filter(function(c)
+    return not c:is_stopped()
+  end, vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp", _uninitialized = true }))
+end
+
+-- Disables turtle_lsp and waits until its clients have stopped.
+local function disable()
+  vim.lsp.enable("turtle_lsp", false)
+  assert(vim.wait(TIMEOUT, function()
+    return #vim.tbl_filter(function(c)
+      return not c:is_stopped()
+    end, vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) == 0
+  end, 20), "clients still running after the disable")
+end
+
+-- Enables turtle_lsp as vim.lsp.enable does after startup: this file runs
+-- before VimEnter, when vim.lsp.enable leaves the open buffers alone.
+local function enable()
+  vim.lsp.enable("turtle_lsp")
+  vim.cmd("doautoall <nomodeline> nvim.lsp.enable FileType")
+end
+
+-- The files a rename at `needle` in `b` edits, as paths, sorted.
+local function renamed(b, needle)
+  local edit = request(b, "textDocument/rename", {
+    textDocument = vim.lsp.util.make_text_document_params(b),
+    position = pos_of(b, needle),
+    newName = "http://example.org/Renamed",
+  })
+  local files = {}
+  for uri in pairs(edit and edit.changes or {}) do
+    table.insert(files, vim.fs.normalize(vim.uri_to_fname(uri)))
+  end
+  for _, change in ipairs(edit and edit.documentChanges or {}) do
+    table.insert(files, vim.fs.normalize(vim.uri_to_fname(change.textDocument.uri)))
+  end
+  table.sort(files)
+  return files
+end
+
+-- A new temp folder, by its real path (as the server and vim.fs.root name it).
+local function temp_dir()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  return vim.fs.normalize(vim.uv.fs_realpath(dir))
+end
+
+-- A folder with no root marker above it (the system temp folder).
+local function rootless_dir()
+  local dir = temp_dir()
+  assert(vim.fs.root(dir, vim.lsp.config["turtle_lsp"].root_markers) == nil, "a root marker above " .. dir)
+  return dir
+end
+
+-- Deletes the buffers of the files under `dir`, stops the clients whose
+-- root is there, then deletes `dir`.
+local function wipe_under(dir)
+  local function under(path)
+    return path and vim.startswith(vim.fs.normalize(path) .. "/", dir .. "/")
+  end
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if under(vim.api.nvim_buf_get_name(b)) then
+      vim.api.nvim_buf_delete(b, { force = true })
+    end
+  end
+  for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
+    if under(c.root_dir) then
+      c:stop()
+    end
+  end
+  vim.fn.delete(dir, "rf")
+end
+
+local triple = '<http://example.org/A> <http://example.org/p> "a" .'
 
 ------------------------------------------------------------------------
 
@@ -650,6 +732,30 @@ check("a .owl buffer's client comes back after vim.lsp.enable's FileType handler
   assert(back, "client not attached after FileType")
 end)
 
+check("an ontology buffer open across disable and enable gets its client back", function()
+  local plain = owl_dir .. "/plain.xml"
+  vim.fn.writefile({ "<project/>" }, plain)
+  vim.cmd.edit(vim.fn.fnameescape(plain))
+  local other = vim.api.nvim_get_current_buf()
+  local ok, err = pcall(function()
+    disable()
+    enable()
+    local back = vim.wait(TIMEOUT, function()
+      local cs = clients_of(owl_buf)
+      return #cs == 1 and cs[1].initialized
+    end, 20)
+    assert(back, "clients=" .. #clients_of(owl_buf))
+    assert(#clients_of(other) == 0, "a client attached to plain.xml")
+  end)
+  -- The disable stopped the client of people.ttl too: the last check reads it.
+  if not ok then
+    enable()
+  end
+  buf, client = open(people)
+  vim.api.nvim_buf_delete(other, { force = true })
+  assert(ok, err)
+end)
+
 check("a client's exit report is dropped only for that client's own exit", function()
   local log = ". Check log for errors: lsp.log"
   local errors = {
@@ -712,6 +818,167 @@ check("a .owl buffer's client that exits or is stopped does not come back", func
   vim.api.nvim_buf_delete(owl_buf, { force = true })
   vim.fn.delete(owl_dir, "rf")
   assert(ok, err)
+end)
+
+check("a root lookup that ends after the server was disabled starts nothing", function()
+  local dir = rootless_dir()
+  local saved = vim.lsp.config["turtle_lsp"].root_dir
+  local ok, err = pcall(function()
+    vim.fn.writefile({ '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>' }, dir .. "/late.owl")
+    vim.lsp.config("turtle_lsp", {
+      root_dir = function(_, on_dir)
+        vim.defer_fn(function()
+          on_dir(dir)
+        end, 200)
+      end,
+    })
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/late.owl"))
+    local b = vim.api.nvim_get_current_buf()
+    disable()
+    vim.wait(500)
+    assert(#clients_of(b) == 0, "clients=" .. #clients_of(b))
+  end)
+  vim.lsp.config("turtle_lsp", { root_dir = saved })
+  enable()
+  buf, client = open(people)
+  wipe_under(dir)
+  assert(ok, err)
+end)
+
+check("after any sequence of buffer and server events, each served buffer has the one client of its project", function()
+  local markers = vim.lsp.config["turtle_lsp"].root_markers
+  local saved = vim.lsp.config["turtle_lsp"].root_dir
+  local rdf = '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>'
+  -- The buffer under test: in project a/, or in c/, which is in no project.
+  local kinds = { ttl = { "a/s.ttl", triple }, owl = { "a/s.owl", rdf }, rootless = { "c/s.ttl", triple } }
+  -- A delayed root answers 100 ms after it is asked; its steps run without
+  -- waiting in between. A delayed lookup that ends after a disable or a
+  -- rename starts a client for a .ttl all the same: that start is Neovim's
+  -- (vim.lsp.enable's FileType handler), not the plugin's, so those are
+  -- ontology rows.
+  local sequences = {
+    { "open" },
+    { "open", "saveas" },
+    { "open", "leave" },
+    { "open", "disable" },
+    { "open", "disable", "enable" },
+    { "disable", "open", "enable" },
+    { "open", "bdelete" },
+    { "open", "stop" },
+    { "open", "stop", "enable" },
+    { "open", "saveas", "disable", "enable" },
+    { "delay", "open" },
+    { "delay", "open", "disable", only = "owl" },
+    { "delay", "open", "saveas", only = "owl" },
+  }
+  local failures = {}
+  for _, seq in ipairs(sequences) do
+    for _, kind in ipairs({ "ttl", "owl", "rootless" }) do
+      if not seq.only or seq.only == kind then
+        local row = kind .. ": " .. table.concat(seq, ", ")
+        local base = temp_dir()
+        vim.fn.mkdir(base .. "/a/.git", "p")
+        vim.fn.mkdir(base .. "/b/.git", "p")
+        vim.fn.mkdir(base .. "/c", "p")
+        vim.fn.mkdir(base .. "/d", "p")
+        local rel, text = unpack(kinds[kind])
+        vim.fn.writefile({ text }, base .. "/" .. rel)
+        local name = vim.fs.basename(rel)
+        local b
+        local state = { enabled = true, loaded = false, stopped = false }
+        -- What should be, after the steps so far.
+        local function problem()
+          local cs = (b and vim.api.nvim_buf_is_valid(b)) and clients_of(b) or {}
+          if state.enabled and state.loaded and not state.stopped then
+            if #cs ~= 1 then
+              return #cs .. " clients"
+            end
+            local root = vim.fs.root(b, markers)
+            if cs[1].root_dir ~= root or not cs[1].initialized then
+              return "client of " .. tostring(cs[1].root_dir) .. ", not " .. tostring(root)
+            end
+          elseif #cs > 0 then
+            return #cs .. " clients, expected none"
+          end
+          for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
+            if not c:is_stopped() then
+              if not state.enabled then
+                return "a client while disabled"
+              elseif not c.root_dir and next(c.attached_buffers) == nil then
+                return "a client of no root serves no buffer"
+              end
+            end
+          end
+        end
+        -- A row has 5 s for all its waits, so a red run stays short.
+        local deadline = vim.uv.now() + 5000
+        local function settle()
+          vim.wait(math.max(0, deadline - vim.uv.now()), function()
+            return problem() == nil
+          end, 20)
+        end
+        local ok, err = pcall(function()
+          for _, step in ipairs(seq) do
+            if step == "open" then
+              vim.cmd.edit(vim.fn.fnameescape(base .. "/" .. rel))
+              b = vim.api.nvim_get_current_buf()
+              state.loaded = true
+            elseif step == "saveas" or step == "leave" then
+              vim.api.nvim_buf_call(b, function()
+                vim.cmd("silent saveas " .. vim.fn.fnameescape(base .. (step == "saveas" and "/b/" or "/d/") .. name))
+              end)
+            elseif step == "disable" then
+              vim.lsp.enable("turtle_lsp", false)
+              state.enabled = false
+            elseif step == "enable" then
+              enable()
+              state.enabled, state.stopped = true, false
+            elseif step == "bdelete" then
+              vim.cmd("bdelete! " .. b)
+              state.loaded = false
+            elseif step == "stop" then
+              clients_of(b)[1]:stop()
+              state.stopped = true
+            elseif step == "delay" then
+              vim.lsp.config("turtle_lsp", {
+                root_dir = function(bb, on_dir)
+                  local root = vim.fs.root(bb, markers)
+                  vim.defer_fn(function()
+                    on_dir(root)
+                  end, 100)
+                end,
+              })
+            end
+            if seq[1] ~= "delay" then
+              settle()
+            end
+          end
+          settle()
+          -- And it stays so: a late start would show now.
+          vim.wait(300)
+          local p = problem()
+          assert(not p, p)
+        end)
+        if not ok then
+          table.insert(failures, row .. ": " .. tostring(err))
+        end
+        vim.lsp.config("turtle_lsp", { root_dir = saved })
+        wipe_under(base)
+        if not vim.lsp.is_enabled("turtle_lsp") then
+          enable()
+        end
+        -- The next row starts with every client up (a disable leaves one
+        -- that is still starting).
+        vim.wait(TIMEOUT, function()
+          return #vim.tbl_filter(function(c)
+            return not c.initialized and not c:is_stopped()
+          end, vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) == 0
+        end, 20)
+      end
+    end
+  end
+  buf, client = open(people)
+  assert(#failures == 0, table.concat(failures, " || "))
 end)
 
 check("a .OWL or .Rdf buffer gets the client in any letter case, with nofileignorecase", function()
@@ -919,63 +1186,6 @@ check("a file in data/ and one in shapes/ share one client; the nested prefixes.
   assert(ok, "no SHACL violation in data/people.ttl: " .. fmt(vim.diagnostic.get(a)))
 end)
 
--- The turtle_lsp clients attached to `b`, started or not.
-local function clients_of(b)
-  return vim.lsp.get_clients({ bufnr = b, name = "turtle_lsp", _uninitialized = true })
-end
-
--- The files a rename at `needle` in `b` edits, as paths, sorted.
-local function renamed(b, needle)
-  local edit = request(b, "textDocument/rename", {
-    textDocument = vim.lsp.util.make_text_document_params(b),
-    position = pos_of(b, needle),
-    newName = "http://example.org/Renamed",
-  })
-  local files = {}
-  for uri in pairs(edit and edit.changes or {}) do
-    table.insert(files, vim.fs.normalize(vim.uri_to_fname(uri)))
-  end
-  for _, change in ipairs(edit and edit.documentChanges or {}) do
-    table.insert(files, vim.fs.normalize(vim.uri_to_fname(change.textDocument.uri)))
-  end
-  table.sort(files)
-  return files
-end
-
--- A new temp folder, by its real path (as the server and vim.fs.root name it).
-local function temp_dir()
-  local dir = vim.fn.tempname()
-  vim.fn.mkdir(dir, "p")
-  return vim.fs.normalize(vim.uv.fs_realpath(dir))
-end
-
--- A folder with no root marker above it (the system temp folder).
-local function rootless_dir()
-  local dir = temp_dir()
-  assert(vim.fs.root(dir, vim.lsp.config["turtle_lsp"].root_markers) == nil, "a root marker above " .. dir)
-  return dir
-end
-
--- Deletes the buffers of the files under `dir`, stops the clients whose
--- root is there, then deletes `dir`.
-local function wipe_under(dir)
-  local function under(path)
-    return path and vim.startswith(vim.fs.normalize(path) .. "/", dir .. "/")
-  end
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if under(vim.api.nvim_buf_get_name(b)) then
-      vim.api.nvim_buf_delete(b, { force = true })
-    end
-  end
-  for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
-    if under(c.root_dir) then
-      c:stop()
-    end
-  end
-  vim.fn.delete(dir, "rf")
-end
-
-local triple = '<http://example.org/A> <http://example.org/p> "a" .'
 
 check("a buffer saved into another project gets that project's client", function()
   local base = temp_dir()

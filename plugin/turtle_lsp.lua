@@ -31,30 +31,41 @@ vim.api.nvim_create_autocmd("BufReadPre", {
 -- vim.lsp.enable's own FileType handler detaches the client from them (its
 -- `filetypes` lacks xml) when a file type is set again or another server is
 -- enabled after startup: the client comes back unless it is stopping, has exited or is
--- disabled (a detach by hand, vim.lsp.buf_detach_client, is undone too). A
--- .owl buffer opened before vim.lsp.enable("turtle_lsp") gets no client
--- until it is read again (:edit).
+-- disabled (a detach by hand, vim.lsp.buf_detach_client, is undone too).
+-- vim.lsp.enable("turtle_lsp") starts it for the ontology buffers already
+-- open (see the end of this file).
 local function xml(buf)
   local name = vim.api.nvim_buf_get_name(buf):lower()
   return name:match("%.owl$") or name:match("%.rdf$") or name:match("%.owx$")
 end
 
-local function start_xml(buf)
+-- Whether `buf` is an ontology buffer the client should serve now.
+local function wanted(buf)
   local lsp = vim.lsp
-  if not (lsp.is_enabled and lsp.is_enabled("turtle_lsp")) then
+  return lsp.is_enabled
+    and lsp.is_enabled("turtle_lsp")
+    and lsp.config.turtle_lsp
+    and vim.api.nvim_buf_is_loaded(buf)
+    and vim.bo[buf].buftype == ""
+    and xml(buf)
+end
+
+local function start_xml(buf)
+  if not wanted(buf) then
     return
   end
-  if not vim.api.nvim_buf_is_loaded(buf) or vim.bo[buf].buftype ~= "" or not xml(buf) then
-    return
-  end
-  local config = lsp.config.turtle_lsp
-  if not config then
-    return
-  end
-  config = vim.deepcopy(config)
+  local config = vim.deepcopy(vim.lsp.config.turtle_lsp)
+  local name = vim.api.nvim_buf_get_name(buf)
   local function start(root)
-    config.root_dir = root
-    lsp.start(config, { bufnr = buf, reuse_client = config.reuse_client })
+    -- The root lookup can end after a disable, an unload or a rename: a
+    -- renamed buffer is looked up again by its new name.
+    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) ~= name then
+      return start_xml(buf)
+    end
+    if wanted(buf) then
+      config.root_dir = root
+      vim.lsp.start(config, { bufnr = buf, reuse_client = config.reuse_client })
+    end
   end
   if type(config.root_dir) == "function" then
     config.root_dir(buf, function(root)
@@ -86,7 +97,14 @@ vim.api.nvim_create_autocmd("LspDetach", {
       return
     end
     vim.schedule(function()
-      if vim.api.nvim_buf_is_valid(args.buf) and not client:is_stopped() then
+      if not vim.api.nvim_buf_is_valid(args.buf) or client:is_stopped() then
+        return
+      end
+      -- The root of its name unchanged: the same client again (no other
+      -- client serves a buffer outside any project).
+      if wanted(args.buf) and client.root_dir == vim.fs.root(args.buf, vim.lsp.config.turtle_lsp.root_markers) then
+        vim.lsp.buf_attach_client(args.buf, client.id)
+      else
         start_xml(args.buf)
       end
     end)
@@ -133,6 +151,22 @@ vim.api.nvim_create_autocmd("LspDetach", {
     end)
   end,
 })
+
+-- vim.lsp.enable("turtle_lsp") gives no event: the ontology buffers open then
+-- get their client here, after a client its FileType handler detached is
+-- back (LspDetach above). Wrapped once, also when this file is sourced again.
+if not vim.g.turtle_lsp_wraps_enable then
+  vim.g.turtle_lsp_wraps_enable = true
+  local enable = vim.lsp.enable
+  vim.lsp.enable = function(...)
+    enable(...)
+    vim.schedule(function()
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        start_xml(buf)
+      end
+    end)
+  end
+end
 
 -- A reference lens's command (arguments: the document URI, the lens position
 -- and the reference locations): the references go to the quickfix list.
