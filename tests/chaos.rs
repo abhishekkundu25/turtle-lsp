@@ -1296,8 +1296,8 @@ fn fixed_keeps_the_tokens(
 
 /// `batch::fix_all` on `text` alone as file `name`, for one input in four,
 /// with unsafe fixes too or safe ones only: no token outside a directive
-/// changes, and a text without syntax errors (`clean` then tells whether a
-/// fixed text has one) gets none. (Around garbage a fix leaves as it was,
+/// changes, a text without syntax errors (`clean` then tells whether a
+/// fixed text has one) gets none, and a second run applies nothing. (Around garbage a fix leaves as it was,
 /// the parser's recovery can count differently.) A JSON-LD fix adds
 /// `@context` members, not directives: those are only checked for syntax
 /// errors.
@@ -1323,6 +1323,14 @@ fn fix_all_keeps_the_tokens(
         !clean.is_some_and(|f| f(after)),
         "fix all ({which}) added a syntax error: {}",
         first_difference(text, after)
+    );
+    // Fix twice equals fix once.
+    let again = batch::fix_all(&out.files, &Settings::default(), unsafe_too);
+    assert!(
+        again.applied == 0,
+        "fix all ({which}) applied {} more fixes on its own output: {}",
+        again.applied,
+        first_difference(after, &again.files[0].text)
     );
     if lex != Lexer::Json
         && let Err(m) = fixed_keeps_the_tokens(text, after, lex, unsafe_too)

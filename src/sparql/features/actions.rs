@@ -168,7 +168,9 @@ impl<'a> Fixer<'a> {
                 let mut out = Vec::new();
                 for (i, c) in candidates.iter().enumerate() {
                     let title = candidate_title(&p, c, "PREFIX");
-                    let Some(fix) = self.declaration(&p, &c.namespace) else {
+                    // A declaration after the use does not declare it.
+                    let before_use = |f: &TextEdit| f.range.start <= d.range.start;
+                    let Some(fix) = self.declaration(&p, &c.namespace).filter(before_use) else {
                         continue;
                     };
                     out.push(self.quick(title, d, vec![fix], i == 0));
@@ -869,6 +871,21 @@ mod tests {
         let (schema, other) = (query("http://schema.org/"), query("http://schemb.org/"));
         assert_eq!(replayed(&schema, &other), Vec::<String>::new());
         assert_eq!(replayed(&schema, &schema), ["Change to 's:name'"]);
+    }
+
+    /// A `PREFIX` line after the use does not declare it: no fix puts one
+    /// there. Without an operation the prologue's last declaration can
+    /// follow the use; "fix all" added the line and removed it as unused,
+    /// on every run (chaos, seed 1592590353, iterations 1071 and 1783).
+    #[test]
+    fn no_declaration_is_added_after_its_use() {
+        let text = "foaf:x\nVERSION \"1.2\"\n";
+        assert_eq!(replayed(text, text), Vec::<String>::new());
+        let before = "VERSION \"1.2\"\nfoaf:x\n";
+        assert_eq!(
+            replayed(before, before),
+            ["Add PREFIX foaf: <http://xmlns.com/foaf/0.1/>"]
+        );
     }
 
     /// A diagnostic made for an older query gets no fix.

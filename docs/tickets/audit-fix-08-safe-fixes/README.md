@@ -28,7 +28,7 @@ class test the ticket or the oracle ticket names.
 | 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | done | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
 | 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | done | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
 | 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | done | — | `src/imports/mod.rs` (~:613-640) |
-| 09 | [The fix oracle](09-fix-oracle.md) | — | todo | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
+| 09 | [The fix oracle](09-fix-oracle.md) | — | done | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
 | 10 | [Close-out, PR 08](10-close-out.md) | — | todo | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01 M, 02 S, 03 S, 04 M,
@@ -246,6 +246,27 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   and the report; the report keeps a `shacl-skipped` note whatever
   `--min-severity` says, as before. `code` and `severity` there now take a
   `Diagnostic`.
+
+- **09, the inputs** are the fixtures that "fix all" writes and 16 seed
+  texts from this PR's findings (`seeds` in `tests/fix_oracle.rs`): the
+  fixtures alone have no case for most of them. Revert checks, each run
+  once: without 02's context flag, convergence fails (`remote.jsonld`) and
+  so does the syntax check (`invalid.jsonld`); without 04's live check of
+  a SPARQL spelling fix, the stale replay fails (`query.rq`, `s:nam`
+  deleted); with `keeps_kind` always true (06), the kind check fails
+  (`kind.rdf`).
+- **09, the round cap.** Convergence holds for a run that ends by itself.
+  One that stops at `MAX_FIX_ROUNDS` (more than 20 members added to one
+  JSON-LD context, the 01 departure) leaves fixes the next run applies,
+  and says so; the seed adds 15 members.
+- **09, a fix the chaos assertion found** (not one of the 15 findings): a
+  SPARQL text with no operation can have a prologue declaration after a
+  use (`foaf:x` then `VERSION "1.2"`); the undeclared-prefix fix put the
+  `PREFIX` line there, where it declares nothing, and the next round
+  removed it as unused, on every run. No declaration is offered after its
+  use (`no_declaration_is_added_after_its_use`, chaos seed 1592590353,
+  iterations 1071 and 1783). Its other findings (seeds 11 and 22) were in
+  02's progress rule, fixed there.
 
 ## Coverage
 
