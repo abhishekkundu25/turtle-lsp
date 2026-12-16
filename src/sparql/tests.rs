@@ -1696,6 +1696,45 @@ fn errors_with_fuel(text: &str, fuel: usize) -> Vec<(Span, String)> {
     found
 }
 
+/// A1/S2/S2-8: the checks and the run set the parser up alike. Over every
+/// known query, with project prefixes the parser takes and with the same
+/// names bound to relative namespaces it refuses, the diagnostics have an
+/// error exactly when the run refuses the query.
+#[test]
+fn check_and_query_agree_on_every_known_query() {
+    let names = [
+        "", "ex", "foaf", "rdf", "rdfs", "xsd", "owl", "sh", "dc", "skos", "schema",
+    ];
+    let good: PrefixMap = (names.iter())
+        .map(|n| (n.to_string(), format!("http://example.org/{n}#")))
+        .collect();
+    let bad: PrefixMap = (names.iter())
+        .map(|n| (n.to_string(), format!("{n}/")))
+        .collect();
+    let mut refused_and_used = 0;
+    for (path, text) in known_queries() {
+        for (setting, prefixes) in [("good", &good), ("bad", &bad)] {
+            let doc = Document::parse(&text, prefixes, None);
+            if doc.is_update() || doc.structure().operations.is_empty() {
+                continue;
+            }
+            let error = doc.diagnostics().iter().any(|d| d.level == Level::Error);
+            let runs = crate::query::parses(&text, None, prefixes);
+            assert_eq!(error, !runs, "{path} ({setting} prefixes)");
+            if setting == "bad"
+                && doc
+                    .structure()
+                    .refs
+                    .iter()
+                    .any(|r| r.prefix == Some(PrefixSource::External))
+            {
+                refused_and_used += 1;
+            }
+        }
+    }
+    assert!(refused_and_used > 0, "no query uses a refused prefix");
+}
+
 /// The largest rule visits per byte of a known query is under a quarter of
 /// [`spargebra::FUEL_PER_BYTE`]: every one parses with a quarter of it.
 #[test]

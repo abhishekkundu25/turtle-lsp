@@ -252,6 +252,19 @@ fn update_is_unsupported() {
     assert!(matches!(r, Err(QueryError::Unsupported(_))));
 }
 
+/// A1/S2/S2-6: a text with no operation is no UPDATE.
+#[test]
+fn a_text_with_no_query_is_refused_as_empty() {
+    let d = people();
+    for q in ["", "# just a comment", "PREFIX x: <http://x/>"] {
+        let r = run_on(&[&d], q);
+        assert!(
+            matches!(&r, Err(QueryError::Unsupported(m)) if !m.contains("UPDATE")),
+            "{q:?}: {r:?}"
+        );
+    }
+}
+
 /// The line of a syntax error is the one `check` reports: a line ends at
 /// `\n`, `\r\n` or a lone `\r`.
 #[test]
@@ -846,11 +859,22 @@ fn turtle_writes_rdf_type_as_a() {
 fn a_fallback_syntax_error_is_placed_in_the_written_text() {
     let text = "SELECT * WHERE { ?s ex:a.b.c ?o . ?s ?p }";
     let doc = Document::parse(text, &ex_prefixes(), None);
-    let parser = SparqlParser::new().with_prefix("ex", EX).unwrap();
-    let QueryError::Syntax { line, column, .. } = located(text, doc.tokens(), parser) else {
+    let (parser, refused) =
+        crate::sparql::spargebra_input::parser_with(None, [("ex", EX), ("rel", "rel/")]);
+    assert_eq!(refused, ["rel"]);
+    let QueryError::Syntax {
+        line,
+        column,
+        message,
+        ..
+    } = located(text, doc.tokens(), parser)
+    else {
         unreachable!()
     };
     assert_eq!((line, column), (1, text.rfind('}').unwrap() as u32 + 1));
+    // In words, as the diagnostics say it: not the parser's list.
+    assert!(message.starts_with("SPARQL syntax error: "), "{message}");
+    assert!(!message.contains("['"), "{message}");
     let QueryError::Syntax { offset, column, .. } = syntax_error("\"é\"", String::new(), 2) else {
         unreachable!()
     };

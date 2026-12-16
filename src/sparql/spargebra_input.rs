@@ -1,14 +1,38 @@
-//! The text as `spargebra` reads it ([`text_for_spargebra`]), and how wide a
+//! The parser as every SPARQL check and run sets it up ([`parser_with`]),
+//! the text as `spargebra` reads it ([`text_for_spargebra`]), and how wide a
 //! query's joins are: `spareval` plans a join in up to quartic time in its
 //! width and checks no clock while it plans, so `query::run` and the
 //! SHACL-SPARQL validator refuse a query wider than [`MAX_JOIN_WIDTH`].
 
 use super::lexer::{Token, TokenKind};
-use spargebra::Query;
 use spargebra::algebra::{
     AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
 };
+use spargebra::{Query, SparqlParser};
 use std::borrow::Cow;
+
+/// A parser with `base` (left out when `spargebra` refuses it) and
+/// `prefixes`, and the names of the prefixes whose namespace it refuses,
+/// which are not bound: each caller decides what a refused name means.
+pub(crate) fn parser_with<'p>(
+    base: Option<&str>,
+    prefixes: impl IntoIterator<Item = (&'p str, &'p str)>,
+) -> (SparqlParser, Vec<&'p str>) {
+    let mut parser = SparqlParser::new();
+    if let Some(b) = base
+        && let Ok(p) = parser.clone().with_base_iri(b)
+    {
+        parser = p;
+    }
+    let mut refused = Vec::new();
+    for (name, ns) in prefixes {
+        match parser.clone().with_prefix(name, ns) {
+            Ok(p) => parser = p,
+            Err(_) => refused.push(name),
+        }
+    }
+    (parser, refused)
+}
 
 /// The most triple patterns, path steps and joined groups one join may hold.
 ///
