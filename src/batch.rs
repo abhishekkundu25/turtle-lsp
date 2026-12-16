@@ -252,6 +252,9 @@ pub struct FixOutcome {
     /// applied again), and those a stop at [`MAX_FIX_ROUNDS`] left.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) left: usize,
+    /// Whether the run stopped at [`MAX_FIX_ROUNDS`] with fixes still to
+    /// apply: a second run applies them.
+    pub capped: bool,
 }
 
 /// Analyse `files` as one workspace: per file its diagnostics with their
@@ -474,7 +477,7 @@ fn fix_all_in(
     // Any encoding works here; edits are mapped back to byte offsets.
     let enc = Encoding::Utf16;
     let mut files = files.to_vec();
-    let (mut applied, mut left) = (0, 0);
+    let (mut applied, mut left, mut capped) = (0, 0, false);
     let mut loaded = None;
     // The fixes taken (or skipped as stuck) in the round before, by kind
     // and where their diagnostic starts now, unless an edit rewrote the
@@ -549,6 +552,7 @@ fn fix_all_in(
         left = stuck;
         if round == MAX_FIX_ROUNDS {
             left += taken + waiting;
+            capped = taken + waiting > 0;
         }
         if taken == 0 || round == MAX_FIX_ROUNDS {
             break;
@@ -566,6 +570,7 @@ fn fix_all_in(
         files,
         applied,
         left,
+        capped,
     }
 }
 
@@ -1900,7 +1905,8 @@ mod tests {
             .map(|(p, ns)| format!("@prefix {p}: <{ns}> .\n"))
             .collect();
         assert_eq!(out.files[0].text, format!("{declared}{text}"));
-        assert_eq!((out.applied, out.left), (30, 0));
+        // 30 fixes in one round: more than the round cap, which it did not hit.
+        assert_eq!((out.applied, out.left, out.capped), (30, 0, false));
         let r = report(&out.files, &Options::default());
         let undeclared = |p: &&Problem| code(p) == Some("undeclared-prefix");
         assert_eq!(r.files[0].problems.iter().filter(undeclared).count(), 0);
@@ -2031,9 +2037,9 @@ mod tests {
             .collect();
         let doc = format!(r#"{{"@context": {{"ex": "http://example.org/"}}{members}}}"#);
         let out = fix_all(&[file("a.jsonld", &doc)], &Settings::default(), true);
-        assert_eq!((out.applied, out.left), (20, 5));
+        assert_eq!((out.applied, out.left, out.capped), (20, 5, true));
         let again = fix_all(&out.files, &Settings::default(), true);
-        assert_eq!((again.applied, again.left), (5, 0));
+        assert_eq!((again.applied, again.left, again.capped), (5, 0, false));
     }
 
     /// B2/T3/b2-T3-12: N independent fixes in one file are applied in time

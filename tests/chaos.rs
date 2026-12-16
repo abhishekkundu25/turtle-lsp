@@ -1325,10 +1325,10 @@ fn fix_all_keeps_the_tokens(
         first_difference(text, after)
     );
     // Fix twice equals fix once, for a run that ended by itself: one stopped
-    // by the round cap (20 rounds of a fix or more) leaves fixes for the next.
+    // by the round cap leaves fixes for the next.
     let again = batch::fix_all(&out.files, &Settings::default(), unsafe_too);
     assert!(
-        again.applied == 0 || out.applied >= 20,
+        again.applied == 0 || out.capped,
         "fix all ({which}) applied {} more fixes on its own output: {}",
         again.applied,
         first_difference(after, &again.files[0].text)
