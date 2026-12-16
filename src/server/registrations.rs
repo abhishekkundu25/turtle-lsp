@@ -186,11 +186,15 @@ impl Dynamic {
             .and_then(Value::as_bool)
                 == Some(true)
         };
+        // A client without code-action literals is offered no code actions.
+        let literals = raw
+            .pointer("/capabilities/textDocument/codeAction/codeActionLiteralSupport")
+            .is_some_and(Value::is_object);
         Dynamic {
             formatting: dynamic("formatting"),
             rename: dynamic("rename"),
             completion: dynamic("completion"),
-            code_action: dynamic("codeAction"),
+            code_action: dynamic("codeAction") && literals,
         }
     }
 
@@ -281,6 +285,15 @@ mod tests {
             ]
         );
         assert!(Dynamic::default().registrations().is_empty());
+        // Code actions: only for a client that takes them as literals.
+        for (literals, registered) in [(json!(null), false), (json!({}), true)] {
+            let mut raw = json!({"capabilities": {"textDocument": {"codeAction": {"dynamicRegistration": true}}}, "initializationOptions": {OPT_IN: true}});
+            if !literals.is_null() {
+                raw["capabilities"]["textDocument"]["codeAction"]["codeActionLiteralSupport"] =
+                    literals;
+            }
+            assert_eq!(Dynamic::of(&raw).code_action, registered, "{raw}");
+        }
     }
 
     /// Without the opt-in, or with anything but `true` for it, nothing is

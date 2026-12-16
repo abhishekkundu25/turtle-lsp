@@ -75,7 +75,7 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
         "formatting": {"dynamicRegistration": true},
         "rename": {"dynamicRegistration": true},
         "completion": {"dynamicRegistration": true},
-        "codeAction": {"dynamicRegistration": true},
+        "codeAction": {"dynamicRegistration": true, "codeActionLiteralSupport": {"codeActionKind": {"valueSet": []}}},
     });
     let params = |options: Value| {
         json!({
@@ -148,8 +148,12 @@ fn embedded_dynamic_features_are_registered_after_initialized() {
     assert!(registrations(&plain.handle(vec![notify("initialized", json!({}))])).is_empty());
 
     // Dynamic registration without the opt-in: the static result.
-    let (_, plain_sent) =
-        Embedded::start(json!({"processId": null, "rootUri": null, "capabilities": {}})).unwrap();
+    let literals =
+        json!({"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": []}}}});
+    let (_, plain_sent) = Embedded::start(
+        json!({"processId": null, "rootUri": null, "capabilities": {"textDocument": literals}}),
+    )
+    .unwrap();
     let (mut quiet, sent) = Embedded::start(params(json!({}))).unwrap();
     assert_eq!(result_of(&sent), result_of(&plain_sent));
     assert_eq!(
@@ -331,6 +335,47 @@ fn no_plaintext_answer_holds_markdown() {
     }
     assert_eq!(syntaxes.len(), 10, "{syntaxes:?}");
     assert!(answers > 500, "{answers} answers");
+}
+
+/// A client without code-action literal support runs commands only: it is
+/// offered no code actions, statically or by registration, and the request
+/// answers none (open choice 04-C).
+#[test]
+fn a_client_without_code_action_literals_is_offered_no_code_actions() {
+    let params = json!({
+        "processId": null,
+        "rootUri": null,
+        "capabilities": {"textDocument": {"codeAction": {"dynamicRegistration": true}}},
+        "initializationOptions": {registrations::OPT_IN: true},
+    });
+    let (mut e, sent) = Embedded::start(params).unwrap();
+    let result = sent
+        .iter()
+        .find_map(|m| match m {
+            Message::Response(r) => r.response_result.clone().ok(),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        result["capabilities"].get("codeActionProvider").is_none(),
+        "{result}"
+    );
+    let sent = e.handle(vec![notify("initialized", json!({}))]);
+    let registered = sent.iter().any(|m| {
+        matches!(m, Message::Request(r) if r.method == "client/registerCapability"
+            && r.params.to_string().contains("textDocument/codeAction"))
+    });
+    assert!(!registered, "{sent:?}");
+    let uri = "file:///w/iris.ttl";
+    open(&mut e, uri, IRIS);
+    let pos = Position::new(1, 2);
+    let actions = ask(
+        &mut e,
+        2,
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": uri}, "range": Range::new(pos, pos), "context": {"diagnostics": []}}),
+    );
+    assert_eq!(actions, json!([]));
 }
 
 /// The capability matrix: for each set of capabilities a client declares,
@@ -2152,7 +2197,7 @@ fn run_query_commands_take_a_uri_and_options() {
     let cancelled = run(&mut e, run_query::CANCEL_QUERY, json!(["file:///w/q.rq"]));
     assert!(matches!(cancelled, Ok(Some(n)) if n == "null"));
     let commands =
-        capabilities(Encoding::Utf16, false, Default::default()).execute_command_provider;
+        capabilities(Encoding::Utf16, false, Default::default(), true).execute_command_provider;
     assert_eq!(
         commands.unwrap().commands,
         [
@@ -2180,7 +2225,7 @@ fn the_initialize_result_is_the_text_its_value_gave() {
             (false, all),
         ] {
             let result = InitializeResult {
-                capabilities: capabilities(enc, pull, dynamic),
+                capabilities: capabilities(enc, pull, dynamic, true),
                 server_info: Some(ServerInfo {
                     name: "turtle-lsp".into(),
                     version: Some(crate::VERSION.into()),
@@ -2188,7 +2233,8 @@ fn the_initialize_result_is_the_text_its_value_gave() {
             };
             let mut value = serde_json::to_value(result).unwrap();
             value["capabilities"]["typeHierarchyProvider"] = Value::Bool(true);
-            let ours = wire::encode(&Initialized::new(capabilities(enc, pull, dynamic))).unwrap();
+            let ours =
+                wire::encode(&Initialized::new(capabilities(enc, pull, dynamic, true))).unwrap();
             assert_eq!(ours, value.to_string());
         }
     }

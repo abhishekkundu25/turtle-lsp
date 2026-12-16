@@ -370,7 +370,13 @@ impl Server {
         ws.set_check_incremental(std::env::var(CHECK_INCREMENTAL).is_ok_and(|v| v == "1"));
         let contexts = use_network(&mut ws, settings.imports_network, spawn);
 
-        let result = wire::encode(&Initialized::new(capabilities(enc, pull, dynamic)))?;
+        let code_actions = caps.code_action_literals;
+        let result = wire::encode(&Initialized::new(capabilities(
+            enc,
+            pull,
+            dynamic,
+            code_actions,
+        )))?;
 
         let server = Server {
             client: Client::new(sender),
@@ -512,7 +518,14 @@ where
 /// The capabilities announced in the `initialize` result: those the server
 /// registers dynamically (`dynamic`, only for a client that opts in) are
 /// left out, and registered later for the documents the server writes.
-fn capabilities(enc: Encoding, pull: bool, dynamic: registrations::Dynamic) -> ServerCapabilities {
+/// A client without code-action literals (`code_actions` false) is offered
+/// none.
+fn capabilities(
+    enc: Encoding,
+    pull: bool,
+    dynamic: registrations::Dynamic,
+    code_actions: bool,
+) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding: Some(match enc {
             Encoding::Utf8 => PositionEncodingKind::UTF8,
@@ -560,7 +573,7 @@ fn capabilities(enc: Encoding, pull: bool, dynamic: registrations::Dynamic) -> S
         code_lens_provider: Some(CodeLensOptions {
             resolve_provider: Some(true),
         }),
-        code_action_provider: (!dynamic.code_action)
+        code_action_provider: (code_actions && !dynamic.code_action)
             .then(|| CodeActionProviderCapability::Options(registrations::code_action())),
         execute_command_provider: Some(ExecuteCommandOptions {
             commands: crate::commands::COMMANDS
@@ -1803,6 +1816,9 @@ impl Server {
             }
             CodeActionRequest::METHOD => {
                 let p = params!(CodeActionParams);
+                if !self.caps.code_action_literals {
+                    return json(&Value::Array(Vec::new())).map(Some);
+                }
                 json(&self.session().code_actions(&p))
             }
             ExecuteCommand::METHOD => {

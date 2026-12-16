@@ -24,6 +24,10 @@ pub(super) struct ClientCaps {
     /// The same for completion documentation
     /// (`completionItem.documentationFormat`).
     pub(super) plain_documentation: bool,
+    /// The client takes code actions as literals
+    /// (`codeActionLiteralSupport`); without, it runs commands only and is
+    /// offered no code actions.
+    pub(super) code_action_literals: bool,
     /// The client can register file watchers dynamically.
     pub(super) watch_dynamic: bool,
     /// The registration of the file watchers, asked and not yet answered.
@@ -75,7 +79,10 @@ impl ClientCaps {
             .and_then(|w| w.did_change_watched_files.as_ref())
             .and_then(|d| d.dynamic_registration)
             == Some(true);
+        let code_action_literals =
+            code_action.is_some_and(|c| c.code_action_literal_support.is_some());
         ClientCaps {
+            code_action_literals,
             watch_dynamic,
             watchers: None,
             resolve_edits,
