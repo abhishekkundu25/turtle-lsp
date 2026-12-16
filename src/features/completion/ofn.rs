@@ -315,9 +315,10 @@ fn kinds(k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> Vec<Entity> {
     // The subject of `rdfs:subClassOf` or `rdfs:subPropertyOf`, untyped.
     use crate::knowledge::{TERM_CLASS, TERM_PROPERTY};
     match k.term_kind(iri) & (TERM_CLASS | TERM_PROPERTY) {
+        0 => {}
         TERM_CLASS => return vec![Entity::Class],
         TERM_PROPERTY => return properties,
-        _ => {}
+        _ => return [&[Entity::Class][..], &properties].concat(),
     }
     match vocab {
         Some(TermKind::Class) => vec![Entity::Class],
@@ -553,6 +554,27 @@ mod tests {
         let text = text.replace("ObjectPropertyAssertion(|", "SubClassOf(:Dog |");
         let labels = at(&text, &[]).labels();
         assert!(labels.iter().any(|l| l == ":Puppy"), "{labels:?}");
+    }
+
+    /// A term with no type that is a sub class and a sub property is a
+    /// class and a property, and no individual.
+    #[test]
+    fn a_sub_class_and_sub_property_with_no_type_is_both() {
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    SubClassOf(:Both :Dog)\n\
+                    SubObjectPropertyOf(:Both :feeds)\n\
+                    Declaration(ObjectProperty(:feeds))\n\
+                    Declaration(NamedIndividual(:rex))\n\
+                    ClassAssertion(:Dog |)\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":rex"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == ":Both"), "{labels:?}");
+        for slot in ["SubClassOf(:Dog |", "ObjectPropertyAssertion(|"] {
+            let text = text.replace("ClassAssertion(:Dog |", slot);
+            let labels = at(&text, &[]).labels();
+            assert!(labels.iter().any(|l| l == ":Both"), "{slot}: {labels:?}");
+        }
     }
 
     /// A3-4: `owl:FunctionalProperty` types data and object properties
