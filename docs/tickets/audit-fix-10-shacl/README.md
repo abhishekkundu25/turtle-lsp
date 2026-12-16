@@ -11,7 +11,7 @@ earlier waves move some of them.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A malformed shape parameter is a failure](01-malformed-parameters.md) | `A1/A4/A4-11` (+dup `A1/S7/S7-9`), `B1/S7/B1-S7-2`, `B1/S7/B1-S7-3`, `A1/A4/A4-03` | todo | — | **`src/shacl/validate.rs`** (`number` ~:530, `Compiler::build` ~:645-726), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (one visibility), **`src/shacl/validate/tests.rs`** |
+| 01 | [A malformed shape parameter is a failure](01-malformed-parameters.md) | `A1/A4/A4-11` (+dup `A1/S7/S7-9`), `B1/S7/B1-S7-2`, `B1/S7/B1-S7-3`, `A1/A4/A4-03` | done | — | **`src/shacl/validate.rs`** (`number` ~:530, `Compiler::build` ~:645-726), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (one visibility), **`src/shacl/validate/tests.rs`** |
 | 02 | [A shape is a SHACL instance of its shape class](02-shape-typing.md) | `A1/A4/A4-02`, `A1/S7/S7-3` | todo | 01 (lock) | `src/shacl/model.rs` (`Shapes::new`), **`src/shacl/validate.rs`** (`components` ~:297-305, `focus_nodes` ~:1853, `roots` ~:1961-1992), **`src/shacl/validate/tests.rs`** |
 | 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | todo | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
 | 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
@@ -178,7 +178,19 @@ Each has a recommendation the ticket is written for.
 
 ## Departures
 
-(none yet)
+- **01:** a path node that is a list and also states an operator is still
+  read as the sequence: the W3C cases `path-strange-001` and `-002` approve
+  that reading. "Exactly one operator" holds for a node that is no list.
+  `"1"^^xsd:boolean` and `"0"^^xsd:boolean` on `sh:uniqueLang` and
+  `sh:closed` are "nothing to check", not a failure (the W3C case
+  `uniqueLang-002`); a term that is no `xsd:boolean` is the failure. The
+  audit input `sh:in "a" , "b"` is two parameter triples, so the red test
+  sees 4 failures (base: 4 violations), not 3. A count is read by its
+  lexical form, as before; its datatype is not checked. The table test
+  needs a wrong kind for every parameter, so these are failures too:
+  `sh:class` that is no IRI, a range bound that is no literal, `sh:not`,
+  `sh:node` or `sh:property` with a literal. `sh:hasValue` has no wrong
+  kind. `vocab::PARAMS` is `pub(super)` for the table test.
 
 ## Follow-ups
 

@@ -110,7 +110,8 @@ pub(crate) enum FailureKind {
     /// A shape that checks nothing for its `sh:path`, which is not a
     /// well-formed path.
     Path,
-    /// A constraint that cannot be checked: an `sh:pattern` the regex engine
+    /// A constraint that cannot be checked: a parameter whose value cannot
+    /// be read (not a count, not a list), an `sh:pattern` the regex engine
     /// does not take.
     Constraint,
 }
@@ -476,7 +477,7 @@ fn well_formed(p: &Path) -> bool {
     match p {
         Path::Predicate(_) => true,
         Path::Invalid => false,
-        Path::Sequence(ps) | Path::Alternative(ps) => !ps.is_empty() && ps.iter().all(well_formed),
+        Path::Sequence(ps) | Path::Alternative(ps) => ps.iter().all(well_formed),
         Path::Inverse(q) | Path::ZeroOrMore(q) | Path::OneOrMore(q) | Path::ZeroOrOne(q) => {
             well_formed(q)
         }
@@ -527,9 +528,17 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
         })
 }
 
-fn number(g: &Graph, id: Id) -> Option<u64> {
-    let (lex, _, _) = g.term(id).literal()?;
-    lex.parse().ok()
+/// The count `id` states: an integer in the lexical form of `xsd:integer`
+/// (`-0` is 0) that is not negative. One past `u64::MAX` is that: more than
+/// any number of values.
+fn number(g: &Graph, id: Id) -> Result<u64, String> {
+    let lex = g.term(id).literal().map_or("", |l| l.0);
+    let digits = lex.strip_prefix('+').unwrap_or(lex);
+    match literal::integer(lex) {
+        Some(n) if n >= 0 => Ok(u64::try_from(n).unwrap_or(u64::MAX)),
+        None if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(u64::MAX),
+        _ => Err("its value must be an integer that is not negative".into()),
+    }
 }
 
 /// Compiles the shapes of a [`Shapes`] model into constraints, lazily: a
@@ -579,7 +588,36 @@ impl Compiler<'_, '_> {
 
     /// The literal `true` (the spec names only that one, not `"1"^^xsd:boolean`).
     fn is_true(&self, id: Id) -> bool {
-        matches!(self.g.term(id).literal(), Some(("true", dt, _)) if dt == vocab::get().xsd_boolean)
+        self.boolean(id) == Ok(true)
+    }
+
+    /// Whether `id` is the literal `true`, of the `xsd:boolean` literals:
+    /// `"1"` is not (the W3C case `uniqueLang-002`). A term that is no
+    /// `xsd:boolean` is an error.
+    fn boolean(&self, id: Id) -> Result<bool, String> {
+        match self.g.term(id).literal() {
+            Some((lex @ ("true" | "false" | "1" | "0"), dt, _))
+                if dt == vocab::get().xsd_boolean =>
+            {
+                Ok(lex == "true")
+            }
+            _ => Err("its value must be true or false".into()),
+        }
+    }
+
+    /// The failure for the parameter triple `ti` of shape `node`, whose
+    /// value cannot be read as a constraint for `why`.
+    fn unread(&self, node: Id, ti: u32, why: &str) -> Failure {
+        let p = self.g.triple_at(ti).p;
+        Failure {
+            node,
+            triple: Some(ti),
+            message: format!(
+                "sh:{} cannot be checked ({why}): no value is checked against it",
+                local_name(p.as_str())
+            ),
+            kind: FailureKind::Constraint,
+        }
     }
 
     /// The constraints of model shape `s`.
@@ -608,7 +646,7 @@ impl Compiler<'_, '_> {
                 node,
                 triple: s.path.as_ref().map(|p| p.1),
                 message: format!(
-                    "sh:path is not a well-formed property path (empty, not a path, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
+                    "sh:path is not a well-formed property path (empty, not a path, a list of fewer than two members or one that does not end at rdf:nil, a node with more than one path operator, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
                 ),
                 kind: FailureKind::Path,
             });
@@ -644,84 +682,92 @@ impl Compiler<'_, '_> {
                 }
                 continue;
             };
-            let iri = || g.as_iri(o);
-            let list = || g.list(o);
-            let c = match param {
-                Param::Class => Some(C::Class(o)),
-                Param::Datatype => iri().map(C::Datatype),
-                Param::NodeKind => iri().and_then(|k| {
-                    let bits = match k.as_str().strip_prefix(super::SH)? {
-                        "IRI" => 1,
-                        "BlankNode" => 2,
-                        "Literal" => 4,
-                        "BlankNodeOrIRI" => 3,
-                        "BlankNodeOrLiteral" => 6,
-                        "IRIOrLiteral" => 5,
-                        _ => return None,
-                    };
-                    Some(C::NodeKind(bits))
-                }),
-                Param::MinCount if property_shape => number(g, o).map(C::MinCount),
-                Param::MaxCount if property_shape => number(g, o).map(C::MaxCount),
-                Param::MinExclusive => Some(C::Range(Bound::MinExclusive, o)),
-                Param::MinInclusive => Some(C::Range(Bound::MinInclusive, o)),
-                Param::MaxExclusive => Some(C::Range(Bound::MaxExclusive, o)),
-                Param::MaxInclusive => Some(C::Range(Bound::MaxInclusive, o)),
-                Param::MinLength => number(g, o).map(C::MinLength),
-                Param::MaxLength => number(g, o).map(C::MaxLength),
-                Param::Pattern => g.term(o).literal().and_then(|l| match regex(l.0, flags) {
-                    Ok(re) => Some(C::Pattern(re)),
-                    Err(why) => {
-                        shape.left_out(
-                            Failure {
-                                node,
-                                triple: Some(ti),
-                                message: format!(
-                                    "sh:pattern cannot be checked ({why}): no value is checked against it"
-                                ),
-                                kind: FailureKind::Constraint,
-                            },
-                            &mut self.failures,
-                        );
-                        None
-                    }
-                }),
-                Param::LanguageIn => Some(C::LanguageIn(
-                    list()
-                        .into_iter()
-                        .filter_map(|m| g.term(m).literal().map(|l| l.0.to_ascii_lowercase()))
-                        .collect(),
-                )),
-                Param::UniqueLang if property_shape => self.is_true(o).then_some(C::UniqueLang),
-                Param::Equals => iri().map(C::Equals),
-                Param::Disjoint => iri().map(C::Disjoint),
-                Param::LessThan if property_shape => iri().map(|p| C::LessThan(p, false)),
-                Param::LessThanOrEquals if property_shape => iri().map(|p| C::LessThan(p, true)),
-                Param::Not => Some(C::Not(self.shape(o))),
-                Param::And => Some(C::And(self.shapes(list()))),
-                Param::Or => Some(C::Or(self.shapes(list()))),
-                Param::Xone => Some(C::Xone(self.shapes(list()))),
-                Param::Node => Some(C::Node(self.shape(o))),
-                Param::Property => Some(C::Property(self.shape(o))),
-                Param::Closed => self.is_true(o).then(|| {
-                    // The property shapes' paths that are a single IRI.
-                    let mut allowed: FxHashSet<Iri> = own
-                        .iter()
-                        .filter(|t| t.1 == v.property)
-                        .filter_map(|t| model.get(t.2)?.path.as_ref())
-                        .filter_map(|&(_, i)| g.as_iri(g.triple_at(i).o))
-                        .collect();
-                    for t in own.iter().filter(|t| t.1 == v.ignored_properties) {
-                        allowed.extend(g.list(t.2).into_iter().filter_map(|m| g.as_iri(m)));
-                    }
-                    C::Closed(allowed)
-                }),
-                Param::HasValue => Some(C::HasValue(o)),
-                Param::In => Some(C::In(list().into_iter().collect())),
-                _ => None,
+            let iri = || g.as_iri(o).ok_or("its value must be an IRI");
+            let literal = || {
+                let lexical = g.term(o).literal().map(|l| l.0);
+                lexical.ok_or("its value must be a literal")
             };
-            if let Some(c) = c {
-                shape.constraints.push((c, ti));
+            let shape_node = || match g.term(o) {
+                Term::Value(_) => Err("its value must be a shape, not a literal"),
+                _ => Ok(o),
+            };
+            let members = |head: Id| -> Result<Vec<Id>, &str> {
+                let cells = model::well_formed_list(g, head)
+                    .ok_or("its value must be an RDF list that ends at rdf:nil")?;
+                Ok(cells.into_iter().map(|m| g.triple_at(m).o).collect())
+            };
+            // A constraint, nothing to check (`sh:closed false`, a count on
+            // a node shape), or why the value cannot be read.
+            let c: Result<Option<C>, String> = (|| {
+                Ok(Some(match param {
+                    Param::Class => iri().map(|_| C::Class(o))?,
+                    Param::Datatype => C::Datatype(iri()?),
+                    Param::NodeKind => C::NodeKind(match iri()?.as_str().strip_prefix(super::SH) {
+                        Some("IRI") => 1,
+                        Some("BlankNode") => 2,
+                        Some("Literal") => 4,
+                        Some("BlankNodeOrIRI") => 3,
+                        Some("BlankNodeOrLiteral") => 6,
+                        Some("IRIOrLiteral") => 5,
+                        _ => return Err("its value is not one of the six node kinds".into()),
+                    }),
+                    Param::MinCount if property_shape => C::MinCount(number(g, o)?),
+                    Param::MaxCount if property_shape => C::MaxCount(number(g, o)?),
+                    Param::MinExclusive => literal().map(|_| C::Range(Bound::MinExclusive, o))?,
+                    Param::MinInclusive => literal().map(|_| C::Range(Bound::MinInclusive, o))?,
+                    Param::MaxExclusive => literal().map(|_| C::Range(Bound::MaxExclusive, o))?,
+                    Param::MaxInclusive => literal().map(|_| C::Range(Bound::MaxInclusive, o))?,
+                    Param::MinLength => C::MinLength(number(g, o)?),
+                    Param::MaxLength => C::MaxLength(number(g, o)?),
+                    Param::Pattern => C::Pattern(regex(literal()?, flags)?),
+                    Param::LanguageIn => C::LanguageIn(
+                        members(o)?
+                            .into_iter()
+                            .filter_map(|m| g.term(m).literal().map(|l| l.0.to_ascii_lowercase()))
+                            .collect(),
+                    ),
+                    Param::UniqueLang if property_shape => match self.boolean(o)? {
+                        true => C::UniqueLang,
+                        false => return Ok(None),
+                    },
+                    Param::Equals => C::Equals(iri()?),
+                    Param::Disjoint => C::Disjoint(iri()?),
+                    Param::LessThan if property_shape => C::LessThan(iri()?, false),
+                    Param::LessThanOrEquals if property_shape => C::LessThan(iri()?, true),
+                    Param::Not => C::Not(self.shape(shape_node()?)),
+                    Param::And => C::And(self.shapes(members(o)?)),
+                    Param::Or => C::Or(self.shapes(members(o)?)),
+                    Param::Xone => C::Xone(self.shapes(members(o)?)),
+                    Param::Node => C::Node(self.shape(shape_node()?)),
+                    Param::Property => C::Property(self.shape(shape_node()?)),
+                    Param::Closed => {
+                        if !self.boolean(o)? {
+                            return Ok(None);
+                        }
+                        // The property shapes' paths that are a single IRI.
+                        let mut allowed: FxHashSet<Iri> = own
+                            .iter()
+                            .filter(|t| t.1 == v.property)
+                            .filter_map(|t| model.get(t.2)?.path.as_ref())
+                            .filter_map(|&(_, i)| g.as_iri(g.triple_at(i).o))
+                            .collect();
+                        for t in own.iter().filter(|t| t.1 == v.ignored_properties) {
+                            let ignored = members(t.2).map_err(
+                                |_| "sh:ignoredProperties must be an RDF list that ends at rdf:nil",
+                            )?;
+                            allowed.extend(ignored.into_iter().filter_map(|m| g.as_iri(m)));
+                        }
+                        C::Closed(allowed)
+                    }
+                    Param::HasValue => C::HasValue(o),
+                    Param::In => C::In(members(o)?.into_iter().collect()),
+                    _ => return Ok(None),
+                }))
+            })();
+            match c {
+                Ok(Some(c)) => shape.constraints.push((c, ti)),
+                Ok(None) => {}
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
             }
         }
         for &(ti, p, o) in &own {
@@ -876,8 +922,8 @@ impl Compiler<'_, '_> {
             } else {
                 continue;
             };
-            if let Some(count) = number(g, o) {
-                shape.constraints.push((
+            match number(g, o) {
+                Ok(count) => shape.constraints.push((
                     C::Qualified {
                         shape: qs,
                         siblings: siblings.clone(),
@@ -885,7 +931,8 @@ impl Compiler<'_, '_> {
                         max,
                     },
                     ti,
-                ));
+                )),
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
             }
         }
     }

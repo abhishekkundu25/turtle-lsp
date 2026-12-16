@@ -33,7 +33,9 @@ pub enum Path {
     ZeroOrMore(Box<Path>),
     OneOrMore(Box<Path>),
     ZeroOrOne(Box<Path>),
-    /// Not a well-formed path (a literal, an unknown blank node, too deep).
+    /// Not a well-formed path (a literal, an unknown blank node, a list of
+    /// fewer than two members or one that does not end, two operators on
+    /// one node, too deep).
     Invalid,
 }
 
@@ -222,11 +224,27 @@ impl Shapes {
 /// order (cycle-safe; stops at the first malformed cell). A cell with several
 /// `rdf:first` or `rdf:rest` triples follows the first of each.
 pub(crate) fn list(g: &Graph, head: Id) -> Vec<u32> {
+    cells(g, head).0
+}
+
+/// [`list`], when the collection is a list: it ends at `rdf:nil` and no
+/// cell comes twice. `rdf:nil` is the empty list; a literal, a cell without
+/// `rdf:first` or `rdf:rest`, and a list that goes round are not one.
+pub(crate) fn well_formed_list(g: &Graph, head: Id) -> Option<Vec<u32>> {
+    let (cells, closed) = cells(g, head);
+    closed.then_some(cells)
+}
+
+/// The cells [`list`] reads, and whether the walk ended at `rdf:nil`.
+fn cells(g: &Graph, head: Id) -> (Vec<u32>, bool) {
     let v = vocab::get();
     let mut out = Vec::new();
     let mut visited = FxHashSet::default();
     let mut cur = head;
-    while is_node(g, cur) && g.as_iri(cur) != Some(v.rdf_nil) && visited.insert(cur) {
+    while g.as_iri(cur) != Some(v.rdf_nil) {
+        if !is_node(g, cur) || !visited.insert(cur) {
+            return (out, false);
+        }
         let mut next = None;
         let mut first = None;
         for (i, t) in g.out(cur) {
@@ -236,14 +254,16 @@ pub(crate) fn list(g: &Graph, head: Id) -> Vec<u32> {
                 next = Some(t.o);
             }
         }
-        let Some(first) = first else { break };
+        let Some(first) = first else {
+            return (out, false);
+        };
         out.push(first);
         match next {
             Some(n) => cur = n,
-            None => break,
+            None => return (out, false),
         }
     }
-    out
+    (out, true)
 }
 
 /// The property path whose root is `node`, as written: nested repetitions
@@ -290,37 +310,56 @@ impl PathReader<'_, '_> {
             Term::Iri(i) if i == v.rdf_nil => Path::Invalid,
             Term::Iri(i) => Path::Predicate(i),
             Term::Blank(_) => {
+                // A list is a sequence, whatever else the node states (the
+                // W3C case `path-strange-001`).
                 if g.out(node).any(|(_, t)| t.p == v.rdf_first) {
-                    return Path::Sequence(self.members(node, depth));
+                    return self
+                        .members(node, depth)
+                        .map_or(Path::Invalid, Path::Sequence);
                 }
-                for (_, t) in g.out(node) {
-                    let wrap: fn(Box<Path>) -> Path = if t.p == v.inverse_path {
-                        Path::Inverse
-                    } else if t.p == v.zero_or_more_path {
-                        Path::ZeroOrMore
-                    } else if t.p == v.one_or_more_path {
-                        Path::OneOrMore
-                    } else if t.p == v.zero_or_one_path {
-                        Path::ZeroOrOne
-                    } else if t.p == v.alternative_path {
-                        return Path::Alternative(self.members(t.o, depth));
+                let operator = |p: Iri| -> Option<fn(Box<Path>) -> Path> {
+                    if p == v.inverse_path {
+                        Some(Path::Inverse)
+                    } else if p == v.zero_or_more_path {
+                        Some(Path::ZeroOrMore)
+                    } else if p == v.one_or_more_path {
+                        Some(Path::OneOrMore)
+                    } else if p == v.zero_or_one_path {
+                        Some(Path::ZeroOrOne)
                     } else {
-                        continue;
-                    };
-                    return wrap(Box::new(self.at(t.o, depth + 1)));
+                        None
+                    }
+                };
+                // One operator: with two it is no path.
+                let mut operators = g
+                    .out(node)
+                    .filter(|t| !g.is_repeat(t.0))
+                    .map(|(_, t)| (t.p, t.o))
+                    .filter(|t| t.0 == v.alternative_path || operator(t.0).is_some());
+                match (operators.next(), operators.next()) {
+                    (Some((p, o)), None) => match operator(p) {
+                        Some(wrap) => wrap(Box::new(self.at(o, depth + 1))),
+                        None => self
+                            .members(o, depth)
+                            .map_or(Path::Invalid, Path::Alternative),
+                    },
+                    _ => Path::Invalid,
                 }
-                Path::Invalid
             }
             Term::Value(_) => Path::Invalid,
         }
     }
 
-    /// The paths of the members of the list at `head`.
-    fn members(&mut self, head: Id, depth: u32) -> Vec<Path> {
-        list(self.g, head)
-            .into_iter()
-            .map(|m| self.at(self.g.triple_at(m).o, depth + 1))
-            .collect()
+    /// The paths of the members of the list at `head`: two or more, in a
+    /// list that ends ([`well_formed_list`]).
+    fn members(&mut self, head: Id, depth: u32) -> Option<Vec<Path>> {
+        let members = well_formed_list(self.g, head).filter(|m| m.len() >= 2)?;
+        Some(
+            members
+                .into_iter()
+                .map(|m| self.at(self.g.triple_at(m).o, depth + 1))
+                .collect(),
+        )
     }
 }
 
@@ -448,6 +487,44 @@ mod tests {
                 "{shape}_:a sh:alternativePath ( _:x _:x ) .\n_:x sh:inversePath ex:p ."
             )),
             Path::Alternative(vec![inverse.clone(), inverse])
+        );
+    }
+
+    /// A sequence or an alternative is a list of two or more members that
+    /// ends at `rdf:nil`, and a path node has one operator: anything else
+    /// is no path, never a shorter one.
+    #[test]
+    fn a_path_of_a_broken_list_or_two_operators_is_invalid() {
+        const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        let shape = "ex:S sh:property [ sh:path _:a ] .\n";
+        for broken in [
+            format!("_:a <{RDF}first> ex:p ; <{RDF}rest> <{RDF}nil> ."),
+            format!("_:a <{RDF}first> ex:p ; <{RDF}rest> _:b .\n_:b <{RDF}first> ex:q ."),
+            format!(
+                "_:a <{RDF}first> ex:p ; <{RDF}rest> _:b .\n_:b <{RDF}first> ex:q ; <{RDF}rest> _:a ."
+            ),
+            "_:a sh:alternativePath ( ex:p ) .".to_string(),
+            "_:a sh:alternativePath ex:p .".to_string(),
+            "_:a sh:inversePath ex:p ; sh:zeroOrMorePath ex:p .".to_string(),
+            "_:a sh:inversePath ex:p , ex:q .".to_string(),
+        ] {
+            assert_eq!(
+                only_path(&format!("{shape}{broken}")),
+                Path::Invalid,
+                "{broken}"
+            );
+        }
+        let pq = || vec![Path::Predicate(ex("p")), Path::Predicate(ex("q"))];
+        assert_eq!(
+            only_path(&format!("{shape}_:a sh:alternativePath ( ex:p ex:q ) .")),
+            Path::Alternative(pq())
+        );
+        // A list with an operator beside it is the sequence.
+        assert_eq!(
+            only_path(&format!(
+                "{shape}_:a sh:inversePath ex:p ; <{RDF}first> ex:p ; <{RDF}rest> ( ex:q ) ."
+            )),
+            Path::Sequence(pq())
         );
     }
 

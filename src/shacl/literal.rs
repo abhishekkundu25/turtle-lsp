@@ -111,7 +111,7 @@ fn unsign(s: &str) -> &str {
     s.strip_prefix(['+', '-']).unwrap_or(s)
 }
 
-fn integer(s: &str) -> Option<i128> {
+pub(super) fn integer(s: &str) -> Option<i128> {
     if !digits(unsign(s)) {
         return None;
     }

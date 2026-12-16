@@ -859,6 +859,48 @@ fn logical_constraints_use_three_valued_logic() {
     }
 }
 
+/// B1-S7-2: a list parameter whose value is not an RDF list was read as
+/// the empty list, so every value was a violation. It is a failure on the
+/// parameter's triple (`sh:in "a" , "b"` is two parameters). The empty
+/// list is a list.
+#[test]
+fn a_list_parameter_that_is_not_a_list_is_a_failure() {
+    assert_eq!(
+        found(
+            "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:lang ; sh:languageIn \"en\" ] , [ sh:path ex:in ; sh:in \"a\" , \"b\" ] , [ sh:path ex:or ; sh:or ex:A ] .\nex:A sh:nodeKind sh:IRI .\nex:a ex:lang \"hello\"@en ; ex:in \"a\" ; ex:or ex:x ."
+        ),
+        (0, vec![FailureKind::Constraint; 4])
+    );
+    // A list that does not end, and one that goes round.
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    for open in [
+        format!("_:l <{RDF}first> 1 ."),
+        format!("_:l <{RDF}first> 1 ; <{RDF}rest> _:l ."),
+    ] {
+        assert_eq!(
+            found(&format!(
+                "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:in _:l ] .\nex:a ex:p 1 .\n{open}"
+            )),
+            (0, vec![FailureKind::Constraint]),
+            "{open}"
+        );
+    }
+    assert_eq!(
+        found(
+            "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:in ( ) ] .\nex:a ex:p 1 , 2 ."
+        ),
+        (2, vec![])
+    );
+    // sh:ignoredProperties that is no list allowed nothing: rdf:type was
+    // a violation of sh:closed.
+    assert_eq!(
+        found(&format!(
+            "ex:S sh:targetNode ex:a ; sh:closed true ; sh:ignoredProperties <{RDF}type> .\nex:a a ex:T ."
+        )),
+        (0, vec![FailureKind::Constraint])
+    );
+}
+
 /// A7-8: a pattern the regex engine does not take is a failure, not a
 /// check left out.
 #[test]
@@ -874,6 +916,169 @@ fn a_pattern_that_does_not_compile_is_a_failure() {
     assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
     assert_eq!(r.failures[0].kind, FailureKind::Constraint);
     assert!(r.failures[0].triple.is_some());
+}
+
+/// The results of `body`, and the kind of each failure.
+fn found(body: &str) -> (usize, Vec<FailureKind>) {
+    let r = bounded(body, Budget::default(), || false).unwrap();
+    (r.results.len(), r.failures.iter().map(|f| f.kind).collect())
+}
+
+/// A4-11: a count is an `xsd:integer`. `-0` is zero and a count past
+/// `u64::MAX` is more than any number of values; neither turns the
+/// constraint off. One that is no integer, or negative, is a failure on
+/// its triple.
+#[test]
+fn counts_are_read_as_xsd_integers() {
+    let on_p = |count: &str| {
+        found(&format!(
+            "ex:S sh:targetNode ex:x ; sh:path ex:p ; {count} .\nex:x ex:p 1 ."
+        ))
+    };
+    assert_eq!(on_p("sh:maxCount -0"), (1, vec![]));
+    assert_eq!(on_p("sh:maxCount +1"), (0, vec![]));
+    assert_eq!(on_p("sh:minCount 18446744073709551616"), (1, vec![]));
+    // Past i128 too.
+    assert_eq!(
+        on_p("sh:minCount 1000000000000000000000000000000000000000000"),
+        (1, vec![])
+    );
+    for not_a_count in [
+        "sh:maxCount 1.0",
+        "sh:minCount -1",
+        "sh:minCount \"many\"",
+        "sh:maxLength 1e0",
+        "sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ; sh:qualifiedMinCount 1.5",
+    ] {
+        assert_eq!(
+            on_p(not_a_count),
+            (0, vec![FailureKind::Constraint]),
+            "{not_a_count}"
+        );
+    }
+    let r = bounded(
+        "ex:S sh:targetNode ex:x ; sh:path ex:p ; sh:maxCount 1.0 .",
+        Budget::default(),
+        || false,
+    )
+    .unwrap();
+    assert!(r.failures[0].triple.is_some());
+    assert!(
+        r.failures[0].message.starts_with("sh:maxCount "),
+        "{}",
+        r.failures[0].message
+    );
+}
+
+/// B1-S7-3: a parameter whose value is of the wrong kind is a failure on
+/// its triple; the constraint did vanish without a word.
+#[test]
+fn a_parameter_of_the_wrong_kind_is_a_failure() {
+    let wrong = [
+        "sh:nodeKind sh:NodeShape",
+        "sh:datatype \"xsd:integer\"",
+        "sh:equals \"ex:q\"",
+        "sh:lessThan \"ex:q\"",
+        "sh:uniqueLang \"true\"",
+        "sh:minLength \"five\"",
+        "sh:closed \"true\"",
+    ];
+    let shapes: Vec<String> = wrong
+        .iter()
+        .enumerate()
+        .map(|(i, w)| format!("[ sh:path ex:p{i} ; {w} ]"))
+        .collect();
+    let body = format!(
+        "ex:S sh:targetNode ex:a ; sh:property {} .\nex:a ex:p0 1 .",
+        shapes.join(" , ")
+    );
+    assert_eq!(found(&body), (0, vec![FailureKind::Constraint; 7]));
+    // "Nothing to check" is not a failure.
+    assert_eq!(
+        found(
+            "ex:S sh:targetNode ex:a ; sh:closed false ; sh:property [ sh:path ex:p ; sh:uniqueLang false ] .\nex:a ex:p 1 ; ex:q 2 ."
+        ),
+        (0, vec![])
+    );
+}
+
+/// A value of the wrong kind for parameter `p`: `None` where every term
+/// is a value. A new parameter does not compile until it has a row here.
+fn wrong_kind(p: Param) -> Option<&'static str> {
+    use Param::*;
+    match p {
+        Class | Datatype | Equals | Disjoint | LessThan | LessThanOrEquals => Some("\"ex:q\""),
+        NodeKind => Some("sh:NodeShape"),
+        MinCount | MaxCount | MinLength | MaxLength => Some("1.5"),
+        MinExclusive | MinInclusive | MaxExclusive | MaxInclusive | Pattern => Some("ex:v"),
+        LanguageIn | And | Or | Xone | In => Some("ex:v"),
+        UniqueLang | Closed => Some("\"true\""),
+        Not | Node | Property => Some("\"ex:T\""),
+        HasValue => None,
+    }
+}
+
+/// `p`'s form of path, written so that it is no path. A new form does not
+/// compile until it has a row here.
+fn malformed_path(p: &Path) -> &'static str {
+    match p {
+        Path::Predicate(_) => "\"p\"",
+        Path::Inverse(_) => "[ sh:inversePath \"p\" ]",
+        Path::Sequence(_) => "( ex:p )",
+        Path::Alternative(_) => "[ sh:alternativePath ex:p ]",
+        Path::ZeroOrMore(_) => "[ sh:zeroOrMorePath ( ) ]",
+        Path::OneOrMore(_) => "[ sh:oneOrMorePath 1 ]",
+        Path::ZeroOrOne(_) => "[ sh:zeroOrOnePath [ ] ]",
+        Path::Invalid => "[ sh:inversePath ex:p ; sh:zeroOrOnePath ex:p ]",
+    }
+}
+
+/// The class of A4-11, B1-S7-2, B1-S7-3 and A4-03: every Core parameter
+/// and every form of path, with a value it cannot have, is one failure and
+/// no result. None is dropped, and none is read as another constraint.
+#[test]
+fn malformed_shape_parameters_are_failures_not_results() {
+    const DATA: &str = "ex:a ex:p 1 , \"x\"@en , \"y\"@en , ex:b ; ex:q 0 .";
+    let on_p = |param: &str| {
+        found(&format!(
+            "ex:S sh:targetNode ex:a ; sh:property [ sh:path ex:p ; {param} ] .\n{DATA}"
+        ))
+    };
+    for (name, param) in vocab::PARAMS {
+        match wrong_kind(param) {
+            Some(wrong) => assert_eq!(
+                on_p(&format!("sh:{name} {wrong}")),
+                (0, vec![FailureKind::Constraint]),
+                "sh:{name} {wrong}"
+            ),
+            None => {
+                for any in ["ex:b", "1", "[ ]"] {
+                    let (_, failures) = on_p(&format!("sh:{name} {any}"));
+                    assert!(failures.is_empty(), "sh:{name} {any}");
+                }
+            }
+        }
+    }
+    let p = || Box::new(Path::Predicate(vocab::get().path));
+    for form in [
+        *p(),
+        Path::Inverse(p()),
+        Path::Sequence(vec![]),
+        Path::Alternative(vec![]),
+        Path::ZeroOrMore(p()),
+        Path::OneOrMore(p()),
+        Path::ZeroOrOne(p()),
+        Path::Invalid,
+    ] {
+        let path = malformed_path(&form);
+        assert_eq!(
+            found(&format!(
+                "ex:S sh:targetNode ex:a ; sh:property [ sh:path {path} ; sh:minCount 9 ] .\n{DATA}"
+            )),
+            (0, vec![FailureKind::Path]),
+            "sh:path {path}"
+        );
+    }
 }
 
 /// Two paths joined with nothing in common: minutes of work, stopped at
@@ -2004,6 +2209,33 @@ fn a_cyclic_path_is_a_failure_that_says_so() {
         "{}",
         r.failures[0].message
     );
+}
+
+/// A4-03: a sequence of one member, a list that does not end and a path
+/// node with two operators were each read as some other path, whose
+/// missing values were a violation of the data. Each is a failure on the
+/// shape's `sh:path`.
+#[test]
+fn a_malformed_path_is_a_failure_not_a_violation() {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    for path in [
+        "sh:path ( ex:p )".to_string(),
+        format!(
+            "sh:path _:a .\n_:a <{RDF}first> ex:p ; <{RDF}rest> _:b .\n_:b <{RDF}first> ex:q ; <{RDF}rest> _:a .\nex:S sh:maxCount 9"
+        ),
+        "sh:path [ sh:inversePath ex:p ; sh:zeroOrMorePath ex:p ]".to_string(),
+        "sh:path [ sh:alternativePath ( ex:p ) ]".to_string(),
+        "sh:path [ sh:alternativePath ex:p ]".to_string(),
+        "sh:path [ sh:inversePath ex:p , ex:q ]".to_string(),
+    ] {
+        assert_eq!(
+            found(&format!(
+                "ex:S sh:targetNode ex:x ; sh:minCount 1 ; {path} ."
+            )),
+            (0, vec![FailureKind::Path]),
+            "{path}"
+        );
+    }
 }
 
 #[test]
