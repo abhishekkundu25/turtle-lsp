@@ -400,6 +400,13 @@ Also seen, outside this PR's files and not changed here:
   `tests/vocabulary.rs` (see Validation). CI downloads the corpus, so
   only a local run fails.
 
+- From the re-review of the review fixes (not a regression, left as it is):
+  a JSON-LD `undescribed-term` diagnostic whose fix would write a key the
+  object already has keeps its `data.replace`; the collision is checked
+  when the fix is asked for (`Fixer::replaceable`), which every client of
+  this repository and `check --fix` go through. A client that applied
+  `data.replace` without a code action could still write the key.
+
 ## Coverage
 
 15 distinct bugs (0 critical, 5 high, 10 medium, 0 low) and 1 merged
