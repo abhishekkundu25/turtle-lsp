@@ -216,6 +216,47 @@ check("a user's own files.associations applies beside the extension's default fo
   await vscode.commands.executeCommand("workbench.action.closeAllEditors")
 })
 
+const contextErrors = (d) => d.filter((x) => ["jsonld-context", "jsonld-undefined-term"].includes(codeOf(x)))
+
+check("a document that names a .json context in the workspace has its terms", async () => {
+  const doc = await open("a.jsonld")
+  // The context is read with the document, as on the desktop: the term is
+  // the context's, and the document has no context error.
+  const at = posOf(doc, '"label"', 2)
+  const text = await until("hover on label", async () => hoverText(await vscode.commands.executeCommand("vscode.executeHoverProvider", doc.uri, at)), (t) => t.includes("urn:p"), 10_000)
+  ok(text.includes("urn:p"), `hover: ${JSON.stringify(text)}`)
+  await until("a.jsonld without context errors", () => vscode.languages.getDiagnostics(doc.uri), (d) => contextErrors(d).length === 0, 10_000)
+  // The context is read as a context, not as a document of its own.
+  ok(vscode.languages.getDiagnostics(uri("ctx.json")).length === 0, fmt(vscode.languages.getDiagnostics(uri("ctx.json"))))
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+})
+
+check("a context file changed in the workspace changes its document's diagnostics, and another .json file changes nothing", async () => {
+  const fs = vscode.workspace.fs
+  const bytes = (text) => new TextEncoder().encode(text)
+  const original = await fs.readFile(uri("ctx.json"))
+  const doc = await open("a.jsonld")
+  try {
+    await fs.writeFile(uri("ctx.json"), bytes('{ "@context": { "name": "urn:n" } }\n'))
+    await until("label undefined in a.jsonld", () => vscode.languages.getDiagnostics(doc.uri), (d) => contextErrors(d).length > 0, 10_000)
+    await fs.writeFile(uri("ctx.json"), original)
+    await until("label defined again in a.jsonld", () => vscode.languages.getDiagnostics(doc.uri), (d) => contextErrors(d).length === 0, 10_000)
+    // A .json file no document names is not read: its triple is not in the
+    // workspace (the document's, asked the same way, is), and nothing changes.
+    await fs.writeFile(uri("other.json"), bytes('{ "@id": "urn:other", "urn:p": "x" }\n'))
+    await sleep(1000)
+    const objects = async (s) => (await api.client().sendRequest("turtle/query", { query: `SELECT ?o WHERE { <${s}> <urn:p> ?o }` })).results.bindings.length
+    ok((await objects("urn:a")) === 1, "a.jsonld's triple is not found")
+    ok((await objects("urn:other")) === 0, "other.json was read")
+    ok(vscode.languages.getDiagnostics(uri("other.json")).length === 0, fmt(vscode.languages.getDiagnostics(uri("other.json"))))
+    ok(contextErrors(vscode.languages.getDiagnostics(doc.uri)).length === 0, fmt(vscode.languages.getDiagnostics(doc.uri)))
+  } finally {
+    await fs.writeFile(uri("ctx.json"), original)
+    await fs.delete(uri("other.json")).then(undefined, () => {})
+  }
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+})
+
 check("turtle/query, as another extension sends it, uses the root's prefixes.ttl", async () => {
   const api = vscode.extensions.getExtension(EXTENSION).exports
   const r = await api.client().sendRequest("turtle/query", { query: "SELECT ?c WHERE { ?c a owl:Class }" })

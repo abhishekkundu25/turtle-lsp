@@ -4,6 +4,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { CHUNK, CONCURRENCY, choose, gather, mapBounded } from "../src/web/budget.ts"
+import { contextRefs, withContexts } from "../src/web/contexts.ts"
 
 const MB = 1024 * 1024
 const ROOM = { files: 2000, bytes: 50 * MB }
@@ -124,4 +125,94 @@ test("a watched change uses the room left: a file that no longer fits is not rea
   const { tally } = await run(["a.ttl"], d, { files: 1, bytes: 4 * MB })
   assert.deepEqual(d.reads(), [])
   assert.deepEqual(tally, { read: 0, tooBig: 1, tooMany: 0, unreadable: 0 })
+})
+
+// The JSON-LD contexts a document names (src/web/contexts.ts), read through
+// a fake workspace: `files` by URI, under the folder W.
+const W = "vscode-test-web://mount"
+function workspace(files) {
+  const log = []
+  const io = {
+    async size(uri) {
+      if (!(uri in files)) throw new Error("no such file")
+      return Buffer.byteLength(files[uri])
+    },
+    async read(uri) {
+      log.push(uri)
+      return { text: files[uri], bytes: Buffer.byteLength(files[uri]) }
+    },
+  }
+  return { io, reads: () => log }
+}
+const contexts = (files, doc, room = ROOM, sent = () => false) => {
+  const w = workspace(files)
+  return withContexts(contextRefs(files[doc], doc), w.io, room, [W], sent).then((found) => ({ found, reads: w.reads() }))
+}
+
+test("a JSON context that a document names is read with it, within the budget", async () => {
+  const files = {
+    [`${W}/a.jsonld`]: '{ "@context": "ctx.json", "@id": "urn:a", "label": "A" }',
+    [`${W}/ctx.json`]: '{ "@context": { "label": "urn:p" } }',
+    [`${W}/package.json`]: '{ "name": "x" }',
+  }
+  const { found, reads } = await contexts(files, `${W}/a.jsonld`)
+  assert.deepEqual(found.files.map((f) => [f.uri, f.text]), [[`${W}/ctx.json`, files[`${W}/ctx.json`]]])
+  assert.deepEqual(reads, [`${W}/ctx.json`])
+  assert.equal(found.read, 1)
+  // One already sent is named, and not read again.
+  const again = await contexts(files, `${W}/a.jsonld`, ROOM, (uri) => uri === `${W}/ctx.json`)
+  assert.deepEqual([again.found.files, again.reads, again.found.named], [[], [], [`${W}/ctx.json`]])
+})
+
+test("a context's own @import is followed once, and a cycle ends", async () => {
+  const files = {
+    [`${W}/a.jsonld`]: '{ "@context": ["one.json", "one.json#x"], "@id": "urn:a" }',
+    [`${W}/one.json`]: '{ "@context": { "@import": "two.json", "a": "urn:a" } }',
+    [`${W}/two.json`]: '{ "@context": { "@import": "one.json", "b": "urn:b" } }',
+  }
+  const { found, reads } = await contexts(files, `${W}/a.jsonld`)
+  assert.deepEqual(reads, [`${W}/one.json`, `${W}/two.json`])
+  assert.deepEqual(found.files.map((f) => f.uri), reads)
+})
+
+test("a context past the budget is counted with the skipped files", async () => {
+  const files = {
+    [`${W}/a.jsonld`]: '{ "@context": ["small.json", "big.json", "third.json", "fourth.json"] }',
+    [`${W}/small.json`]: '{ "@context": {} }',
+    [`${W}/big.json`]: `{ "@context": { "x": "${"y".repeat(100)}" } }`,
+    [`${W}/third.json`]: '{ "@context": {} }',
+    [`${W}/fourth.json`]: '{ "@context": {} }',
+  }
+  // Two files and 50 bytes: big.json is past the bytes, fourth.json past the files.
+  const { found, reads } = await contexts(files, `${W}/a.jsonld`, { files: 2, bytes: 50 })
+  assert.deepEqual(reads, [`${W}/small.json`, `${W}/third.json`])
+  assert.deepEqual([found.read, found.tooBig, found.tooMany, found.unreadable], [2, 1, 1, 0])
+})
+
+test("the browser sends every local file a document's contexts reach, and only those", async () => {
+  const doc = `${W}/data/a.jsonld`
+  // Each shape of reference, the document's text, and the files read for it, by name under W.
+  const cases = [
+    ["a string", { "@context": "ctx.json" }, ["data/ctx.json"]],
+    ["an array", { "@context": ["ctx.json", { "x": "urn:x" }, "other.json"] }, ["data/ctx.json", "data/other.json"]],
+    ["a nested object with @context", { "@graph": [{ "@context": "ctx.json", "@id": "urn:n" }] }, ["data/ctx.json"]],
+    ["@import", { "@context": { "@import": "ctx.json" } }, ["data/ctx.json"]],
+    ["a relative path up one folder", { "@context": "../shared.json" }, ["shared.json"]],
+    ["a URL outside the workspace", { "@context": ["https://schema.org/", "file:///etc/ctx.json"] }, []],
+    ["a missing file", { "@context": "missing.json" }, []],
+    ["text that is not JSON", "@prefix ex: <http://example.org/> .", []],
+    ["a value that is not a string", { "@context": 3, "x": "ctx.json" }, []],
+  ]
+  const disk = {
+    [`${W}/data/ctx.json`]: '{ "@context": {} }',
+    [`${W}/data/other.json`]: '{ "@context": {} }',
+    [`${W}/shared.json`]: '{ "@context": {} }',
+    [`${W}/package.json`]: "{}",
+  }
+  for (const [name, text, expected] of cases) {
+    const files = { ...disk, [doc]: typeof text === "string" ? text : JSON.stringify(text) }
+    const { found, reads } = await contexts(files, doc)
+    assert.deepEqual(reads, expected.map((f) => `${W}/${f}`), name)
+    assert.deepEqual(found.files.map((f) => f.uri), reads, name)
+  }
 })
