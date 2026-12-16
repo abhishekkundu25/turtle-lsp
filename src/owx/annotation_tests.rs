@@ -398,6 +398,34 @@ fn a_relative_datatype_that_uses_the_language_is_broken_by_a_bad_one() {
     }
 }
 
+/// With no `xml:lang` in error in scope, a relative `datatypeIRI` is not
+/// resolved to see whether it uses the language: a valid document with a
+/// long `xml:base` and many literals of such a datatype is read whole,
+/// within its budgets.
+#[test]
+fn relative_datatypes_under_a_long_base_are_not_resolved_for_the_language() {
+    let base = format!("http://example.org/{}/", "a".repeat(40_000));
+    let items: String = (0..2_000)
+        .map(|k| {
+            format!(
+                "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><IRI>http://example.org/c{k}</IRI><Literal datatypeIRI=\"#PlainLiteral\">v{k}</Literal></AnnotationAssertion>\n"
+            )
+        })
+        .collect();
+    let text = format!(
+        "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"{base}\" ontologyIRI=\"http://example.org/o\">\n{TABLE2}{items}</Ontology>\n"
+    );
+    let p = read(&text, Some(URL));
+    let errors: Vec<_> = (p.errors.iter())
+        .filter(|e| e.severity == crate::syntax::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{:?}", &errors[..errors.len().min(2)]);
+    let labels = (p.triples.iter())
+        .filter(|t| t.p.as_str() == format!("{RDFS}label"))
+        .count();
+    assert_eq!(labels, 2_000);
+}
+
 /// The literal of each language in scope on the root (none, a tag, one in
 /// error) and
 /// each datatype (none, `rdf:PlainLiteral`, `rdf:langString`, another):

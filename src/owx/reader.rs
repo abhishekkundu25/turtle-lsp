@@ -1567,7 +1567,8 @@ impl<'a> Reader<'a> {
         if let Some(a) = datatype {
             let w = self.collapsed(&a.value);
             let value = self.any_uri(&w, self.base())?;
-            uses_lang = self.uses_lang(&w, value);
+            // Only an xml:lang in error asks, and a relative one is resolved.
+            uses_lang = broken && self.uses_lang(&w, value);
             self.joins(&w, value, self.joined());
             self.iri_node(&w, value);
         }
