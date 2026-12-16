@@ -512,6 +512,45 @@ mod tests {
         )
     }
 
+    /// B2/T4/b2-T4-5: the tokens of a one-token range on a subject with N
+    /// direct types take time linear in N: twice the types, at most 2.2
+    /// times the time plus 5 ms, best of three.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_one_token_range_is_linear_in_the_subjects_types() {
+        let time = |n: usize| {
+            let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+            let text = format!(
+                "@prefix ex: <http://example.org/> .\nex:s a {} .\n",
+                types.join(", ")
+            );
+            let a = Arc::new(Analysis::new(
+                "file:///t.ttl".into(),
+                &text,
+                Arc::default(),
+                true,
+            ));
+            let mut k = Knowledge::default();
+            k.set("file:///t.ttl", Source::Open, a.clone());
+            let token = Range::new(
+                lsp_types::Position::new(1, 0),
+                lsp_types::Position::new(1, 4),
+            );
+            let run = || {
+                let start = std::time::Instant::now();
+                let tokens = range(&a, &k, Encoding::Utf16, token);
+                assert!(!tokens.data.is_empty());
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (time(20_000), time(40_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "20,000 types: {small:.4}s, 40,000: {big:.4}s"
+        );
+    }
+
     /// No token is made at a reference whose text is not at its span
     /// ([`Form::Anchor`]); the lexed tokens around it stay.
     #[test]

@@ -1018,6 +1018,93 @@ fn timing_shared_comments_are_not_quadratic() {
     assert!(took.as_millis() < 200, "took {took:?}");
 }
 
+/// The best of three runs of `f` on a knowledge index of one document
+/// (`body` after [`CURATION_HEADER`]), in seconds.
+#[cfg(not(debug_assertions))]
+fn best_of_three(body: &str, f: impl Fn(&Knowledge)) -> f64 {
+    let mut k = Knowledge::default();
+    put_ttl(&mut k, "a", body);
+    let run = || {
+        let start = std::time::Instant::now();
+        f(&k);
+        start.elapsed().as_secs_f64()
+    };
+    (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+}
+
+/// A5-8: Go to Implementation reads a class's instances per document. Twice
+/// the instances in one document take about twice the time: at most 2.2
+/// times plus 5 ms, best of three; the `Vec::contains` scan took about
+/// four times (0.1 s at 20,000 on an M-series laptop).
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_the_instances_of_a_class_by_document_are_linear() {
+    let time = |n: usize| {
+        let body: String = (0..n).map(|i| format!("ex:i{i} a ex:C .\n")).collect();
+        best_of_three(&body, |k| {
+            let docs = k.related_by_doc("http://ex.org/C");
+            assert_eq!(docs[0].1.len(), n);
+        })
+    };
+    let (small, big) = (time(20_000), time(40_000));
+    assert!(
+        big <= 2.2 * small + 0.005,
+        "20,000 instances: {small:.4}s, 40,000: {big:.4}s"
+    );
+}
+
+/// B2/T4/b2-T4-5: a subject's direct types are collected in time linear in
+/// their number, as [`timing_the_instances_of_a_class_by_document_are_linear`].
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_the_types_of_a_subject_are_linear() {
+    let time = |n: usize| {
+        let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+        let body = format!("ex:s a {} .\n", types.join(", "));
+        best_of_three(&body, |k| assert_eq!(k.types("http://ex.org/s").len(), n))
+    };
+    let (small, big) = (time(20_000), time(40_000));
+    assert!(
+        big <= 2.2 * small + 0.005,
+        "20,000 types: {small:.4}s, 40,000: {big:.4}s"
+    );
+}
+
+/// The order of [`Knowledge::types`] and [`Knowledge::related_by_doc`]:
+/// first seen first, each once, across documents.
+#[test]
+fn types_and_instances_keep_their_order_each_once() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:s a ex:B, ex:A, ex:B .\nex:j a ex:C .\nex:i a ex:C .\nex:Sub rdfs:subClassOf ex:C .\nex:j a ex:C .\n",
+    );
+    put_ttl(&mut k, "b", "ex:s a ex:C, ex:A .\n");
+    let names = |v: Vec<Iri>| -> Vec<String> {
+        v.iter().map(|i| i.replace("http://ex.org/", "")).collect()
+    };
+    assert_eq!(names(k.types("http://ex.org/s")), ["B", "A", "C"]);
+    let docs: Vec<(DocId, Vec<String>)> = k
+        .related_by_doc("http://ex.org/C")
+        .into_iter()
+        .map(|(d, v)| (d, names(v)))
+        .collect();
+    assert_eq!(docs.len(), 2, "{docs:?}");
+    assert_eq!(docs[0].1, ["j", "i", "Sub"]);
+    assert_eq!(docs[1].1, ["s"]);
+    // Past the short lists the set beside them takes over.
+    let many: Vec<String> = (0..20).map(|i| format!("ex:T{i}")).collect();
+    put_ttl(
+        &mut k,
+        "a",
+        &format!("ex:m a {}, ex:T5 .\n", many.join(", ")),
+    );
+    put_ttl(&mut k, "b", "ex:m a ex:T19, ex:T20, ex:T3 .\n");
+    let want: Vec<String> = (0..21).map(|i| format!("T{i}")).collect();
+    assert_eq!(names(k.types("http://ex.org/m")), want);
+}
+
 /// A vocabulary of `n` classes, four triples each (the shape of the
 /// `big-vocab` benchmark), with `edit` appended to the label of class
 /// `n / 2`.

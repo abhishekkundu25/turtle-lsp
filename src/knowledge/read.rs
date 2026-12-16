@@ -302,17 +302,12 @@ impl Knowledge {
             .into_iter()
             .filter_map(|id| {
                 let f = &self.slot(id).facts;
-                let mut v: Vec<Iri> = Vec::new();
-                for s in f
-                    .instances
-                    .get(key)
-                    .into_iter()
+                let (mut v, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
+                for s in (f.instances.get(key).into_iter())
                     .chain(f.subs.get(key))
                     .flatten()
                 {
-                    if !v.contains(s) {
-                        v.push(*s);
-                    }
+                    push_once(&mut v, &mut seen, *s);
                 }
                 (!v.is_empty()).then_some((id, v))
             })
@@ -526,12 +521,10 @@ impl Knowledge {
         let Some(key) = iri.iri_key() else {
             return vec![];
         };
-        let mut out: Vec<Iri> = Vec::new();
+        let (mut out, mut seen) = (Vec::new(), rustc_hash::FxHashSet::default());
         for id in self.subject_docs(&key) {
             for i in get(self.slot(id), key).into_iter().flatten() {
-                if !out.contains(i) {
-                    out.push(*i);
-                }
+                push_once(&mut out, &mut seen, *i);
             }
         }
         out
@@ -650,6 +643,24 @@ fn vocab_term<K: IriKey + ?Sized>(iri: &K) -> Option<&'static crate::vocab::Term
     let key = iri.iri_key()?;
     let (v, local) = VOCABS.lookup(&key)?;
     v.term(local)
+}
+
+/// Push `i` to `out` unless it is there: found by a scan while `out` is
+/// short (most lists of types are), else in `seen`, the set beside it.
+fn push_once(out: &mut Vec<Iri>, seen: &mut rustc_hash::FxHashSet<Iri>, i: Iri) {
+    if out.len() < 16 {
+        if out.contains(&i) {
+            return;
+        }
+    } else {
+        if seen.is_empty() {
+            seen.extend(out.iter().copied());
+        }
+        if !seen.insert(i) {
+            return;
+        }
+    }
+    out.push(i);
 }
 
 fn with_vocab<K: IriKey + ?Sized>(
