@@ -394,7 +394,12 @@ fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
         return Some(r);
     }
     let text = q.text();
-    let tokens = tokenize(text);
+    // A comment is no part of a literal: the token after a string is the
+    // next one that is no comment.
+    let tokens = tokenize(text)
+        .into_iter()
+        .filter(|t| t.kind != TokenKind::Comment);
+    let tokens: Vec<_> = tokens.collect();
     // A collection says rdf:first, rest and nil, a reified triple
     // rdf:reifies: any `(`, `<<` or `{|` of the query may be one.
     let rdf_ns = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -643,6 +648,19 @@ mod tests {
             let edits = edit.changes.unwrap().into_values().next().unwrap();
             assert_eq!(applied(&q, &edits), want, "{needle}");
         }
+    }
+
+    /// Re-check 1: a comment between a string and its language tag (or
+    /// its `^^`) is no part of the literal: `"hi" # c` then `@en` is a
+    /// language-tagged string.
+    #[test]
+    fn a_comment_does_not_hide_a_literal_s_tag() {
+        let text = "SELECT * WHERE { ?s ?p \"hi\" # c\n@en . ?s ?q \"x\" #\n^^<urn:t> }\n";
+        let q = SparqlAnalysis::new("file:///q.rq".into(), text, Arc::default());
+        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+        let xsd = "http://www.w3.org/2001/XMLSchema#string";
+        assert!(said_without_text(&q, rdf).is_some());
+        assert_eq!(said_without_text(&q, xsd), None);
     }
 
     /// b2-T1-6: prepareRename on a prefix the query takes from outside is
