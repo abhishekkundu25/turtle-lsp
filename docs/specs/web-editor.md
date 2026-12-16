@@ -83,14 +83,41 @@ in place. The workspace is kept in the browser between visits.
   feature to its LSP request; diagnostics become markers; server requests
   (refreshes) are answered and acted on. Document URIs are
   `file:///work/<path>`.
-- **Workspace model.** Files by path (folders are path prefixes, plus empty
-  folders kept explicitly), each with text, saved text and an optional
-  file handle when opened in place. Kept in IndexedDB as one record per
-  file (with a revision) and one for the layout (folders, tabs, settings);
-  only what changed is written, 300 ms after a change to a file or the
-  layout, and `body[data-saved]` says when that is done. One tab owns the
-  workspace (a Web Lock); a second tab shows it read-only with a notice,
-  and takes over when the first closes.
+- **Workspace model.** Each file has a path and an editor model. Paths
+  imply folders, with empty folders kept explicitly. The layout keeps the
+  directory handle of each folder opened in place. The longest matching
+  folder path determines which handle Save uses, even after a move or a
+  reload. Each linked file keeps the disk text from the last time it
+  matched the editor (`null` for a new file). A browser-only file has no
+  disk text.
+- **Browser storage.** IndexedDB holds one record per file with its
+  revision and one for the layout (folders, links, tabs and settings).
+  One tab owns the workspace through a Web Lock. A second tab shows it
+  read-only and takes over when the first closes. Only changes are written,
+  after a 300 ms pause or at most 2 s from the first change.
+  `body[data-saved]` reports the state. On `pagehide`, the owner can save
+  a batch still waiting for its timer in the layout record. On load,
+  the editor restores the edits and retries with the original revisions.
+- **Save All and leaving.** Save All tries the unsaved disk files, then
+  flushes browser storage. If that fails, it gives the reason and suggests
+  a download or export. The store's `atRisk` is true after a failed write,
+  while conflicts remain, or when a tab without write access has changes
+  it has not kept. For the owner, a write waiting for its timer or in
+  progress does not by itself set `atRisk`. The page asks before leaving
+  if `atRisk` is true or a linked file has unsaved changes.
+- **Reopening a linked folder.** Add new disk files and leave files
+  missing from disk in the workspace. For each file present in both
+  places, compare the editor text and the current disk text with the last
+  disk text. The editor reports how many files kept unsaved edits and
+  how many of them also changed on disk.
+
+  | Editor text | Current disk text | Action |
+  |---|---|---|
+  | Same as last disk text | Any | Take the disk text as an undoable edit and mark the file saved. |
+  | Edited | Same as last disk text | Keep the edit and the last disk text. |
+  | Edited | Same as editor text | Mark the file saved without changing the editor text. |
+  | Edited | Different from both | Keep both the edit and the last disk text. Save offers Compare, Overwrite and Cancel. |
+
 - **Content Security Policy.** Both pages carry one in a `<meta>`: scripts
   from the page's own origin (the two inline scripts of the editor page by
   hash), workers from the origin, no objects, no base URL; the editor page
@@ -131,9 +158,9 @@ in place. The workspace is kept in the browser between visits.
 - The note on an unloaded import is shared by the toolbox and the editor.
 - Format Document uses the file's indent as Monaco detects it, as VS Code
   does.
-- "Open Folder in Place" adds the folder to the workspace instead of
-  replacing it, so nothing kept in the browser is lost. Its file handles are
-  not kept across a reload: after one, its files are browser copies.
+- "Open Folder in Place" adds the folder to the existing workspace. The
+  editor keeps the directory handle across reloads. The browser can ask
+  for permission again on the next save.
 - Monaco's word pattern must not match an empty string (it hangs the page);
   noted at the pattern.
 

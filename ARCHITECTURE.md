@@ -390,10 +390,11 @@ provides rendering, sorting, IRI shortening and CSV / JSON export.
 
 The browser factory starts the server worker (`src/web/worker.ts`), which
 loads the engine's `.wasm` and passes the client's JSON-RPC messages to
-`src/web/handler.ts`. The handler drives the engine through
-`EmbeddedServer` and `plan` from `web/app/lsp-host.js`, loaded with
-`web/app/engine.js`; the bundler includes both, and the RDF Editor's worker
-(`web/app/lsp-worker.js`) uses the same host, so a fix there reaches both.
+`src/web/handler.ts`. The handler and the RDF Editor's worker
+(`web/app/lsp-worker.js`) share two classes in `web/app/lsp-host.js`.
+`WorkerHost` queues messages, uses `plan` to drop cancelled requests and
+batches the rest. `EmbeddedServer` drives the engine, tracks open documents
+and replays them after a crash. Each worker translates its own messages.
 The handler adds what the editor's worker does not need:
 
 - **URIs** (`src/web/uris.ts`): the server derives a file's kind, folder

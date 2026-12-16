@@ -1,6 +1,6 @@
 # Audit fix 02, browser save: the browser build keeps what the user typed
 
-Status: planned, not approved. Tickets:
+Status: done. Tickets and validation:
 [../tickets/audit-fix-02-browser-save/](../tickets/audit-fix-02-browser-save/README.md).
 PR 02 of 12 of the audit-fix map, PR wave A, beside
 [audit-fix-01-data-safety.md](audit-fix-01-data-safety.md). It is old PRs 2
@@ -246,16 +246,15 @@ Pass or fail, with the count or the time recorded beside each.
 
 ## Decisions depended on
 
-Not yet approved. The ticket states what it builds under each answer.
+The maintainer approved the recommended option for D6b.
 
 | Decision | Ticket | Recommended | If the other answer |
 |---|---|---|---|
 | D6b, nested linked folders | 03 | `rootOf` takes the longest matching root | Moving or opening a linked folder inside another is refused |
 
-D6a (Neovim) is PR 05. D1 to D5, D7 and D8 do not touch this PR. One
-choice of this spec is for the maintainer to confirm with the seams: the
-new form of `turtle/graph` ids (ticket 12) is not kept compatible with
-ids stored by an older page.
+D6a (Neovim) is PR 05. D1 to D5, D7 and D8 do not touch this PR. The
+maintainer also approved the new `turtle/graph` ids (ticket 12). The
+editor does not read old ids for blank nodes or literals.
 
 ## Principles
 
