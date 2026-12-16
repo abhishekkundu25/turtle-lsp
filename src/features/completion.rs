@@ -208,7 +208,7 @@ pub(crate) fn complete_in(
     let replace = a.range(enc, Span::new(start as u32, end as u32));
     // Only what is declared above the cursor can be written there.
     let prefixes = Scope::at(a, start as u32);
-    if let Some(d) = directive_at(text, t, start as u32) {
+    if let Some(d) = directive_at(text, t, start as u32, end as u32) {
         return declaration(d, typed, k, &prefixes, replace);
     }
     let Some(place) = place_at(a, start as u32) else {
@@ -340,8 +340,10 @@ enum InDirective<'a> {
 
 /// Whether the word that starts at `start` is in a directive, from its
 /// keyword to its `.` (to its last operand for the SPARQL forms), and where:
-/// read from the three tokens before it at most (keyword, name, IRI).
-fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirective<'a>> {
+/// read from the three tokens before it at most (keyword, name, IRI). The
+/// namespace goes after the name, where none follows the word, which ends
+/// at `end`.
+fn directive_at<'a>(text: &'a str, t: &[Token], start: u32, end: u32) -> Option<InDirective<'a>> {
     let before = &t[..t.partition_point(|t| t.end <= start)];
     let mut operands = before.iter().rev().filter(|t| t.kind != Kind::Comment);
     // The name, or the name and the IRI, between the keyword and the word.
@@ -369,9 +371,13 @@ fn directive_at<'a>(text: &'a str, t: &[Token], start: u32) -> Option<InDirectiv
     Some(match between {
         None if prefix => InDirective::Name,
         Some(name) if prefix && n == 1 && name.kind == Kind::PName => {
+            let next = t[t.partition_point(|t| t.start < end)..]
+                .iter()
+                .find(|t| t.kind != Kind::Comment);
+            let iri = next.is_some_and(|t| t.text(text).starts_with('<'));
             match name.text(text).strip_suffix(':') {
-                Some(p) => InDirective::Namespace(p),
-                None => InDirective::Elsewhere,
+                Some(p) if !iri => InDirective::Namespace(p),
+                _ => InDirective::Elsewhere,
             }
         }
         _ => InDirective::Elsewhere,
@@ -2056,6 +2062,22 @@ pub(crate) mod tests {
         // A Turtle directive ends at its `.`.
         let labels = labels_in(ttl, "@prefix ex: <http://example.org/> |");
         assert_eq!(labels, Vec::<String>::new());
+    }
+
+    /// Neon review: where the namespace is written already, a second one
+    /// is not offered before it.
+    #[test]
+    fn no_second_namespace_is_offered_before_one() {
+        let ttl = "file:///w/doc.ttl";
+        for marked in [
+            "@prefix rdfs: |<http://www.w3.org/2000/01/rdf-schema#> .",
+            "@prefix rdfs: | <http://www.w3.org/2000/01/rdf-schema#> .",
+            "PREFIX rdfs: |<http://www.w3.org/2000/01/rdf-schema#>",
+            "PREFIX rdfs:\n| # c\n<http://www.w3.org/2000/01/rdf-schema#>",
+            "@prefix rdfs: |<http://www.w3.org/2000 .",
+        ] {
+            assert_eq!(labels_in(ttl, marked), Vec::<String>::new(), "{marked}");
+        }
     }
 
     /// Story 26: an `sh:in` value accepted at a string's start replaces the
