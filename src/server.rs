@@ -1016,7 +1016,7 @@ impl Server {
                 self.progress.accepted(&self.client, &r.id, ok);
                 if self.caps.watchers_confirmed(&r.id, ok) {
                     // The client reports file changes now.
-                    self.ws.set_rescan_sparql(false);
+                    self.ws.stop_rescanning_sparql();
                 }
                 // One item per requested section: [turtle].
                 let item = (r.response_result.ok()).and_then(|mut v| v.get_mut(0).map(Value::take));

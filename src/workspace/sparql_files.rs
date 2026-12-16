@@ -130,6 +130,15 @@ impl Workspace {
         out
     }
 
+    /// The client watches the files from now on: list the folders once more,
+    /// for a query file made since the last listing, then no more.
+    pub(crate) fn stop_rescanning_sparql(&mut self) {
+        if self.rescan_sparql && self.sparql_files.is_some() {
+            self.refresh_sparql_files();
+        }
+        self.rescan_sparql = false;
+    }
+
     /// Read the SPARQL files if that was not done yet; else read again those
     /// written since (and, with [`Workspace::rescan_sparql`], those created
     /// since).

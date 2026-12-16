@@ -443,7 +443,8 @@ fn import_sources_and_context_files_in_skipped_folders_are_acted_on() {
 }
 
 /// Until the client confirms the file watchers' registration, the folders
-/// are listed again for a query file made since the start; after its `Ok`,
+/// are listed again for a query file made since the start, and once more
+/// when it does, for one made since the last listing; after its `Ok`,
 /// the watcher reports changes, and a file made with no event is not found
 /// (as for any watching client). An error leaves the rescans on.
 #[test]
@@ -496,12 +497,15 @@ fn queries_are_rescanned_until_the_client_confirms_its_watchers() {
         } else {
             Response::new_err(asked, ErrorCode::InternalError as i32, "no".into())
         };
-        s.handle(Message::Response(answer)).unwrap();
-        // Made after it, with no event: found only while rescanning.
+        // Made after the last listing, before the answer: found too.
         std::fs::write(dir.0.join("q2.rq"), query).unwrap();
+        s.handle(Message::Response(answer)).unwrap();
+        assert_eq!(users(&mut s), 2, "confirmed: {confirmed}");
+        // Made after it, with no event: found only while rescanning.
+        std::fs::write(dir.0.join("q3.rq"), query).unwrap();
         assert_eq!(
             users(&mut s),
-            if confirmed { 1 } else { 2 },
+            if confirmed { 2 } else { 3 },
             "confirmed: {confirmed}"
         );
     }
