@@ -21,7 +21,7 @@ class test the ticket or the oracle ticket names.
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
 | 01 | [One start-tag scan for the XML cursor](01-xml-tag-scan.md) | `A1/S6/S6-1`, `A1/A2/A2-08` | done | — | **`src/rdfxml/xml.rs`** (one new function), **`src/rdfxml/xml/cursor.rs`** (~:263-300, ~:455-503), **`src/rdfxml/expected.rs`** (~:574-700), **`src/owx/expected.rs`** (~:718-812), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs` |
-| 02 | [XML IRI values are matched as the reader reads them](02-xml-typed-value.md) | `A1/S4/S4-6`, `B1/S6/S6-K1`, `A1/S6/S6-2`, `B1/S4/S4b-3` | todo | 01, 06 | **`src/features/completion/rdfxml.rs`** (~:461-692), **`src/features/completion/owx.rs`** (~:265-380), **`src/rdfxml/expected.rs`** (~:40-62, value arm of `at`), **`src/owx/expected.rs`** (~:61-88, value arms of `at`), the two Node files |
+| 02 | [XML IRI values are matched as the reader reads them](02-xml-typed-value.md) | `A1/S4/S4-6`, `B1/S6/S6-K1`, `A1/S6/S6-2`, `B1/S4/S4b-3` | done | 01, 06 | **`src/features/completion/rdfxml.rs`** (~:461-692), **`src/features/completion/owx.rs`** (~:265-380), **`src/rdfxml/expected.rs`** (~:40-62, value arm of `at`), **`src/owx/expected.rs`** (~:61-88, value arms of `at`), the two Node files |
 | 03 | [OWL/XML offers what the reader accepts](03-owx-offers.md) | `A1/A3/A3-1`, `A1/S6/S6-3`, `B1/S6/S6-K2`, `B2/T2/T2-05`, `B2/T2/T2-16`, `A1/A3/A3-11`, `B1/S6/S6-N4` | done | 01 | **`src/owx/expected.rs`** (~:212-234, ~:290-295, ~:670-706), `src/features/completion/owx.rs` (tests), `test/owx-completion.test.mjs` |
 | 04 | [RDF/XML offers only what the grammar accepts](04-rdfxml-offers.md) | `A1/A2/A2-07`, `A1/A2/A2-09`, `B2/T2/T2-04`, `B1/S4/S4b-5` | done | 01 | **`src/rdfxml/expected.rs`** (~:233-243, ~:313-318, ~:442-545), **`src/features/completion/rdfxml.rs`** (~:314-455, ~:796-818), `src/rdfxml/grammar.rs` (one visibility), `test/rdfxml-completion.test.mjs` |
 | 05 | [OWL Functional completion follows the ontology's phases](05-ofn-phases.md) | `A1/A3/A3-3`, `A1/S5/S5-2`, `B1/S5/S5b-2`, `A1/A3/A3-12`, `A1/S5/S5-4`, `B2/T2/T2-17` | done | — | **`src/ofn/expected.rs`** (~:240-470), **`src/features/completion/ofn.rs`** (~:97-102, ~:222-232), `src/ofn/grammar.rs` (one visibility), `test/ofn-completion.test.mjs` |
@@ -164,6 +164,28 @@ The red tests of ticket 01 use the audit's triggers (white space after the
 cursor: `rdf:about="x"| />`, `…owl#"|⏎`). The ticket's own examples
 (`<ex:C rdf:about="x"|>`, `<Class IRI="#A"|/>`) offer nothing on the base
 and are kept in the tests as controls.
+
+Ticket 02. The helper is `completion::rdfxml::Typed`, built from what the
+scanner reads (`Document::decoded`, which decodes `<IRI>` text as it
+decodes a value: an IRI holds no white space) and the base that
+`base_in` makes of the document's URL and `Expected.bases` (the
+`xml:base` values in scope, from `Cursor::bases`). Where the ticket leaves
+room:
+
+- The leading-entity path stays: a value that starts with `&name;` still
+  offers the terms used in the entity's namespace and writes `&name;local`.
+  It offers the namespace's referenced terms, not only the described ones,
+  which `Typed` does not.
+- A text with no `#`, `/` or `:` is still a search on the local name, and
+  its item is written whole. Only a text with a `#` or a `/` and no scheme
+  is a relative reference.
+- An item keeps the typed text up to its last `#`, `/` or `:` only where
+  that text reads as the same part of the IRI and the result resolves back
+  to the IRI; else it is written whole, escaped (`http&#58;//…/a&#x26;b`
+  offers `http://…/a&amp;bc`).
+- In OWL/XML the label of a full IRI is now the text written (escaped, or
+  relative as typed), as in RDF/XML;
+  `the_workspace_s_terms_by_local_name_or_by_iri` looks the item up by it.
 
 Ticket 03. An `<IRI>` text run that ends at the end of the text or at a
 start tag is still completed (an element being typed has no end tag yet);

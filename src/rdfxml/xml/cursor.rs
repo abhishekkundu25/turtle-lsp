@@ -121,6 +121,17 @@ impl<'t> Document<'t> {
             .map(|e| &*e.text)
     }
 
+    /// `raw`, a part of an attribute value of the document that holds no
+    /// `<`, as the scanner reads it: its references expanded.
+    pub(crate) fn decoded<'r>(&self, raw: &'r str) -> Cow<'r, str> {
+        if !raw.contains('&') {
+            return Cow::Borrowed(raw);
+        }
+        let mut s = Scanner::start(raw, &self.prolog.entities, self.prolog.markup);
+        s.xml11 = self.prolog.xml11;
+        Cow::Owned(s.decode(0, raw.len(), super::Mode::Attr).0.into_owned())
+    }
+
     /// What is open and typed at byte `offset`.
     pub(crate) fn at(&self, offset: usize) -> Cursor<'_> {
         let text = self.text;
@@ -254,6 +265,23 @@ impl<'t> Document<'t> {
         };
         cursor.prefixes = prefixes(&s, cursor.open.iter().map(|e| &e.tag).chain(typed));
         cursor
+    }
+}
+
+impl Cursor<'_> {
+    /// The `xml:base` values in scope at the offset, outermost first:
+    /// those of the open elements, then that of the start tag whose value
+    /// the offset is in.
+    pub(crate) fn bases(&self) -> Vec<String> {
+        let typed = match &self.at {
+            At::Value(v) => Some(&v.tag),
+            _ => None,
+        };
+        let tags = self.open.iter().map(|e| &e.tag).chain(typed);
+        tags.flat_map(|t| &t.attrs)
+            .filter(|a| a.name.ns() == Some(super::XML_NS) && a.name.local() == "base")
+            .map(|a| a.value.text.to_string())
+            .collect()
     }
 }
 

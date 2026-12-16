@@ -53,6 +53,10 @@ pub(crate) struct Expected<'d> {
     /// false when replacing a self-closing typed node inside
     /// `rdf:parseType="Triple"` (removing its `rdf:type` triple leaves zero).
     pub(crate) allow_description: bool,
+    /// The `xml:base` values in scope at the offset, outermost first: a
+    /// relative reference there resolves against the last, each resolved
+    /// against the one before it, the first against the document's URL.
+    pub(crate) bases: Vec<String>,
     /// The root element's start tag, where a declaration goes: `None` when
     /// it is broken (not closed by `>`, its last value not closed) or read
     /// from an entity, where none can.
@@ -187,6 +191,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
             prefixes: c.prefixes,
             taken: Vec::new(),
             allow_description: true,
+            bases: Vec::new(),
             root: None,
         });
     }
@@ -211,6 +216,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
     let mut self_root = None;
     let mut allow_description = true;
     let mut declarable = true;
+    let bases = c.bases();
     let (slot, span) = match c.at {
         At::Name(span) => {
             let typed = text.get(span.start as usize..span.end as usize)?;
@@ -352,6 +358,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
         prefixes: c.prefixes,
         taken,
         allow_description,
+        bases,
         root,
     })
 }

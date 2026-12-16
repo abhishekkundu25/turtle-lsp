@@ -82,6 +82,11 @@ pub(crate) enum Expected {
         span: Span,
         iris: Iris,
         form: Form,
+        /// The `xml:base` values in scope there, outermost first: a
+        /// relative reference resolves against the last, each resolved
+        /// against the one before it, the first against the document's
+        /// URL.
+        bases: Vec<String>,
     },
 }
 
@@ -208,6 +213,7 @@ pub(crate) fn at(text: &str, offset: usize) -> Option<Expected> {
                 span,
                 iris,
                 form: form(abbreviated),
+                bases: c.bases(),
             })
         }
         At::Text(span) => {
@@ -234,6 +240,7 @@ pub(crate) fn at(text: &str, offset: usize) -> Option<Expected> {
                 span,
                 iris: Iris::Any,
                 form: form(abbreviated),
+                bases: c.bases(),
             })
         }
         At::Elsewhere => None,
@@ -1080,7 +1087,9 @@ mod tests {
         let text = format!("{HEAD}{body}");
         let plain = text.replacen('|', "", 1);
         match at_text(&text) {
-            Some(Expected::Iri { span, iris, form }) => (
+            Some(Expected::Iri {
+                span, iris, form, ..
+            }) => (
                 plain[span.start as usize..span.end as usize].to_string(),
                 iris,
                 form,

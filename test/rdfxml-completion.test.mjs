@@ -225,6 +225,23 @@ describe("completion in an RDF/XML document", () => {
     }
   })
 
+  // Audit A1/S4/S4-6 and B1/S4/S4b-3: the typed IRI is matched as the reader
+  // reads it, and the item keeps what was typed as it was written.
+  test("a relative reference and a value with an escape are completed as they were typed", async () => {
+    const terms = '  <owl:Class rdf:about="#Purchase"/>\n  <owl:Class rdf:about="http://example.org/q?a=1&amp;b#Pulley"/>\n'
+    const cases = [
+      ['<rdfs:subClassOf rdf:resource="#Pu|"/>', "#Purchase", `${uri}#Purchase`],
+      ['<rdfs:subClassOf rdf:resource="http://example.org/q?a=1&amp;b#Pu|"/>', "http://example.org/q?a=1&amp;b#Pulley", "http://example.org/q?a=1&b#Pulley"],
+    ]
+    for (const [typed, label, iri] of cases) {
+      const { res, text, position } = await complete(`${terms}  <owl:Class rdf:about="http://example.org/Hose">\n    ${typed}\n  </owl:Class>`)
+      const item = (res?.items ?? []).find((i) => i.label === label)
+      assert.ok(item, `${label} in ${labels(res).join(", ")}: ${typed}`)
+      assert.equal(item.data?.iri, iri)
+      assert.equal(applyEdits(text, [item.textEdit]).split("\n")[position.line].trim(), typed.replace(/[^"]*\|/, label))
+    }
+  })
+
   test("closing tag, attribute names, rdf:parseType and rdf:type values", async () => {
     const end = await complete('  <owl:Class rdf:about="http://example.org/Hose">\n    </|')
     assert.deepEqual(labels(end.res), ["owl:Class"])

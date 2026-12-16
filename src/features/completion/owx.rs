@@ -30,6 +30,7 @@
 //! the ranking, the items and resolve are Functional syntax's and Turtle's.
 
 use super::ofn::{fits, listed, slot_of, terms, written};
+use super::rdfxml::{Typed, base_in};
 use super::{
     Best, Candidate, Slot, finish, fuzzy, items, local_name_candidates, namespace_terms_where,
     ranking,
@@ -38,6 +39,7 @@ use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::{Knowledge, namespace_of};
 use crate::ofn::expected::Iris;
 use crate::owx::expected::{self, Element, Expected, Form, Leaf, Names, escaped};
+use crate::rdfxml::xml::cursor::Document;
 use crate::syntax::{Iri, Parsed, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
 use lsp_types::*;
@@ -61,7 +63,12 @@ pub(super) fn complete(
         Some(Expected::Attributes { span, attrs }) => {
             Some(attributes(a, enc, offset, span, &attrs, snippets))
         }
-        Some(Expected::Iri { span, iris, form }) => iri(a, k, enc, offset, span, &iris, form),
+        Some(Expected::Iri {
+            span,
+            iris,
+            form,
+            bases,
+        }) => iri(a, k, enc, offset, span, &iris, form, &bases),
         None => None,
     };
     match list {
@@ -263,6 +270,7 @@ fn snippet(qualified: &str, el: Element) -> String {
 
 /// The IRIs `iris` an IRI at `span`, typed up to `offset`, may be, written
 /// in `form`.
+#[allow(clippy::too_many_arguments)]
 fn iri(
     a: &Analysis,
     k: &Knowledge,
@@ -271,6 +279,7 @@ fn iri(
     span: Span,
     iris: &Iris,
     form: Form,
+    bases: &[String],
 ) -> Option<CompletionList> {
     let text: &str = &a.text;
     let typed = &text[span.start as usize..offset];
@@ -300,7 +309,11 @@ fn iri(
             (cands, cut || !typed.contains(':'), None)
         }
         Form::Full => {
-            let (cands, filters) = full(k, typed, iris, &declared, at);
+            let base = base_in(a.parsed.document_base.as_deref(), bases);
+            let escape = |s: &str| escaped(s).into_owned();
+            let decoded = Document::read(text).decoded(typed);
+            let typed = Typed::new(typed, &decoded, base.as_ref(), &escape);
+            let (cands, filters) = full(k, &typed, iris, &declared, at);
             (cands, true, filters)
         }
     };
@@ -313,7 +326,8 @@ fn iri(
         let pos = a.position(enc, at);
         Some(TextEdit::new(Range::new(pos, pos), new_text))
     });
-    for item in &mut items {
+    // A full IRI is written escaped already ([`Typed::write`]).
+    for item in items.iter_mut().filter(|_| form != Form::Full) {
         if let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit
             && let std::borrow::Cow::Owned(e) = escaped(&edit.new_text)
         {
@@ -348,11 +362,13 @@ fn declared(parsed: &Parsed) -> PrefixMap {
 /// the client to filter on (it filters on what the value holds).
 fn full(
     k: &Knowledge,
-    typed: &str,
+    value: &Typed<'_>,
     iris: &Iris,
     declared: &PrefixMap,
     at: Option<Iri>,
 ) -> (Vec<Candidate>, Option<Vec<String>>) {
+    // Matched as the reader reads it; written as it was typed.
+    let typed: &str = &value.read;
     let slot = slot_of(iris);
     let fits = |iri: &str, vocab: Option<TermKind>| {
         (vocab.is_some() || oxiri::Iri::parse(iri).is_ok()) && fits(k, iris, iri, vocab)
@@ -419,7 +435,7 @@ fn full(
     });
     for c in &mut cands {
         if let Some(iri) = &c.iri {
-            c.label = iri.clone();
+            c.label = value.write(iri);
         }
         c.import = None;
     }
@@ -824,10 +840,10 @@ mod tests {
         // The vocabularies' by local name, from two characters.
         let labels = at(&bare("Th|"), &others).labels();
         has(&labels, &["http://www.w3.org/2002/07/owl#Thing"], &[], "Th");
-        // An IRI with `&` is escaped in the value.
+        // An IRI with `&` is escaped in the value and in the label.
         let turtle = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/q?a=1&b=2#C> a owl:Class .\n";
         let at = at(&bare("|"), &[("file:///w/q.ttl", turtle)]);
-        let item = at.item("http://example.org/q?a=1&b=2#C");
+        let item = at.item("http://example.org/q?a=1&amp;b=2#C");
         assert_eq!(text_of(&item), "http://example.org/q?a=1&amp;b=2#C");
     }
 
@@ -1519,6 +1535,78 @@ mod tests {
             let after = at.accepted(&pump);
             assert!(after.contains("<IRI>http://example.org/o#Pump"), "{after}");
         }
+    }
+
+    /// Audit A1/S6/S6-2, B1/S6/S6-K1: a full IRI being typed is matched as
+    /// the reader reads it (its references expanded, a relative reference
+    /// resolved against the `xml:base` in scope or the document's URL), and
+    /// an item keeps what was typed as it was written.
+    #[test]
+    fn a_relative_or_escaped_iri_is_matched_as_it_is_read() {
+        let based = |axioms: &str| {
+            onto(&format!(
+                "<Declaration><Class IRI=\"#Pulley\"/></Declaration>\n    <Declaration><Class IRI=\"http://example.org/q?a=1&amp;b#Pulley\"/></Declaration>\n    {axioms}"
+            ))
+            .replace(
+                "ontologyIRI=\"http://example.org/o\"",
+                "ontologyIRI=\"http://example.org/o\" xml:base=\"http://example.org/pumps\"",
+            )
+        };
+        let assertion = "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>";
+        for (axiom, label, iri) in [
+            (
+                "<SubClassOf><Class IRI=\"#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                "<SubClassOf><Class IRI='#|'/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                format!("{assertion}<IRI>#Pu|</IRI><Literal>x</Literal></AnnotationAssertion>"),
+                "#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+            (
+                "<SubClassOf><Class IRI=\"http://example.org/q?a=1&amp;b#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "http://example.org/q?a=1&amp;b#Pulley",
+                "http://example.org/q?a=1&b#Pulley",
+            ),
+            (
+                format!("{assertion}<IRI>http://example.org/q?a=1&amp;b#|</IRI><Literal>x</Literal></AnnotationAssertion>"),
+                "http://example.org/q?a=1&amp;b#Pulley",
+                "http://example.org/q?a=1&b#Pulley",
+            ),
+            // A nearer `xml:base`, resolved against the root's.
+            (
+                "<SubClassOf xml:base=\"valves\"><Class IRI=\"pumps#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>".to_string(),
+                "pumps#Pulley",
+                "http://example.org/pumps#Pulley",
+            ),
+        ] {
+            let at = at_doc(&based(&axiom));
+            let item = at.item(label);
+            assert_eq!(item.data, Some(serde_json::json!({ "iri": iri })), "{axiom}");
+            let after = at.accepted(&item);
+            assert!(after.contains(&format!("{label}\"")) || after.contains(&format!("{label}'")) || after.contains(&format!("{label}<")), "{after}");
+            assert_eq!(errors(&after), errors(&at.text), "{after}");
+            // The document reads the item's IRI where it was accepted.
+            let a = Analysis::new(URI.into(), &after, Arc::default(), true);
+            let offset = a.offset(Encoding::Utf16, at.pos).unwrap();
+            let read = a.ref_at(offset).map(|r| r.iri.to_string());
+            assert_eq!(read.as_deref(), Some(iri), "{after}");
+        }
+        // With no `xml:base`, the document's URL.
+        let text = onto(
+            "<Declaration><Class IRI=\"#Pulley\"/></Declaration>\n    <SubClassOf><Class IRI=\"#Pu|\"/><Class abbreviatedIRI=\":Pump\"/></SubClassOf>",
+        );
+        let item = at_doc(&text).item("#Pulley");
+        assert_eq!(
+            item.data,
+            Some(serde_json::json!({ "iri": format!("{URI}#Pulley") }))
+        );
     }
 
     /// Where the root's start tag is cut by a `<` in a value, no `<Prefix>`
