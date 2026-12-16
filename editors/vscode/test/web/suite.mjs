@@ -257,6 +257,32 @@ check("a context file changed in the workspace changes its document's diagnostic
   await vscode.commands.executeCommand("workbench.action.closeAllEditors")
 })
 
+check("a context named with characters VS Code escapes, or with an upper-case .JSON, is read, and its change is seen", async () => {
+  const fs = vscode.workspace.fs
+  const bytes = (text) => new TextEncoder().encode(text)
+  const contexts = [
+    ["a@b+[1]!.json", "t0"],
+    ["UP.JSON", "t1"],
+  ]
+  const defines = (term) => bytes(JSON.stringify({ "@context": { [term]: `urn:${term}` } }))
+  try {
+    for (const [name, term] of contexts) await fs.writeFile(uri(name), defines(term))
+    await fs.writeFile(uri("named.jsonld"), bytes(JSON.stringify({ "@context": contexts.map(([name]) => name), "@id": "urn:n", t0: "x", t1: "y" })))
+    const doc = await open("named.jsonld")
+    const errors = () => contextErrors(vscode.languages.getDiagnostics(doc.uri))
+    await until("named.jsonld with its contexts", errors, (d) => d.length === 0, 10_000)
+    for (const [name, term] of contexts) {
+      await fs.writeFile(uri(name), defines("other"))
+      await until(`${term} undefined after ${name} changed`, errors, (d) => d.some((x) => x.message.includes(`'${term}'`)), 10_000)
+      await fs.writeFile(uri(name), defines(term))
+      await until(`${term} defined again`, errors, (d) => d.length === 0, 10_000)
+    }
+  } finally {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors")
+    for (const name of ["named.jsonld", ...contexts.map(([name]) => name)]) await fs.delete(uri(name)).then(undefined, () => {})
+  }
+})
+
 check("turtle/query, as another extension sends it, uses the root's prefixes.ttl", async () => {
   const api = vscode.extensions.getExtension(EXTENSION).exports
   const r = await api.client().sendRequest("turtle/query", { query: "SELECT ?c WHERE { ?c a owl:Class }" })

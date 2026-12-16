@@ -12,6 +12,26 @@ fn file_uri_name_is_the_decoded_last_segment() {
     assert_eq!(file_uri_name("file:///work/"), None);
 }
 
+#[test]
+fn a_file_uri_is_spelled_as_vs_code_spells_it() {
+    // The expected spellings are vscode-uri's `URI.parse(u).toString()`.
+    for (uri, spelled) in [
+        ("file:///w/a@b.json", "file:///w/a%40b.json"),
+        ("file:///w/a%40b.json", "file:///w/a%40b.json"),
+        ("file:///w/a+b.json", "file:///w/a%2Bb.json"),
+        ("file:///w/a[1].json", "file:///w/a%5B1%5D.json"),
+        ("file:///w/a%5b1%5d.json", "file:///w/a%5B1%5D.json"),
+        ("file:///w/a!b.json", "file:///w/a%21b.json"),
+        ("file:///w/CTX.JSON", "file:///w/CTX.JSON"),
+        ("file:///w/%C3%A9%20x.json", "file:///w/%C3%A9%20x.json"),
+        ("file:///w/a~b-c_d.json", "file:///w/a~b-c_d.json"),
+        ("file:///w/ctx.json#x", "file:///w/ctx.json"),
+        ("https://e.org/a@b", "https://e.org/a@b"),
+    ] {
+        assert_eq!(super::uri::spelled(uri), spelled, "{uri}");
+    }
+}
+
 use super::*;
 use crate::analysis::ParsePath;
 use crate::jsonld::{LoadError, RemoteDocument};

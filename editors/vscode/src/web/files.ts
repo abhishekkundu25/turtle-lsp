@@ -8,7 +8,7 @@
 import * as vscode from "vscode"
 import { RDF_GLOB } from "../client"
 import { gather, type Io, type Room } from "./budget"
-import { contextRefs, withContexts } from "./contexts"
+import { CONTEXT_GLOB, contextRefs, withContexts } from "./contexts"
 import type { WorkspaceFiles } from "./handler"
 
 /** At most this many files are read... */
@@ -146,7 +146,7 @@ export function workspaceFileSync(send: (files: WorkspaceFiles) => Promise<void>
   const watcher = vscode.workspace.createFileSystemWatcher(RDF_GLOB)
   // A context a document names is read again when it changes; no other
   // `.json` file is read.
-  const json = vscode.workspace.createFileSystemWatcher("**/*.json")
+  const json = vscode.workspace.createFileSystemWatcher(CONTEXT_GLOB)
   const context = (uri: vscode.Uri) => named.has(uri.toString()) && enqueue(() => changed(uri))
   const disposables = [
     watcher,

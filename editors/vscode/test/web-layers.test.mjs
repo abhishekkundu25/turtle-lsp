@@ -216,3 +216,41 @@ test("a context file's diagnostics stay in the worker, and the document that nam
   assert.deepEqual(codes(`${root}/a.jsonld`), [])
   assert.equal(codes(`${root}/ctx.json`), undefined, JSON.stringify(published))
 })
+
+test("a context whose name VS Code escapes, or in upper case, is the one the document names, and its change reaches the document", { skip: engineSkip }, async () => {
+  const { createEngine } = await import("../../../web/app/engine.js")
+  const { createHandler } = await import("../src/web/handler.ts")
+  const posted = []
+  const handler = createHandler(await createEngine(fs.readFileSync(WASM)), (m) => posted.push(m))
+  const root = "vscode-test-web://mount"
+  const send = (m) => handler.receive({ jsonrpc: "2.0", ...m })
+  send({ id: 1, method: "initialize", params: { processId: null, rootUri: root, workspaceFolders: [{ uri: root, name: "mount" }], capabilities: {} } })
+  // The names as the document writes them, and the URIs VS Code sends the files under.
+  const names = [
+    ["a@b.json", "a%40b.json"],
+    ["a+b.json", "a%2Bb.json"],
+    ["a[1].json", "a%5B1%5D.json"],
+    ["a!b.json", "a%21b.json"],
+    ["CTX.JSON", "CTX.JSON"],
+  ]
+  const doc = {
+    "@context": names.map(([name]) => name),
+    "@id": "urn:a",
+    ...Object.fromEntries(names.map((_, i) => [`t${i}`, "x"])),
+  }
+  const context = (i, term = `t${i}`) => ({ uri: `${root}/${names[i][1]}`, text: JSON.stringify({ "@context": { [term]: `urn:t${i}` } }) })
+  const changed = [{ uri: `${root}/a.jsonld`, text: JSON.stringify(doc) }, ...names.map((_, i) => context(i))]
+  send({ method: "turtle/web/files", params: { workspaceFolders: [root], changed, deleted: [] } })
+  await handler.idle()
+  const diagnostics = () => posted.filter((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === `${root}/a.jsonld`).at(-1)?.params.diagnostics ?? []
+  assert.deepEqual(diagnostics().map((d) => d.message), [])
+  // Each context changes: the document reads the new one.
+  for (const i of names.keys()) {
+    send({ method: "turtle/web/files", params: { changed: [context(i, "other")], deleted: [] } })
+    await handler.idle()
+    assert.ok(diagnostics().some((d) => d.code === "jsonld-undefined-term" && d.message.includes(`'t${i}'`)), `${names[i][0]}: ${JSON.stringify(diagnostics())}`)
+    send({ method: "turtle/web/files", params: { changed: [context(i)], deleted: [] } })
+    await handler.idle()
+    assert.deepEqual(diagnostics().map((d) => d.message), [], names[i][0])
+  }
+})

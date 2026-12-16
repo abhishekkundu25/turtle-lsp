@@ -2,9 +2,7 @@
 //! contexts each document asked for, and the documents analyzed or parsed
 //! again when a context changes.
 
-use super::{
-    Doc, DocKind, Effects, Workspace, canonical, file_key, is_view, path_to_uri, uri_to_path,
-};
+use super::{Doc, DocKind, Effects, Workspace, file_key, is_view, uri_to_path};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -33,9 +31,15 @@ fn context_keys(mut asked: Vec<String>) -> Vec<String> {
 /// letter case the file system has (`INNER.jsonld` opens `inner.jsonld`
 /// where case is ignored). This asks the file system (one `canonicalize`),
 /// for each `file:` context that an analysis asked for (so at a keystroke
-/// in a document that names one) and for a file that changed.
+/// in a document that names one) and for a file that changed. The browser
+/// build has no files: there it is the key as its clients spell the
+/// document ([`super::uri::spelled`]), which the JSON-LD resolution does not
+/// (`a@b.json`, `a[1].json` for VS Code's `a%40b.json`, `a%5B1%5D.json`).
 fn read_key(key: &str) -> Option<String> {
-    let read = path_to_uri(&canonical(&uri_to_path(key)?))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let read = super::path_to_uri(&super::canonical(&uri_to_path(key)?))?;
+    #[cfg(target_arch = "wasm32")]
+    let read = super::uri::spelled(key);
     (read != key).then_some(read)
 }
 
@@ -125,10 +129,17 @@ impl<'a> DocContexts<'a> {
                 text: text.into(),
             })
         }
+        // The open document under the spelling its client gave it.
         #[cfg(target_arch = "wasm32")]
         {
             let _ = self.roots;
-            Err(LoadError::NotFound)
+            let d = read_key(&key)
+                .and_then(|k| self.open.get(&k))
+                .ok_or(LoadError::NotFound)?;
+            Ok(RemoteDocument {
+                url: url.to_string(),
+                text: Arc::from(d.text.as_str()),
+            })
         }
     }
 }

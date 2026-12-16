@@ -4,7 +4,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { CHUNK, CONCURRENCY, choose, gather, mapBounded } from "../src/web/budget.ts"
-import { contextRefs, withContexts } from "../src/web/contexts.ts"
+import { URI } from "vscode-uri"
+import { minimatch } from "minimatch"
+import { CONTEXT_GLOB, contextRefs, isContextFile, spelled, withContexts } from "../src/web/contexts.ts"
 
 const MB = 1024 * 1024
 const ROOM = { files: 2000, bytes: 50 * MB }
@@ -203,17 +205,54 @@ test("the browser sends every local file a document's contexts reach, and only t
     ["text that is not JSON", "@prefix ex: <http://example.org/> .", []],
     ["a value that is not a string", { "@context": 3, "x": "ctx.json" }, []],
     ["JSON nested deeper than the call stack", `${"[".repeat(100000)}{ "@context": "ctx.json" }${"]".repeat(100000)}`, ["data/ctx.json"]],
+    // Named as written, read under the URI VS Code gives the file (its
+    // watcher's and findFiles' spelling): every character but a letter, a
+    // digit, -._~ and / escaped.
+    ["names VS Code escapes", { "@context": ["a@b.json", "a+b.json", "a[1].json", "a!b.json", "a%40b.json"] }, ["data/a%40b.json", "data/a%2Bb.json", "data/a%5B1%5D.json", "data/a%21b.json"]],
+    ["an upper-case .JSON", { "@context": "CTX.JSON" }, ["data/CTX.JSON"]],
   ]
   const disk = {
     [`${W}/data/ctx.json`]: '{ "@context": {} }',
     [`${W}/data/other.json`]: '{ "@context": {} }',
     [`${W}/shared.json`]: '{ "@context": {} }',
     [`${W}/package.json`]: "{}",
+    [`${W}/data/a%40b.json`]: '{ "@context": {} }',
+    [`${W}/data/a%2Bb.json`]: '{ "@context": {} }',
+    [`${W}/data/a%5B1%5D.json`]: '{ "@context": {} }',
+    [`${W}/data/a%21b.json`]: '{ "@context": {} }',
+    [`${W}/data/CTX.JSON`]: '{ "@context": {} }',
   }
   for (const [name, text, expected] of cases) {
     const files = { ...disk, [doc]: typeof text === "string" ? text : JSON.stringify(text) }
     const { found, reads } = await contexts(files, doc)
     assert.deepEqual(reads, expected.map((f) => `${W}/${f}`), name)
     assert.deepEqual(found.files.map((f) => f.uri), reads, name)
+  }
+})
+
+test("a context VS Code spells otherwise is one file: a .jsonld context already sent is not read again, and it is named as the watcher names it", async () => {
+  const files = {
+    [`${W}/a.jsonld`]: '{ "@context": ["a@b.jsonld", "c+d.json"] }',
+    [`${W}/a%40b.jsonld`]: '{ "@context": {} }',
+    [`${W}/c%2Bd.json`]: '{ "@context": {} }',
+  }
+  const { found, reads } = await contexts(files, `${W}/a.jsonld`, ROOM, (uri) => uri === `${W}/a%40b.jsonld`)
+  assert.deepEqual(reads, [`${W}/c%2Bd.json`])
+  assert.deepEqual(found.named.sort(), [`${W}/a%40b.jsonld`, `${W}/c%2Bd.json`])
+})
+
+test("a context's URI is spelled as VS Code spells it", () => {
+  const names = ["a@b.json", "a+b.json", "a[1].json", "a!b.json", "CTX.JSON", "a b.json", "é.json", "a(1)*'.json", "a&b=c;d,e$:.json", "a%40b.json", "a~b-c_d.json", "sub/x.json"]
+  for (const base of ["vscode-test-web://mount/data/a.jsonld", "vscode-vfs://github/owner/repo/a.jsonld", "file:///w/a.jsonld"]) {
+    for (const name of names) {
+      const href = new URL(name, base).href
+      assert.equal(spelled(href), URI.parse(href).toString(), `${base} ${name}`)
+    }
+  }
+})
+
+test("the context watcher reports every name read as a context, in any letter case, and no other", () => {
+  for (const name of ["ctx.json", "CTX.JSON", "a.Json", "a@b.jSoN", "a.jsonld", "a.json.bak", "json", "a.ttl"]) {
+    assert.equal(minimatch(`w/sub/${name}`, CONTEXT_GLOB), isContextFile(name), name)
   }
 })

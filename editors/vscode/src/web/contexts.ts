@@ -10,10 +10,38 @@ import { gather, type Io, type Read, type Room, type Skipped } from "./budget.ts
 /** A file sent only as a JSON-LD context: a `.json` name, in any letter case. */
 export const isContextFile = (uri: string): boolean => /\.json$/i.test(uri)
 
+/** The files a watcher reports for [`isContextFile`], with a case-sensitive file system too. */
+export const CONTEXT_GLOB = "**/*.[jJ][sS][oO][nN]"
+
+/**
+ * `uri` as VS Code spells it (`vscode.Uri.toString()`, the spelling of
+ * `findFiles` and the watchers), which the engine uses for a context too
+ * (`read_key`, src/workspace/contexts.rs): its path with every escape
+ * decoded, then every byte but a letter, a digit, `-._~` and `/` escaped in
+ * upper case. `a@b.json` and `a%40b.json` are one file.
+ */
+export function spelled(uri: string): string {
+  const at = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(uri)?.[0].length
+  if (at === undefined) return uri
+  const end = uri.search(/[?#]/)
+  const path = uri.slice(at, end < 0 ? uri.length : end)
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(path)
+  } catch {
+    return uri
+  }
+  const escaped = decoded
+    .split("/")
+    .map((s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join("/")
+  return uri.slice(0, at) + escaped + uri.slice(at + path.length)
+}
+
 /**
  * The URIs of the string-valued `@context` and `@import` entries anywhere in
- * a JSON text, resolved against `uri`, without a fragment. None when the
- * text is not JSON.
+ * a JSON text, resolved against `uri`, without a fragment, as VS Code spells
+ * them ([`spelled`]). None when the text is not JSON.
  */
 export function contextRefs(text: string, uri: string): string[] {
   if (!/^\s*[{[]/.test(text)) return []
@@ -29,7 +57,7 @@ export function contextRefs(text: string, uri: string): string[] {
     try {
       const url = new URL(ref, uri)
       url.hash = ""
-      refs.add(url.href)
+      refs.add(spelled(url.href))
     } catch {}
   }
   // A loop, not recursion: the text's nesting is not bounded.
