@@ -23,9 +23,11 @@ use crate::imports;
 use crate::knowledge::Source;
 use crate::layout;
 use crate::query::{self, Answer, Inference, Inferred, Limits, QueryError};
-use crate::settings::Settings;
+use crate::reasoning;
+use crate::settings::{Reasoning, Settings};
 use crate::sparql::features as sparql_features;
 use crate::syntax::{PrefixMap, Severity, Syntax};
+use crate::worker::Spawn;
 use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
     CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
@@ -272,11 +274,13 @@ fn analyse_in(
     let mut input = Input::new(files, settings, enc, disk, None, opts.diagnostics);
     input.max_syntax_errors = max_syntax_errors;
     let (has_shapes, mut shacl) = input.shacl(opts.shacl && opts.diagnostics);
+    input.reasoning = input.reason(opts.diagnostics);
     let mut out = Vec::with_capacity(files.len());
     for f in files {
         let uri = &f.uri;
         if disk.is_some() && f.context {
-            let problems = shacl.remove(uri).unwrap_or_default();
+            let mut problems = shacl.remove(uri).unwrap_or_default();
+            problems.extend(input.reasoning.remove(uri).unwrap_or_default());
             out.push(FileReport {
                 name: f.name.clone(),
                 kind: input.kind(uri),
@@ -536,6 +540,8 @@ struct Input<'a> {
     /// [`DiagnosticInputs::max_syntax_errors`]; the editor's by default.
     /// Syntax errors have no fixes, so "fix all" keeps the default.
     max_syntax_errors: Option<usize>,
+    /// The reasoning findings by URI ([`Input::reason`]); none unless set.
+    reasoning: reasoning::ByUri,
 }
 
 impl<'a> Input<'a> {
@@ -583,6 +589,7 @@ impl<'a> Input<'a> {
             enc,
             unresolved: None,
             max_syntax_errors: Some(diagnostics::MAX_SYNTAX_ERRORS),
+            reasoning: Default::default(),
         }
     }
 
@@ -650,6 +657,7 @@ impl<'a> Input<'a> {
             import_status: &status,
             imported: &imported,
             shacl,
+            reasoning: self.reasoning.get(uri).map_or(&[], Vec::as_slice),
             max_syntax_errors: self.max_syntax_errors,
             ..DiagnosticInputs::new(self.settings)
         };
@@ -688,6 +696,47 @@ impl<'a> Input<'a> {
             true,
             shacl_validate::run(&job, &|| false).unwrap_or_default(),
         )
+    }
+
+    /// The reasoning findings by URI, when `run` and the settings turn
+    /// reasoning and its diagnostics on; a run cut by its size or time
+    /// limit is a `reasoning-skipped` note.
+    fn reason(&mut self, run: bool) -> reasoning::ByUri {
+        let settings = self.settings;
+        if !run || settings.reasoning == Reasoning::Off || !settings.reasoning_diagnostics {
+            return Default::default();
+        }
+        let docs: Vec<_> = self
+            .ws
+            .knowledge()
+            .docs()
+            .map(|(_, s, a)| (s, a.clone()))
+            .collect();
+        let project = reasoning::project_prefixes(&docs, |uri| self.ws.project_prefixes_for(uri));
+        let job = reasoning::Job {
+            generation: 0,
+            docs,
+            rules: settings.reasoning,
+            max_triples: settings.reasoning_max_triples,
+            enc: self.enc,
+            related: false,
+            findings: true,
+            project,
+            cancel: Default::default(),
+        };
+        // Inline: the browser has no threads.
+        let mut found =
+            reasoning::run_inline(&reasoning::Shared::new(Spawn::Inline), &job).findings();
+        // The note is on every file; the first in the input keeps it.
+        let note = |d: &Diagnostic| matches!(&d.code, Some(lsp_types::NumberOrString::String(c)) if c == reasoning::SKIPPED_CODE);
+        let mut kept = false;
+        for (_, uri) in &self.names {
+            if let Some(ds) = found.get_mut(uri) {
+                ds.retain(|d| !(kept && note(d)));
+                kept |= ds.iter().any(note);
+            }
+        }
+        found
     }
 
     /// The quick fixes of each of `diags` in `uri`, preferred first, one

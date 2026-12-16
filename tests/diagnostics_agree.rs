@@ -9,7 +9,7 @@ use lsp_server::{Message, Notification};
 use serde_json::{Value, json};
 use turtle_lsp::batch::{self, BatchFile, Options};
 use turtle_lsp::server::Embedded;
-use turtle_lsp::settings::Settings;
+use turtle_lsp::settings::{Layer, Settings};
 
 /// What the server publishes for `text` opened at `file:///work/{name}`.
 fn published(name: &str, text: &str) -> Vec<Value> {
@@ -76,6 +76,87 @@ fn an_open_document_has_the_diagnostics_check_reports() {
         let (server, check) = (published(name, text), batched(name, text));
         assert!(check.len() >= 3, "{name}: {check:?}");
         assert_eq!(server, check, "{name}");
+    }
+}
+
+/// The class of B1/S10/S10b-3: with `reasoning.diagnostics` on, a
+/// document open in the server, once its reasoning has run, has the
+/// diagnostics `batch::analyse` reports under the same settings, reasoning
+/// findings and skipped-run notes included.
+#[test]
+fn an_open_document_has_the_reasoning_findings_check_reports() {
+    let text = "@prefix ex: <http://example.org/> .\n\
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        ex:Cat a owl:Class ; owl:disjointWith ex:Dog .\n\
+        ex:Dog a owl:Class .\n\
+        ex:Kitten rdfs:subClassOf ex:Cat .\n\
+        ex:tom a ex:Kitten, ex:Dog .\n\
+        ex:age a owl:FunctionalProperty ; a owl:DatatypeProperty .\n";
+    for settings in [
+        json!({"reasoning": {"rules": "default", "diagnostics": true}}),
+        json!({"reasoning": {"rules": "complete", "diagnostics": true}}),
+        json!({"reasoning": {"rules": "default", "diagnostics": true, "maxTriples": 1}}),
+        json!({"reasoning": {"rules": "default", "diagnostics": false}}),
+    ] {
+        let (mut server, _) = Embedded::start(json!({
+            "processId": null, "rootUri": null, "capabilities": {},
+            "initializationOptions": settings,
+        }))
+        .unwrap();
+        let uri = "file:///work/cats.ttl";
+        let open = Message::Notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": text}}),
+        ));
+        let mut sent = server.handle(vec![open]);
+        // The reasoning run waits for a pause in typing: run the timers.
+        let start = std::time::Instant::now();
+        while let Some(ms) = server.due_in_ms() {
+            if start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
+            sent.extend(server.tick());
+        }
+        let published = sent
+            .into_iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Notification(n)
+                    if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+                {
+                    n.params["diagnostics"].as_array().cloned()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let files = [BatchFile::named("cats.ttl", text.to_string(), false)];
+        let opts = Options {
+            fixes: false,
+            ..Options::default()
+        };
+        let report = batch::analyse(
+            &files,
+            &Settings::from_layers([(Layer::Client, &settings)]),
+            &opts,
+        );
+        let batched: Vec<Value> = report.files[0]
+            .problems
+            .iter()
+            .map(|p| serde_json::to_value(&p.diagnostic).unwrap())
+            .collect();
+        let reasoned = |ds: &[Value]| {
+            ds.iter()
+                .filter(|d| {
+                    let c = d["code"].as_str().unwrap_or_default();
+                    c.starts_with("turbowl/") || c == "reasoning-skipped"
+                })
+                .count()
+        };
+        let on = settings["reasoning"]["diagnostics"] == true;
+        assert_eq!(reasoned(&batched) > 0, on, "{settings}: {batched:#?}");
+        assert_eq!(published, batched, "{settings}");
     }
 }
 

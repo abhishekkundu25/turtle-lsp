@@ -8,9 +8,9 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 use serde_json::json;
 use std::io::Write;
 
-/// The SHACL run was skipped: shown as a warning, so a check never passes
-/// without validation unnoticed.
-const SHACL_SKIPPED: &str = "shacl-skipped";
+/// The SHACL or reasoning run was skipped: shown as a warning, so a check
+/// never passes without validation unnoticed.
+const SKIPPED: [&str; 2] = ["shacl-skipped", crate::reasoning::SKIPPED_CODE];
 
 fn code(p: &Problem) -> &str {
     match &p.diagnostic.code {
@@ -121,16 +121,16 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
         let mut problems: Vec<Problem> = fr
             .problems
             .into_iter()
-            .filter(|p| file.reported || code(p) == SHACL_SKIPPED)
+            .filter(|p| file.reported || SKIPPED.contains(&code(p)))
             .filter(|p| keep(code(p)))
             .map(|mut p| {
-                if code(&p) == SHACL_SKIPPED {
+                if SKIPPED.contains(&code(&p)) {
                     p.diagnostic.severity = Some(DiagnosticSeverity::WARNING);
                 }
                 p
             })
             // A skipped SHACL run says the check is incomplete: never hidden.
-            .filter(|p| severity(p) <= a.min_severity || code(p) == SHACL_SKIPPED)
+            .filter(|p| severity(p) <= a.min_severity || SKIPPED.contains(&code(p)))
             .collect();
         if !file.reported && problems.is_empty() {
             continue;

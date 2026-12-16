@@ -182,6 +182,38 @@ test("check: one file is checked with the workspace's prefixes and shapes as con
   assert.match(s.lines[0], /^data\/people\.ttl:4:1: error\[shacl-violation\]/)
 })
 
+test("check: reasoning findings are reported when reasoning.diagnostics is on", (t) => {
+  const cats = `@prefix ex: <http://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:Cat a owl:Class ; owl:disjointWith ex:Dog .
+ex:Dog a owl:Class .
+ex:tom a ex:Cat, ex:Dog .
+`
+  const ws = workspace(t, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "turtle-lsp.json": JSON.stringify({ reasoning: { rules: "default", diagnostics: true } }),
+    "cats.ttl": cats,
+  })
+  const r = run(ws, ["check"])
+  assert.equal(r.code, 1, r.out + r.err)
+  assert.equal(r.lines.length, 1, r.out)
+  assert.match(r.lines[0], /^cats\.ttl:5:1: error\[turbowl\/cax-dw\] /)
+  const selected = run(ws, ["check", "--select", "turbowl/cax-dw"])
+  assert.equal(selected.code, 1, selected.err)
+  assert.deepEqual(selected.lines, r.lines)
+  // A run cut by its size limit says so once, as a warning no severity
+  // filter hides, as a skipped SHACL run does.
+  fs.writeFileSync(path.join(ws, "turtle-lsp.json"), JSON.stringify({ reasoning: { rules: "default", diagnostics: true, maxTriples: 1 } }))
+  const cut = run(ws, ["check", "--min-severity", "error"])
+  assert.equal(cut.code, 0, cut.err)
+  assert.equal(cut.lines.length, 1, cut.out)
+  assert.match(cut.lines[0], /^cats\.ttl:\d+:\d+: warning\[reasoning-skipped\] Reasoning skipped/)
+  assert.equal(run(ws, ["check", "--max-warnings", "0"]).code, 1)
+  // Reasoning off: nothing from it.
+  fs.writeFileSync(path.join(ws, "turtle-lsp.json"), "{}")
+  assert.deepEqual(run(ws, ["check"]).lines, [])
+})
+
 test("check: a context file's skipped SHACL run respects lint.ignore", (t) => {
   const ws = workspace(t, {
     ".git/HEAD": "ref: refs/heads/main\n",
