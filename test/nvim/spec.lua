@@ -261,6 +261,11 @@ local function wipe_under(dir)
   end
   for _, c in ipairs(vim.lsp.get_clients({ name = "turtle_lsp", _uninitialized = true })) do
     if under(c.root_dir) then
+      -- Once started: a stop before that kills the server, which Neovim
+      -- reports as an error on Windows.
+      vim.wait(TIMEOUT, function()
+        return c.initialized or c:is_stopped()
+      end, 20)
       c:stop()
     end
   end
@@ -1266,6 +1271,31 @@ check("two files outside any project do not share a workspace", function()
   end)
   wipe_under(alpha)
   wipe_under(beta)
+  assert(ok, err)
+end)
+
+check("a client of no root whose buffer goes while it starts stops without a kill", function()
+  local dir = rootless_dir()
+  local ok, err = pcall(function()
+    vim.fn.writefile({ triple }, dir .. "/early.ttl")
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/early.ttl"))
+    local b = vim.api.nvim_get_current_buf()
+    local c
+    assert(vim.wait(TIMEOUT, function()
+      c = clients_of(b)[1]
+      return c ~= nil
+    end, 1), "no client")
+    local up = c.initialized
+    vim.api.nvim_buf_delete(b, { force = true })
+    assert(vim.wait(TIMEOUT, function()
+      return exited[c.id] ~= nil
+    end, 20), "the client did not stop")
+    -- Code 0 and signal 0: the server exited when asked. A kill is signal 15
+    -- here and code 1 on Windows, which Neovim reports to the user.
+    local e = exited[c.id]
+    assert(e.code == 0 and e.signal == 0, (up and "(up before the delete) " or "") .. vim.inspect(e))
+  end)
+  wipe_under(dir)
   assert(ok, err)
 end)
 

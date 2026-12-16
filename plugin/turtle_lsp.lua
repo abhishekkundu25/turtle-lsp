@@ -119,6 +119,22 @@ vim.api.nvim_create_autocmd("LspDetach", {
   end,
 })
 
+-- Stops `client`, a client of no root, when it serves no buffer: once it has
+-- started, so that the server exits when asked. A stop before that kills it,
+-- which Neovim reports to the user on Windows (exit code 1); after 10 s it
+-- is stopped all the same.
+local function stop_idle(client, waited)
+  if client:is_stopped() or next(client.attached_buffers) ~= nil then
+    return
+  end
+  if not client.initialized and waited < 10000 then
+    return vim.defer_fn(function()
+      stop_idle(client, waited + 50)
+    end, 50)
+  end
+  client:stop()
+end
+
 -- A buffer whose name gets another root (:saveas, :file) leaves the client
 -- of its old root and starts again, so that a rename never edits the old
 -- project. A client of no root serves one buffer (lsp/turtle_lsp.lua): it
@@ -153,9 +169,7 @@ vim.api.nvim_create_autocmd("LspDetach", {
     end
     -- After the detach, and after an ontology buffer's start again above.
     vim.schedule(function()
-      if not client:is_stopped() and next(client.attached_buffers) == nil then
-        client:stop()
-      end
+      stop_idle(client, 0)
     end)
   end,
 })
