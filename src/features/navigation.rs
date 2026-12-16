@@ -1647,6 +1647,15 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
 /// base of the document.
 fn recovered_uses(a: &Analysis, old: &str) -> Vec<(Span, Form)> {
     let mut out = Vec::new();
+    // Without a syntax error, no statement is skipped: nothing is read.
+    if !a
+        .parsed
+        .errors
+        .iter()
+        .any(|e| e.severity == Severity::Error)
+    {
+        return out;
+    }
     let mut scope = Sweep::new(a);
     let bases = Bases::of(a);
     recovered_names(a, |span, prefix| {
@@ -2037,6 +2046,40 @@ mod tests {
             assert_eq!(at("<x>").as_deref(), Some("http://a.example/"), "{broken}");
             let _ = at("<y>");
         }
+    }
+
+    /// Re-check 3: a term rename lexes the documents it edits, and no
+    /// other: a valid closed file beside them, with an `@base`, is not read
+    /// again for names a syntax error may hide.
+    #[test]
+    fn a_term_rename_lexes_only_the_documents_it_edits() {
+        let head = "@base <http://example.org/> .\n@prefix ex: <http://example.org/> .\n";
+        let edited = format!("{head}ex:old ex:p ex:o .\n");
+        let other = format!("{head}ex:a ex:p ex:o .\n");
+        let mut k = Knowledge::default();
+        for (i, text) in [&edited, &edited]
+            .into_iter()
+            .chain([&other; 10])
+            .enumerate()
+        {
+            let uri = format!("file:///w/f{i}.ttl");
+            k.set(
+                &uri,
+                Source::Disk,
+                Arc::new(Analysis::new(uri.clone(), text, Arc::default(), false)),
+            );
+        }
+        let lexed = || crate::syntax::lexer::LEXED.with(|c| c.get());
+        let before = lexed();
+        let mut changes = HashMap::new();
+        let (old, new) = ("http://example.org/old", "http://example.org/new");
+        rename_term(&k, Encoding::Utf8, old, new, RdfXml::Edit, &mut changes).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(
+            lexed() - before <= 2 * edited.len() + 64,
+            "lexed {} bytes",
+            lexed() - before
+        );
     }
 
     /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a

@@ -756,7 +756,9 @@ fn every_rename_in_a_workspace_of_every_syntax_keeps_the_graph() {
 #[test]
 fn timing_a_term_rename_scales_with_the_files_it_edits() {
     let seconds = |n: usize| {
-        let head = "@prefix ex: <http://example.org/> .\n";
+        // An @base in every file: a valid file beside the rename is not
+        // read again for the names a syntax error may hide.
+        let head = "@base <http://example.org/> .\n@prefix ex: <http://example.org/> .\n";
         let mut files = vec![
             ("a.ttl".to_string(), format!("{head}ex:old a ex:C .\n")),
             ("b.ttl".to_string(), format!("{head}ex:s ex:p ex:old .\n")),
