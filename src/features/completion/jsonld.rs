@@ -1080,6 +1080,20 @@ mod tests {
             labels.sort();
             assert_eq!(labels, expected, "{object}");
         }
+        // An object under a key of the value object that expansion drops
+        // (the chaos input of iteration 10371, seed 278230440) is no part
+        // of the value object: it is not read, and gets the keys of any
+        // object that is not read.
+        for dropped in ["@x.y", "x"] {
+            let object = format!(r#"{{"@value":"v","{dropped}":{{"|":1}}}}"#);
+            let labels = labels_at(&format!(r#"{{{context},"name":{object}}}"#));
+            for key in ["@id", "@value", "name"] {
+                assert!(
+                    labels.iter().any(|l| l == key),
+                    "{dropped}, {key}: {labels:?}"
+                );
+            }
+        }
         // No value object yet: `@value` is one of the keys.
         let labels = labels_at(&format!(r#"{{{context},"name":{{"@va|":"v"}}}}"#));
         for key in ["@value", "val", "name"] {

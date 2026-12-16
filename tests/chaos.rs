@@ -3109,8 +3109,9 @@ fn replaces_one_word(toks: &[Tok], s: usize, e: usize) -> bool {
 ///    they do not replace ([`Lexed::edit`]);
 /// 2. the result has no `json-duplicate-key` the text did not have, and is
 ///    JSON if the text was;
-/// 3. in a value object, a key is one of its keywords (`@type`, `@language`,
-///    `@direction`, `@index`) or an alias of one: no property;
+/// 3. a key of a value object is one of its keywords (`@type`, `@language`,
+///    `@direction`, `@index`) or an alias of one: no property. Not a key of
+///    an object inside it, which expansion does not read;
 /// 4. the triple the word written is the predicate of (a key) or the object
 ///    of (a type), if there is one, has the IRI the item names;
 /// 5. in a comment, and in the JSON of a `@json` literal, nothing is offered.
@@ -3155,9 +3156,17 @@ fn jsonld_completions_keep_the_document(
         };
         let (s, e) = (t.o_span.start as usize, t.o_span.end as usize);
         let json = datatype.as_str().ends_with("#JSON");
-        (s < at && at < e).then(|| (read(&text[s..e]), value, json))
+        // How many objects and arrays of the literal's text `at` is inside.
+        let inside = lexed.toks.iter().filter(|t| s <= t.1 && t.2 <= at);
+        let depth: i32 = inside
+            .map(|t| {
+                let is = |kinds: [J; 2]| i32::from(kinds.iter().any(|k| *k as u8 == t.0));
+                is([J::LBrace, J::LBracket]) - is([J::RBrace, J::RBracket])
+            })
+            .sum();
+        (s < at && at < e).then(|| (read(&text[s..e]), value, json, depth))
     });
-    if let Some((Some(written), value, json)) = literal {
+    if let Some((Some(written), value, json, depth)) = literal {
         // A JSON literal's text is its JSON. Any other object is the value
         // object that holds the literal, and its keys are JSON-LD.
         if json && Some(&written) == read(value).as_ref() {
@@ -3193,8 +3202,14 @@ fn jsonld_completions_keep_the_document(
                 .filter(|i| !fits(i))
                 .map(|i| &*i.label)
                 .collect();
+            // Its own keys: an object or an array inside it is the value
+            // of `@value` or `@type`, which have no key slot, or of a key
+            // expansion drops with its value (JSON-LD 1.1 expansion, step
+            // 13.4). That one is no part of the value object, which is
+            // valid without it, and no node object: it is not read, and
+            // what is offered in it is what any unread object is offered.
             assert!(
-                value_key || unfit.is_empty(),
+                value_key || depth != 1 || unfit.is_empty(),
                 "at {at}, in a value object: {unfit:?}"
             );
         }
@@ -3352,6 +3367,70 @@ fn jsonld_completions_keep_the_document(
     accepted
 }
 
+/// [`jsonld_completions_keep_the_document`] on what completion offers at
+/// the `|` of `marked`, or on `items` given in its place.
+fn jsonld_completion_check(marked: &str, items: Option<Vec<CompletionItem>>) {
+    let at = marked.find('|').unwrap();
+    let text = marked.replacen('|', "", 1);
+    let (syntax, enc) = (Syntax::JsonLd, Encoding::Utf8);
+    let a = Analysis::with_syntax(doc_uri(syntax).into(), &text, Arc::default(), true, syntax);
+    let k = Knowledge::default();
+    let pos = a.position(enc, at as u32);
+    let offered = || completion_items(Some(completion::complete(&a, &k, enc, pos)));
+    let items = items.unwrap_or_else(offered);
+    assert!(!items.is_empty(), "nothing is offered in {marked}");
+    let lexed = Lexed::new(&text, Lexer::Json);
+    jsonld_completions_keep_the_document(&text, &a, &lexed, enc, at, &items);
+}
+
+/// A property written at byte `at`, where nothing is typed.
+fn property_item(text: &str, at: usize) -> CompletionItem {
+    let before = &text[..at];
+    let line = before.matches('\n').count() as u32;
+    let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
+    let here = Position { line, character };
+    CompletionItem {
+        label: "name".into(),
+        kind: Some(CompletionItemKind::PROPERTY),
+        text_edit: Some(lsp_types::CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(here, here),
+            new_text: "name".into(),
+        })),
+        ..Default::default()
+    }
+}
+
+/// The chaos input of iteration 10371, seed 278230440, reduced: an object
+/// under a key of a value object that expansion drops (JSON-LD 1.1
+/// expansion, step 13.4: a key that expands to no IRI and no keyword, with
+/// its value). It is no part of the value object, which is valid without
+/// it, and no node object: it is not read. Its keys are not the value
+/// object's, so the check of those does not ask them, whatever is offered.
+#[test]
+fn the_value_object_check_asks_the_keys_of_the_value_object_only() {
+    for dropped in ["@x.y", "x", "@unknown"] {
+        let object = format!(r#"{{"@value":"v","{dropped}":{{"|":1,"@index":true}}}}"#);
+        jsonld_completion_check(&format!(r#"{{"http://example.com/p":{object}}}"#), None);
+    }
+    // In an array under such a key, too.
+    let marked = r#"{"http://example.com/p":{"@value":"v","x":[{"|":1}]}}"#;
+    jsonld_completion_check(marked, None);
+    let text = marked.replacen('|', "", 1);
+    let item = property_item(&text, marked.find('|').unwrap());
+    jsonld_completion_check(marked, Some(vec![item]));
+}
+
+/// A key of the value object itself is still asked: a property there fails
+/// the check, beside an object the check does not ask.
+#[test]
+#[should_panic(expected = "in a value object: [\"name\"]")]
+fn the_value_object_check_refuses_a_property_in_the_value_object() {
+    let marked = r#"{"http://example.com/p":{"@value":"v","x":{"a":1},"|":"w"}}"#;
+    let text = marked.replacen('|', "", 1);
+    let item = property_item(&text, marked.find('|').unwrap());
+    jsonld_completion_check(marked, Some(vec![item]));
+}
+
 #[test]
 fn jsonld_completions_keep_the_document_1() {
     jsonld_completions(0);
@@ -3442,8 +3521,11 @@ fn jsonld_completions(k: usize) {
             ),
         }
     }
-    // The check ran: a shard of a whole pass accepts items.
-    assert!(accepted > 0 || iters < texts.len(), "no item was accepted");
+    // The check ran: a shard of a whole pass accepts items. (With
+    // `CHAOS_ONLY` a shard runs one iteration or none, so the replay line
+    // of another shard's failure replays alone.)
+    let whole = iterations(iters, k) == shard(iters, k) && iters >= texts.len();
+    assert!(accepted > 0 || !whole, "no item was accepted");
 }
 
 const SPARQL_SNIPPETS: &[&str] = &[
