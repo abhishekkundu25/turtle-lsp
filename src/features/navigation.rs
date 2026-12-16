@@ -1979,6 +1979,38 @@ mod tests {
         assert_eq!(at("http://example.org/flow"), ["flow"]);
     }
 
+    /// Review finding 10 (1): the check for a use with no text looked each
+    /// triple up in every written use (N times N); it searches them sorted.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_the_check_for_uses_with_no_text_is_linear() {
+        let seconds = |n: usize| {
+            let head = "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+            let body: String = (0..n)
+                .map(|i| format!("ex:s{i} ex:p \"{i}\"^^xsd:string .\n"))
+                .collect();
+            let a = Analysis::new(
+                "file:///w/a.ttl".into(),
+                &format!("{head}{body}"),
+                Arc::default(),
+                true,
+            );
+            let old = "http://www.w3.org/2001/XMLSchema#string";
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                assert_eq!(textless(&a, old), None);
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            best
+        };
+        let (small, large) = (seconds(20_000), seconds(40_000));
+        assert!(
+            large <= 2.5 * small + 0.002,
+            "20,000 uses took {small:.4} s, 40,000 took {large:.4} s"
+        );
+    }
+
     /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a
     /// number its datatype, with no text a rename could change. Renaming
     /// such an IRI from a use written out is refused at the first place
