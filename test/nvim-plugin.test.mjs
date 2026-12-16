@@ -21,6 +21,9 @@ const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
 const skip = !hasNvim ? "nvim not found on PATH" : !ASSET ? "no release asset for this platform" : false
 
 let home, release, server, base
+const posix = process.platform !== "win32"
+// A server binary that cannot run here: `--version` exits 42.
+const BROKEN_SERVER = "#!/bin/sh\nexit 42\n"
 // Every server binary these tests installed, for the leak check at the end.
 const installed = []
 const requests = []
@@ -39,13 +42,22 @@ before(async () => {
   const junk = Buffer.from("this is not an archive\n".repeat(40))
   fs.writeFileSync(path.join(release, "CORRUPT"), junk)
   fs.writeFileSync(path.join(release, "CORRUPT_SUMS"), `${crypto.createHash("sha256").update(junk).digest("hex")}  ${ASSET}\n`)
+  // A release whose server cannot run on this machine: it exits 42.
+  if (posix) {
+    fs.mkdirSync(path.join(release, "stage-broken"))
+    fs.writeFileSync(path.join(release, "stage-broken", EXE), BROKEN_SERVER, { mode: 0o755 })
+    pack(path.join(release, "stage-broken"), path.join(release, "BROKEN"))
+    fs.writeFileSync(path.join(release, "BROKEN_SUMS"), `${crypto.createHash("sha256").update(fs.readFileSync(path.join(release, "BROKEN"))).digest("hex")}  ${ASSET}\n`)
+  }
   server = http.createServer((req, res) => {
     // /good/<file> serves the release; /bad/<file> the same with a wrong checksum;
-    // /gone/<file> has nothing (HTTP 404); /corrupt/<file> has an archive that does not unpack.
+    // /gone/<file> has nothing (HTTP 404); /corrupt/<file> has an archive that does not unpack;
+    // /broken/<file> has a server that does not run.
     const [, kind, name] = req.url.split("/")
     requests.push(req.url)
     if (kind === "gone") return res.writeHead(404).end()
-    const stand = kind === "bad" && name === "SHA256SUMS" ? "BAD" : kind === "corrupt" ? (name === "SHA256SUMS" ? "CORRUPT_SUMS" : "CORRUPT") : name
+    const pair = { corrupt: ["CORRUPT", "CORRUPT_SUMS"], broken: ["BROKEN", "BROKEN_SUMS"] }[kind]
+    const stand = kind === "bad" && name === "SHA256SUMS" ? "BAD" : pair ? (name === "SHA256SUMS" ? pair[1] : pair[0]) : name
     const file = path.join(release, stand)
     if (!fs.existsSync(file)) return res.writeHead(404).end()
     res.writeHead(200)
@@ -128,6 +140,16 @@ test("build.lua installs the release's server in bin/, and vim.lsp.enable attach
   })
 })
 
+// Git for Windows puts its GNU tar, which cannot read a zip, first on PATH in Git Bash.
+const gitTar = process.platform === "win32" && path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "tar.exe")
+test("the release unpacks with Git's tar first on PATH", { skip: skip || (!gitTar ? "Windows only" : !fs.existsSync(gitTar) && "Git's tar not found") }, async () => {
+  const dir = checkout("git-tar")
+  const PATH = [path.dirname(gitTar), process.env.PATH ?? process.env.Path].join(path.delimiter)
+  const build = await nvim(["-l", path.join(dir, "build.lua")], { PATH, TURTLE_LSP_RELEASE_URL: `${base}/good` })
+  assert.equal(build.code, 0, build.out)
+  assert.ok(fs.readFileSync(path.join(dir, "bin", EXE)).equals(fs.readFileSync(serverPath)))
+})
+
 test("build.lua refuses a download whose checksum does not match SHA256SUMS", { skip }, async () => {
   const dir = checkout("bad")
   const build = await nvim(["-l", path.join(dir, "build.lua")], { TURTLE_LSP_RELEASE_URL: `${base}/bad` })
@@ -147,7 +169,6 @@ function onPath(tool) {
   }
 }
 
-const posix = process.platform !== "win32"
 const fakeSkip = skip || (!posix && "needs a POSIX shell")
 
 /**
@@ -246,10 +267,7 @@ test("a release without the asset (404) and no cargo: a clear message, nothing i
 
 test("a release without the asset (404) falls back to building with cargo", { skip: fakeSkip }, async () => {
   const dir = checkout("gone-cargo")
-  const tools = toolbox("tools-cargo", {
-    cargo: `echo "cargo $@ in $PWD" >> "$FAKE_LOG"
-mkdir -p target/release && cp "$FAKE_SERVER" target/release/turtle-lsp`,
-  })
+  const tools = toolbox("tools-cargo", { cargo: CARGO_BUILDS("$FAKE_SERVER") })
   fs.rmSync(log(), { force: true })
   const r = await nvim(["-l", path.join(dir, "build.lua")], {
     ...fakeEnv(tools, { FAKE_SERVER: serverPath }),
@@ -257,7 +275,7 @@ mkdir -p target/release && cp "$FAKE_SERVER" target/release/turtle-lsp`,
   })
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /no release asset .*HTTP 404.*; building with cargo/)
-  assert.match(fs.readFileSync(log(), "utf8"), /cargo build --release --locked in .*gone-cargo/)
+  assert.match(fs.readFileSync(log(), "utf8"), /cargo build --release --locked --message-format=json-render-diagnostics in .*gone-cargo/)
   assert.match(r.out, /installed turtle-lsp \d+\.\d+\.\d+/)
   assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE], "only the binary is left")
 })
@@ -267,8 +285,68 @@ test("a cargo build that produces no binary is an error, not a silent success", 
   const tools = toolbox("tools-cargo-empty", { cargo: "exit 0" })
   const r = await nvim(["-l", path.join(dir, "build.lua")], { PATH: tools, TURTLE_LSP_RELEASE_URL: `${base}/gone` })
   assert.notEqual(r.code, 0, r.out)
-  assert.match(r.out, /could not copy .*target\/release\/turtle-lsp to bin\//)
+  assert.match(r.out, /cargo build named no turtle-lsp binary/)
   assert.ok(!fs.existsSync(path.join(dir, "bin", EXE)))
+})
+
+// The server installed before a test: a script, so its bytes are known.
+const OLD_SERVER = "#!/bin/sh\necho turtle-lsp 0.0.1\n"
+function preinstall(dir) {
+  fs.mkdirSync(path.join(dir, "bin"), { recursive: true })
+  fs.writeFileSync(path.join(dir, "bin", EXE), OLD_SERVER, { mode: 0o755 })
+}
+const unchanged = (dir) => fs.readFileSync(path.join(dir, "bin", EXE), "utf8") === OLD_SERVER
+
+// A cargo that builds the server at `from` where Cargo would put it
+// (CARGO_TARGET_DIR, else target/), and says so as cargo build
+// --message-format=json does.
+const CARGO_BUILDS = (from) => `echo "cargo $@ in $PWD" >> "$FAKE_LOG"
+out="\${CARGO_TARGET_DIR:-target}/release"
+mkdir -p "$out" && cp "${from}" "$out/turtle-lsp"
+printf '%s\\n' '{"reason":"compiler-artifact","target":{"name":"turtle-lsp","kind":["lib"]},"executable":null}'
+printf '{"reason":"compiler-artifact","target":{"name":"turtle-lsp","kind":["bin"]},"executable":"%s/turtle-lsp"}\\n' "$(cd "$out" && pwd)"
+printf '%s\\n' '{"reason":"build-finished","success":true}'`
+
+test("a cargo build stopped by a signal installs nothing", { skip: fakeSkip }, async () => {
+  const dir = checkout("cargo-signal")
+  preinstall(dir)
+  fs.mkdirSync(path.join(dir, "target", "release"), { recursive: true })
+  fs.writeFileSync(path.join(dir, "target", "release", EXE), "#!/bin/sh\necho turtle-lsp 0.0.0-old-output\n", { mode: 0o755 })
+  const tools = toolbox("tools-cargo-signal", { cargo: 'kill -TERM "$$"' })
+  const r = await nvim(["-l", path.join(dir, "build.lua")], { PATH: tools, TURTLE_LSP_RELEASE_URL: `${base}/gone` })
+  assert.notEqual(r.code, 0, r.out)
+  assert.match(r.out, /cargo build .*stopped by signal 15/)
+  assert.ok(unchanged(dir), fs.readFileSync(path.join(dir, "bin", EXE), "utf8"))
+  assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE])
+})
+
+test("the server installed after a cargo build is the one cargo built, wherever cargo put it", { skip: fakeSkip }, async () => {
+  const dir = checkout("cargo-target-dir")
+  fs.mkdirSync(path.join(dir, "target", "release"), { recursive: true })
+  fs.writeFileSync(path.join(dir, "target", "release", EXE), "#!/bin/sh\necho turtle-lsp 0.0.0-stale\n", { mode: 0o755 })
+  const tools = toolbox("tools-cargo-target-dir", { cargo: CARGO_BUILDS("$FAKE_SERVER") })
+  const r = await nvim(["-l", path.join(dir, "build.lua")], {
+    ...fakeEnv(tools, { FAKE_SERVER: serverPath, CARGO_TARGET_DIR: path.join(home, "elsewhere") }),
+    TURTLE_LSP_RELEASE_URL: `${base}/gone`,
+  })
+  assert.equal(r.code, 0, r.out)
+  assert.ok(fs.readFileSync(path.join(dir, "bin", EXE)).equals(fs.readFileSync(serverPath)), "not the server cargo built")
+})
+
+test("a new server that cannot run does not replace the installed one", { skip: fakeSkip }, async () => {
+  for (const [how, env] of [
+    ["download", { TURTLE_LSP_RELEASE_URL: `${base}/broken` }],
+    ["build", { TURTLE_LSP_RELEASE_URL: `${base}/gone`, FAKE_BROKEN: path.join(release, "stage-broken", EXE) }],
+  ]) {
+    const dir = checkout(`broken-${how}`)
+    preinstall(dir)
+    const tools = toolbox(`tools-broken-${how}`, { cargo: CARGO_BUILDS("$FAKE_BROKEN") })
+    const r = await nvim(["-l", path.join(dir, "build.lua")], { ...fakeEnv(tools), ...env })
+    assert.notEqual(r.code, 0, `${how}: ${r.out}`)
+    assert.match(r.out, /does not run on this machine/, how)
+    assert.ok(unchanged(dir), `${how}: the installed server changed`)
+    assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE], `${how}: leftovers`)
+  }
 })
 
 test("a failed update leaves the installed server in place", { skip }, async () => {
@@ -340,6 +418,57 @@ test("TURTLE_LSP_RELEASE_URL downloads without the https flags, with a warning",
   const calls = fs.readFileSync(log(), "utf8")
   assert.ok(!/--proto|--tlsv1/.test(calls), calls)
   assert.match(calls, /http:\/\/mirror\.invalid\/rel\/SHA256SUMS/)
+})
+
+test("only a server that ran replaces the installed one", { skip: fakeSkip }, async () => {
+  const cargo = {
+    fails: 'echo "error: could not compile turtle-lsp" >&2; exit 101',
+    signal: 'kill -TERM "$$"',
+    nothing: "exit 0",
+    broken: CARGO_BUILDS("$FAKE_BROKEN"),
+    good: CARGO_BUILDS("$FAKE_SERVER"),
+  }
+  // [path, failure point, release, cargo, what the message names]; a folder
+  // where the binary goes makes the rename fail.
+  const rows = [
+    ["download", "asset missing", "gone", null, /no release asset .*cargo is not installed/],
+    ["download", "checksum wrong", "bad", null, /does not match SHA256SUMS/],
+    ["download", "unpack fails", "corrupt", null, /tar -xf .* failed/],
+    ["download", "--version fails", "broken", null, /does not run on this machine/],
+    ["download", "rename fails", "good", null, /could not replace/],
+    ["download", "no failure", "good", null, null],
+    ["build", "cargo fails", "gone", cargo.fails, /cargo build .* failed: error: could not compile/],
+    ["build", "cargo stopped by a signal", "gone", cargo.signal, /cargo build .* was stopped by signal 15/],
+    ["build", "cargo builds nothing", "gone", cargo.nothing, /cargo build named no turtle-lsp binary/],
+    ["build", "--version fails", "gone", cargo.broken, /does not run on this machine/],
+    ["build", "rename fails", "gone", cargo.good, /could not replace/],
+    ["build", "no failure", "gone", cargo.good, null],
+  ]
+  let n = 0
+  for (const [how, point, kind, script, why] of rows) {
+    const row = `${how}, ${point}`
+    const dir = checkout(`row-${++n}`)
+    const bin = path.join(dir, "bin", EXE)
+    if (point === "rename fails") {
+      fs.mkdirSync(bin, { recursive: true })
+      fs.writeFileSync(path.join(bin, "keep"), "")
+    } else preinstall(dir)
+    const tools = toolbox(`tools-row-${n}`, script ? { cargo: script } : {})
+    const r = await nvim(["-l", path.join(dir, "build.lua")], {
+      ...fakeEnv(tools, { FAKE_SERVER: serverPath, FAKE_BROKEN: path.join(release, "stage-broken", EXE) }),
+      TURTLE_LSP_RELEASE_URL: `${base}/${kind}`,
+    })
+    assert.deepEqual(fs.readdirSync(path.join(dir, "bin")), [EXE], `${row}: a staged file is left`)
+    if (!why) {
+      assert.equal(r.code, 0, `${row}: ${r.out}`)
+      assert.ok(fs.readFileSync(bin).equals(fs.readFileSync(serverPath)), `${row}: not replaced`)
+      continue
+    }
+    assert.notEqual(r.code, 0, `${row}: ${r.out}`)
+    assert.match(r.out, why, row)
+    if (point === "rename fails") assert.deepEqual(fs.readdirSync(bin), ["keep"], row)
+    else assert.ok(unchanged(dir), `${row}: the installed server changed`)
+  }
 })
 
 test("no turtle-lsp installed by these tests is left running", { skip }, async () => {
