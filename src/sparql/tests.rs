@@ -939,6 +939,58 @@ fn declarations_between_many_update_operations() {
     assert_eq!((d[0].0, d[0].2.as_str()), ("syntax", "BASE"));
 }
 
+/// A1/A1/A1-03: a prologue after the `;` that ends an update operation is
+/// checked as the first one is.
+#[test]
+fn an_invalid_namespace_after_an_update_separator_is_an_error() {
+    for (decl, iri) in [
+        (
+            "PREFIX e: <http://example.org/%ZZ>",
+            "<http://example.org/%ZZ>",
+        ),
+        ("BASE <http://example.org/%ZZ>", "<http://example.org/%ZZ>"),
+    ] {
+        let text = format!(
+            "INSERT DATA {{ <urn:a> <urn:p> 1 }} ;\n{decl}\nINSERT DATA {{ <urn:b> <urn:p> 2 }}"
+        );
+        let errors: Vec<_> = (diags(&text).into_iter())
+            .filter(|d| d.1 == Level::Error)
+            .collect();
+        assert_eq!(errors, [("syntax", Level::Error, iri.to_owned())], "{text}");
+    }
+}
+
+/// For each prologue `Q`, the diagnostics of `P ; Q …` from `Q` on are those
+/// of `Q …` alone, moved by the length of `P ;`.
+#[test]
+fn a_later_prologue_is_checked_as_a_first_one() {
+    let first = "INSERT DATA { <urn:a> <urn:p> 1 } ;\n";
+    let base = Some("http://example.org/doc");
+    for q in [
+        "PREFIX e: <http://example.org/>\n",
+        "PREFIX e: <http://example.org/%ZZ>\n",
+        "PREFIX e: <rel/>\n",
+        "PREFIX e: <http://example.org/a\\u0020b>\n",
+        "BASE <http://example.org/>\nPREFIX e: <rel/>\n",
+        "BASE <http://example.org/%ZZ>\nPREFIX e: <http://example.org/>\n",
+        "BASE <rel/>\nPREFIX e: <x/>\n",
+        "PREFIX e: <http://example.org/>\nBASE <http://example.org/%ZZ>\n",
+        "PREFIX e: <http://example.org/%ZZ>\nPREFIX f: <http://example.org/%YY>\n",
+    ] {
+        let alone = format!("{q}INSERT DATA {{ e:s <urn:p> <o> }}");
+        let later = format!("{first}{alone}");
+        let shown = |text: &str, from: usize| -> Vec<_> {
+            Document::parse(text, &PrefixMap::default(), base)
+                .diagnostics()
+                .iter()
+                .filter(|d| d.span.start as usize >= from)
+                .map(|d| (d.code, d.span.start as usize - from, d.message.clone()))
+                .collect()
+        };
+        assert_eq!(shown(&later, first.len()), shown(&alone, 0), "{q}");
+    }
+}
+
 #[test]
 fn errors_the_structure_catches_that_spargebra_does_not() {
     let pfx = "PREFIX : <http://example.com/ns#>\n";

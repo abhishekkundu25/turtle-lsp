@@ -101,22 +101,22 @@ pub(super) fn diagnostics(
     // given to it instead. One inside an operation, or after one with no `;`
     // between, stays for `spargebra` to report.
     let mut blanked: Option<(String, Vec<Token>)> = None;
-    if st.is_update {
-        // The operation last started before `s` (they are in text order)
-        // must have ended before it, by the `;` right after its span.
-        let ops = &st.operations;
-        let between = |s: &Span| {
-            let i = ops.partition_point(|o| o.keyword.start < s.start);
-            let Some(op) = i.checked_sub(1).map(|i| &ops[i]) else {
-                return false;
-            };
-            let after = tokens.partition_point(|t| t.span.start < op.span.end);
-            op.span.end <= s.start
-                && tokens[after..]
-                    .iter()
-                    .find(|t| t.kind != TokenKind::Comment)
-                    .is_some_and(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+    // The operation last started before `s` (they are in text order) must
+    // have ended before it, by the `;` right after its span.
+    let ops = &st.operations;
+    let between = |s: &Span| {
+        let i = ops.partition_point(|o| o.keyword.start < s.start);
+        let Some(op) = i.checked_sub(1).map(|i| &ops[i]) else {
+            return false;
         };
+        let after = tokens.partition_point(|t| t.span.start < op.span.end);
+        op.span.end <= s.start
+            && tokens[after..]
+                .iter()
+                .find(|t| t.kind != TokenKind::Comment)
+                .is_some_and(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+    };
+    if st.is_update {
         let declared: Vec<_> = st.prefixes.iter().filter(|p| between(&p.span)).collect();
         let spans: Vec<Span> = (declared.iter().map(|p| p.span))
             .chain(st.bases.iter().map(|b| b.span).filter(between))
@@ -148,10 +148,25 @@ pub(super) fn diagnostics(
         Some((t, toks)) => (t.as_str(), toks.as_slice()),
         None => (text, tokens),
     };
-    let structural: Vec<Diagnostic> = st
-        .errors
-        .iter()
+    // An IRI of a prologue that does not resolve is an error at the IRI, the
+    // first prologue's as a later one's (`spargebra` marks the token after
+    // it in the first, and is not given a later one).
+    let first_op = ops.first().map_or(u32::MAX, |o| o.keyword.start);
+    let prologue = |s: &Span| s.start < first_op || (st.is_update && between(s));
+    let unresolved = (st.prefixes.iter())
+        .filter(|p| p.resolved.is_none())
+        .map(|p| (p.span, p.iri_span))
+        .chain(
+            st.bases
+                .iter()
+                .filter(|b| !b.valid)
+                .map(|b| (b.span, b.iri_span)),
+        )
+        .filter(|(s, _)| prologue(s))
+        .map(|(_, iri)| syntax(iri, "SPARQL syntax error: IRI parsing failed".into()));
+    let structural: Vec<Diagnostic> = (st.errors.iter())
         .map(|(span, msg)| syntax(*span, msg.clone()))
+        .chain(unresolved)
         .collect();
     if let Some((span, message)) = too_complex(text, checked_tokens) {
         out.push(syntax(span, message));
