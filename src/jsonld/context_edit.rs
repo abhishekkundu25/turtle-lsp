@@ -10,6 +10,7 @@
 //! typed. Both read strings as the parser does (an unclosed string ends
 //! at its line; a backslash does not take a line break with it).
 
+use super::context::{ActiveContext, TermDefinition};
 use super::json::{self, Token, TokenKind};
 use super::source::SourceIndex;
 use rustc_hash::FxHashMap;
@@ -98,31 +99,41 @@ impl<'t> Tokens<'t> {
             .or_insert_with(|| self.member_value(open, "@context"))
     }
 
-    /// Whether the context whose value is token `value` reaches the objects
-    /// inside its own: not with `"@propagate": false` in it, or in an object
-    /// of its array.
-    fn propagates(&self, value: usize) -> bool {
-        let stops = |open: usize| {
-            let v = self.member_value(open, "@propagate");
-            v.is_some_and(|v| self.text[self.start(v)..].starts_with("false"))
+    /// Whether the context whose value is token `value` reaches a place
+    /// whose active context is `at`: a term it defines (in its object, or in
+    /// an object of its array) is that term at the place. It is not when the
+    /// context does not propagate, or a scoped context resets it on the way.
+    /// A context that defines no term, and any context when `at` is not
+    /// known, is taken to reach the place.
+    fn reaches(&self, value: usize, at: Option<&ActiveContext>) -> bool {
+        // How deep the keys of the context are.
+        let (Some(at), keys) = (match self.toks[value].kind {
+            TokenKind::LBrace => (at, 1),
+            TokenKind::LBracket => (at, 2),
+            _ => (None, 0),
+        }) else {
+            return true;
         };
-        // The objects to ask: the context itself, or those right in its array.
-        let asked = match self.toks[value].kind {
-            TokenKind::LBrace => 0,
-            TokenKind::LBracket => 1,
-            _ => return true,
-        };
-        let mut depth = 0usize;
+        let (mut depth, mut terms) = (0usize, 0usize);
         for i in value..self.toks.len() {
             match self.toks[i].kind {
-                TokenKind::LBrace if depth == asked && stops(i) => return false,
                 TokenKind::LBrace | TokenKind::LBracket => depth += 1,
                 TokenKind::RBrace | TokenKind::RBracket if depth <= 1 => break,
                 TokenKind::RBrace | TokenKind::RBracket => depth -= 1,
+                TokenKind::String if depth == keys && !self.content(i).starts_with('@') => {
+                    let colon = self.toks.get(i + 1).map(|t| t.kind) == Some(TokenKind::Colon);
+                    let key = Some(self.start(i) as u32 + 1);
+                    let here =
+                        |d: &TermDefinition| d.source.is_none() && d.span.map(|s| s.start) == key;
+                    if colon && at.term(&json::value(self.content(i))).is_some_and(here) {
+                        return true;
+                    }
+                    terms += usize::from(colon);
+                }
                 _ => {}
             }
         }
-        true
+        terms == 0
     }
 
     /// The objects directly in the array at token `open` after its last
@@ -185,20 +196,26 @@ impl<'t> Tokens<'t> {
     /// The edit adding a member to the nearest `@context` that reaches a
     /// place, as (offset, length replaced, text with [`MEMBER`] for the
     /// member). `objects` is the `{` of each object around the place,
-    /// outermost first. The context is the last `@context` member of the
-    /// innermost of them that has one, but for a context of an outer object
-    /// that does not propagate. With none, a new `@context` is added.
-    fn context_edit(&self, objects: &[usize], offset: usize) -> (usize, usize, String) {
+    /// outermost first, and `at` the active context there, when known. The
+    /// context is the last `@context` member of the innermost of them that
+    /// has one, but for a context of an outer object that does not reach the
+    /// place ([`Tokens::reaches`]). With none, a new `@context` is added.
+    fn context_edit(
+        &self,
+        objects: &[usize],
+        offset: usize,
+        at: Option<&ActiveContext>,
+    ) -> (usize, usize, String) {
         let (text, b) = (self.text, self.text.as_bytes());
         let own = objects.last();
-        // A context around the place that stops at its own object.
+        // A context around the place does not reach it.
         let mut stopped = false;
         for o in objects.iter().rev() {
             let Some(open) = self.at(*o) else { continue };
             let Some(vi) = self.context(open) else {
                 continue;
             };
-            if Some(o) != own && !self.propagates(vi) {
+            if Some(o) != own && !self.reaches(vi, at) {
                 stopped = true;
                 continue;
             }
@@ -259,7 +276,8 @@ impl<'t> Tokens<'t> {
         member: &str,
     ) -> (usize, usize, String) {
         let objects = objects_in(index, self.text, offset);
-        let (at, del, new_text) = self.context_edit(&objects, offset);
+        let context = index.context_at(offset as u32);
+        let (at, del, new_text) = self.context_edit(&objects, offset, context);
         (at, del, new_text.replace(MEMBER, member))
     }
 }
@@ -310,7 +328,7 @@ pub(crate) fn objects_in(index: &SourceIndex, text: &str, offset: usize) -> Vec<
 #[cfg(test)]
 pub(crate) fn add_member(text: &str, offset: usize, member: &str) -> (usize, usize, String) {
     let toks = Tokens::new(text);
-    let (at, del, new_text) = toks.context_edit(&toks.objects_around(offset), offset);
+    let (at, del, new_text) = toks.context_edit(&toks.objects_around(offset), offset, None);
     (at, del, new_text.replace(MEMBER, member))
 }
 
