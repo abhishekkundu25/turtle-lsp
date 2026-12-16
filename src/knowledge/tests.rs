@@ -1245,6 +1245,57 @@ fn described_generation_moves_when_a_term_changes_kind() {
     assert_eq!(k.term_kind("http://ex.org/A"), TERM_PROPERTY);
 }
 
+/// B6: one table says what a type makes its subject, and the workspace's
+/// term kinds are read from it: the meta-classes of RDF, RDFS, OWL, SKOS
+/// and SHACL, never a name that ends like one.
+#[test]
+fn a_type_gives_the_kind_of_its_meta_class() {
+    let kind = |iri: &str| type_kind(Iri::intern(iri));
+    let owl = |l: &str| kind(&format!("http://www.w3.org/2002/07/owl#{l}"));
+    for l in ["Class", "Restriction", "DeprecatedClass"] {
+        assert_eq!(owl(l), TERM_CLASS, "{l}");
+    }
+    for l in [
+        "ObjectProperty",
+        "DatatypeProperty",
+        "AnnotationProperty",
+        "FunctionalProperty",
+        "TransitiveProperty",
+        "OntologyProperty",
+    ] {
+        assert_eq!(owl(l), TERM_PROPERTY, "{l}");
+    }
+    assert_eq!(owl("Ontology"), TERM_ONTOLOGY);
+    assert_eq!(owl("NamedIndividual"), 0);
+    assert_eq!(owl("topObjectProperty"), 0);
+    let rdfs = |l: &str| kind(&format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
+    assert_eq!(rdfs("Class"), TERM_CLASS);
+    assert_eq!(rdfs("ContainerMembershipProperty"), TERM_PROPERTY);
+    assert_eq!(
+        kind("http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"),
+        TERM_PROPERTY
+    );
+    assert_eq!(
+        kind("http://www.w3.org/2004/02/skos/core#Concept"),
+        TERM_CONCEPT
+    );
+    for l in ["NodeShape", "PropertyShape", "Shape"] {
+        assert_eq!(kind(&format!("http://www.w3.org/ns/shacl#{l}")), TERM_SHAPE);
+    }
+    for name in ["BusinessClass", "RentalProperty", "PetShape", "Ontology"] {
+        assert_eq!(kind(&format!("http://ex.org/{name}")), 0, "{name}");
+    }
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:t a owl:TransitiveProperty .\nex:b a ex:BusinessClass .\nex:o a owl:Ontology .\n",
+    );
+    assert_eq!(k.term_kind("http://ex.org/t"), TERM_PROPERTY);
+    assert_eq!(k.term_kind("http://ex.org/b"), 0);
+    assert_eq!(k.term_kind("http://ex.org/o"), 0);
+}
+
 /// What the shape lint and the SKOS checks of another document read of a
 /// subject, a term or not: whether it has a `sh:path`, its types, its super
 /// terms and its SKOS hierarchy links. And of a prefix: the namespace most

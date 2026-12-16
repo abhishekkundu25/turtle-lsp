@@ -555,10 +555,10 @@ impl<'a> LabelChecks<'a> {
 struct TermKind(u8);
 
 impl TermKind {
-    /// The kinds the workspace gives `t`: its types (`owl:Class`,
-    /// `rdfs:Class`; the four property types; `skos:Concept`), and being the
-    /// subject of `rdfs:subClassOf` or `rdfs:subPropertyOf`, in workspace
-    /// documents only.
+    /// The kinds the workspace gives `t`: its types
+    /// ([`crate::knowledge::type_kind`]), and being the subject of
+    /// `rdfs:subClassOf` or `rdfs:subPropertyOf`, in workspace documents
+    /// only.
     fn of(k: &Knowledge, t: Iri) -> TermKind {
         TermKind(k.term_kind(&t))
     }

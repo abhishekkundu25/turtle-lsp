@@ -36,7 +36,8 @@ use super::{Answer, ErrorCode, Json, Out, Request, Runs, Sender, Session, Spawn,
 use crate::analysis::{Analysis, Encoding};
 use crate::features::hover::short;
 use crate::knowledge::{
-    Knowledge, Mirror, Source, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, namespace_of,
+    Knowledge, Mirror, Source, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY, TERM_SHAPE, namespace_of,
+    types_kind,
 };
 use crate::syntax::{BlankId, Iri, Node, PrefixMap, Span, XSD};
 use crate::vocab::{TermKind, VOCABS};
@@ -104,9 +105,6 @@ const MAX_COORDINATE: f64 = 1e7;
 /// A literal's name shows this many characters of its text.
 const LITERAL_NAME_CHARS: usize = 60;
 
-const SH: &str = "http://www.w3.org/ns/shacl#";
-const SKOS_CONCEPT: &str = "http://www.w3.org/2004/02/skos/core#Concept";
-const OWL_RESTRICTION: &str = "http://www.w3.org/2002/07/owl#Restriction";
 /// What labels a blank node, as [`Analysis::label`] reads for an IRI.
 const LABELS: [&str; 3] = [
     "http://www.w3.org/2000/01/rdf-schema#label",
@@ -906,16 +904,16 @@ fn label(k: &Knowledge, iri: Iri) -> Option<String> {
         .or_else(|| k.label(&iri).map(str::to_string))
 }
 
-/// What a set of types makes a node, when they say.
+/// What a set of types makes a node, when they say ([`types_kind`]).
 fn kind_of_types(types: &[Iri]) -> Option<NodeKind> {
-    let any = |f: &dyn Fn(&str) -> bool| types.iter().any(|t| f(t.as_str()));
-    if any(&|t| t.starts_with(SH) && t.ends_with("Shape")) {
+    let bits = types_kind(types);
+    if bits & TERM_SHAPE != 0 {
         Some(NodeKind::Shape)
-    } else if any(&|t| t.ends_with("Property")) {
+    } else if bits & TERM_PROPERTY != 0 {
         Some(NodeKind::Property)
-    } else if any(&|t| t.ends_with("Class") || t == OWL_RESTRICTION) {
+    } else if bits & TERM_CLASS != 0 {
         Some(NodeKind::Class)
-    } else if any(&|t| t == SKOS_CONCEPT) {
+    } else if bits & TERM_CONCEPT != 0 {
         Some(NodeKind::Concept)
     } else if !types.is_empty() {
         Some(NodeKind::Individual)

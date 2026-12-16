@@ -12,7 +12,7 @@
 //! ([`super::embedded`]).
 
 use crate::analysis::{Analysis, Encoding, SemanticFacts};
-use crate::knowledge::{Knowledge, namespace_of};
+use crate::knowledge::{Knowledge, TERM_PROPERTY, namespace_of, type_kind};
 use crate::syntax::lexer::Kind;
 use crate::syntax::{Form, Iri, IriMap, Node, RDF, RDF_TYPE, Role, Syntax, XSD};
 use crate::vocab::{TermKind, VOCABS};
@@ -377,12 +377,12 @@ const SH_NODE_SHAPE: &str = "http://www.w3.org/ns/shacl#NodeShape";
 
 /// The type an `rdf:type` value gives its subject, for the types that say
 /// what kind of term it is.
-fn meta_type(t: &str) -> Option<u32> {
+fn meta_type(t: Iri) -> Option<u32> {
     if let Some(local) = t.strip_prefix(OWL) {
         return match local {
             "Class" | "Restriction" => Some(CLASS),
             "NamedIndividual" => Some(INDIVIDUAL),
-            _ if local.ends_with("Property") => Some(PROPERTY),
+            _ if type_kind(t) & TERM_PROPERTY != 0 => Some(PROPERTY),
             _ => None,
         };
     }
@@ -429,7 +429,7 @@ pub(crate) fn classify(k: &Knowledge, iri: &str) -> Class {
     let ty = k
         .types(iri)
         .iter()
-        .find_map(|t| meta_type(t))
+        .find_map(|t| meta_type(*t))
         .or_else(|| is_datatype(iri).then_some(DATATYPE))
         .or_else(|| {
             vocab_term.map(|t| match t.kind {

@@ -3,25 +3,38 @@
 use super::prefixes::Scope;
 use crate::analysis::{Analysis, Encoding};
 use crate::features::navigation::uri;
-use crate::knowledge::{DocId, Knowledge, Source};
+use crate::knowledge::{
+    DocId, Knowledge, Source, TERM_CLASS, TERM_ONTOLOGY, TERM_PROPERTY, TERM_SHAPE, types_kind,
+};
 use crate::syntax::lexer::{Kind, tokenize};
 use crate::syntax::names::shorten;
-use crate::syntax::{GraphName, Iri, Span, Statement, Syntax, lines};
+use crate::syntax::{GraphName, Iri, IriMap, Span, Statement, Syntax, lines};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-fn kind_for(a: &Analysis, iri: &str) -> SymbolKind {
-    kind_of(a.types.get(iri).map(Vec::as_slice).unwrap_or(&[]))
+/// The kind `a` gives `iri`: from its types, and from its
+/// `rdfs:subClassOf` and `rdfs:subPropertyOf` statements.
+fn kind_for(a: &Analysis, iri: &Iri) -> SymbolKind {
+    let len = |m: &IriMap<Vec<Iri>>| m.get(iri).map_or(0, Vec::len);
+    let mut bits = types_kind(a.types.get(iri).map_or(&[], Vec::as_slice));
+    let properties = len(&a.super_properties);
+    if properties > 0 {
+        bits |= TERM_PROPERTY;
+    }
+    if len(&a.supers) > properties {
+        bits |= TERM_CLASS;
+    }
+    kind_of(bits)
 }
 
-fn kind_of(types: &[Iri]) -> SymbolKind {
-    if types.iter().any(|t| t.ends_with("Class")) {
+fn kind_of(bits: u8) -> SymbolKind {
+    if bits & TERM_CLASS != 0 {
         SymbolKind::CLASS
-    } else if types.iter().any(|t| t.ends_with("Property")) {
+    } else if bits & TERM_PROPERTY != 0 {
         SymbolKind::PROPERTY
-    } else if types.iter().any(|t| t.ends_with("Shape")) {
+    } else if bits & TERM_SHAPE != 0 {
         SymbolKind::INTERFACE
-    } else if types.iter().any(|t| t.ends_with("Ontology")) {
+    } else if bits & TERM_ONTOLOGY != 0 {
         SymbolKind::PACKAGE
     } else {
         SymbolKind::OBJECT
@@ -309,7 +322,8 @@ pub fn workspace_symbols(k: &Knowledge, enc: Encoding, query: &str) -> Vec<Symbo
             };
             out.push(SymbolInformation {
                 name,
-                kind: *kind.get_or_insert_with(|| kind_of(&k.types(&iri))),
+                kind: *kind
+                    .get_or_insert_with(|| kind_of(types_kind(&k.types(&iri)) | k.term_kind(&iri))),
                 tags: None,
                 deprecated: None,
                 location: Location {
@@ -447,6 +461,47 @@ mod tests {
                 .all(|d| d.as_deref() == Some("ex:Person, ex:Agent")),
             "{details:?}"
         );
+    }
+
+    /// B6: a kind comes from the RDF, RDFS, OWL and SHACL meta-classes and
+    /// from `rdfs:subClassOf`, never from how a type's name ends.
+    #[test]
+    fn a_kind_comes_from_the_meta_class_not_from_a_name() {
+        let uri = "file:///t/doc.ttl";
+        let text = "@prefix ex: <http://example.org/> .\n\
+                    @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                    ex:a a ex:BusinessClass .\n\
+                    ex:b a ex:RentalProperty .\n\
+                    ex:Puppy rdfs:subClassOf ex:Dog .\n\
+                    ex:C a owl:Class .\n\
+                    ex:p a owl:TransitiveProperty .\n\
+                    ex:S a <http://www.w3.org/ns/shacl#NodeShape> .\n\
+                    ex:T a <http://example.org/TestShape> .\n";
+        let want = [
+            ("ex:a", SymbolKind::OBJECT),
+            ("ex:b", SymbolKind::OBJECT),
+            ("ex:Puppy", SymbolKind::CLASS),
+            ("ex:C", SymbolKind::CLASS),
+            ("ex:p", SymbolKind::PROPERTY),
+            ("ex:S", SymbolKind::INTERFACE),
+            ("ex:T", SymbolKind::OBJECT),
+        ];
+        let a = Arc::new(analysis(uri, text));
+        let outline: FxHashMap<String, SymbolKind> = document_symbols(&a, Encoding::Utf16)
+            .into_iter()
+            .map(|s| (s.name, s.kind))
+            .collect();
+        let mut k = Knowledge::default();
+        k.set(uri, Source::Open, a);
+        let workspace: FxHashMap<String, SymbolKind> = workspace_symbols(&k, Encoding::Utf16, "")
+            .into_iter()
+            .map(|s| (s.name, s.kind))
+            .collect();
+        for (name, kind) in want {
+            assert_eq!(outline.get(name), Some(&kind), "outline: {name}");
+            assert_eq!(workspace.get(name), Some(&kind), "workspace: {name}");
+        }
     }
 
     fn comment_folds(text: &str) -> Vec<(u32, u32)> {

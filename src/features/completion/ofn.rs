@@ -260,22 +260,32 @@ pub(super) fn fits(k: &Knowledge, iris: &Iris, iri: &str, vocab: Option<TermKind
     }
 }
 
-/// The kinds of entity `iri` may name: see the module doc.
+/// The kinds of entity `iri` may name: see the module doc. A type that
+/// gives several kinds (`owl:FunctionalProperty`: an object or a data
+/// property) adds them only when no type that gives one kind names one of
+/// them (`owl:DatatypeProperty`).
 fn kinds(k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> Vec<Entity> {
     if let Some(r) = Entity::reserved(iri, vocab == Some(TermKind::Class)) {
         return r.to_vec();
     }
     let types = k.types(iri);
     if !types.is_empty() {
-        let mut out = Vec::new();
-        for t in &types {
-            let of = Entity::typed_by(t).unwrap_or(&[Entity::NamedIndividual]);
-            out.extend(
-                of.iter()
-                    .filter(|e| !out.contains(*e))
-                    .copied()
-                    .collect::<Vec<_>>(),
-            );
+        let of = |t: &Iri| Entity::typed_by(t).unwrap_or(&[Entity::NamedIndividual]);
+        let mut out: Vec<Entity> = Vec::new();
+        for one in types.iter().map(of).filter(|of| of.len() == 1) {
+            if !out.contains(&one[0]) {
+                out.push(one[0]);
+            }
+        }
+        let decided = out.len();
+        for of in types.iter().map(of).filter(|of| of.len() > 1) {
+            if !of.iter().any(|e| out[..decided].contains(e)) {
+                for e in of {
+                    if !out.contains(e) {
+                        out.push(*e);
+                    }
+                }
+            }
         }
         return out;
     }
@@ -501,6 +511,31 @@ mod tests {
         assert!(labels.iter().any(|l| l == "xsd:integer"), "{labels:?}");
         let labels = at(&onto("SubClassOf(:Pump :|)"), &[]).labels();
         assert_eq!(labels, [":Pump"]);
+    }
+
+    /// A3-4: `owl:FunctionalProperty` types data and object properties
+    /// alike, so beside `owl:DatatypeProperty` it adds no object property.
+    #[test]
+    fn a_functional_data_property_is_no_object_property() {
+        let labels = |axiom: &str| {
+            at(
+                &onto(&format!("FunctionalDataProperty(:power)\n{axiom}")),
+                &[],
+            )
+            .labels()
+        };
+        let data = labels("DataPropertyAssertion(|");
+        assert!(data.iter().any(|l| l == ":power"), "{data:?}");
+        let object = labels("ObjectPropertyAssertion(|");
+        assert!(object.iter().any(|l| l == ":feeds"), "{object:?}");
+        assert!(!object.iter().any(|l| l == ":power"), "{object:?}");
+        // Typed only `owl:FunctionalProperty`, it may be either.
+        let text = "Prefix(:=<http://example.org/o#>)\n\
+                    Ontology(<http://example.org/o>\n\
+                    FunctionalObjectProperty(:f)\n\
+                    ObjectPropertyAssertion(|\n)\n";
+        let labels = at(text, &[]).labels();
+        assert!(labels.iter().any(|l| l == ":f"), "{labels:?}");
     }
 
     #[test]

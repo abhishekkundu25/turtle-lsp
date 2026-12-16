@@ -5,10 +5,10 @@
 //! ([`Curated`]), and the term kinds and states they feed.
 
 use super::counts::{ByIri, Counts, Ided, counted, summed};
-use super::{Index, Keyed, OWL_ONTOLOGY, Slot};
+use super::{Index, Keyed, Slot};
 use crate::analysis::Analysis;
-use crate::shacl::vocab;
-use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, Role, Span, Syntax};
+use crate::shacl::{SH, vocab};
+use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, RDF, Role, Span, Syntax};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
@@ -162,15 +162,32 @@ impl Curated {
     }
 }
 
-/// The term kind bits of [`Knowledge::term_kind`]: a class (typed
-/// `owl:Class` or `rdfs:Class`, or the subject of `rdfs:subClassOf`), a
-/// property (one of the four property types, or the subject of
-/// `rdfs:subPropertyOf`), a concept (`skos:Concept`).
+/// The term kind bits of [`Knowledge::term_kind`] and [`type_kind`]: a
+/// class (typed `owl:Class`, `rdfs:Class`, `owl:Restriction` or
+/// `owl:DeprecatedClass`, or the subject of `rdfs:subClassOf`), a property
+/// (typed `rdf:Property` or one of the OWL property classes, or the subject
+/// of `rdfs:subPropertyOf`), a concept (`skos:Concept`).
 ///
 /// [`Knowledge::term_kind`]: super::Knowledge::term_kind
 pub(crate) const TERM_CLASS: u8 = 1;
 pub(crate) const TERM_PROPERTY: u8 = 2;
 pub(crate) const TERM_CONCEPT: u8 = 4;
+/// What only [`type_kind`] tells, for the outline's icons: a SHACL shape
+/// (`sh:NodeShape`, `sh:PropertyShape`, `sh:Shape`), an ontology
+/// (`owl:Ontology`).
+pub(crate) const TERM_SHAPE: u8 = 8;
+pub(crate) const TERM_ONTOLOGY: u8 = 16;
+
+/// The kind bits a subject typed `t` gets, from the meta-classes of RDF,
+/// RDFS, OWL, SKOS and SHACL; 0 for any other type, whatever its name.
+pub(crate) fn type_kind(t: Iri) -> u8 {
+    curation().kinds.get(&t).copied().unwrap_or(0)
+}
+
+/// [`type_kind`] of each of `types`, together.
+pub(crate) fn types_kind(types: &[Iri]) -> u8 {
+    types.iter().fold(0, |bits, t| bits | type_kind(*t))
+}
 
 /// What the curation checks of other documents read about a term or an
 /// ontology, from every workspace source: compared before and after a
@@ -235,11 +252,8 @@ struct Curation {
     definition: Iri,
     comment: Iri,
     deprecated: Iri,
-    /// The [`TERM_CLASS`], [`TERM_PROPERTY`] and [`TERM_CONCEPT`] types.
-    class_types: [Iri; 2],
-    property_types: [Iri; 4],
-    concept: Iri,
-    ontology: Iri,
+    /// The types that give their subject a kind: [`type_kind`].
+    kinds: FxHashMap<Iri, u8>,
     header: [[Iri; 3]; 3],
     /// `sh:path` and the SKOS properties that place a concept in a
     /// hierarchy or a scheme: with the types and the super terms, the
@@ -256,13 +270,21 @@ pub(crate) fn header_properties() -> &'static [[Iri; 3]; 3] {
     &curation().header
 }
 
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+const SKOS: &str = "http://www.w3.org/2004/02/skos/core#";
+/// The OWL classes of properties.
+const OWL_PROPERTIES: &str = "ObjectProperty DatatypeProperty AnnotationProperty \
+    OntologyProperty DeprecatedProperty FunctionalProperty InverseFunctionalProperty \
+    TransitiveProperty SymmetricProperty AsymmetricProperty ReflexiveProperty IrreflexiveProperty";
+
 fn curation() -> &'static Curation {
     static C: OnceLock<Curation> = OnceLock::new();
     C.get_or_init(|| {
         let i = Iri::intern;
-        let owl = |l: &str| i(&format!("http://www.w3.org/2002/07/owl#{l}"));
-        let rdfs = |l: &str| i(&format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
-        let skos = |l: &str| i(&format!("http://www.w3.org/2004/02/skos/core#{l}"));
+        let owl = |l: &str| i(&format!("{OWL}{l}"));
+        let rdfs = |l: &str| i(&format!("{RDFS}{l}"));
+        let skos = |l: &str| i(&format!("{SKOS}{l}"));
         let dcterms = |l: &str| i(&format!("http://purl.org/dc/terms/{l}"));
         let dc = |l: &str| i(&format!("http://purl.org/dc/elements/1.1/{l}"));
         let mut c = Curation {
@@ -279,15 +301,23 @@ fn curation() -> &'static Curation {
             definition: skos("definition"),
             comment: rdfs("comment"),
             deprecated: owl("deprecated"),
-            class_types: [owl("Class"), rdfs("Class")],
-            property_types: [
-                owl("ObjectProperty"),
-                owl("DatatypeProperty"),
-                owl("AnnotationProperty"),
-                i("http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"),
-            ],
-            concept: skos("Concept"),
-            ontology: i(OWL_ONTOLOGY),
+            kinds: [
+                (OWL, "Class Restriction DeprecatedClass", TERM_CLASS),
+                (OWL, OWL_PROPERTIES, TERM_PROPERTY),
+                (OWL, "Ontology", TERM_ONTOLOGY),
+                (RDFS, "Class", TERM_CLASS),
+                (RDFS, "ContainerMembershipProperty", TERM_PROPERTY),
+                (RDF, "Property", TERM_PROPERTY),
+                (SKOS, "Concept", TERM_CONCEPT),
+                (SH, "NodeShape PropertyShape Shape", TERM_SHAPE),
+            ]
+            .into_iter()
+            .flat_map(|(ns, locals, bit)| {
+                locals
+                    .split(' ')
+                    .map(move |l| (i(&format!("{ns}{l}")), bit))
+            })
+            .collect(),
             header: [
                 [dcterms("title"), dc("title"), rdfs("label")],
                 [dcterms("description"), dc("description"), rdfs("comment")],
@@ -809,15 +839,9 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
     }
     if t.p == v.rdf_type {
         if let Node::Iri(o) = &t.o {
-            if k.class_types.contains(o) {
-                c.kind |= TERM_CLASS;
-            } else if k.property_types.contains(o) {
-                c.kind |= TERM_PROPERTY;
-            } else if *o == k.concept {
-                c.kind |= TERM_CONCEPT;
-            } else if *o == k.ontology {
-                c.ontology = true;
-            }
+            let bits = type_kind(*o);
+            c.kind |= bits & (TERM_CLASS | TERM_PROPERTY | TERM_CONCEPT);
+            c.ontology |= bits & TERM_ONTOLOGY != 0;
         }
     } else if t.p == v.sub_class_of {
         c.kind |= TERM_CLASS;

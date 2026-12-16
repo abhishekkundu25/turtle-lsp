@@ -353,9 +353,10 @@ impl Knowledge {
     }
 
     /// What sort of term the workspace makes `iri`, as [`TERM_CLASS`](super::TERM_CLASS),
-    /// [`TERM_PROPERTY`](super::TERM_PROPERTY) and [`TERM_CONCEPT`](super::TERM_CONCEPT) bits: from the types and the
-    /// `rdfs:subClassOf` and `rdfs:subPropertyOf` statements of workspace
-    /// sources (external ones say nothing).
+    /// [`TERM_PROPERTY`](super::TERM_PROPERTY) and [`TERM_CONCEPT`](super::TERM_CONCEPT) bits: from the types
+    /// ([`type_kind`](super::type_kind)) and the `rdfs:subClassOf` and
+    /// `rdfs:subPropertyOf` statements of workspace sources (external ones
+    /// say nothing).
     pub(crate) fn term_kind<K: IriKey + ?Sized>(&self, iri: &K) -> u8 {
         let Some(key) = iri.iri_key() else {
             return 0;
