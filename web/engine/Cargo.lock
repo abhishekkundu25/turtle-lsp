@@ -960,6 +960,7 @@ name = "turtle-lsp"
 version = "0.26.0"
 dependencies = [
  "crossbeam-channel",
+ "libc",
  "lsp-server",
  "lsp-types",
  "mimalloc",

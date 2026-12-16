@@ -953,6 +953,7 @@ fn shutdown_waits_for_exit_and_says_how_it_ended() {
     for not in [
         Ended::ExitWithoutShutdown,
         Ended::ClientGone,
+        Ended::ClientProcessGone,
         Ended::ShutdownTimedOut,
     ] {
         assert!(!not.clean());
@@ -973,6 +974,8 @@ fn after_a_shutdown_timeout_the_reader_is_not_joined() {
         (joined, clean)
     };
     assert_eq!(join(Ended::ShutdownTimedOut), (false, false));
+    // So does the reader of a client whose process is gone behind a bridge.
+    assert_eq!(join(Ended::ClientProcessGone), (false, false));
     assert_eq!(join(Ended::Exit), (true, true));
     assert_eq!(join(Ended::ExitWithoutShutdown), (true, false));
     assert_eq!(join(Ended::ClientGone), (true, false));
