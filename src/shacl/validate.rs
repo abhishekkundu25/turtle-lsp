@@ -509,24 +509,8 @@ fn well_formed(p: &Path) -> bool {
 fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
     let pat = if flags.contains('q') {
         regex::escape(pattern)
-    } else if flags.contains('x') {
-        let mut out = String::with_capacity(pattern.len());
-        let mut class = 0u32;
-        let mut escaped = false;
-        for c in pattern.chars() {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '[' => class += 1,
-                ']' => class = class.saturating_sub(1),
-                ' ' | '\t' | '\n' | '\r' if class == 0 => continue,
-                _ => {}
-            }
-            out.push(c);
-        }
-        out
     } else {
-        pattern.to_string()
+        xsd_pattern(pattern, flags.contains('x'))
     };
     RegexBuilder::new(&pat)
         .case_insensitive(flags.contains('i'))
@@ -546,6 +530,35 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
                 .trim_start_matches("error: ")
                 .to_string(),
         })
+}
+
+/// An XSD regular expression in the `regex` crate's syntax. In a character
+/// class, an XSD subtraction `-[` is the crate's `--[`, and `&`, `~` and a
+/// `-` beside another `-` are characters, not the crate's set operators.
+/// With `x`, the whitespace outside classes goes.
+fn xsd_pattern(pattern: &str, x: bool) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut class = 0u32;
+    let mut escaped = false;
+    let mut prev = None;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => class += 1,
+            ']' => class = class.saturating_sub(1),
+            ' ' | '\t' | '\n' | '\r' if x && class == 0 => continue,
+            '-' if class > 0 && next == Some('[') => out.push('-'),
+            '-' if class > 0 && (next == Some('-') || prev == Some('-')) => out.push('\\'),
+            '&' | '~' if class > 0 => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
 }
 
 /// The count `id` states: an integer in the lexical form of `xsd:integer`

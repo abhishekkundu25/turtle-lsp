@@ -633,6 +633,50 @@ fn pattern_flags() {
     assert_eq!(t("(", "", "\"x\""), 0);
 }
 
+/// A1/S7/S7-8: a class subtraction, and `&&` in a class, read as XSD
+/// reads them, not as the `regex` crate's set operators.
+#[test]
+fn xsd_class_subtraction_and_set_characters_read_as_xsd_reads_them() {
+    let t = |pattern: &str, value: &str| {
+        results(&format!(
+            "ex:S sh:targetNode {value:?} ; sh:pattern {pattern:?} ."
+        ))
+    };
+    assert_eq!(t("^[a-z-[aeiou]]+$", "abc"), 1);
+    assert_eq!(t("^[a-z-[aeiou]]+$", "bcd"), 0);
+    assert_eq!(t("^[a&&b]$", "&"), 0);
+}
+
+/// The class of A1/S7/S7-8: XSD character classes, each with a value it
+/// matches and one it does not.
+#[test]
+fn xsd_character_classes_match_as_xsd_says() {
+    // (pattern, flags, a match, not a match)
+    let table = [
+        ("^[a-z-[aeiou]]+$", "", "bcd", "abc"),
+        ("^[a-z-[a-y-[e]]]+$", "", "ze", "zb"),
+        ("^[\\p{L}-[a-z]]$", "", "Q", "q"),
+        ("^[-a]+$", "", "-a-", "b"),
+        ("^[a-]+$", "", "a-", "b"),
+        ("^[a&&b]+$", "", "a&b", "c"),
+        ("^[a&b]$", "", "&", "c"),
+        ("^[a~~b]+$", "", "~a", "c"),
+        ("^[+\\--]+$", "", "+-", "a"),
+        ("^[a-c-[b]]{2}$", "i", "AC", "ab"),
+        ("^[a-z -[b]]+$", "x", "a c", "b"),
+        ("^ [ab] + $", "x", "abab", "a b"),
+        ("[a-z-[b]]", "q", "[a-z-[b]]", "a"),
+    ];
+    for (pattern, flags, yes, no) in table {
+        let t = |value: &str| {
+            results(&format!(
+                "ex:S sh:targetNode {value:?} ; sh:pattern {pattern:?} ; sh:flags {flags:?} ."
+            ))
+        };
+        assert_eq!((t(yes), t(no)), (0, 1), "{pattern} {flags}");
+    }
+}
+
 #[test]
 fn recursion_and_cancellation() {
     let body = "ex:S sh:targetNode ex:a ; sh:node ex:S ; sh:property [ sh:path ex:p ; sh:node ex:S ] .\nex:a ex:p ex:a .";
