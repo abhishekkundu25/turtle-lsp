@@ -33,9 +33,12 @@ function strict(target, name) {
 }
 
 const bundles = new Map()
-/** `src/<file>` (or an absolute path) bundled as CommonJS, with `vscode`, the client and `stubs` left to `require`. */
-function bundle(file, stubs) {
-  const key = [file, ...stubs].join("\0")
+/**
+ * `src/<file>` (or an absolute path) bundled as CommonJS, with `vscode`, the
+ * client and `stubs` left to `require`, compiled as a function of `names`.
+ */
+function bundle(file, stubs, names) {
+  const key = [file, ...stubs, "", ...names].join("\0")
   if (!bundles.has(key)) {
     const out = esbuild.buildSync({
       entryPoints: [nodePath.resolve(root, "src", file)],
@@ -47,7 +50,7 @@ function bundle(file, stubs) {
       loader: { ".css": "empty" },
       logLevel: "silent",
     })
-    bundles.set(key, out.outputFiles[0].text)
+    bundles.set(key, Function("module", "exports", "require", ...names, out.outputFiles[0].text))
   }
   return bundles.get(key)
 }
@@ -497,6 +500,8 @@ export function createHost({ folders = [], documents = [], files = {}, settings 
     }
     async start() {
       this.started++
+      // The folders the client names in initialize.
+      this.folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.toString())
       this.#move(State.Starting)
       await gate("start", { client: this }, () => {})
       this.initializeParams = { capabilities: { textDocument: { diagnostic: {} } } }
@@ -550,7 +555,7 @@ export function createHost({ folders = [], documents = [], files = {}, settings 
     const module = { exports: {} }
     const required = (name) =>
       name === "vscode" ? vscode : CLIENT_MODULES.includes(name) ? client : name in modules ? modules[name] : require(name)
-    Function("module", "exports", "require", ...Object.keys(scope), bundle(file, Object.keys(modules)))(module, module.exports, required, ...Object.values(scope))
+    bundle(file, Object.keys(modules), Object.keys(scope))(module, module.exports, required, ...Object.values(scope))
     return module.exports
   }
 

@@ -15,7 +15,7 @@ No ticket of this PR edits Rust.
 | 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | done | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
 | 05 | [A document opened during activation starts the server](05-activation-open.md) | `B2/T8/b2-T8-5` | done | 01 | **`editors/vscode/src/activate.ts`** (~:215-224), `editors/vscode/test/activation.test.mjs` (new) |
 | 06 | [The browser's file sync leaves the server with the files that exist](06-web-file-sync.md) | `B2/T8/b2-T8-15`, `B2/T8/b2-T8-16`, `B2/T8/b2-T8-14` | done | 01, 04 (lock) | `editors/vscode/src/web/files.ts`, **`editors/vscode/src/web/extension.ts`** (~:153-161), **`editors/vscode/src/activate.ts`** (~:15-30, ~:183), **`editors/vscode/src/graph.ts`** (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new) |
-| 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | todo | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
+| 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | done | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
 | 08 | [In Neovim, a buffer's client is the client of the buffer's project](08-nvim-roots.md) | `B2/T9/b2-T9-17`, `B2/T9/b2-T9-1` | todo | — (decision D6(a)) | `lsp/turtle_lsp.lua`, **`plugin/turtle_lsp.lua`** (after ~:96), **`test/nvim/spec.lua`** |
 | 09 | [An XML ontology buffer follows vim.lsp.enable](09-nvim-xml-lifecycle.md) | `B2/T9/b2-T9-7`, `B2/T9/b2-T9-8` | todo | 08 (lock) | **`plugin/turtle_lsp.lua`** (~:35-70, and after ~:96), **`test/nvim/spec.lua`** |
 | 10 | [A closed JetBrains results tab starts no query](10-jetbrains-query-lifecycle.md) | `B2/T9/b2-T9-15` | todo | — | **`QueryResults.java`**, **`IdeFeaturesTest.java`** |
@@ -131,6 +131,21 @@ Open choices that are local to this PR:
 - **04:** a folder change in a window whose server never started (activated
   by a JSON file, no RDF file) starts none; on `main` a change that turned
   the server on or off ran Restart, which starts one.
+- **07, controls.** With the source changes of one ticket reverted in the
+  working tree, `editors/vscode/test/lifecycle-orders.test.mjs` fails: 03
+  reverted, the class test and `b2-T8-12`, `b2-T8-13`; 06 reverted, the
+  class test and `b2-T8-14`, `b2-T8-15`, `b2-T8-16`. The same for 02
+  (`b2-T8-3`, `b2-T8-4`), 04 (`b2-T8-7`, `b2-T8-8`) and 05 (`b2-T8-5`).
+  Every flow has under 5,040 orders, so all of them run (2,853 in all,
+  about 20 to 35 s on a loaded machine); the seeded sample is for a flow
+  that grows past that.
+- **07, file sync:** the invariant that a file dropped past the caps is
+  named holds when the file's own watcher event drops it. When a rescan
+  drops it instead, the message says "too large" without the name, and
+  only if the session has shown no such message yet (`told`, as on
+  `main`); a file deleted between its stat and its read is counted "could
+  not be read as UTF-8 text". Both are left as they are: rare, and a
+  message only.
 - **02:** the page's request matching is in a new
   `editors/vscode/src/graph-requests.js`, which the page imports, instead
   of an export of `graph-webview.js` under an `acquireVsCodeApi` guard: the
