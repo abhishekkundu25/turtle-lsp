@@ -57,6 +57,10 @@ const KEYWORDS: &[&str] = &[
     "@index",
 ];
 
+/// The keywords a value object takes beside its `@value`: offered there (and
+/// their aliases), and nothing else.
+const VALUE_KEYWORDS: &[&str] = &["@type", "@language", "@direction", "@index"];
+
 /// What belongs at the cursor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
@@ -94,13 +98,36 @@ fn complete_cut(
             &initial
         }
     };
-    let is_type =
-        |key: &str| key == "@type" || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some("@type");
+    // A JSON literal has no RDF properties.
+    if index.in_json_literal(offset as u32) {
+        return empty;
+    }
+    // Whether `key` is `keyword` or an alias of it.
+    let is = |key: &str, keyword: &str| {
+        key == keyword || ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(keyword)
+    };
     let doc = json::parse_around(text, offset as u32);
     let path = json::path_to(&doc, text, offset as u32);
+    let is_type = |key: &str| is(key, "@type");
     let Some((place, word, quoted)) = slot(&path, text, offset, &is_type) else {
         return empty;
     };
+    // The keys the object has beside the one being typed. None of them is
+    // offered: a second member of a name would hide the first. With `@value`
+    // among them the object is a value object, which takes four keywords.
+    let typing = match path.at {
+        At::Key(Some(m)) => std::ptr::from_ref(m),
+        _ => std::ptr::null(),
+    };
+    let object = path.objects.last().filter(|_| place == Place::Key);
+    let members = object.iter().flat_map(|o| &o.members);
+    let keys: FxHashSet<&str> = members
+        .filter(|m| !std::ptr::eq(*m, typing))
+        .map(|m| &*m.key)
+        .collect();
+    let compact: FxHashSet<(&str, &str)> = keys.iter().filter_map(|k| k.split_once(':')).collect();
+    let free = |p: &str, ns: &str, iri: &str| !compact.contains(&(p, &iri[ns.len()..]));
+    let value_object = keys.iter().any(|k| is(k, "@value"));
     // What is typed, as the parser reads it: a string with its escapes decoded.
     let typed = &text[word.start as usize..offset];
     let typed = if quoted {
@@ -152,14 +179,22 @@ fn complete_cut(
     let mut cands: Vec<Candidate> = Vec::new();
     let mut incomplete = false;
     if let Some((pfx, local)) = typed.split_once(':') {
+        let ns = prefixes.get(pfx).map(String::as_str);
+        let ns = ns.or_else(|| VOCABS.by_prefix(pfx).map(|v| v.namespace));
+        let fits = |iri: &str, kind| free(pfx, ns.unwrap_or(""), iri) && fits(iri, kind);
         match prefixed_terms(k, pfx, local, slot, &prefixes, best, &fits) {
-            Some(c) => cands = c,
-            None => return empty,
+            Some(c) if !value_object => cands = c,
+            _ => return empty,
         }
     } else {
         incomplete = true;
         if place == Place::Key {
-            for kw in KEYWORDS {
+            let keywords = if value_object {
+                VALUE_KEYWORDS
+            } else {
+                KEYWORDS
+            };
+            for kw in keywords {
                 if typed.is_empty() || kw.starts_with(typed) || kw[1..].starts_with(typed) {
                     cands.push(Candidate::plain(
                         kw.to_string(),
@@ -176,7 +211,8 @@ fn complete_cut(
             // A word under `@vocab`: no colon, and no term of that name.
             let under_vocab = |iri: &str, kind: Option<TermKind>| {
                 let local = &iri[vocab.len()..];
-                !local.contains(':') && ctx.term(local).is_none() && fits(iri, kind)
+                let free = ctx.term(local).is_none() && !keys.contains(local);
+                !local.contains(':') && free && fits(iri, kind)
             };
             let label = |l: &str| l.to_string();
             cands.extend(namespace_terms(
@@ -197,6 +233,7 @@ fn complete_cut(
                 for (p, ns) in prefixes.iter() {
                     if namespaces.insert(ns.as_str()) {
                         let label = |l: &str| format!("{p}:{l}");
+                        let fits = |iri: &str, kind| free(p, ns, iri) && fits(iri, kind);
                         cands.extend(namespace_terms(
                             k, ns, typed, slot, &label, None, best, &fits,
                         ));
@@ -214,6 +251,13 @@ fn complete_cut(
     if let Some(ranked) = ranked {
         incomplete |= apply_ranking(&mut cands, ranked, typed, ctx, &prefixes);
     }
+    // The lists that are cut left the object's keys out already.
+    cands.retain(|c| {
+        let of_value = |s: &String| VALUE_KEYWORDS.contains(&s.as_str());
+        let fits_value =
+            c.kind == CompletionItemKind::KEYWORD && (of_value(&c.label) || of_value(&c.detail));
+        !keys.contains(c.label.as_str()) && (!value_object || fits_value)
+    });
 
     incomplete |= finish(
         &mut cands,
@@ -774,6 +818,113 @@ mod tests {
             labels_at(&format!("{FOAF}\"@typ\\u0065\": \"foaf:P|\" }}")),
             plain
         );
+    }
+
+    /// A key the object has is not offered: a second member of that name
+    /// would hide the first one's value. The member being typed does not
+    /// count, and neither does a key of another object.
+    #[test]
+    fn a_key_the_object_has_is_not_offered() {
+        let context = r#""@context":{"name":"http://example.org/name","na":"http://example.org/nameAlt","foaf":"http://xmlns.com/foaf/0.1/"}"#;
+        let has = |marked: &str, label: &str| labels_at(marked).iter().any(|l| l == label);
+        let doc = format!(r#"{{{context},"name":"one","na|":"two"}}"#);
+        assert!(!has(&doc, "name"), "{:?}", labels_at(&doc));
+        assert!(has(&doc, "na"));
+        assert!(has(&format!(r#"{{{context},"na|":"two"}}"#), "name"));
+        // Written with an escape, after the cursor, and in another object.
+        assert!(!has(
+            &format!(r#"{{{context},"na|":"two","n\u0061me":"one"}}"#),
+            "name"
+        ));
+        assert!(has(
+            &format!(r#"{{{context},"name":"one","x":{{"na|":"two"}}}}"#),
+            "name"
+        ));
+        // A keyword, and a compact IRI.
+        assert!(!has(
+            &format!(r#"{{{context},"@id":"urn:a","@i|":1}}"#),
+            "@id"
+        ));
+        assert!(has(&format!(r#"{{{context},"@i|":1}}"#), "@id"));
+        let doc = format!(r#"{{{context},"foaf:name":"one","foaf:na|":"two"}}"#);
+        assert!(!has(&doc, "foaf:name"), "{:?}", labels_at(&doc));
+        assert!(has(&doc, "foaf:surname"));
+
+        // The object's keys are left out before a long list is cut, so the
+        // cut list is as full as the whole one: a compact IRI, and a word
+        // under `@vocab`.
+        let k = super::super::tests::knowledge_of_widgets(6000);
+        for (context, key) in [
+            (r#""ex": "http://example.org/""#, "ex:p"),
+            (r#""@vocab": "http://example.org/""#, "p"),
+        ] {
+            // The properties of the workspace are every seventh term, from 1.
+            let taken: String = (0..9)
+                .map(|i| format!(r#""{key}{}": 1, "#, 1 + 7 * i))
+                .collect();
+            let text = format!(r#"{{"@context": {{{context}}}, {taken}"{key}"#);
+            let prefixes = std::sync::Arc::default();
+            let a = Analysis::new("file:///w/doc.jsonld".into(), &text, prefixes, true);
+            let labels = |cut| match complete_cut(&a, &k, Encoding::Utf16, text.len(), cut) {
+                CompletionResponse::List(l) => l.items.into_iter().map(|i| i.label),
+                CompletionResponse::Array(_) => panic!("no list"),
+            };
+            let cut: Vec<String> = labels(true).collect();
+            assert_eq!(cut.len(), LIMIT, "{key}");
+            assert!(!cut.contains(&format!("{key}1")), "{key}: {cut:?}");
+            assert!(cut.contains(&format!("{key}64")), "{key}: {cut:?}");
+            assert_eq!(cut, labels(false).collect::<Vec<_>>(), "{key}");
+        }
+    }
+
+    /// A value object takes `@type`, `@language`, `@direction` and `@index`
+    /// beside its `@value` (or an alias of it): no property, no other
+    /// keyword.
+    #[test]
+    fn a_value_object_offers_only_its_keywords() {
+        let context = r#""@context":{"name":"http://example.org/name","val":"@value","lang":"@language","foaf":"http://xmlns.com/foaf/0.1/"}"#;
+        for (object, expected) in [
+            (
+                r#"{"@value":"v","|@language":"en"}"#,
+                vec!["@direction", "@index", "@language", "@type", "lang"],
+            ),
+            (
+                r#"{"@value":"v","|"}"#,
+                vec!["@direction", "@index", "@language", "@type", "lang"],
+            ),
+            (r#"{"val":"v","@la|":"en"}"#, vec!["@language", "lang"]),
+            (r#"{"@la|":"en","@value":"v"}"#, vec!["@language", "lang"]),
+            (r#"{"@value":"v","na|":"en"}"#, vec!["lang"]),
+            (r#"{"@value":"v","foaf:na|":"en"}"#, vec![]),
+        ] {
+            let mut labels = labels_at(&format!(r#"{{{context},"name":{object}}}"#));
+            labels.sort();
+            assert_eq!(labels, expected, "{object}");
+        }
+        // No value object yet: `@value` is one of the keys.
+        let labels = labels_at(&format!(r#"{{{context},"name":{{"@va|":"v"}}}}"#));
+        for key in ["@value", "val", "name"] {
+            assert!(labels.iter().any(|l| l == key), "{key}: {labels:?}");
+        }
+    }
+
+    /// The value of a term whose type is `@json` is a JSON literal: it has
+    /// no RDF properties, so nothing is offered in it.
+    #[test]
+    fn nothing_is_offered_inside_a_json_literal() {
+        let context = r#""@context":{"rdfs":"http://www.w3.org/2000/01/rdf-schema#","data":{"@id":"http://example.org/data","@type":"@json"}}"#;
+        for literal in [
+            r#""data":{"@context":{"keep":1},"rdfs:lab|":0}"#,
+            r#""data":{"a":[{"rdfs:lab|":0}]}"#,
+            r#""data":{"|":0}"#,
+            r#""http://example.org/p":{"@type":"@json","@value":{"rdfs:lab|":0}}"#,
+        ] {
+            let labels = labels_at(&format!("{{{context},{literal}}}"));
+            assert!(labels.is_empty(), "{literal}: {labels:?}");
+        }
+        // Beside the literal, keys are offered.
+        let labels = labels_at(&format!(r#"{{{context},"data":{{"a":1}},"rdfs:lab|":0}}"#));
+        assert!(labels.contains(&"rdfs:label".to_string()), "{labels:?}");
     }
 
     /// The chaos input (seed 42207436534, iteration 80675): a `/* */`

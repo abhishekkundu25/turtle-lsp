@@ -807,11 +807,15 @@ const completionLabels = async (uri, position) => {
   return (Array.isArray(res) ? res : res?.items ?? []).map((i) => i.label)
 }
 
-test("completion in a key offers the context's terms", { timeout: 25_000 }, async () => {
+test("completion in a key offers the context's terms, but not a key the object has", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
-  const labels = await completionLabels(uri, F.inside(F.EDIT_ANN_NAME, 2))
+  const labels = await completionLabels(uri, F.inside(F.EDIT_BOB_NAME, 2))
   assert.ok(labels.includes("name"), labels.slice(0, 30).join(", "))
   assert.ok(labels.includes("knows"), labels.slice(0, 30).join(", "))
+  // Ann has `knows`: a second member of that name would hide the first.
+  const inAnn = await completionLabels(uri, F.inside(F.EDIT_ANN_NAME, 2))
+  assert.ok(inAnn.includes("name"), inAnn.slice(0, 30).join(", "))
+  assert.ok(!inAnn.includes("knows"), inAnn.slice(0, 30).join(", "))
 })
 
 test("completion in a key offers @vocab terms the workspace describes", { timeout: 25_000 }, async () => {
