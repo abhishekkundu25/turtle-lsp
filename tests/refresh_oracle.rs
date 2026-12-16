@@ -24,10 +24,11 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use turtle_lsp::server::Embedded;
 
-/// Two sequences in this many are short (a change that only one channel
-/// carries is not hidden behind another), wait for the pause and check the
-/// refresh requests.
-const TIMED: usize = 8;
+/// One run of eight sequences in this many is short (a change that only one
+/// channel carries is not hidden behind another), waits for the pause and
+/// checks the refresh requests. A run of eight, so that the waiting is
+/// shared out among the threads.
+const TIMED: usize = 4;
 const STEPS: usize = 20;
 
 struct Rng(u64);
@@ -354,7 +355,7 @@ fn workspace() -> Vec<Doc> {
 /// without, what each document shows, and the refresh requests.
 fn sequence(seed: u64, i: usize, pulls: bool) -> Result<(), String> {
     let mut rng = Rng(seed ^ (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let (busy, timed) = (i % 2 == 1, !pulls && i % TIMED < 2);
+    let (busy, timed) = (i % 2 == 1, !pulls && (i / 8) % TIMED == 0);
     let mut client = Client::start(options());
     let mut docs = workspace();
     // Something to show from the start.
@@ -368,7 +369,10 @@ fn sequence(seed: u64, i: usize, pulls: bool) -> Result<(), String> {
     }
     // Per document: the report last pulled, and its result id.
     let mut pulled: Vec<Option<(Value, Value)>> = vec![None; docs.len()];
-    client.pause(false);
+    // The refreshes of the opens go out first, where refreshes are checked.
+    if timed {
+        client.pause(false);
+    }
     let before = client.shown(&docs[0]);
     client.asked.clear();
     let mut queries = false;

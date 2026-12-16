@@ -198,18 +198,18 @@ ticket is written for):
   the result IDs in `unchanged_only_when_nothing_changed` on the same
   sequences; the refresh requests are checked once, after the pause, in
   one sequence in four (short ones, one document watched and never edited)
-  and in the eight fixed cases. No source was added. There is no `save`
+  and in the eight fixed cases. The file runs in 11 s (6 s of CPU). No source was added. There is no `save`
   step (the documents are in memory; the closed-file case is fixed case
   `A1/A5/A5-11`), and the SHACL results are in fixed case `B1/S10/S10b-5`
   and in the class test of ticket 17 (a validation waits 1 s). A lens
   refresh is required only after a query changed: the reference lenses
   also count uses in other RDF documents, and no channel carries those
   (see Follow-ups). Controls, with the default seed and iterations: with
-  the display generation of ticket 13 never moved, sequences 56 and 169
-  fail ("the hints of a.ttl changed and no workspace/inlayHint/refresh
-  came"); with the links and the prefix majority of ticket 15 not listed,
-  sequences 10, 16, 25, 69, 100 and 179 fail ("unchanged, but the report
-  changed").
+  the display generation of ticket 13 never moved, sequences 34, 101, 131,
+  320 and 423 fail ("the hints of a.ttl changed and no
+  workspace/inlayHint/refresh came"); with the links and the prefix
+  majority of ticket 15 not listed, sequences 10, 16, 25, 31, 46, 69, 100
+  and 179 fail ("unchanged, but the report changed").
 - **21:** the move alone. On `main` (a workspace of 100 files and 20,000
   triples, best of five, machine under load): a `turtle/graph` request with
   the default parameters takes 194 ms the first time and 111 to 199 ms
