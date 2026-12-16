@@ -792,7 +792,8 @@ fn summaries(mut runs: Vec<(Iri, Curated)>, a: &Analysis) -> Vec<(Iri, Curated)>
 /// analysis is what they hold ([`crate::analysis::feeds`]).
 fn curate(c: &mut Curated, t: &syntax::Triple) {
     use crate::analysis::Index as Feeds;
-    match (crate::analysis::feeds(t.p), &t.o) {
+    let feeds = crate::analysis::feeds(t.p);
+    match (feeds, &t.o) {
         (Some(Feeds::Type | Feeds::Super), Node::Iri(_)) => c.declares = true,
         (Some(Feeds::Label), Node::Literal { .. }) => c.labelled = true,
         (Some(Feeds::Comment), Node::Literal { .. }) => c.commented = true,
@@ -821,7 +822,8 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
         c.kind |= TERM_CLASS;
     } else if t.p == v.sub_property_of {
         c.kind |= TERM_PROPERTY;
-    } else if !k.linking.contains(&t.p) {
+    } else if feeds.is_some() || !k.linking.contains(&t.p) {
+        // A label or a comment, most often: no link.
         return;
     }
     c.links = c.links.wrapping_add(link_hash(t));
@@ -830,10 +832,9 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
 /// One link of [`Curated::links`]: a hash of the predicate of `t` and of
 /// its object when that is an IRI. Their sum does not depend on their order.
 fn link_hash(t: &syntax::Triple) -> u32 {
-    let mut h = FxHasher::default();
-    h.write_u32(t.p.id());
-    if let Node::Iri(o) = &t.o {
-        h.write_u32(o.id());
-    }
-    h.finish() as u32
+    let o = match &t.o {
+        Node::Iri(o) => o.id(),
+        _ => 0,
+    };
+    (t.p.id() ^ o.rotate_left(16)).wrapping_mul(0x9E37_79B1)
 }
