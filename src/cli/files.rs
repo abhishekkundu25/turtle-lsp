@@ -577,9 +577,10 @@ impl Staged {
             target,
             renamed: false,
         };
+        // Not synced: the rename is atomic, so a reader sees the old text or
+        // the new, and only a power loss just after the run can lose the new.
         f.write_all(new.as_bytes())
             .and_then(|()| f.set_permissions(mode))
-            .and_then(|()| f.sync_all())
             .map_err(cannot)?;
         Ok(staged)
     }
