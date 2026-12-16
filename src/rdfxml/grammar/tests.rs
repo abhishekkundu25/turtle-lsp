@@ -1572,6 +1572,29 @@ fn a_long_list_of_nested_rest_elements_is_read() {
     }
 }
 
+/// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
+/// first element past it, and its triple term is not read.
+#[test]
+fn triple_terms_nest_at_most_128_deep() {
+    let open = r#"<ex:p rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s">"#;
+    let close = "</rdf:Description></ex:p>";
+    let text = |n: usize| {
+        format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/s">{}<ex:p rdf:resource="http://example.org/o"/>{}</rdf:Description></rdf:RDF>"#,
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    assert_eq!(parse(&text(128), None).errors, []);
+    let deep = text(129);
+    let p = parse(&deep, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(
+        e,
+        ["triple terms nest deeper than 128: this one is not read"]
+    );
+}
+
 /// B1/S4/S4b-6: the expansion budget has the floor of the other budgets
 /// (1 MiB): a licence text of 5,000 characters in an entity, used 50 times
 /// in a 9 KB file, expands every time.
@@ -1630,6 +1653,31 @@ fn an_unexpanded_reference_gives_no_iri() {
         .collect();
     assert!(iris.iter().all(|i| !i.contains('&')), "{iris:?}");
     assert!(iris.contains(&"http://example.org/t"), "{iris:?}");
+    // Nor of a base or a namespace: the base around stays, and the
+    // namespace is not declared.
+    let head = r#"<!DOCTYPE rdf:RDF [ <!ENTITY e SYSTEM "x.ent"> ]>"#;
+    let rdf = r#"xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#""#;
+    for text in [
+        format!(
+            r#"{head}<rdf:RDF {rdf} xmlns:ex="http://example.org/" xml:base="http://example.org/&e;/"><rdf:Description rdf:about="s" ex:p="v"/></rdf:RDF>"#
+        ),
+        format!(
+            r#"{head}<rdf:RDF {rdf} xmlns:ex="http://example.org/&e;/"><rdf:Description rdf:about="http://example.org/s" ex:p="v"/></rdf:RDF>"#
+        ),
+    ] {
+        let p = parse(&text, Some("http://example.org/base"));
+        assert!(!p.errors.is_empty(), "{text}");
+        assert!(
+            p.triples.iter().all(|t| {
+                !t.p.as_str().contains('&')
+                    && [&t.s, &t.o]
+                        .iter()
+                        .all(|n| !matches!(n, Node::Iri(i) if i.as_str().contains('&')))
+            }),
+            "{text}: {:?}",
+            p.triples
+        );
+    }
 }
 
 #[test]

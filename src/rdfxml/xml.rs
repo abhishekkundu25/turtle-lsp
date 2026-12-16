@@ -2003,6 +2003,10 @@ impl<'a> Scanner<'a> {
             } else {
                 continue;
             };
+            // A reference left as written (reported) names no namespace.
+            if value.refs == Refs::Unexpanded {
+                continue;
+            }
             if let Some((at, message)) = self.reserved(prefix, *aspan, value) {
                 self.error(at, message);
                 continue;

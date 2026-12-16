@@ -527,6 +527,9 @@ struct Grammar<'a> {
     statement: u32,
     /// How many `parseType="Triple"` elements are open.
     in_triple: u32,
+    /// A triple term past [`MAX_TRIPLE_DEPTH`] was not read (reported): the
+    /// ones around it, left empty, say nothing more.
+    too_deep: bool,
     /// Interned vocabulary.
     v: Vocab,
     /// The uses [`uses`] records; `None` for [`parse`].
@@ -666,6 +669,7 @@ impl<'a> Grammar<'a> {
                 .saturating_add(MIN_LITERAL_BYTES),
             statement: 0,
             in_triple: 0,
+            too_deep: false,
             v,
             rec,
             names: Vec::new(),
@@ -1075,7 +1079,9 @@ impl<'a> Grammar<'a> {
     /// The environment of an element with these attributes.
     fn env_of(&mut self, a: &Attrs<'_, '_>) -> Env {
         let mut env = self.env().clone();
-        if let Some(attr) = a.base {
+        // A reference left as written (reported) is no part of a base: the
+        // one around stays.
+        if let Some(attr) = a.base.filter(|a| a.value.refs != Refs::Unexpanded) {
             let raw: &str = &attr.value.text;
             let resolved = match &env.base {
                 Some(b) => resolve(b, raw).map_err(|e| e.to_string()),
@@ -1566,6 +1572,7 @@ impl<'a> Grammar<'a> {
                 items: Vec::new(),
             },
             ParseType::Triple if self.in_triple >= MAX_TRIPLE_DEPTH => {
+                self.too_deep = true;
                 self.error(
                     tag.name.span,
                     format!(
@@ -1747,10 +1754,12 @@ impl<'a> Grammar<'a> {
                     return;
                 }
                 if triples.len() != 1 {
-                    self.error(
-                        content(prop.tag),
-                        "rdf:parseType=\"Triple\" holds exactly one triple",
-                    );
+                    if !(self.too_deep && triples.is_empty()) {
+                        self.error(
+                            content(prop.tag),
+                            "rdf:parseType=\"Triple\" holds exactly one triple",
+                        );
+                    }
                     return;
                 }
                 let (s, p, o) = triples.into_iter().next().expect("one triple");
