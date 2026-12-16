@@ -754,7 +754,7 @@ fn every_rename_in_a_workspace_of_every_syntax_keeps_the_graph() {
 /// files costs what those files cost, not what the files beside them do:
 /// with twice the unrelated files, no more than about twice the time.
 #[test]
-fn a_term_rename_scales_with_the_files_it_edits() {
+fn timing_a_term_rename_scales_with_the_files_it_edits() {
     let seconds = |n: usize| {
         let head = "@prefix ex: <http://example.org/> .\n";
         let mut files = vec![
