@@ -15,11 +15,11 @@ test("no settings set is an empty turtle section, not a bare object", () => {
   assert.deepEqual(configurationChange({}), { settings: { turtle: {} } })
 })
 
-// The browser reads turtle-lsp.json's text (the worker has no disk) and hands
-// it to the engine, which reads it as the native server reads the file.
+// The browser reads turtle-lsp.json's bytes (the worker has no disk) and hands
+// them to the engine, which reads them as the native server reads the file.
 // Reloads run one at a time, in the order asked.
 
-test("two quick saves of turtle-lsp.json leave the newer one in force, and a failed read keeps the last good file", async () => {
+test("two quick saves of turtle-lsp.json leave the newer one in force, and a failed read clears the file", async () => {
   // The second save's read ends before the first's.
   const reads = [
     () => new Promise((r) => setTimeout(() => r('{"format.lineWidth": 100}'), 30)),
@@ -31,11 +31,11 @@ test("two quick saves of turtle-lsp.json leave the newer one in force, and a fai
   await Promise.all([reload(), reload()])
   assert.deepEqual(sent, ['{"format.lineWidth": 100}', '{"format.lineWidth": 80}'], `sent: ${sent}`)
   await reload()
-  assert.deepEqual(sent.at(-1), '{"format.lineWidth": 80}', "a failed read sends nothing")
+  assert.equal(sent.at(-1), null, "a failed read clears the file, as the server on the desktop does")
   // A reload after a failure runs.
-  reads.push(() => Promise.resolve(null))
+  reads.push(() => Promise.resolve('{"format.lineWidth": 90}'))
   await reload()
-  assert.equal(sent.at(-1), null)
+  assert.equal(sent.at(-1), '{"format.lineWidth": 90}')
 })
 
 // JSON.parse keeps "__proto__" as an own key; none may reach a prototype.

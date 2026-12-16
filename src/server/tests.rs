@@ -2160,7 +2160,7 @@ fn seen(
 fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
     let probe = "@prefix un: <http://example.org/unused#> .\n@prefix ex: <http://e.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:a rdfs:label \"A\" ; ex:p ex:o1, ex:o2, ex:o3, ex:o4, ex:o5, ex:o6, ex:o7 .\nex:b rdfs:label \"A\" ; rdfs:labl \"B\" .\n";
     let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(1 << 20));
-    let files: Vec<Option<String>> = [
+    let files: Vec<Option<Vec<u8>>> = [
         None,
         Some(r#"{"lint": {"ignore": ["unused-prefix"]}}"#),
         Some(r#"{"lint.ignore": ["unused-prefix"]}"#),
@@ -2179,8 +2179,8 @@ fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
         Some("{ broken"),
     ]
     .into_iter()
-    .map(|f| f.map(str::to_owned))
-    .chain([Some(big)])
+    .map(|f| f.map(|f| f.as_bytes().to_vec()))
+    .chain([Some(big.into_bytes()), Some(b"{\"x\": \"\xff\"}".to_vec())])
     .collect();
     for (row, file) in files.into_iter().enumerate() {
         let dir = std::env::temp_dir().join(format!(

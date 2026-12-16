@@ -236,7 +236,10 @@ test("an opened document gets its diagnostics, under the client's URI", { skip }
   assert.ok(!c.posted.some((m) => JSON.stringify(m).includes("file:///workspace")), "no server URI reaches the client")
 })
 
-test("turtle-lsp.json's text is the settings file of the server, and of the next one", { skip }, async () => {
+// turtle-lsp.json's bytes, as the extension sends them.
+const fileBytes = (text) => ({ bytes: [...new TextEncoder().encode(text)] })
+
+test("turtle-lsp.json's bytes are the settings file of the server, and of the next one", { skip }, async () => {
   const c = await client()
   await initialize(c)
   const text = `${PREFIX}@prefix un: <http://example.org/unused#> .\nex:x a ex:Thing .\n`
@@ -244,7 +247,7 @@ test("turtle-lsp.json's text is the settings file of the server, and of the next
   c.open(A, text)
   await c.handler.idle()
   assert.deepEqual(codes(), ["unused-prefix"])
-  c.notify(SETTINGS_FILE_TEXT, { text: '{"lint": {"ignore": ["unused-prefix"]}, "turtle.lint.ignore": ["undescribed-term"]}' })
+  c.notify(SETTINGS_FILE_TEXT, fileBytes('{"lint": {"ignore": ["unused-prefix"]}, "turtle.lint.ignore": ["undescribed-term"]}'))
   await c.handler.idle()
   assert.deepEqual(codes(), [])
   // A new session (the client's restart) reads the same file.
@@ -254,9 +257,28 @@ test("turtle-lsp.json's text is the settings file of the server, and of the next
   c.open(A, text)
   await c.handler.idle()
   assert.deepEqual(codes(), [])
-  c.notify(SETTINGS_FILE_TEXT, { text: null })
+  c.notify(SETTINGS_FILE_TEXT, { bytes: null })
   await c.handler.idle()
   assert.deepEqual(codes(), ["unused-prefix"])
+})
+
+test("turtle-lsp.json that is not UTF-8 is ignored with the warning of the server on the desktop", { skip }, async () => {
+  const c = await client()
+  await initialize(c)
+  const text = `${PREFIX}@prefix un: <http://example.org/unused#> .\nex:x a ex:Thing .\n`
+  const codes = () => [...new Set((c.diagnostics(A) ?? []).map((d) => d.code))].sort()
+  c.open(A, text)
+  c.notify(SETTINGS_FILE_TEXT, fileBytes('{"lint": {"ignore": ["unused-prefix"]}}'))
+  await c.handler.idle()
+  assert.deepEqual(codes(), [])
+  // The same file with a byte no UTF-8 text holds, in a string.
+  const invalid = fileBytes('{"lint": {"ignore": ["unused-prefix"]}, "x": "?"}')
+  invalid.bytes[invalid.bytes.lastIndexOf(0x3f)] = 0xff
+  c.notify(SETTINGS_FILE_TEXT, invalid)
+  await c.handler.idle()
+  assert.deepEqual(codes(), ["unused-prefix"], "the file layer is cleared")
+  const warnings = c.posted.filter((m) => m.method === "window/showMessage").map((m) => m.params.message)
+  assert.deepEqual(warnings, ["turtle-lsp: turtle-lsp.json: not valid UTF-8; its settings are ignored"])
 })
 
 test("hover", { skip }, async () => {

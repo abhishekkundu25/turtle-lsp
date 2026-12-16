@@ -799,7 +799,8 @@ test("nested and dotted lint lists in a settings file are both in force", () => 
   const opened = engine.call("lsp", { messages: [{ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "turtle", version: 1, text } } }] })
   assert.deepEqual(codes(opened), ["unknown-term", "unused-prefix"])
   const file = { lint: { ignore: ["unused-prefix"] }, "lint.ignore": ["unknown-term"] }
-  assert.deepEqual(codes(engine.call("lsp_settings_file", { text: JSON.stringify(file) })), [])
+  const bytes = [...new TextEncoder().encode(JSON.stringify(file))]
+  assert.deepEqual(codes(engine.call("lsp_settings_file", { bytes })), [])
   // No file: its lists are gone.
-  assert.deepEqual(codes(engine.call("lsp_settings_file", { text: null })), ["unknown-term", "unused-prefix"])
+  assert.deepEqual(codes(engine.call("lsp_settings_file", { bytes: null })), ["unknown-term", "unused-prefix"])
 })

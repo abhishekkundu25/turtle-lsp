@@ -190,21 +190,22 @@ export function configurationChange(settings: Record<string, unknown>): { settin
 
 /**
  * Reloads of `turtle-lsp.json`, one at a time in the order asked, so the
- * last save is the one in force: each reads the file with `read` (its text,
- * or null when there is none) and hands that to `send`. A read that fails
- * sends nothing: the last file sent stays. Returns the function that asks
- * for a reload, which settles once it is done.
+ * last save is the one in force: each reads the file with `read` (its
+ * contents, or null when there is none) and hands that to `send`. A read
+ * that fails sends null, as the server on the desktop counts a file it
+ * cannot read as absent. Returns the function that asks for a reload, which
+ * settles once it is done.
  */
-export function settingsFileReloads(read: () => Promise<string | null>, send: (text: string | null) => unknown): () => Promise<void> {
+export function settingsFileReloads<T>(read: () => Promise<T | null>, send: (file: T | null) => unknown): () => Promise<void> {
   let last = Promise.resolve()
   const reload = async (): Promise<void> => {
-    let text: string | null
+    let file: T | null
     try {
-      text = await read()
+      file = await read()
     } catch {
-      return
+      file = null
     }
-    await send(text)
+    await send(file)
   }
   return () => (last = last.then(reload, reload))
 }

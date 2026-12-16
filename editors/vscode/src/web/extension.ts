@@ -76,15 +76,15 @@ function schemes(): string[] {
 }
 
 /**
- * The text of `turtle-lsp.json` at the first workspace folder, null when
- * there is none. The engine reads it as the server on the desktop reads the
- * file; a read that fails is shown and sends nothing.
+ * The bytes of `turtle-lsp.json` at the first workspace folder, null when
+ * there is none. The engine reads them as the server on the desktop reads
+ * the file; a read that fails is shown, and counts as no file.
  */
-async function readSettingsFile(): Promise<string | null> {
+async function readSettingsFile(): Promise<Uint8Array | null> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri
   if (!root) return null
   try {
-    return new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root, SETTINGS_FILE)))
+    return await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root, SETTINGS_FILE))
   } catch (err) {
     if (err instanceof vscode.FileSystemError && err.code === "FileNotFound") return null
     void vscode.window.showWarningMessage(`turtle-lsp: ${SETTINGS_FILE}: ${err instanceof Error ? err.message : String(err)}`)
@@ -99,8 +99,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Turtle
   const files = workspaceFileSync(async (message) => {
     if (current?.isRunning()) await current.sendNotification(FILES, message)
   })
-  const reloadSettings = settingsFileReloads(readSettingsFile, async (text) => {
-    if (current?.isRunning()) await current.sendNotification(SETTINGS_FILE_TEXT, { text })
+  const reloadSettings = settingsFileReloads(readSettingsFile, async (file) => {
+    if (current?.isRunning()) await current.sendNotification(SETTINGS_FILE_TEXT, { bytes: file && [...file] })
   })
   context.subscriptions.push(files)
   const root = vscode.workspace.workspaceFolders?.[0]?.uri

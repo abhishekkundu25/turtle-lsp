@@ -52,7 +52,7 @@ type Item =
 /** The custom notification the browser entry sends with the workspace's files. */
 export const FILES = "turtle/web/files"
 
-/** The custom notification the browser entry sends with `turtle-lsp.json`: `{ text }`, null when there is none. */
+/** The custom notification the browser entry sends with `turtle-lsp.json`: `{ bytes }`, its bytes as numbers, null when there is none. */
 export const SETTINGS_FILE_TEXT = "turtle/web/settingsFile"
 
 /** `turtle/web/files` params. URIs are the client's. */
@@ -116,13 +116,13 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
   // rejected or has not answered is sent again when the server asks again
   // (after a restart).
   let registered = new Set<string>()
-  // The text of `turtle-lsp.json` last sent (null: there is none), until the
-  // extension sends it.
-  let settingsText: string | null | undefined
+  // The bytes of `turtle-lsp.json` last sent (null: there is none), until
+  // the extension sends them.
+  let settingsBytes: unknown[] | null | undefined
 
-  // The server reads `settingsText` as its settings file.
+  // The server reads `settingsBytes` as its settings file.
   const settingsFile = (to: EmbeddedServer | null) => {
-    if (settingsText !== undefined) to?.run("lsp_settings_file", { text: settingsText })
+    if (settingsBytes !== undefined) to?.run("lsp_settings_file", { bytes: settingsBytes })
   }
 
   const respond = (id: number | string, answer: { result: unknown } | { error: { code: number; message: string } }) => post({ jsonrpc: "2.0", id, ...answer })
@@ -192,7 +192,7 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
       case FILES:
         return files(params)
       case SETTINGS_FILE_TEXT:
-        settingsText = isObject(params) && typeof params.text === "string" ? params.text : null
+        settingsBytes = isObject(params) && Array.isArray(params.bytes) ? params.bytes : null
         return settingsFile(server)
       case "textDocument/didOpen":
         if (doc && typeof doc.text === "string") send(layers.didOpen({ uri: doc.uri, languageId: String(doc.languageId ?? ""), version: Number(doc.version), text: doc.text }))

@@ -120,10 +120,11 @@ impl Layers {
         error
     }
 
-    /// `turtle-lsp.json` as a host without the disk read it (`None`: there
-    /// is none), read as [`Layers::reload_file`] reads the file on disk.
-    pub(super) fn set_file(&mut self, text: Option<String>) -> Option<String> {
-        let read = text.map(|t| settings_file(t.into_bytes(), SETTINGS_FILE));
+    /// `turtle-lsp.json`'s bytes as a host without the disk read them
+    /// (`None`: there is none), read as [`Layers::reload_file`] reads the
+    /// file on disk.
+    pub(super) fn set_file(&mut self, bytes: Option<Vec<u8>>) -> Option<String> {
+        let read = bytes.map(|b| settings_file(b, SETTINGS_FILE));
         let (file, error) = file_layer(read.transpose());
         self.file = file;
         error

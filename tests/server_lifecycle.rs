@@ -465,7 +465,7 @@ fn an_embedded_server_layers_a_settings_file_under_the_client_section() {
     assert_eq!(codes(&sent), ["unused-prefix"]);
     let wide = client.formatted_lines(&file);
     let sent = client.server.set_settings_file(Some(
-        r#"{"lint": {"ignore": ["unused-prefix"]}, "format.lineWidth": 30}"#.into(),
+        br#"{"lint": {"ignore": ["unused-prefix"]}, "format.lineWidth": 30}"#.to_vec(),
     ));
     assert_eq!(codes(&sent), Vec::<String>::new());
     let narrow = client.formatted_lines(&file);

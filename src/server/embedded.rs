@@ -68,15 +68,15 @@ impl Embedded {
         self.step(None)
     }
 
-    /// `turtle-lsp.json` as the host read it (`None`: there is none), for
+    /// `turtle-lsp.json`'s bytes as the host read them (`None`: there is none), for
     /// a host whose workspace is not on disk: the file layer under the
     /// client's settings, read, limited and warned about as the server reads
     /// the file on disk. Then a step; what the server sent.
-    pub fn set_settings_file(&mut self, text: Option<String>) -> Vec<Message> {
+    pub fn set_settings_file(&mut self, bytes: Option<Vec<u8>>) -> Vec<Message> {
         if self.ended {
             return Vec::new();
         }
-        let warning = self.server.layers.set_file(text);
+        let warning = self.server.layers.set_file(bytes);
         self.server.settings_file_read(warning);
         self.step(None)
     }
