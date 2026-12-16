@@ -586,9 +586,13 @@ impl Staged {
         };
         // Not synced: the rename is atomic, so a reader sees the old text or
         // the new, and only a power loss just after the run can lose the new.
-        f.write_all(new.as_bytes())
-            .and_then(|()| f.set_permissions(mode))
-            .map_err(cannot)?;
+        let written = f
+            .write_all(new.as_bytes())
+            .and_then(|()| f.set_permissions(mode));
+        // Closed before a failed write makes `staged` remove the file: the
+        // removal does not rest on how the handle shares the file.
+        drop(f);
+        written.map_err(cannot)?;
         Ok(staged)
     }
 
