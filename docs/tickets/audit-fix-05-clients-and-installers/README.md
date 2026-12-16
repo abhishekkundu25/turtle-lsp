@@ -16,14 +16,14 @@ No ticket of this PR edits Rust.
 | 05 | [A document opened during activation starts the server](05-activation-open.md) | `B2/T8/b2-T8-5` | done (a2158b4b) | 01 | **`editors/vscode/src/activate.ts`** (~:215-224), `editors/vscode/test/activation.test.mjs` (new) |
 | 06 | [The browser's file sync leaves the server with the files that exist](06-web-file-sync.md) | `B2/T8/b2-T8-15`, `B2/T8/b2-T8-16`, `B2/T8/b2-T8-14` | done (ec8d6693) | 01, 04 (lock) | `editors/vscode/src/web/files.ts`, **`editors/vscode/src/web/extension.ts`** (~:153-161), **`editors/vscode/src/activate.ts`** (~:15-30, ~:183), **`editors/vscode/src/graph.ts`** (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new) |
 | 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | done (ca766624) | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
-| 08 | [In Neovim, a buffer's client is the client of the buffer's project](08-nvim-roots.md) | `B2/T9/b2-T9-17`, `B2/T9/b2-T9-1` | done (3030165b) | — (decision D6(a)) | `lsp/turtle_lsp.lua`, **`plugin/turtle_lsp.lua`** (after ~:96), **`test/nvim/spec.lua`** |
+| 08 | [In Neovim, a buffer's client is the client of the buffer's project](08-nvim-roots.md) | `B2/T9/b2-T9-17`, `B2/T9/b2-T9-1` | done (3030165b, 3936c927) | — (decision D6(a)) | `lsp/turtle_lsp.lua`, **`plugin/turtle_lsp.lua`** (after ~:96), **`test/nvim/spec.lua`** |
 | 09 | [An XML ontology buffer follows vim.lsp.enable](09-nvim-xml-lifecycle.md) | `B2/T9/b2-T9-7`, `B2/T9/b2-T9-8` | done (385069d1) | 08 (lock) | **`plugin/turtle_lsp.lua`** (~:35-70, and after ~:96), **`test/nvim/spec.lua`** |
 | 10 | [A closed JetBrains results tab starts no query](10-jetbrains-query-lifecycle.md) | `B2/T9/b2-T9-15` | done (081980aa) | — | **`QueryResults.java`**, **`IdeFeaturesTest.java`** |
-| 11 | [A large query result does not freeze the JetBrains UI](11-jetbrains-edt-offload.md) | — (plan item P8) | done (89de0098) | 10 (lock) | **`QueryResults.java`**, `JcefResultsView.java`, **`IdeFeaturesTest.java`** |
+| 11 | [A large query result does not freeze the JetBrains UI](11-jetbrains-edt-offload.md) | — (plan item P8) | done (89de0098, 74f5e2f1) | 10 (lock) | **`QueryResults.java`**, `JcefResultsView.java`, **`IdeFeaturesTest.java`** |
 | 12 | [One list of release targets](12-release-targets.md) | `B2/T9/b2-T9-4` | done (5127f8c0) | — | `test/fixtures/release-targets.json` (new), `test/release-targets.test.mjs` (new), **`build.lua`** (~:61-73), `test/nvim-release.mjs`, **`test/nvim-plugin.test.mjs`**, **`ServerLocatorTest.java`**, **`editors/jetbrains/build.gradle.kts`** (~:192) |
-| 13 | [build.lua replaces the server only with one that runs](13-build-lua-staged-install.md) | `B2/T9/b2-T9-11`, `B2/T9/b2-T9-5`, `B2/T9/b2-T9-6`, `B2/T9/b2-T9-12` | done (8347a27b) | — | **`build.lua`** (~:32-46, ~:128-134, ~:174, ~:200-224), **`test/nvim-plugin.test.mjs`** |
+| 13 | [build.lua replaces the server only with one that runs](13-build-lua-staged-install.md) | `B2/T9/b2-T9-11`, `B2/T9/b2-T9-5`, `B2/T9/b2-T9-6`, `B2/T9/b2-T9-12` | done (8347a27b, d4abe769) | — | **`build.lua`** (~:32-46, ~:128-134, ~:174, ~:200-224), **`test/nvim-plugin.test.mjs`** |
 | 14 | [install.sh prints the path it installed to](14-install-sh-output.md) | `B2/T9/b2-T9-9`, `B2/T9/b2-T9-10` | done (213a23f0) | — | `install.sh`, `test/install.test.mjs` |
-| 15 | [The JetBrains plugin knows where its server came from](15-jetbrains-server-locator.md) | `B2/T9/b2-T9-13`, `B2/T9/b2-T9-14` | done (dc242172) | 12 (lock) | `ServerLocator.java`, `TurtleLanguageServerFactory.java`, **`ServerLocatorTest.java`** |
+| 15 | [The JetBrains plugin knows where its server came from](15-jetbrains-server-locator.md) | `B2/T9/b2-T9-13`, `B2/T9/b2-T9-14` | done (dc242172, ed4b1ae2) | 12 (lock) | `ServerLocator.java`, `TurtleLanguageServerFactory.java`, **`ServerLocatorTest.java`** |
 | 16 | [The JetBrains tests run on Windows](16-jetbrains-windows-tests.md) | `B2/T9/b2-T9-16` | done (ee58b671, 251f6c52) | 12, 15 (lock) | **`editors/jetbrains/build.gradle.kts`** (~:146-158, ~:179), `.github/workflows/ci.yml`, **`ServerLocatorTest.java`** |
 | 17 | [Close-out, PR 05](17-close-out.md) | — | done (this close-out) | 01-16 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `docs/specs/web-extension.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
 
@@ -232,13 +232,20 @@ as the test showed, see Departures):
 - 05-C, a window of one folder: whether a folder added there reaches the
   listener in a normal VS Code window (not the test window) is open.
 - The Neovim class test ("after any sequence of buffer and server events
-  …", ticket 09) failed once in four runs on Neovim 0.12.6, on a machine
-  with a load average of 16 to 25: row `owl: open, disable`, "a client
-  while disabled". The three reruns passed, and 0.11.7 passed. The cause
-  is not known: a slow shutdown under load, a start that races the
-  disable, or the test itself, whose row has one 5 s budget for all its
-  waits (`test/nvim/spec.lua`, "A row has 5 s for all its waits"), so a
-  slow start can leave the disable step no time.
+  …", ticket 09) failed once in four runs on Neovim 0.12.6 under load:
+  row `owl: open, disable`, "a client while disabled". It was a fault of
+  the test, fixed in c3d94da9: the row disabled while a client was still
+  starting, and the wait before it ended before any client had started.
+  Each check that disables now waits for `all_up()` first.
+- Neovim itself: `vim.lsp.enable(name, false)` stops only the clients that
+  are initialized, so a client still starting stays running after the
+  disable. The plugin's wrapper of `vim.lsp.enable` could stop the
+  starting clients of the name too.
+- JetBrains on Windows: a configured server path is taken when it is a
+  regular file, because Java sees every file as runnable there; a file
+  that does not run fails when the server starts. A check of the
+  extension (`.exe`) in `ServerLocator.find` would report it in the
+  settings' terms.
 - The `jetbrains-windows` job's time: the spec's budget asks for it, and
   only the PR's CI run gives it.
 - The real-editor VS Code run leaves two `vscode-git-*.sock` files of the
@@ -259,9 +266,9 @@ building at the same time: the load average was 16 to 25 on 12 cores.
 | VS Code Node tests, 18 files one at a time | 187 passed, no skips; `lifecycle-orders` 17 s, `web-worker` 26 s, the rest under 1 s each |
 | VS Code, real editor (1.144.0, cached, `node test/run.mjs`) | 35 of 35 checks, and 1 of 1 in the window of several folders |
 | VS Code for the Web in Chrome (`npm run test:web`) | 13 of 13 checks |
-| Neovim 0.12.6: `nvim`, `harness`, `nvim-plugin`, `nvim-build-handles`, `release-targets`, `install` | First run: 91 passed, 1 failed, 1 skipped (Git's `tar` on Windows). The failure is the class test of ticket 09 in `nvim.test.mjs` (see Follow-ups); that file passed in three reruns, 49 of 49 |
+| Neovim 0.12.6: `nvim`, `harness`, `nvim-plugin`, `nvim-build-handles`, `release-targets`, `install` | First run: 91 passed, 1 failed, 1 skipped (Git's `tar` on Windows). The failure is the class test of ticket 09 in `nvim.test.mjs` (see Follow-ups); that file passed in three reruns, 49 of 49. Later found to be a test fault, fixed in c3d94da9 |
 | Neovim 0.11.7, the same six files | 92 passed, 1 skipped |
-| JetBrains `./gradlew test --offline --no-daemon` | Failed before any test: Gradle found no cached copy of the IDE (`ideaIC-2024.3.7.1`) or of the product releases listing for offline mode. Not run online. No one ran the JetBrains tests on the integration branch; lane 05b ran them online on its own branch: 13, 11 and 10 tests passed (1 skipped, Windows only). CI's `jetbrains` and `jetbrains-windows` jobs run them |
+| JetBrains `./gradlew test --offline --no-daemon` | Failed before any test: Gradle found no cached copy of the IDE (`ideaIC-2024.3.7.1`) or of the product releases listing for offline mode. Not run online. No one ran the JetBrains tests on the integration branch; lane 05b ran them online on its own branch: 13, 11 and 10 tests passed (1 skipped, Windows only). After the review fixes (74f5e2f1), `./gradlew --no-daemon test` ran online on the integration branch on macOS: `IdeFeaturesTest` 13, `ServerInTheIdeTest` 11, `ServerLocatorTest` 9 passed (1 skipped, Windows only). Only CI's `jetbrains-windows` job runs them on Windows |
 | `cargo test --release --locked --doc` | 1 passed |
 | `python3 -I docs/audits/2026-12-15/coverage.py` | OK: every open bug in exactly one ticket of one PR |
 | The coverage script below | 25 of 25, `{'high': 2, 'medium': 23}` |
