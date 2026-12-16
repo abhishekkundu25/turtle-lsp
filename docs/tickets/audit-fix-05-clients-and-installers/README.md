@@ -9,23 +9,23 @@ No ticket of this PR edits Rust.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A stand-in for the vscode module](01-vscode-host-stand-in.md) | — (test harness) | done | — | `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new) |
-| 02 | [The graph view shows the answer to the question it asked](02-graph-answers.md) | `B2/T8/b2-T8-3`, `B2/T8/b2-T8-4` | done | 01 | **`editors/vscode/src/graph.ts`** (~:124-156), `editors/vscode/src/graph-webview.js`, `editors/vscode/test/graph.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
-| 03 | [The Query Results panel acts on the run it shows](03-query-results-panel.md) | `B2/T8/b2-T8-12`, `B2/T8/b2-T8-13` | done | 01 | `editors/vscode/src/query-results.ts`, `editors/vscode/src/query-results-view.js`, `editors/vscode/test/query-results.test.mjs`, `editors/vscode/test/query-results-panel.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
-| 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | done | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
-| 05 | [A document opened during activation starts the server](05-activation-open.md) | `B2/T8/b2-T8-5` | done | 01 | **`editors/vscode/src/activate.ts`** (~:215-224), `editors/vscode/test/activation.test.mjs` (new) |
-| 06 | [The browser's file sync leaves the server with the files that exist](06-web-file-sync.md) | `B2/T8/b2-T8-15`, `B2/T8/b2-T8-16`, `B2/T8/b2-T8-14` | done | 01, 04 (lock) | `editors/vscode/src/web/files.ts`, **`editors/vscode/src/web/extension.ts`** (~:153-161), **`editors/vscode/src/activate.ts`** (~:15-30, ~:183), **`editors/vscode/src/graph.ts`** (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new) |
-| 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | done | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
-| 08 | [In Neovim, a buffer's client is the client of the buffer's project](08-nvim-roots.md) | `B2/T9/b2-T9-17`, `B2/T9/b2-T9-1` | done | — (decision D6(a)) | `lsp/turtle_lsp.lua`, **`plugin/turtle_lsp.lua`** (after ~:96), **`test/nvim/spec.lua`** |
-| 09 | [An XML ontology buffer follows vim.lsp.enable](09-nvim-xml-lifecycle.md) | `B2/T9/b2-T9-7`, `B2/T9/b2-T9-8` | done | 08 (lock) | **`plugin/turtle_lsp.lua`** (~:35-70, and after ~:96), **`test/nvim/spec.lua`** |
-| 10 | [A closed JetBrains results tab starts no query](10-jetbrains-query-lifecycle.md) | `B2/T9/b2-T9-15` | done | — | **`QueryResults.java`**, **`IdeFeaturesTest.java`** |
-| 11 | [A large query result does not freeze the JetBrains UI](11-jetbrains-edt-offload.md) | — (plan item P8) | done | 10 (lock) | **`QueryResults.java`**, `JcefResultsView.java`, **`IdeFeaturesTest.java`** |
-| 12 | [One list of release targets](12-release-targets.md) | `B2/T9/b2-T9-4` | done | — | `test/fixtures/release-targets.json` (new), `test/release-targets.test.mjs` (new), **`build.lua`** (~:61-73), `test/nvim-release.mjs`, **`test/nvim-plugin.test.mjs`**, **`ServerLocatorTest.java`**, **`editors/jetbrains/build.gradle.kts`** (~:192) |
-| 13 | [build.lua replaces the server only with one that runs](13-build-lua-staged-install.md) | `B2/T9/b2-T9-11`, `B2/T9/b2-T9-5`, `B2/T9/b2-T9-6`, `B2/T9/b2-T9-12` | done | — | **`build.lua`** (~:32-46, ~:128-134, ~:174, ~:200-224), **`test/nvim-plugin.test.mjs`** |
-| 14 | [install.sh prints the path it installed to](14-install-sh-output.md) | `B2/T9/b2-T9-9`, `B2/T9/b2-T9-10` | done | — | `install.sh`, `test/install.test.mjs` |
-| 15 | [The JetBrains plugin knows where its server came from](15-jetbrains-server-locator.md) | `B2/T9/b2-T9-13`, `B2/T9/b2-T9-14` | done | 12 (lock) | `ServerLocator.java`, `TurtleLanguageServerFactory.java`, **`ServerLocatorTest.java`** |
-| 16 | [The JetBrains tests run on Windows](16-jetbrains-windows-tests.md) | `B2/T9/b2-T9-16` | done | 12, 15 (lock) | **`editors/jetbrains/build.gradle.kts`** (~:146-158, ~:179), `.github/workflows/ci.yml`, **`ServerLocatorTest.java`** |
-| 17 | [Close-out, PR 05](17-close-out.md) | — | todo | 01-16 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `docs/specs/web-extension.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
+| 01 | [A stand-in for the vscode module](01-vscode-host-stand-in.md) | — (test harness) | done (9bc38c16) | — | `editors/vscode/test/host.mjs` (new), `editors/vscode/test/host.test.mjs` (new) |
+| 02 | [The graph view shows the answer to the question it asked](02-graph-answers.md) | `B2/T8/b2-T8-3`, `B2/T8/b2-T8-4` | done (2f03a0b8) | 01 | **`editors/vscode/src/graph.ts`** (~:124-156), `editors/vscode/src/graph-webview.js`, `editors/vscode/test/graph.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
+| 03 | [The Query Results panel acts on the run it shows](03-query-results-panel.md) | `B2/T8/b2-T8-12`, `B2/T8/b2-T8-13` | done (5440690a) | 01 | `editors/vscode/src/query-results.ts`, `editors/vscode/src/query-results-view.js`, `editors/vscode/test/query-results.test.mjs`, `editors/vscode/test/query-results-panel.test.mjs` (new), **`editors/vscode/test/suite.cjs`** |
+| 04 | [A changed set of workspace folders reaches the server](04-workspace-roots.md) | `B2/T8/b2-T8-8`, `B2/T8/b2-T8-7` | done (4b2de681, a3bc8831, 6fc8a0ad, 6df55941) | 01 | `editors/vscode/src/extension.ts`, `editors/vscode/src/server.ts`, **`editors/vscode/src/activate.ts`** (~:15-30, ~:70-92, ~:161-172), **`editors/vscode/src/web/extension.ts`** (~:80-82, ~:159-161), `editors/vscode/test/virtual-workspace.test.mjs`, `editors/vscode/test/roots.test.mjs` (new), `editors/vscode/test/suite-roots.cjs` (new), `editors/vscode/test/run.mjs`, `editors/vscode/test/fixtures/roots.code-workspace` (new) |
+| 05 | [A document opened during activation starts the server](05-activation-open.md) | `B2/T8/b2-T8-5` | done (a2158b4b) | 01 | **`editors/vscode/src/activate.ts`** (~:215-224), `editors/vscode/test/activation.test.mjs` (new) |
+| 06 | [The browser's file sync leaves the server with the files that exist](06-web-file-sync.md) | `B2/T8/b2-T8-15`, `B2/T8/b2-T8-16`, `B2/T8/b2-T8-14` | done (ec8d6693) | 01, 04 (lock) | `editors/vscode/src/web/files.ts`, **`editors/vscode/src/web/extension.ts`** (~:153-161), **`editors/vscode/src/activate.ts`** (~:15-30, ~:183), **`editors/vscode/src/graph.ts`** (~:33-37, ~:89-102), `editors/vscode/test/web-sync.test.mjs` (new) |
+| 07 | [Every order of completions](07-vscode-lifecycle-orders.md) | — (class test of 02 to 06) | done (ca766624) | 02-06 | `editors/vscode/test/lifecycle-orders.test.mjs` (new) |
+| 08 | [In Neovim, a buffer's client is the client of the buffer's project](08-nvim-roots.md) | `B2/T9/b2-T9-17`, `B2/T9/b2-T9-1` | done (3030165b) | — (decision D6(a)) | `lsp/turtle_lsp.lua`, **`plugin/turtle_lsp.lua`** (after ~:96), **`test/nvim/spec.lua`** |
+| 09 | [An XML ontology buffer follows vim.lsp.enable](09-nvim-xml-lifecycle.md) | `B2/T9/b2-T9-7`, `B2/T9/b2-T9-8` | done (385069d1) | 08 (lock) | **`plugin/turtle_lsp.lua`** (~:35-70, and after ~:96), **`test/nvim/spec.lua`** |
+| 10 | [A closed JetBrains results tab starts no query](10-jetbrains-query-lifecycle.md) | `B2/T9/b2-T9-15` | done (081980aa) | — | **`QueryResults.java`**, **`IdeFeaturesTest.java`** |
+| 11 | [A large query result does not freeze the JetBrains UI](11-jetbrains-edt-offload.md) | — (plan item P8) | done (89de0098) | 10 (lock) | **`QueryResults.java`**, `JcefResultsView.java`, **`IdeFeaturesTest.java`** |
+| 12 | [One list of release targets](12-release-targets.md) | `B2/T9/b2-T9-4` | done (5127f8c0) | — | `test/fixtures/release-targets.json` (new), `test/release-targets.test.mjs` (new), **`build.lua`** (~:61-73), `test/nvim-release.mjs`, **`test/nvim-plugin.test.mjs`**, **`ServerLocatorTest.java`**, **`editors/jetbrains/build.gradle.kts`** (~:192) |
+| 13 | [build.lua replaces the server only with one that runs](13-build-lua-staged-install.md) | `B2/T9/b2-T9-11`, `B2/T9/b2-T9-5`, `B2/T9/b2-T9-6`, `B2/T9/b2-T9-12` | done (8347a27b) | — | **`build.lua`** (~:32-46, ~:128-134, ~:174, ~:200-224), **`test/nvim-plugin.test.mjs`** |
+| 14 | [install.sh prints the path it installed to](14-install-sh-output.md) | `B2/T9/b2-T9-9`, `B2/T9/b2-T9-10` | done (213a23f0) | — | `install.sh`, `test/install.test.mjs` |
+| 15 | [The JetBrains plugin knows where its server came from](15-jetbrains-server-locator.md) | `B2/T9/b2-T9-13`, `B2/T9/b2-T9-14` | done (dc242172) | 12 (lock) | `ServerLocator.java`, `TurtleLanguageServerFactory.java`, **`ServerLocatorTest.java`** |
+| 16 | [The JetBrains tests run on Windows](16-jetbrains-windows-tests.md) | `B2/T9/b2-T9-16` | done (ee58b671, 251f6c52) | 12, 15 (lock) | **`editors/jetbrains/build.gradle.kts`** (~:146-158, ~:179), `.github/workflows/ci.yml`, **`ServerLocatorTest.java`** |
+| 17 | [Close-out, PR 05](17-close-out.md) | — | done (this close-out) | 01-16 | `CHANGELOG.md`, `README.md`, `editors/vscode/README.md`, `docs/specs/web-extension.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
 
 The Java files are in
 `editors/jetbrains/src/main/java/io/github/abhishekkundu25/turtlelsp/` and
@@ -98,13 +98,13 @@ The machine has 12 cores; each wave runs at most 8 slices.
 
 ## Decisions and open choices in the tickets
 
-Decision of ROOT-CAUSE-PLAN.md section 6 (not yet approved): **D6(a)** in
-ticket 08 (recommended: a file outside any project never shares a server).
-The ticket says what changes with the other answer, and what it does if
-Neovim cannot start a client with no root. D6(b) (nested folders in the
-browser Editor) is PR 02's.
+Decision of ROOT-CAUSE-PLAN.md section 6: **D6(a)** in ticket 08, decided
+as recommended: a file outside any project never shares a server. Neovim
+0.11.7 and 0.12.6 both start a client with no root. D6(b) (nested folders
+in the browser Editor) is PR 02's.
 
-Open choices that are local to this PR:
+Open choices that are local to this PR, each decided as recommended (05-C
+as the test showed, see Departures):
 
 - **05-A (ticket 01):** a stand-in for `vscode` in Node tests; pure
   functions only where one already fits.
@@ -157,6 +157,49 @@ Open choices that are local to this PR:
   `editors/vscode/src/graph-requests.js`, which the page imports, instead
   of an export of `graph-webview.js` under an `acquireVsCodeApi` guard: the
   page script stays as it was, and the test loads the small file alone.
+- **Sizes over the estimate.** Source lines added and deleted, from
+  `git show --numstat`, against the ticket's estimate: 02, +53 -30 against
+  about 25 (the new `graph-requests.js` is 34 of them); 04, +44 -19 against
+  about 30 over its two source commits (`restartFor`, the selector
+  function in both entries); 08, +74 -3 against about 40 (`root_dir`,
+  `reuse_client` and two autocommands); 09, +50 -16 against about 30; 10,
+  +31 -19 against about 15 and a 10-line hook; 12, +11 -10 against about
+  5; 15, +42 -16 against about 30. 11 (+75 -56 against about 60) and 13
+  (+40 -19 against about 35) are a little over. Test code: the harness of
+  01 is 650 lines against about 200 (`host.mjs` 578, `host.test.mjs` 72),
+  and the class test of 07 is 507 lines against about 300.
+- **09:** the class test has 37 rows. The rows that delay the root lookup
+  and then disable or rename run for `.owl` only: for a `.ttl` buffer a
+  late start is Neovim's own `vim.lsp.enable` path, not the plugin's. The
+  spec runs before `VimEnter`, so the tests call `doautoall` after
+  `vim.lsp.enable`.
+- **10:** a rerun cancels the run before it (`Panel.start`), which `main`
+  did only on dispose. The changelog says so.
+- **11:** the 100,000 rows come from a fake server behind ticket 10's
+  lookup hook, in the form LSP4IJ hands over: the real server answers at
+  most `query.maxRows` rows (1,000 by default). The longest EDT wait while
+  the result is shown went from 122 ms on `main` (best of 134, 122, 179) to
+  27 ms; during an export, 21 ms (`main` has no hook for the save dialog,
+  so no figure). The numbers are in the ticket file.
+- **12:** `install.ps1` is parsed by the parity test, not run (no `pwsh`
+  here); a made-up target in the fixture alone failed all five selectors
+  (shown once, not committed).
+- **13:** the Windows test of `B2/T9/b2-T9-12` (Git's `tar` first on
+  `PATH`) is skipped on macOS and Linux; only CI's Windows job runs it.
+- **14:** the new tests also pass with `sh` linked to `/bin/dash`; they
+  are skipped on Windows, where `install.ps1` installs.
+- **16:** two commits: `ee58b671` adds the `jetbrains-windows` job alone
+  (red by design: the test server has no `.exe`), `251f6c52` fixes the
+  build. There is no Windows machine here, so only CI verifies it; the
+  job's time is to be read from the PR's CI run.
+- **Close-out, the browser's added folder.** Ticket 17 says the note that
+  Restart Language Server is needed after a folder is added in the browser
+  is no longer true. It still is: the browser entry does not listen for
+  folder changes, and `roots.test.mjs` checks the new scheme after a
+  restart. What changed is that the restart now serves the folder, also
+  with a new URI scheme, and drops the files of a removed folder. The
+  notes in `README.md`, `editors/vscode/README.md` and
+  `docs/specs/web-extension.md` say that now; none was deleted.
 
 ## Follow-ups
 
@@ -182,6 +225,56 @@ Open choices that are local to this PR:
 - The browser suite (`test/web/suite.mjs`) has one folder and no graph
   check; a multi-root browser fixture would let ticket 04's scheme case run
   in a real browser too.
+- The browser entry has no folder-change listener, so a folder added or
+  removed in VS Code for the Web still waits for Restart Language Server.
+  The desktop's `restartFor` comparison, or a rescan of the file sync on
+  `onDidChangeWorkspaceFolders`, would close that.
+- 05-C, a window of one folder: whether a folder added there reaches the
+  listener in a normal VS Code window (not the test window) is open.
+- The Neovim class test ("after any sequence of buffer and server events
+  …", ticket 09) failed once in four runs on Neovim 0.12.6, on a machine
+  with a load average of 16 to 25: row `owl: open, disable`, "a client
+  while disabled". The three reruns passed, and 0.11.7 passed. The cause
+  is not known: a slow shutdown under load, a start that races the
+  disable, or the test itself, whose row has one 5 s budget for all its
+  waits (`test/nvim/spec.lua`, "A row has 5 s for all its waits"), so a
+  slow start can leave the disable step no time.
+- The `jetbrains-windows` job's time: the spec's budget asks for it, and
+  only the PR's CI run gives it.
+- The real-editor VS Code run leaves two `vscode-git-*.sock` files of the
+  built-in Git extension in the system temp folder (removed by hand after
+  the validation). The test launch could disable that extension.
+
+## Validation (16 December 2026)
+
+The checks ran on `251f6c52`, one at a time, each test run under
+`timeout 120`, from the worktree of the integration branch. The server was
+built in release mode without LTO, as in CI's test jobs. Other lanes were
+building at the same time: the load average was 16 to 25 on 12 cores.
+
+| Check | Result |
+|---|---|
+| `cargo build --release --locked`, `node web/build.mjs` | Passed; engine 13.2 MB, 3.7 MB gzipped (budget 3.9 MB) |
+| VS Code build and type check (`npm run build`, `npm run typecheck`) | Passed |
+| VS Code Node tests, 18 files one at a time | 187 passed, no skips; `lifecycle-orders` 17 s, `web-worker` 26 s, the rest under 1 s each |
+| VS Code, real editor (1.144.0, cached, `node test/run.mjs`) | 35 of 35 checks, and 1 of 1 in the window of several folders |
+| VS Code for the Web in Chrome (`npm run test:web`) | 13 of 13 checks |
+| Neovim 0.12.6: `nvim`, `harness`, `nvim-plugin`, `nvim-build-handles`, `release-targets`, `install` | First run: 91 passed, 1 failed, 1 skipped (Git's `tar` on Windows). The failure is the class test of ticket 09 in `nvim.test.mjs` (see Follow-ups); that file passed in three reruns, 49 of 49 |
+| Neovim 0.11.7, the same six files | 92 passed, 1 skipped |
+| JetBrains `./gradlew test --offline --no-daemon` | Failed before any test: Gradle found no cached copy of the IDE (`ideaIC-2024.3.7.1`) or of the product releases listing for offline mode. Not run online. No one ran the JetBrains tests on the integration branch; lane 05b ran them online on its own branch: 13, 11 and 10 tests passed (1 skipped, Windows only). CI's `jetbrains` and `jetbrains-windows` jobs run them |
+| `cargo test --release --locked --doc` | 1 passed |
+| `python3 -I docs/audits/2026-12-15/coverage.py` | OK: every open bug in exactly one ticket of one PR |
+| The coverage script below | 25 of 25, `{'high': 2, 'medium': 23}` |
+| Changelog | Each of the 25 ids once under Unreleased |
+
+Not run here, as the brief says: `bench/perf.mjs` (no row covers this PR),
+the Node jobs on Linux and Windows, and the Windows JetBrains job; CI runs
+them.
+
+After the suites, no `turtle-lsp`, `nvim`, VS Code, Chrome or Gradle
+process of these runs was left (the maintainer's own Neovim and
+`turtle-lsp`, running before, were left alone), and no test folder was
+left in the system temp folder.
 
 ## Coverage
 

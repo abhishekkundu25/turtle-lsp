@@ -13,7 +13,7 @@ keep that string for phase changes and for "ready"; write an export from a
 background task. What is shown and what is exported do not change.
 
 **Blocked by:** 10 (lock: `QueryResults.java`, the same completion path).
-**Status:** todo. **Size:** S to M (about 60 lines).
+**Status:** done. **Size:** S to M (about 60 lines).
 
 Files: `QueryResults.java` (~:205-275, ~:304-356), `JcefResultsView.java` (~:68-70), `IdeFeaturesTest.java`.
 

@@ -1016,7 +1016,9 @@ No Rust needed. `build.lua`:
 - when the `gh` command is installed, also checks the archive with
   `gh attestation verify`. A failed check stops the install. A `gh` that is
   not signed in fails this check: run `gh auth login` first;
-- keeps the old server until the new one is complete;
+- keeps the old server until the new one is complete and runs: it runs
+  the new binary's `--version` before it replaces the old one, and prints
+  the version it installed;
 - builds the server with `cargo` (Rust 1.91 or newer) when the release has
   no download for your machine, or no such release exists yet.
 
@@ -1030,7 +1032,10 @@ also brings:
   N-Quads, JSON-LD and SPARQL buffers. The project root is the folder of the
   nearest `turtle-lsp.json`, else the repository (`.git`), else the nearest
   `prefixes.ttl`, so a `prefixes.ttl` in a subfolder stays part of the
-  project;
+  project. The buffers of one project share one server. A file outside any
+  project gets a server of its own, which stops when its last buffer leaves
+  it, so a rename there never edits another file. A buffer saved into
+  another project (`:saveas`, `:file`) moves to that project's server;
 - the file types Neovim does not detect itself: `.ttl` and `.turtle` as
   `turtle`, `.nq` as `nquads`, `.ofn` as `ofn`, `.owx` as `xml` and `.jsonld` as `jsonld`, so plain `.json`
   buffers stay unattached (`.trig`, `.nt`, `.rq` and `.sparql` it already
@@ -1217,7 +1222,8 @@ validation, the workspace graph and the Query Results panel. These do not:
 - At most 2,000 files and 50 MB of RDF are read; past either limit the
   extension says how many files it read.
 - A workspace folder added after the start is read on the next restart
-  (Turtle: Restart Language Server).
+  (Turtle: Restart Language Server), also when its URI scheme is new. The
+  restart also removes the files of a folder that was removed.
 
 `turtle.server.path` does not apply in the browser; the other settings do.
 In `editors/vscode`, `VSCE_TARGET=web npm run package` builds the engine
@@ -1243,9 +1249,10 @@ Then download `turtle-lsp-jetbrains-<version>.zip` from the
 and use Settings | Plugins | ⚙ | Install Plugin from Disk.
 
 - **Server:** the bundled one. Settings | Tools | turtle-lsp takes the
-  absolute path of another binary; a path that does not exist is an error,
-  not a fall-back. A platform with no bundled server uses `turtle-lsp` from
-  `PATH`.
+  absolute path of another binary; a path that does not exist or is not
+  executable is an error, not a fall-back. The plugin makes only its own
+  bundled server executable. A platform with no bundled server uses the
+  first executable `turtle-lsp` on `PATH`.
 - **Settings:** `turtle-lsp.json` at the project root
   ([Settings file](#settings-file-turtle-lspjson)).
 - **Logs:** LSP4IJ's LSP console (the Language Servers tool window) shows
@@ -1264,8 +1271,9 @@ An install or update of the plugin asks for a restart: the IDE reads the
 file types of the grammars when it starts.
 
 To build it: `cargo build --release --locked`, then, in `editors/jetbrains`
-with JDK 21, `./gradlew test` (it starts `target/release/turtle-lsp` in the
-IDE platform) and `./gradlew buildPlugin -PserverDir=<folder>`, where the
+with JDK 21, `./gradlew test` (it starts `target/release/turtle-lsp`, on
+Windows `target\release\turtle-lsp.exe`, in the IDE platform; CI runs it on
+Linux and Windows) and `./gradlew buildPlugin -PserverDir=<folder>`, where the
 folder holds `<platform>/turtle-lsp` (`darwin-arm64`, `linux-x64`,
 `win32-x64` and so on). `./gradlew runIde -PserverDir=<folder>` starts an IDE
 with the plugin, and `./gradlew verifyPlugin` checks it against IntelliJ IDEA

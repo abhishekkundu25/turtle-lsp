@@ -254,7 +254,9 @@ headless Google Chrome, each run with a new Chrome profile.
 - A lower `shacl.maxTriples` for the browser, unless the headless runs
   show the default failing.
 - Workspace folders added after activation get their files on the next
-  restart only.
+  restart only. The restart serves the folder's URI scheme too, and its
+  scan removes the files of a folder removed since (audit-fix PR 05,
+  `B2/T8/b2-T8-7` and `B2/T8/b2-T8-15`).
 - Publishing to Open VSX (#50).
 
 ## Further Notes
@@ -284,7 +286,7 @@ What the implementation did differently from the plan above.
 - After a crash that ends "dropped" or "off", the layers still count those documents as on the server.
 - Files read from disk open with languageId `""`, so a language mode chosen later in the editor does not reach the server.
 - `Embedded` could take `turtle-lsp.json` as `Layer::File`; then `settingsFile` in `src/client.ts` goes.
-- The files of a deleted workspace folder stay on the server until a restart.
+- The files of a deleted workspace folder stay on the server until a restart. The restart's scan sends them as deleted (audit-fix PR 05); without a restart nothing rescans, because the browser entry does not listen for folder changes.
 - The file system watcher is not tested in the browser: the test-web mount reports no changes.
 - The wasm build warns about thread-only code of `turtle/query` (#74).
 - `tests/w3c_sparql.rs` `iri_name_and_less_than_boundaries_agree_with_spargebra` prints "skipped" without `test/corpus` and then fails; without the corpus it should skip unless `CI=true`.

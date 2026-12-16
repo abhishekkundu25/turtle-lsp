@@ -1,6 +1,6 @@
 # Audit fix PR 05: clients and installers
 
-Status: planned. Tickets:
+Status: done. Tickets and validation:
 [../tickets/audit-fix-05-clients-and-installers/](../tickets/audit-fix-05-clients-and-installers/README.md).
 PR 05 of the 12 audit-fix PRs (issue #228), PR wave B: it is built at the
 same time as PR 03 (`text-and-workspace`) and PR 04 (`protocol`), after PR
@@ -281,24 +281,30 @@ Pass or fail, checked in the tickets and again in the close-out.
 
 ## Decisions this spec depends on
 
-Of the eight open decisions of ROOT-CAUSE-PLAN.md section 6 (not yet
-approved):
+The maintainer took the recommended option of each decision and open
+choice below.
 
-- **D6(a) (Neovim buffers with no root)**, ticket 08. Recommended:
-  per-buffer isolation. Grounding found that Neovim's `reuse_client` gets
-  no buffer, so isolation needs a `root_dir` function that does not start
-  again for a buffer that has a client; the ticket builds that. If the
-  maintainer chooses the parent folder as root, the function passes the
-  parent folder, no reuse rule is needed, and the test expects one client
-  per folder. If a supported Neovim cannot start a client with no root, the
-  ticket takes the parent-folder answer and records the departure.
+- **D6(a) (Neovim buffers with no root)**, ticket 08. Decided: per-buffer
+  isolation, as recommended. Neovim's `reuse_client` gets no buffer, so the
+  config's `root_dir` function does not start again for a buffer that has
+  a client, and its reuse rule never shares a client of no root. Neovim
+  0.11.7 and 0.12.6 both start a client with no root, so the parent-folder
+  fallback was not needed.
 - D6(b) (nested linked folders in the browser Editor) is PR 02's. D1 to D5,
   D7 and D8: none.
 
-Open choices that are local to this PR: 05-A (a stand-in for `vscode` in
-Node tests; ticket 01), 05-B (wrap `vim.lsp.enable`; ticket 09), 05-C (the
-live scope of `B2/T8/b2-T8-8`; ticket 04), 05-D (Cargo's JSON messages;
-ticket 13).
+Open choices that are local to this PR, as decided:
+
+- **05-A**, ticket 01: a stand-in for `vscode` in Node tests
+  (`editors/vscode/test/host.mjs`).
+- **05-B**, ticket 09: the plugin wraps `vim.lsp.enable`.
+- **05-C**, ticket 04: real VS Code shows `B2/T8/b2-T8-8` in a window of
+  several folders, and the fix closes it there. In a window of one folder
+  the test window does not show it either way (no folder-change event
+  fires); the tickets README's Departures say what was seen. The
+  changelog says "in a workspace of several folders".
+- **05-D**, ticket 13: `build.lua` reads the built binary's path from
+  Cargo's JSON messages.
 
 ## Principles
 

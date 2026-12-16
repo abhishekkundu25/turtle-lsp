@@ -12,7 +12,7 @@
   on that field, so a correct file is refused. Strip a final `\r` before the
   match. `install.ps1` is not affected (`Get-Content` strips it).
 
-**Blocked by:** none. **Status:** todo. **Size:** S (2 lines).
+**Blocked by:** none. **Status:** done. **Size:** S (2 lines).
 
 Files: `install.sh` (~:89, ~:129), `test/install.test.mjs`.
 

@@ -29,7 +29,7 @@ cases.
   lookup was made for.
 
 **Blocked by:** 08 (lock: `plugin/turtle_lsp.lua`; 08's `BufFilePost`
-handler calls `start_xml`). **Status:** todo. **Size:** S (about 30 lines).
+handler calls `start_xml`). **Status:** done. **Size:** S (about 30 lines).
 
 Files: `plugin/turtle_lsp.lua` (~:35-70, and the wrapper after ~:96), `test/nvim/spec.lua`.
 
