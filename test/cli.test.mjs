@@ -207,6 +207,10 @@ test("check: a bad flag or a missing path exits 2 with a message on stderr", (t)
   const h = run(ws, ["check", "--help"])
   assert.equal(h.code, 0)
   assert.match(h.out, /--max-warnings N/)
+  // --unsafe-fixes names each kind of fix it adds: renames, label trims
+  // (label-whitespace) and JSON-LD prefixes (jsonld-undefined-prefix).
+  const unsafe = h.out.match(/ --unsafe-fixes [\s\S]*?\n  --/)[0].replace(/\s+/g, " ")
+  for (const kind of ["renames", "label", "@context"]) assert.match(unsafe, new RegExp(kind), unsafe)
 })
 
 test("check: --fix applies the safe fixes, --unsafe-fixes the renames too", (t) => {
