@@ -908,8 +908,9 @@ impl<'a> Scanner<'a> {
     }
 
     fn comment(&mut self, span: Span) {
-        // A comment in a replacement text is none in the document.
-        if self.frames.is_empty() {
+        // A comment in a replacement text is none in the document; one in
+        // an element skipped for its depth is not read, as its text is not.
+        if self.frames.is_empty() && self.skip == 0 {
             self.comments.push(span);
         }
     }

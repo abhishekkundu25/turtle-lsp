@@ -1679,6 +1679,27 @@ fn an_empty_triple_term_after_one_too_deep_is_an_error() {
     );
 }
 
+/// Review 11/10: a comment inside an element skipped for its depth is not
+/// read, as its text is not: it is no part of an XML literal.
+#[test]
+fn a_comment_in_an_element_too_deep_is_not_in_the_literal() {
+    let n = MAX_ELEMENT_DEPTH + 10;
+    let text = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/s"><ex:p rdf:parseType="Literal">{}<!-- deep -->x{}</ex:p></rdf:Description></rdf:RDF>"#,
+        "<a>".repeat(n),
+        "</a>".repeat(n)
+    );
+    let p = parse(&text, None);
+    for t in &p.triples {
+        if let Node::Literal { value, .. } = &t.o {
+            assert!(
+                !value.contains("deep"),
+                "the skipped comment is in the literal"
+            );
+        }
+    }
+}
+
 /// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
 /// first element past it, and its triple term is not read.
 #[test]
