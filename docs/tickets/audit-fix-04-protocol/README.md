@@ -25,7 +25,7 @@ PR wave B (built at the same time as PRs 03 and 05, after PRs 01 and 02).
 | 15 | [The lint channel lists every fact a cross-file lint reads](15-lint-channel.md) | `B2/T5/b2-T5-1`, `B2/T5/b2-T5-3` | done | 13 (lock) | `src/knowledge/facts.rs`, **`src/knowledge/update.rs`**, **`src/knowledge/tests.rs`**, `test/shacl-lint.test.mjs`, `test/lint.test.mjs`, `test/knowledge.test.mjs` |
 | 16 | [A result ID of a closed file names the text on disk](16-result-ids.md) | `A1/A5/A5-11` | done | — | **`src/server.rs`** (~:1540), **`src/server/tests.rs`** |
 | 17 | [SHACL and reasoning results stay on the text they were computed for](17-async-results-follow-edits.md) | `B1/S10/S10b-5` (+dup `B1/S7/B1-S7-10`) | done | 20 (lock) | **`src/server/shacl.rs`**, **`src/server/reasoning.rs`**, **`src/features/shacl_validate.rs`**, **`src/reasoning/worker.rs`**, `src/workspace/document.rs`, `src/workspace.rs`, **`src/server.rs`** (`diagnostics_for`, the `DidChange` arm), **`test/shacl-validate.test.mjs`**, `test/reasoning.test.mjs`, **`src/server/tests.rs`** |
-| 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | todo | 12-17 | `tests/refresh_oracle.rs` (new) |
+| 18 | [Refresh oracle](18-refresh-oracle.md) | — (class test of 12 to 17) | done | 12-17 | `tests/refresh_oracle.rs` (new) |
 | 19 | [One "newest job wins" worker](19-worker-latest.md) | — (plan items O2, O7) | todo | 17, 21 (lock) | `src/worker.rs`, **`src/features/shacl_validate.rs`**, **`src/server/shacl.rs`**, **`src/reasoning/worker.rs`**, `src/reasoning/diagnostics.rs`, **`src/server/reasoning.rs`**, **`src/server/workspace_diagnostics.rs`** |
 | 20 | [The main loop does not wait for a proof, or validate after a query edit](20-main-loop-leftovers.md) | — (plan items P8, P6) | done | — | `src/features/hover.rs`, **`src/ide/display.rs`** (~:32-50), **`src/server.rs`** (~:768, ~:1057-1060, the hover arm), **`src/server/tests.rs`**, `test/reasoning-hover.test.mjs` |
 | 21 | [One mirror of the index for worker threads](21-knowledge-mirror.md) | — (issue #71) | done | — | `src/knowledge/mirror.rs` (new), **`src/knowledge.rs`** (one `mod` line), **`src/server/workspace_diagnostics.rs`** (~:285, ~:299-333), `src/extensions/graph.rs`, `src/extensions/mod.rs`, `test/graph.test.mjs` |
@@ -190,6 +190,26 @@ ticket is written for):
   results (about 23 µs per MB). `relatedInformation` locations and the line
   numbers written in a reasoning message are not moved.
 
+- **18:** the server's timers read the real clock (`src/clock.rs`), and
+  `Embedded` has no way to move it: a step that waits for the 300 ms pause
+  costs 300 ms. The oracle therefore compares the answers (pulled
+  diagnostics, inlay hints, semantic tokens, resolved lenses) with a fresh
+  server after every step of all 500 sequences, in quiet and busy mode, and
+  the result IDs in `unchanged_only_when_nothing_changed` on the same
+  sequences; the refresh requests are checked once, after the pause, in
+  one sequence in four (short ones, one document watched and never edited)
+  and in the eight fixed cases. No source was added. There is no `save`
+  step (the documents are in memory; the closed-file case is fixed case
+  `A1/A5/A5-11`), and the SHACL results are in fixed case `B1/S10/S10b-5`
+  and in the class test of ticket 17 (a validation waits 1 s). A lens
+  refresh is required only after a query changed: the reference lenses
+  also count uses in other RDF documents, and no channel carries those
+  (see Follow-ups). Controls, with the default seed and iterations: with
+  the display generation of ticket 13 never moved, sequences 56 and 169
+  fail ("the hints of a.ttl changed and no workspace/inlayHint/refresh
+  came"); with the links and the prefix majority of ticket 15 not listed,
+  sequences 10, 16, 25, 69, 100 and 179 fail ("unchanged, but the report
+  changed").
 - **21:** the move alone. On `main` (a workspace of 100 files and 20,000
   triples, best of five, machine under load): a `turtle/graph` request with
   the default parameters takes 194 ms the first time and 111 to 199 ms
@@ -201,6 +221,14 @@ ticket is written for):
   request syncs a new one in place of `rebuild`, which is deleted.
 
 ## Follow-ups
+
+- A reference lens of one RDF document counts the uses in the others, and
+  an edit that adds or drops such a use asks for no lens refresh (found
+  while writing the oracle of ticket 18, which does not require it). The
+  display channel could carry a change of an IRI's reference count.
+- `relatedInformation` locations of SHACL results and reasoning findings,
+  and the line numbers written in a reasoning message, stay where the run
+  put them until the next run (ticket 17 moves the ranges only).
 
 - The three-state settings layer (`Absent | Cleared | Present`) and
   numbered configuration requests of the plan: tickets 03 and 06 need
