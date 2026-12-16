@@ -518,6 +518,29 @@ mod tests {
                 "xsd:minInclusive",
                 "xsd:minInclusive ",
             ),
+            // Neon re-check: slots still to fill before the string's.
+            (onto("DataPropertyAssertion(| \"1\")"), ":power", ":power"),
+            (
+                onto("NegativeDataPropertyAssertion(| \"1\")"),
+                ":power",
+                ":power",
+            ),
+            (onto("AnnotationAssertion(| \"pump\")"), ":note", ":note"),
+            (
+                onto("DLSafeRule(Body(DataPropertyAtom(| \"1\")) Head())"),
+                ":power",
+                ":power",
+            ),
+            (
+                onto("SubClassOf(:Pump DataSomeValuesFrom(:power DatatypeRestriction(| \"1\")))"),
+                "xsd:integer",
+                "xsd:integer",
+            ),
+            (
+                ontology("Annotation(| \"pump\")"),
+                "Annotation",
+                "Annotation",
+            ),
         ] {
             let at = at_doc(&text);
             let item = at.item(label);

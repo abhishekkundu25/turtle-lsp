@@ -211,11 +211,14 @@ impl Construct {
         (keywords, iris)
     }
 
-    /// Whether, after `op`, a literal may still come.
+    /// Whether, after `op`, a literal may still come: in its slot or in a
+    /// later one, slots still to fill before it (a facet's after its IRI).
     fn then_literal(&self, op: Operand) -> bool {
         let mut c = self.clone();
         c.take(op);
-        c.slots().any(|(cat, t)| accepts(cat, t, Operand::Literal))
+        let sig = signature(c.k).iter().enumerate().skip(c.slot);
+        sig.map(|(s, &(cat, _))| (cat, if s == c.slot { c.taken } else { 0 }))
+            .any(|(cat, t)| cat == Cat::Facets || accepts(cat, t, Operand::Literal))
     }
 
     /// Whether, after an IRI, a key list comes.
