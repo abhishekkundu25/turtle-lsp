@@ -283,7 +283,7 @@ pub(crate) fn complete_in(
     // spans lines cannot be replaced.
     if let Some(end) = t
         .get(i)
-        .filter(|_| start == offset)
+        .filter(|s| start == offset && s.start as usize == offset)
         .and_then(|s| literal_end(t, i, s))
     {
         let whole = a.range(enc, Span::new(start as u32, end));
@@ -1906,10 +1906,22 @@ pub(crate) mod tests {
                 format!("{shape}ex:s a ex:C ; ex:p \"red\" .\n"),
                 "{old}"
             );
+            // Another item is written at the cursor.
+            let item = items_at(&text, needle)
+                .into_iter()
+                .find(|i| i.label == "true");
+            let Some(CompletionTextEdit::Edit(e)) = item.and_then(|i| i.text_edit) else {
+                panic!("{old}: no true")
+            };
+            assert_eq!(e.range.start, e.range.end, "{old}");
+        }
+        // A string after white space is not at the cursor: it stays.
+        for gap in [" ", "\n"] {
+            let text = format!("{shape}ex:s a ex:C ; ex:p {gap}\"old\" .\n");
             assert_eq!(
-                accepted(&text, needle, "true"),
-                format!("{shape}ex:s a ex:C ; ex:p true{old} .\n"),
-                "{old}"
+                accepted(&text, "ex:C ; ex:p ", "\"red\""),
+                format!("{shape}ex:s a ex:C ; ex:p \"red\"{gap}\"old\" .\n"),
+                "{gap:?}"
             );
         }
         // A literal over two lines cannot be replaced: no item for it.
