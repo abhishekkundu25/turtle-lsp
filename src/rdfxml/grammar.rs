@@ -218,7 +218,7 @@ pub(super) fn uses(text: &str, base: Option<&str>, want: Want) -> (Parsed, Vec<U
 fn read(text: &str, base: Option<&str>, rec: Option<Recorder>) -> (Parsed, Vec<Use>) {
     let mut g = Grammar::new(text, base, rec);
     let prolog = xml::Prolog::read(text);
-    let mut scanner = Scanner::new(text, &prolog);
+    let mut scanner = Scanner::new(text, &prolog).with_depth(MAX_ELEMENT_DEPTH);
     let mut comments = scanner.comments().len();
     loop {
         let event = scanner.next();
@@ -577,6 +577,15 @@ impl Vocab {
     }
 }
 
+/// Elements nest at most this deep in RDF/XML: the grammar keeps a stack,
+/// not a recursion, so a long list of nested `rdf:rest` elements (two per
+/// item) is read; the other XML readers keep [`xml::MAX_DEPTH`].
+pub(crate) const MAX_ELEMENT_DEPTH: usize = 1 << 14;
+
+/// `rdf:parseType="Triple"` nests at most this deep: a triple term holds
+/// the one inside it.
+pub(crate) const MAX_TRIPLE_DEPTH: u32 = 128;
+
 /// `rdf:` names that cannot name a node element; a property element cannot
 /// be `rdf:Description` either, and can be `rdf:li` ([`names_element`]).
 const RESERVED_ELEMENTS: [&str; 11] = [
@@ -905,6 +914,10 @@ impl<'a> Grammar<'a> {
     fn iri_value(&mut self, base: &Base, attr: &Attr<'_>, role: Role) -> Iri {
         let v = &attr.value;
         let raw: &str = &v.text;
+        // A reference left as written (reported) is no part of an IRI.
+        if v.refs == Refs::Unexpanded {
+            return self.intern_invalid(raw, v.span);
+        }
         let iri = match base {
             Some(b) if resolves(base, raw) => match resolve(b, raw) {
                 Ok(r) => self.intern(r.as_str(), v.span),
@@ -1151,6 +1164,9 @@ impl<'a> Grammar<'a> {
     /// `rdf:ID`: the base with the value as fragment, used once.
     fn id(&mut self, attr: &Attr<'_>, base: &Base) -> Iri {
         let v = &attr.value;
+        if v.refs == Refs::Unexpanded {
+            return self.intern_invalid(&format!("#{}", v.text), v.span);
+        }
         if !xml::is_nc_name(&v.text) {
             self.error(v.span, "rdf:ID must be an XML NCName");
         }
@@ -1549,6 +1565,22 @@ impl<'a> Grammar<'a> {
                 prop,
                 items: Vec::new(),
             },
+            ParseType::Triple if self.in_triple >= MAX_TRIPLE_DEPTH => {
+                self.error(
+                    tag.name.span,
+                    format!(
+                        "triple terms nest deeper than {MAX_TRIPLE_DEPTH}: this one is not read"
+                    ),
+                );
+                // Its content read as text, giving nothing.
+                State::Literal {
+                    env,
+                    prop: Prop { p: None, ..prop },
+                    out: String::new(),
+                    names: Vec::new(),
+                    written: Written::default(),
+                }
+            }
             ParseType::Triple => {
                 self.in_triple += 1;
                 State::TripleProp {

@@ -1220,6 +1220,27 @@ fn survives(what: &str, text: &str, budget: Duration) -> bool {
     let took = started.elapsed();
     assert!(took < budget, "{what}: {took:?}");
     spans_hold(text, &p);
+    // A1/S4/S4-5: a reference left as written is no part of an IRI.
+    let reference = |iri: &str| {
+        iri.match_indices('&').any(|(i, _)| {
+            let rest = &iri[i + 1..];
+            let name = rest
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+                .unwrap_or(rest.len());
+            name > 0 && rest[name..].starts_with(';')
+        })
+    };
+    for t in &p.triples {
+        for n in [&t.s, &t.o] {
+            if let Node::Iri(i) = n {
+                assert!(
+                    !reference(i.as_str()),
+                    "{what}: <{}> holds a reference",
+                    i.as_str()
+                );
+            }
+        }
+    }
     let Ok(want) = theirs(text, Some(BASE)) else {
         return false;
     };
@@ -1285,6 +1306,39 @@ fn mutated_corpus_files_are_survived() {
         };
         fuzz(name, &text, count * 2 / 3, count - count * 2 / 3, seed);
     }
+}
+
+/// Elements may nest 16,384 deep in RDF/XML: an end tag that closes no
+/// open element, at depth d, d times, is found to close none without a
+/// walk of the open elements. Depth d and 2d (each with d stray end tags):
+/// twice the text in at most 2.2 times the time, the fastest of 20 parses
+/// of each.
+#[test]
+fn timing_deep_elements_with_stray_end_tags_scan_in_linear_time() {
+    let make = |d: usize| {
+        format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">{}{}{}</rdf:RDF>"#,
+            "<rdf:Description><ex:p>".repeat(d / 2),
+            "</ex:q>".repeat(d),
+            "</ex:p></rdf:Description>".repeat(d / 2)
+        )
+    };
+    let time = |text: &str| {
+        let t = Instant::now();
+        drop(parse(text, None));
+        t.elapsed()
+    };
+    let (small_text, big_text) = (make(4_000), make(8_000));
+    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+    for _ in 0..20 {
+        small = small.min(time(&small_text));
+        big = big.min(time(&big_text));
+    }
+    eprintln!("stray end tags: {small:?} at 4,000, {big:?} at 8,000");
+    assert!(
+        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
+        "{big:?} at 8,000, {small:?} at 4,000"
+    );
 }
 
 /// Inputs that would take quadratic time in a careless scanner: a tag
@@ -1487,6 +1541,97 @@ fn entities_nest_and_their_markup_is_read() {
 /// entity is refused, markup that does not close is closed at the end
 /// of its replacement text, and a markup entity in an attribute value
 /// is reported.
+/// B1/S4/S4b-1: a list written with nested `rdf:rest` elements takes two
+/// levels per item; RDF/XML reads it past the 256 levels the other XML
+/// readers keep (the grammar's limit is 16,384).
+#[test]
+fn a_long_list_of_nested_rest_elements_is_read() {
+    for n in [126, 249] {
+        let mut text = String::from(
+            r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+<rdfs:Datatype rdf:about="http://example.org/CountryCode">
+<owl:equivalentClass><rdfs:Datatype><owl:oneOf>
+"#,
+        );
+        for i in 0..n {
+            text += &format!(
+                "<rdf:Description><rdf:type rdf:resource=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#List\"/><rdf:first>C{i}</rdf:first><rdf:rest>\n"
+            );
+        }
+        text += "<rdf:Description rdf:about=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#nil\"/>\n";
+        text += &"</rdf:rest></rdf:Description>\n".repeat(n);
+        text +=
+            "</owl:oneOf></rdfs:Datatype></owl:equivalentClass>\n</rdfs:Datatype>\n</rdf:RDF>\n";
+        let p = parse(&text, None);
+        assert_eq!(p.errors, [], "{n}");
+        let firsts = (p.triples.iter())
+            .filter(|t| t.p.as_str().ends_with("#first"))
+            .count();
+        assert_eq!(firsts, n);
+    }
+}
+
+/// B1/S4/S4b-6: the expansion budget has the floor of the other budgets
+/// (1 MiB): a licence text of 5,000 characters in an entity, used 50 times
+/// in a 9 KB file, expands every time.
+#[test]
+fn a_long_entity_used_fifty_times_expands() {
+    let mut text = format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [<!ENTITY lic \"{}\">]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">\n",
+        "x".repeat(5000)
+    );
+    for i in 0..50 {
+        text += &format!(
+            "<ex:A rdf:about=\"http://example.org/a{i}\"><ex:licence>&lic;</ex:licence></ex:A>\n"
+        );
+    }
+    text += "</rdf:RDF>\n";
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    let licences = (p.triples.iter())
+        .filter(|t| matches!(&t.o, Node::Literal { value, .. } if value.len() == 5000))
+        .count();
+    assert_eq!(licences, 50);
+}
+
+/// A1/S4/S4-5: an external entity is not read; one never used is no
+/// error, and its use is the error.
+#[test]
+fn an_unused_external_entity_is_no_error() {
+    let head = "<!DOCTYPE rdf:RDF [ <!ENTITY e SYSTEM \"x.ent\"> ]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">";
+    let text =
+        format!("{head}<rdf:Description rdf:about=\"http://example.org/s\" ex:p=\"v\"/></rdf:RDF>");
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    assert_eq!(p.triples.len(), 1);
+    let text = format!(
+        "{head}<rdf:Description rdf:about=\"http://example.org/s\" ex:p=\"v &e;\"/></rdf:RDF>"
+    );
+    let p = parse(&text, None);
+    assert_eq!(errors_at(&text, &p).len(), 1, "{:?}", p.errors);
+    assert_eq!(errors_at(&text, &p)[0].1, "&e;");
+}
+
+/// A1/S4/S4-5: a reference left unexpanded (here an entity a parameter
+/// entity declares, which is not read) is no part of an IRI: the value
+/// gives no IRI, and no triple.
+#[test]
+fn an_unexpanded_reference_gives_no_iri() {
+    let text = "<!DOCTYPE rdf:RDF [ <!ENTITY % pe \"<!ENTITY x 'http://example.org/'>\"> %pe; ]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\"><rdf:Description rdf:about=\"&x;s\" ex:p=\"v\"/><rdf:Description rdf:ID=\"&x;\" ex:p=\"w\"/><ex:T rdf:about=\"http://example.org/t\" ex:q=\"x\"><ex:r rdf:resource=\"&x;o\"/></ex:T></rdf:RDF>";
+    let p = parse(text, Some("http://example.org/base"));
+    assert!(!p.errors.is_empty());
+    let iris: Vec<&str> = (p.triples.iter())
+        .flat_map(|t| [&t.s, &t.o])
+        .filter_map(|n| match n {
+            Node::Iri(i) => Some(i.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(iris.iter().all(|i| !i.contains('&')), "{iris:?}");
+    assert!(iris.contains(&"http://example.org/t"), "{iris:?}");
+}
+
 #[test]
 fn nested_entities_keep_their_limits() {
     for (body, error) in [
@@ -1552,7 +1697,13 @@ fn nested_entities_keep_their_limits() {
         p.errors
     );
     assert!(p.triples.len() >= 2048, "{}", p.triples.len());
-    assert!(p.triples.len() <= text.len() * xml::EXPANSION_PER_BYTE / 10 + 10_000);
+    // Each triple takes at least ten steps of the expansion budget.
+    let budget = text.len() * xml::EXPANSION_PER_BYTE + xml::MIN_EXPANSION;
+    assert!(
+        p.triples.len() <= budget / 10 + 10_000,
+        "{}",
+        p.triples.len()
+    );
 }
 
 /// The work of expanding entities is bounded, not only the text they
@@ -1613,7 +1764,13 @@ fn timing_entity_expansion_work_is_bounded() {
         "{m:?}"
     );
     assert!(p.triples.len() > 2048, "{}", p.triples.len());
-    assert!(p.triples.len() <= text.len() * xml::EXPANSION_PER_BYTE / 10 + 10_000);
+    // Each triple takes at least ten steps of the expansion budget.
+    let budget = text.len() * xml::EXPANSION_PER_BYTE + xml::MIN_EXPANSION;
+    assert!(
+        p.triples.len() <= budget / 10 + 10_000,
+        "{}",
+        p.triples.len()
+    );
     assert!(lines_of(&p).contains(&"<urn:t> <urn:ex:q> \"after\"".to_string()));
 }
 

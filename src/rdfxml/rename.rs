@@ -514,6 +514,8 @@ fn fixed(text: &str, u: &Use) -> Option<String> {
             // Predefined entities only: XML escapes, which the value is
             // written again with.
             Refs::Chars => escapes(&text[u.span.start as usize..u.span.end as usize]),
+            // Gives no IRI, so no use is recorded.
+            Refs::Unexpanded => Some(ENTITY_REFS.into()),
             Refs::Entity => {
                 let Some((r, n)) = lead.filter(|(r, _)| r.start == u.span.start) else {
                     return Some(ENTITY_REFS.into());

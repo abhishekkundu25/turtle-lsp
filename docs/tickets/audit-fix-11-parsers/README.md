@@ -24,7 +24,7 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 11 | [A bad `PREFIX` or `BASE` after an update separator is an error](11-update-prologues.md) | `A1/A1/A1-03` | done | 08 (lock) | **`src/sparql/diagnostics.rs`** (~:85-128), `src/sparql/structure.rs` (~:707-775), **`src/sparql/tests.rs`** |
 | 12 | [The W3C SPARQL 1.2 evaluation tests run](12-sparql12-eval.md) | — (CI gap 6) | done | — | `tests/w3c_sparql_eval.rs`, `tests/w3c/sparql-tests/sparql12/eval-status.tsv` (new) |
 | 13 | [RDF/XML: the grammar reports what the specification refuses, and keeps what it keeps](13-rdfxml-grammar.md) | `A1/S4/S4-2`, `A1/S4/S4-3`, `A1/S4/S4-4` (+dup `A1/A2/A2-10`), `B1/S4/S4b-2` | done | PR 06 (tickets 01, 04) | **`src/rdfxml/grammar.rs`**, `src/rdfxml/expected.rs` (`fixes_object` ~:517-542), **`src/rdfxml/xml.rs`** (one accessor), **`src/rdfxml/grammar/tests.rs`** |
-| 14 | [RDF/XML: long lists, large entities and unexpanded references](14-rdfxml-limits-and-entities.md) | `B1/S4/S4b-1`, `B1/S4/S4b-6`, `A1/S4/S4-5` | todo | 13 (lock); PR 06 (ticket 01) | **`src/rdfxml/xml.rs`** (`Scanner`, `Refs`, `entity_decl`, `expand`, `start_tag`), **`src/rdfxml/grammar.rs`** (~:218-221, ~:876-911, ~:1119-1152, ~:1508-1515), `src/rdfxml/rename.rs` (~:517-538), `src/rdfxml/mod.rs`, **`src/rdfxml/grammar/tests.rs`**, `src/owx/tests.rs` (~:1279) |
+| 14 | [RDF/XML: long lists, large entities and unexpanded references](14-rdfxml-limits-and-entities.md) | `B1/S4/S4b-1`, `B1/S4/S4b-6`, `A1/S4/S4-5` | done | 13 (lock); PR 06 (ticket 01) | **`src/rdfxml/xml.rs`** (`Scanner`, `Refs`, `entity_decl`, `expand`, `start_tag`), **`src/rdfxml/grammar.rs`** (~:218-221, ~:876-911, ~:1119-1152, ~:1508-1515), `src/rdfxml/rename.rs` (~:517-538), `src/rdfxml/mod.rs`, **`src/rdfxml/grammar/tests.rs`**, `src/owx/tests.rs` (~:1279) |
 | 15 | [OWL Functional: one typing mistake costs one error and loses one item](15-ofn-recovery.md) | `A1/S5/S5-1`, `B1/S5/S5b-1`, `A1/S5/S5-3`, `A1/A3/A3-9`, `A1/A3/A3-8` (+dup `A1/S5/S5-6`) | done | — | `src/ofn/grammar.rs`, `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, `test/ofn-editor.test.mjs` |
 | 16 | [The OWL mapper: budgets in source order, a notice at the error cap, linear time](16-ofn-mapper.md) | `A1/A3/A3-5`, `A1/A3/A3-7`, `A1/A3/A3-6` | done | 01 (lock) | **`src/ofn/rdf.rs`** (`map_with`, `Mapper`, `iri`, `declarations`, `lang_literal`), `src/ofn/mod.rs` (~:104-183), **`src/owx/reader.rs`** (`finish` ~:596-603), `src/ofn/tests.rs`, `src/ofn/rdf_tests.rs`, **`src/owx/timing.rs`** |
 | 17 | [OWL literals: an unused language does not break the literal, and `rdf:langString` keeps its language](17-language-literals.md) | `B1/S6/S6-N1`, `B1/S6/S6-N2` (+dup `B1/S5/S5b-4`) | done | 16 (lock) | **`src/owx/reader.rs`** (`literal_body` ~:1538-1552), **`src/ofn/rdf.rs`** (`literal`, `plain_literals` ~:825-913), `src/owx/annotation_tests.rs`, `src/ofn/rdf_tests.rs` |
@@ -310,6 +310,19 @@ of `check` is a follow-up, not part of A2-14.
   allocation count (the same on every machine) with arm64 times.
 - Ticket 18: expansion builds the source index in the same walk, so the
   table has them as one stage; splitting them needs a product change.
+- Ticket 14: the pinned limits move with the new floor and depth.
+  `nested_entities_keep_their_limits` and
+  `timing_entity_expansion_work_is_bounded` bound the triples by the
+  expansion budget with its 1 MiB floor (`xml::MIN_EXPANSION`), not by
+  `text * 16 / 10`; `limits_hold` bounds the expanded text the same way;
+  `deep_nesting_is_survived_on_a_small_stack` bounds triple terms by
+  `grammar::MAX_TRIPLE_DEPTH` (128). `references_past_the_expansion_limit_break_their_items`
+  (`src/owx/tests.rs`) passes unchanged (its count stays in `10..40`).
+- Ticket 15: `what_is_expected_is_named` writes the missing-`(` typo with
+  its `)` (`SubClassOf :A :B)`); the last axiom written with neither
+  parenthesis now takes the ontology's `)` (one more error at the end).
+- Ticket 17: `a_literal_with_another_datatype_does_not_use_the_language`
+  no longer pins `"x"^^rdf:langString`.
 
 ## Follow-ups
 

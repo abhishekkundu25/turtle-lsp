@@ -209,8 +209,10 @@ mod tests {
         }
     }
 
-    /// Nesting is bounded by the scanner ([`xml::MAX_DEPTH`]): triple terms
-    /// nested far deeper, and elements nested deeper still, are read on the
+    /// Nesting is bounded: triple terms by the grammar
+    /// ([`grammar::MAX_TRIPLE_DEPTH`]), elements by the scanner
+    /// ([`grammar::MAX_ELEMENT_DEPTH`]). Triple terms nested far deeper, and
+    /// elements nested deeper still, are read on the
     /// 2 MiB stack of the smallest host, through the analysis, its
     /// diagnostics, the index and the import converter, which recurse on
     /// triple terms.
@@ -261,7 +263,8 @@ mod tests {
                 .unwrap()
                 .join()
                 .unwrap();
-            assert!(deepest.unwrap_or(0) <= xml::MAX_DEPTH / 2, "{deepest:?}");
+            let most = grammar::MAX_TRIPLE_DEPTH as usize;
+            assert!(deepest.unwrap_or(0) <= most, "{deepest:?}");
         }
         let p = parse(&terms(50), Some(URI));
         assert!(p.errors.is_empty(), "{:?}", p.errors);

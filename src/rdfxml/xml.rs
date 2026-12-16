@@ -49,19 +49,24 @@
 //! namespace, another prefix or the default to `xml`'s or `xmlns`'s, any
 //! `xmlns:xmlns`) is reported and not applied.
 //!
-//! Limits: elements nest at most [`MAX_DEPTH`] deep (deeper ones are
-//! skipped, with one error); the DOCTYPE declares at most [`MAX_ENTITIES`]
+//! Limits: elements nest at most [`MAX_DEPTH`] deep, or as deep as the
+//! reader sets ([`Scanner::with_depth`]: RDF/XML's grammar, which keeps a
+//! stack and does not recurse, reads 16,384 levels); deeper ones are
+//! skipped, with one error. The DOCTYPE declares at most [`MAX_ENTITIES`]
 //! entities whose full expansions total at most [`MAX_ENTITY_BYTES`] (a
 //! recursive entity is not expanded, nor is a reference met inside its own
 //! expansion); expanding entity references stops after
-//! [`EXPANSION_PER_BYTE`] steps per byte of text (plus
-//! [`MAX_ENTITY_BYTES`]), each expansion costing its replacement text's
+//! [`EXPANSION_PER_BYTE`] steps per byte of text (plus [`MIN_EXPANSION`],
+//! the floor of a parse's other budgets), each expansion costing its replacement text's
 //! length plus one, at any depth, so an entity that expands to nothing
 //! costs too; and at most [`MAX_ERRORS`] errors are reported.
 //! Every step consumes at least one byte of the document or of a
-//! replacement text, so a scan ends. Nesting is what bounds triple terms
-//! too: each level of one takes two elements, so they nest at most
-//! [`MAX_DEPTH`] / 2 deep.
+//! replacement text, so a scan ends. An end tag finds the element it
+//! closes by a count of the open names, so one that closes none costs no
+//! walk of the open elements. A reference left as written (undeclared,
+//! external, refused, or past the limit) marks its value
+//! [`Refs::Unexpanded`]; an external entity is reported at its use, not
+//! at its declaration.
 //!
 //! The scanner counts every fault ([`Scanner::faults`]): each error,
 //! reported or past [`MAX_ERRORS`], each reference left unexpanded past
@@ -77,9 +82,12 @@ use std::rc::Rc;
 
 pub(crate) mod cursor;
 
-/// Elements nest at most this deep; a deeper element is skipped with its
-/// content.
+/// Elements nest at most this deep by default; a deeper element is skipped
+/// with its content ([`Scanner::with_depth`] sets another limit).
 pub(crate) const MAX_DEPTH: usize = 256;
+/// The floor of the expansion budget ([`EXPANSION_PER_BYTE`]): that of the
+/// other budgets of a parse (IRIs, literals).
+pub(crate) const MIN_EXPANSION: usize = 1 << 20;
 /// Entity declarations read from a DOCTYPE.
 pub(crate) const MAX_ENTITIES: usize = 256;
 /// The expanded values of all declared entities, together.
@@ -149,6 +157,10 @@ pub(crate) enum Refs {
     Chars,
     /// At least one entity the DOCTYPE declares.
     Entity,
+    /// A reference left as written (undeclared, external, refused or over
+    /// the expansion limit; reported): the value is not what it means, and
+    /// gives no IRI.
+    Unexpanded,
 }
 
 /// An attribute value, its references expanded.
@@ -227,8 +239,10 @@ pub(crate) struct Entity {
     /// Its expansion holds `<`: used in content, it is read as markup.
     markup: bool,
     /// Recursive, or over [`MAX_ENTITY_BYTES`] (reported at its
-    /// declaration): a reference to it is kept as written.
+    /// declaration), or external: a reference to it is kept as written.
     refused: bool,
+    /// Declared with `SYSTEM` or `PUBLIC`: not read, reported at its use.
+    external: bool,
 }
 
 type Entities = FxHashMap<Box<str>, Entity>;
@@ -320,6 +334,10 @@ pub(crate) struct Scanner<'a> {
     /// The span of the outermost entity reference, while in an entity.
     at: Span,
     stack: Vec<Open<'a>>,
+    /// How many elements of each name `stack` holds past its first
+    /// [`MAX_DEPTH`]: an end tag that closes none is found so with a walk
+    /// of those first ones only.
+    open_names: FxHashMap<&'a str, u32>,
     /// The prefixes declared by the open elements, in order (`""` for the
     /// default namespace), and the namespaces each prefix is bound to,
     /// innermost last: lookups and undoing take constant time.
@@ -340,6 +358,8 @@ pub(crate) struct Scanner<'a> {
     /// The entity declarations read, in order: name, its span, replacement
     /// text.
     declared: Vec<(&'a str, Span, Box<str>)>,
+    /// The external entities declared, not read ([`Entity::external`]).
+    external: Vec<&'a str>,
     /// The steps of expansion taken, and the most allowed: see
     /// [`EXPANSION_PER_BYTE`].
     expanded: usize,
@@ -350,8 +370,10 @@ pub(crate) struct Scanner<'a> {
     open: Vec<bool>,
     /// The [`Value::lead`] of the attribute value being read.
     lead: Option<(Span, u32)>,
-    /// Inside an element deeper than [`MAX_DEPTH`]: its nesting count.
+    /// Inside an element deeper than [`Scanner::depth`]: its nesting count.
     skip: usize,
+    /// How deep elements nest: [`MAX_DEPTH`] unless [`Scanner::with_depth`].
+    depth: usize,
     roots: usize,
     done: bool,
     errors: Vec<SyntaxError>,
@@ -796,6 +818,13 @@ impl<'a> Scanner<'a> {
         s
     }
 
+    /// Elements nest at most `depth` deep: for a reader that does not
+    /// recurse per level (RDF/XML's grammar), more than [`MAX_DEPTH`].
+    pub(crate) fn with_depth(mut self, depth: usize) -> Scanner<'a> {
+        self.depth = depth;
+        self
+    }
+
     fn start(text: &'a str, entities: &'a Entities, markup: bool) -> Scanner<'a> {
         let pos = if text.starts_with('\u{FEFF}') { 3 } else { 0 };
         Scanner {
@@ -805,6 +834,7 @@ impl<'a> Scanner<'a> {
             frames: Vec::new(),
             at: Span::new(0, 0),
             stack: Vec::new(),
+            open_names: FxHashMap::default(),
             ns: Vec::new(),
             scopes: FxHashMap::default(),
             xml_ns: Rc::from(XML_NS),
@@ -816,12 +846,14 @@ impl<'a> Scanner<'a> {
             xml11: false,
             doctypes: 0,
             declared: Vec::new(),
+            external: Vec::new(),
             expanded: 0,
-            budget: text.len().saturating_mul(EXPANSION_PER_BYTE) + MAX_ENTITY_BYTES,
+            budget: text.len().saturating_mul(EXPANSION_PER_BYTE) + MIN_EXPANSION,
             over_budget: false,
             open: vec![false; entities.len()],
             lead: None,
             skip: 0,
+            depth: MAX_DEPTH,
             roots: 0,
             done: false,
             errors: Vec::new(),
@@ -939,8 +971,19 @@ impl<'a> Scanner<'a> {
                     text,
                     markup,
                     refused,
+                    external: false,
                 },
             );
+        }
+        for name in std::mem::take(&mut self.external) {
+            let index = out.len();
+            out.entry(name.into()).or_insert(Entity {
+                index,
+                text: "".into(),
+                markup: false,
+                refused: true,
+                external: true,
+            });
         }
         (out, any_markup)
     }
@@ -1002,7 +1045,7 @@ impl<'a> Scanner<'a> {
         // and the elements it leaves open end at the reference.
         let here = self.at;
         while self.stack.len() > frame.depth {
-            let open = self.stack.pop().expect("deeper than the frame");
+            let open = self.pop_open().expect("deeper than the frame");
             self.error(
                 open.name_span,
                 format!(
@@ -1096,7 +1139,7 @@ impl<'a> Scanner<'a> {
     fn close_all(&mut self) {
         let end = self.span(self.b.len(), self.b.len());
         self.skip = 0;
-        while let Some(open) = self.stack.pop() {
+        while let Some(open) = self.pop_open() {
             self.error(
                 open.name_span,
                 format!("<{}> is not closed", shown(open.raw)),
@@ -1537,11 +1580,9 @@ impl<'a> Scanner<'a> {
         let value = match self.peek() {
             Some(b'"' | b'\'') => self.quoted(),
             _ => {
-                if !parameter {
-                    self.error(
-                        self.span(start, start + 8),
-                        "external entities are not read",
-                    );
+                // Not read: reported where it is used.
+                if !parameter && !name.is_empty() && self.prolog && self.doctypes <= 1 {
+                    self.external.push(name);
                 }
                 self.skip_decl();
                 return;
@@ -1739,6 +1780,7 @@ impl<'a> Scanner<'a> {
                     None => {
                         self.error(here, "not a character reference to an XML character");
                         out.push_str(&raw[j..=semi]);
+                        *refs = Refs::Unexpanded;
                     }
                 }
                 continue;
@@ -1755,23 +1797,28 @@ impl<'a> Scanner<'a> {
                         format!("the entity &{}; is not declared", shown(name)),
                     );
                     out.push_str(&raw[j..=semi]);
+                    *refs = Refs::Unexpanded;
                     continue;
                 }
                 Some(e) if e.refused => {
-                    self.error(
-                        here,
+                    let message = if e.external {
+                        format!("the external entity &{}; is not read", shown(name))
+                    } else {
                         format!(
                             "the entity &{}; is not expanded: see its declaration",
                             shown(name)
-                        ),
-                    );
+                        )
+                    };
+                    self.error(here, message);
                     out.push_str(&raw[j..=semi]);
+                    *refs = Refs::Unexpanded;
                     continue;
                 }
                 Some(e) => e,
             };
             if !self.may_expand(name, entity, here) {
                 out.push_str(&raw[j..=semi]);
+                *refs = Refs::Unexpanded;
                 continue;
             }
             if input && mode == Mode::Attr && entity.markup {
@@ -1791,7 +1838,7 @@ impl<'a> Scanner<'a> {
             if j == 0 && document && mode == Mode::Attr {
                 self.lead = Some((here, (out.len() - before) as u32));
             }
-            *refs = Refs::Entity;
+            *refs = (*refs).max(Refs::Entity);
         }
         out.push_str(&raw[i..]);
     }
@@ -1892,7 +1939,7 @@ impl<'a> Scanner<'a> {
                 refs: if self.frames.is_empty() {
                     refs
                 } else {
-                    Refs::Entity
+                    refs.max(Refs::Entity)
                 },
                 lead: self.lead.take(),
             };
@@ -1929,10 +1976,11 @@ impl<'a> Scanner<'a> {
             }
             return None;
         }
-        if self.stack.len() >= MAX_DEPTH {
+        if self.stack.len() >= self.depth {
+            let depth = self.depth;
             self.error(
                 name_span,
-                format!("elements nest deeper than {MAX_DEPTH}: this one is not read"),
+                format!("elements nest deeper than {depth}: this one is not read"),
             );
             if !empty {
                 self.skip = 1;
@@ -1995,7 +2043,7 @@ impl<'a> Scanner<'a> {
                 name: None,
             }));
         } else {
-            self.stack.push(Open {
+            self.push_open(Open {
                 raw,
                 name_span,
                 ns_len,
@@ -2116,6 +2164,37 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn push_open(&mut self, open: Open<'a>) {
+        if self.stack.len() >= MAX_DEPTH {
+            *self.open_names.entry(open.raw).or_default() += 1;
+        }
+        self.stack.push(open);
+    }
+
+    fn pop_open(&mut self) -> Option<Open<'a>> {
+        let open = self.stack.pop()?;
+        if self.stack.len() >= MAX_DEPTH
+            && let Some(n) = self.open_names.get_mut(open.raw)
+        {
+            *n -= 1;
+        }
+        Some(open)
+    }
+
+    /// The open element `</raw>` closes, at or above `base`: the deep ones
+    /// by their count, the first [`MAX_DEPTH`] by a walk.
+    fn closed_by(&self, raw: &str, base: usize) -> Option<usize> {
+        let deep = MAX_DEPTH.max(base);
+        if self.stack.len() > deep && self.open_names.get(raw).is_some_and(|&n| n > 0) {
+            let k = self.stack[deep..].iter().rposition(|o| o.raw == raw);
+            if let Some(k) = k {
+                return Some(deep + k);
+            }
+        }
+        let shallow = &self.stack[base..deep.min(self.stack.len())];
+        shallow.iter().rposition(|o| o.raw == raw).map(|k| base + k)
+    }
+
     fn end_tag(&mut self) -> Option<Event<'a>> {
         let start = self.pos;
         self.pos += 2;
@@ -2142,11 +2221,7 @@ impl<'a> Scanner<'a> {
         }
         // In an entity, only an element it opened.
         let base = self.frames.last().map_or(0, |f| f.depth);
-        let Some(k) = self.stack[base..]
-            .iter()
-            .rposition(|o| o.raw == raw)
-            .map(|k| base + k)
-        else {
+        let Some(k) = self.closed_by(raw, base) else {
             self.error(
                 if raw.is_empty() { span } else { name_span },
                 format!("</{}> closes no open element", shown(raw)),
@@ -2156,7 +2231,7 @@ impl<'a> Scanner<'a> {
         // The elements inside the one it closes are unclosed.
         let here = self.span(start, start);
         while self.stack.len() > k + 1 {
-            let open = self.stack.pop().expect("deeper than k");
+            let open = self.pop_open().expect("deeper than k");
             self.error(
                 open.name_span,
                 format!(
@@ -2172,7 +2247,7 @@ impl<'a> Scanner<'a> {
                 name: None,
             }));
         }
-        let open = self.stack.pop().expect("k is open");
+        let open = self.pop_open().expect("k is open");
         self.unscope(open.ns_len);
         self.pending.push_back(Event::End(End {
             span,
@@ -2528,7 +2603,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(total <= decl.len() * EXPANSION_PER_BYTE + MAX_ENTITY_BYTES + decl.len());
+        assert!(total <= decl.len() * EXPANSION_PER_BYTE + MIN_EXPANSION + decl.len());
     }
 
     #[test]
