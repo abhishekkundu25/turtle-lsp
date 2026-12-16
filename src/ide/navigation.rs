@@ -348,12 +348,21 @@ impl Session<'_> {
         // Each edited JSON-LD document, as a context file is asked for.
         let mut contexts: FxHashMap<String, Arc<str>> = FxHashMap::default();
         for (uri, edits) in edit.changes.iter().flatten() {
-            let u = normalize_uri(uri.as_str());
+            // An edit names a document by its key, mostly: a key is made
+            // only for another URI.
+            let (u, found) = match self.find_key(uri.as_str()) {
+                Some(doc) => (uri.to_string(), Some(doc)),
+                None => {
+                    let u = normalize_uri(uri.as_str());
+                    let found = self.find_key(&u);
+                    (u, found)
+                }
+            };
             // The name first: a path is made only for a prefixes.ttl.
             let named = u.ends_with(PREFIX_FILE);
             let prefix_file =
                 (named.then(|| uri_to_path(&u)).flatten()).filter(|p| p.ends_with(PREFIX_FILE));
-            let doc = match self.find_key(&u) {
+            let doc = match found {
                 Some(doc) => doc,
                 // A file the index does not hold, read from disk as the
                 // rename read it: a prefixes.ttl, or a context file, which
