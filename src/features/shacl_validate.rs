@@ -398,9 +398,9 @@ struct ResultKey<'j> {
     /// The constraint: its parameter triple as (document URI, index).
     param: (&'j str, u32),
     focus: TermKey<'j>,
+    /// The value, a graph term or a computed `?value`
+    /// ([`ValidationResult::computed_value`]): the same key either way.
     value: Option<TermKey<'j>>,
-    /// A computed `?value` ([`ValidationResult::computed_value`]).
-    computed: Option<String>,
     path: String,
     component: Iri,
     messages: Vec<(String, Option<Iri>)>,
@@ -412,6 +412,26 @@ enum TermKey<'j> {
     /// (document URI, the blank node's number in it)
     Blank(&'j str, u32),
     Value(crate::syntax::Node),
+    /// A computed blank node or triple term, which no graph holds.
+    Computed(String),
+}
+
+/// The key of a term a query computed: the key the term has when a graph
+/// holds it.
+fn computed_key<'j>(t: &spargebra::term::Term) -> TermKey<'j> {
+    use spargebra::term::Term as T;
+    match t {
+        T::NamedNode(n) => TermKey::Iri(Iri::intern(n.as_str())),
+        T::Literal(l) => TermKey::Value(crate::syntax::Node::Literal {
+            value: l.value().into(),
+            datatype: Iri::intern(l.datatype().as_str()),
+            lang: l.language().map(|t| Iri::intern(&t.to_ascii_lowercase())),
+            dir: l
+                .direction()
+                .and_then(|d| crate::syntax::Direction::parse(&d.to_string())),
+        }),
+        T::BlankNode(_) | T::Triple(_) => TermKey::Computed(t.to_string()),
+    }
 }
 
 fn result_key<'j>(
@@ -432,8 +452,10 @@ fn result_key<'j>(
     ResultKey {
         param: (uri(d), i),
         focus: term(r.focus),
-        value: r.value.map(term),
-        computed: r.computed_value.as_ref().map(|t| t.to_string()),
+        value: r
+            .value
+            .map(term)
+            .or_else(|| r.computed_value.as_ref().map(computed_key)),
         path: format!("{:?}", r.path),
         component: r.component,
         messages: r.computed_messages.clone(),
@@ -1740,6 +1762,37 @@ mod tests {
             .as_ref()
             .expect("related_information points to the dataset's copy")[0];
         assert_eq!(rel.location.uri.as_str(), "file:///w/dump.trig");
+    }
+
+    /// A result whose `?value` the query computed is the same result in a
+    /// dataset whose data holds that value as a term: shown once, in the
+    /// shared file.
+    #[test]
+    fn a_computed_value_a_dataset_holds_is_still_the_shared_result() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this\" ] .\n\
+                 ex:T sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) }}\" ] .\n\
+                 ex:U sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(IRI(CONCAT(\\\"http://example.com/\\\", ?n)) AS ?value) }}\" ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:a ex:p 1, 2, 4 ; ex:name \"alice\" .\n"),
+        );
+        let trig = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{ ex:a ex:q 3, \"ALICE\", ex:alice . }}\n"),
+        );
+        assert_eq!(
+            found(vec![shapes, data, trig]),
+            [
+                "file:///w/data.ttl: \"ALICE\" (ex:a) violates SPARQL",
+                "file:///w/data.ttl: 3 (ex:a) violates SPARQL",
+                "file:///w/data.ttl: ex:alice (ex:a) violates SPARQL",
+            ]
+        );
     }
 
     #[test]
