@@ -1083,6 +1083,18 @@ test("prepareRename on a relative @id shows a name that rename reads back as the
   assert.equal(F.applyEdits(text, renamed[uri] ?? []), text.replace("people/A", "people/B"), shown)
 })
 
+// B2/T1/b2-T1-4: a term with no @id has its key as its IRI; no name renames it.
+test("prepareRename refuses a term that no name can rename", { timeout: 25_000 }, async (t) => {
+  const text = '{"@context":{"@vocab":"urn:","p":{"@type":"@id"}},"p":"urn:t"}'
+  const { uri } = await openScratch(t, text)
+  for (const needle of ['"p":{', '"p":"urn:t"']) {
+    const position = { line: 0, character: text.indexOf(needle) + 1 }
+    // The reason rename gives.
+    await assert.rejects(s.request("textDocument/prepareRename", { textDocument: { uri }, position }), /@id/, needle)
+    await assert.rejects(s.request("textDocument/rename", { textDocument: { uri }, position, newName: "q" }), /@id/, needle)
+  }
+})
+
 test("renaming a term of a workspace context file renames it there and in the documents using it", { timeout: 25_000 }, async (t) => {
   const { uri } = await openScratch(t, F.USES_CTX_FILE)
   const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: F.inside(F.USES_CTX_FILE_NICKNAME, 1) })

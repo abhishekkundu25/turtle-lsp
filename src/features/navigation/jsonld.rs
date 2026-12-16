@@ -284,8 +284,8 @@ pub(crate) fn iri_rename(
     Ok(())
 }
 
-/// `Err` when term `t` of `a` is defined by a bundled or remote context,
-/// which can't be renamed.
+/// `Err` when no new name renames term `t` of `a`: it is defined by a
+/// bundled or remote context, or its key is its IRI.
 pub(crate) fn check_term_renamable(a: &Analysis, t: TermAt) -> Result<(), String> {
     let d = a.source_index.definition(t.definition);
     match &d.origin {
@@ -293,7 +293,7 @@ pub(crate) fn check_term_renamable(a: &Analysis, t: TermAt) -> Result<(), String
             "'{}' is defined by the context {url}, which is not in the workspace; it can't be renamed",
             d.term
         )),
-        _ => Ok(()),
+        _ => rename::check_renamable(d),
     }
 }
 
@@ -316,7 +316,6 @@ pub(crate) fn term_rename(
     if *d.term == *new_name {
         return Ok(out.by_uri);
     }
-    rename::check_renamable(d)?;
     let r = rename::TermRename {
         term: &d.term,
         new: new_name,

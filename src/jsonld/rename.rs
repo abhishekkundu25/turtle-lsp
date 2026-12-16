@@ -102,8 +102,8 @@ pub(crate) fn iri_edits(
 ) -> Result<Vec<Edit>, String> {
     let tree = Tree::new(text);
     let mut edits = Vec::new();
-    // Each definition once, with the first use that goes through it.
-    let mut through: Vec<(DefId, Span)> = Vec::new();
+    // Each definition a use goes through, once.
+    let mut through: Vec<DefId> = Vec::new();
     let mut seen = FxHashSet::default();
     for u in &ix.uses {
         // A datatype a term coerces its values to is written in the
@@ -123,8 +123,8 @@ pub(crate) fn iri_edits(
         }
         match u.kind {
             UseKind::Term { definition } => {
-                if !through.iter().any(|(d, _)| *d == definition) {
-                    through.push((definition, u.span));
+                if !through.contains(&definition) {
+                    through.push(definition);
                 }
             }
             UseKind::Compact { .. }
@@ -143,21 +143,16 @@ pub(crate) fn iri_edits(
         }
     }
     // A definition of the document that no use goes through has the IRI
-    // too: in a context in force where it is written, when one is. Not a
-    // prefix of compact IRIs: its IRI is their namespace, which stays.
-    let unused: Vec<(DefId, &ActiveContext)> = (ix.definitions.iter().enumerate())
+    // too, when it is in force somewhere. Not a prefix of compact IRIs:
+    // its IRI is their namespace, which stays.
+    let unused = (ix.definitions.iter().enumerate())
         .filter(|(_, d)| d.origin == Origin::Document && d.iri_span.is_some())
-        .filter(|(_, d)| d.iri.as_deref() == Some(old))
-        .map(|(i, d)| (DefId(i as u32), d))
-        .filter(|(id, _)| !through.iter().any(|(t, _)| t == id) && !is_namespace(ix, *id))
-        .filter_map(|(id, d)| Some((id, definition_context(ix, d)?)))
-        .collect();
-    for (id, at) in through {
-        let ctx = ix.context_at(at.start);
-        definition_edits(&tree, ix, id, ctx, new, context_text, &mut edits)?;
-    }
-    for (id, ctx) in unused {
-        definition_edits(&tree, ix, id, Some(ctx), new, context_text, &mut edits)?;
+        .filter(|(_, d)| d.iri.as_deref() == Some(old) && definition_context(ix, d).is_some())
+        .map(|(i, _)| DefId(i as u32))
+        .filter(|id| !through.contains(id) && !is_namespace(ix, *id))
+        .collect::<Vec<_>>();
+    for id in through.into_iter().chain(unused) {
+        definition_edits(&tree, ix, id, new, context_text, &mut edits)?;
     }
     let here: Vec<(Span, &str)> = edits
         .iter()
@@ -340,15 +335,21 @@ fn is_namespace(ix: &SourceIndex, id: DefId) -> bool {
     ix.uses_of(id).any(compact) || ix.context_strings.iter().any(|c| c.prefix == Some(id))
 }
 
-/// The edits for the uses of `old` through term definition `id` (read in
-/// `ctx`): its IRI, rewritten where it is written. A definition whose key
-/// is its IRI is renamed too, at its key and its uses. `Err` when that
-/// cannot be done.
+/// Whether `s` is a compact IRI with the prefix `name`.
+fn prefixed(s: &str, name: &str) -> bool {
+    s.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .is_some_and(|rest| !rest.starts_with("//"))
+}
+
+/// The edits for the uses of `old` through term definition `id`: its IRI,
+/// rewritten where it is written, in the context where the definition is
+/// in force ([`definition_context`]). A definition whose key is its IRI is
+/// renamed too, at its key and its uses. `Err` when that cannot be done.
 fn definition_edits(
     tree: &Tree,
     ix: &SourceIndex,
     id: DefId,
-    ctx: Option<&ActiveContext>,
     new: &str,
     context_text: &mut dyn FnMut(&str) -> Option<Arc<str>>,
     edits: &mut Vec<Edit>,
@@ -364,7 +365,7 @@ fn definition_edits(
     let Some(old) = d.iri.as_deref() else {
         return Ok(());
     };
-    let Some(ctx) = ctx else {
+    let Some(ctx) = definition_context(ix, d) else {
         return fail("its context is not known");
     };
     match &d.origin {
@@ -380,11 +381,23 @@ fn definition_edits(
         }
         _ => {}
     }
-    // A prefix keeps its IRI: changing it would change its compact IRIs'.
-    if ix
-        .uses_of(id)
-        .any(|u| matches!(u.kind, UseKind::Compact { .. }))
-    {
+    // The text the definition is written in.
+    let source: Arc<str> = match &d.origin {
+        Origin::File(url) => match context_text(url) {
+            Some(t) => t,
+            None => return fail(&format!("{url} can't be read")),
+        },
+        _ => Arc::from(text),
+    };
+    // A prefix keeps its IRI: changing it would change its compact IRIs',
+    // in the document or in the terms its context file writes with it.
+    let file_writes_with_it = |(t, x): (&str, &TermDefinition)| {
+        matches!(&d.origin, Origin::File(u) if x.source.as_deref() == Some(&**u))
+            && (prefixed(t, term)
+                || x.iri_span
+                    .is_some_and(|s| prefixed(&value_at(&source, s), term)))
+    };
+    if is_namespace(ix, id) || ctx.terms().any(file_writes_with_it) {
         return fail("it is also the prefix of compact IRIs");
     }
     // A definition's IRI is expanded relative to `@vocab`, not the base.
@@ -419,13 +432,6 @@ fn definition_edits(
         }
     }
     if let Some(span) = d.iri_span {
-        let source: Arc<str> = match &d.origin {
-            Origin::File(url) => match context_text(url) {
-                Some(t) => t,
-                None => return fail(&format!("{url} can't be read")),
-            },
-            _ => Arc::from(text),
-        };
         // As written, it still gives the old IRI (a context file may have
         // changed since the document was read).
         let written = value_at(&source, span);
@@ -594,11 +600,12 @@ pub(crate) fn term_edits(
     let mut edits: Vec<(Span, String)> = Vec::new();
     let changed = |what: &str| format!("'{}' is written differently {what}", r.term);
     let new = r.new.to_string();
-    let prefixed = |s: &str, name: &str| {
-        s.strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .is_some_and(|rest| !rest.starts_with("//"))
-    };
+    if r.new == "_" && id.is_some_and(|id| is_namespace(ix, id)) {
+        return Err(format!(
+            "'_' can't name the prefix '{}': `_:` starts a blank node identifier",
+            r.term
+        ));
+    }
     let prefix_part = |span: Span| Span::new(span.start, span.start + r.term.len() as u32);
     if let Some(key) = key {
         if raw(text, key) != Some(r.term) {
@@ -1163,6 +1170,18 @@ mod tests {
         let text =
             r#"{"@context": {"@vocab": "https://ex.example/", "p": {"@type": "@id"}}, "p": "x"}"#;
         assert!(rename_term(text, "p", "q").is_err());
+    }
+
+    /// `_:x` is a blank node identifier: a prefix renamed to `_` would
+    /// turn every compact IRI written with it into one.
+    #[test]
+    fn underscore_is_no_prefix_name() {
+        let text = r#"{"@context": {"ex": "http://a/", "name": "http://a/name"}, "@id": "ex:s", "ex:p": 1, "name": 2}"#;
+        let e = rename_term(text, "ex", "_").unwrap_err();
+        assert!(e.contains("'_'"), "{e}");
+        // A term that is no prefix may have the name.
+        let after = rename_term(text, "name", "_").unwrap();
+        assert_eq!(after, text.replace("\"name\"", "\"_\""));
     }
 
     #[test]

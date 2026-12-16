@@ -27,7 +27,7 @@ it is written". Findings: `A1/A2/A2-03` (with its duplicate
   (~:497-505); `features::navigation::prepare_rename` (~:461-464) calls it
   already and is not edited.
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: **`src/jsonld/rename.rs`** (~:327-430, ~:480-510 and tests; ticket 12 edits ~:97-160 and ~:539-650), **`src/features/navigation/jsonld.rs`** (~:215-229 only), **`test/jsonld.test.mjs`**.
 

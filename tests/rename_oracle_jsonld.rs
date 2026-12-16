@@ -480,3 +480,74 @@ fn a_protected_term_defined_twice_is_renamed_in_both_copies() {
     w.assert_graph("d.jsonld", &graph);
     assert_eq!(w.text("d.jsonld"), text.replace("\"name\"", "\"label\""));
 }
+
+/// A1/A2/A2-03 (A1/S3/S3-04): a definition's IRI is read in the context
+/// where the definition is written, not where the term is first used.
+#[test]
+fn an_iri_rename_writes_the_form_of_the_definitions_context() {
+    // The nested context has a prefix the outer one lacks.
+    let doc = r#"{"@context": {"@vocab": "http://v.example/", "nm": "name"}, "@graph": [{"@context": {"o": "http://other.example/"}, "@id": "http://x.example/a", "nm": "x"}, {"@id": "http://x.example/b", "name": "y"}]}"#;
+    let mut w = Workspace::new("def-context", &[("a.jsonld", doc)]);
+    w.assert_graph(
+        "a.jsonld",
+        &[
+            "<http://x.example/a> <http://v.example/name> \"x\" .",
+            "<http://x.example/b> <http://v.example/name> \"y\" .",
+        ],
+    );
+    let outcome = w.rename(
+        "a.jsonld",
+        "\"name\": \"y\"",
+        2,
+        "http://other.example/label",
+    );
+    assert_eq!(outcome, Outcome::Edited(vec!["a.jsonld".into()]));
+    w.assert_graph(
+        "a.jsonld",
+        &[
+            "<http://x.example/a> <http://other.example/label> \"x\" .",
+            "<http://x.example/b> <http://other.example/label> \"y\" .",
+        ],
+    );
+    assert!(
+        w.text("a.jsonld")
+            .contains(r#""nm": "http://other.example/label""#),
+        "{}",
+        w.text("a.jsonld")
+    );
+    // The nested context gives the definition's prefix another IRI: the
+    // definition still reads in its own context.
+    let doc = r#"{"@context": {"ex": "http://one.example/", "name": "ex:name"}, "@graph": [{"@context": {"ex": "http://two.example/"}, "@id": "http://x.example/a", "name": "x"}, {"@id": "http://x.example/b", "ex:name": "y"}]}"#;
+    let mut w = Workspace::new("def-context-2", &[("a.jsonld", doc)]);
+    let outcome = w.rename("a.jsonld", "\"ex:name\": \"y\"", 5, "ex:label");
+    assert_eq!(outcome, Outcome::Edited(vec!["a.jsonld".into()]));
+    w.assert_graph(
+        "a.jsonld",
+        &[
+            "<http://x.example/a> <http://one.example/label> \"x\" .",
+            "<http://x.example/b> <http://one.example/label> \"y\" .",
+        ],
+    );
+    assert_eq!(w.text("a.jsonld"), doc.replace("ex:name", "ex:label"));
+}
+
+/// A1/A2/A2-04: a namespace that context strings use as a prefix keeps its
+/// IRI, in the document and in a workspace context file.
+#[test]
+fn a_namespace_rename_leaves_terms_that_only_share_its_text() {
+    let doc =
+        r#"{"@context": {"ex": "http://a/", "q": "ex:q"}, "ex": 1, "q": 2, "@id": "http://a/"}"#;
+    let mut w = Workspace::new("namespace", &[("a.jsonld", doc)]);
+    let message = w
+        .rename("a.jsonld", "\"@id\": \"http://a/\"", 9, "http://b/")
+        .refusal("a namespace that a context string uses as a prefix");
+    assert!(message.contains("prefix of compact IRIs"), "{message}");
+    // The prefix and the term that depends on it are in a context file.
+    let ctx = r#"{"@context": {"ex": "http://a/", "q": "ex:q"}}"#;
+    let doc = r#"{"@context": "ctx.jsonld", "ex": 1, "@id": "http://a/"}"#;
+    let mut w = Workspace::new("namespace-file", &[("ctx.jsonld", ctx), ("a.jsonld", doc)]);
+    let message = w
+        .rename("a.jsonld", "\"@id\": \"http://a/\"", 9, "http://b/")
+        .refusal("a namespace that a context file's string uses as a prefix");
+    assert!(message.contains("prefix of compact IRIs"), "{message}");
+}
