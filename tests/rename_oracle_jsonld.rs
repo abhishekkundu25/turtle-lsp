@@ -654,3 +654,23 @@ fn a_prefix_rename_in_a_context_file_reaches_its_compact_keys_in_users() {
     );
     w.assert_graph("doc.jsonld", &graph);
 }
+
+/// Review 09, 6: a namespace IRI renamed elsewhere leaves a prefix
+/// definition that no use in its own file goes through: other documents
+/// write compact IRIs with it.
+#[test]
+fn a_namespace_rename_leaves_a_prefix_definition_others_use() {
+    let ctx = r#"{"@context":{"ex":"http://example.org/"}}"#;
+    let doc = r#"{"@context":"ctx.jsonld","@id":"ex:a","ex:p":"x"}"#;
+    let ttl = "<http://example.org/> <urn:p> 1 .\n";
+    let mut w = Workspace::new(
+        "namespace-elsewhere",
+        &[("ctx.jsonld", ctx), ("doc.jsonld", doc), ("a.ttl", ttl)],
+    );
+    let graph = ["<http://example.org/a> <http://example.org/p> \"x\" ."];
+    w.assert_graph("doc.jsonld", &graph);
+    let outcome = w.rename("a.ttl", "http://example.org/", 1, "http://example.com/");
+    assert_eq!(outcome, Outcome::Edited(vec!["a.ttl".into()]));
+    assert_eq!(w.text("ctx.jsonld"), ctx);
+    w.assert_graph("doc.jsonld", &graph);
+}

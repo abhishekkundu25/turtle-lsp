@@ -145,11 +145,13 @@ pub(crate) fn iri_edits(
         }
     }
     // A definition of the document that no use goes through has the IRI
-    // too, when it is in force somewhere. Not a prefix of compact IRIs:
-    // its IRI is their namespace, which stays.
+    // too, when it is in force somewhere. Not a prefix of compact IRIs, or
+    // one that can be (other documents may write them with it): its IRI
+    // is their namespace, which stays.
     let unused = (ix.definitions.iter().enumerate())
         .filter(|(_, d)| d.origin == Origin::Document && d.iri_span.is_some())
-        .filter(|(_, d)| d.iri.as_deref() == Some(old) && definition_context(ix, d).is_some())
+        .filter(|(_, d)| d.iri.as_deref() == Some(old))
+        .filter(|(_, d)| in_force(ix, d).is_some_and(|(_, t)| !t.prefix))
         .map(|(i, _)| DefId(i as u32))
         .filter(|id| !through.contains(id) && !is_namespace(ix, *id))
         .collect::<Vec<_>>();
