@@ -48,6 +48,13 @@ public final class TurtleLanguageServerFactory implements LanguageServerFactory 
                 .resolve(ServerLocator.exe(System.getProperty("os.name")));
     }
 
+    /** The binary to start. A plugin zip may lose the executable bit: only the plugin's own copy gets it back. */
+    static File runnable(ServerLocator.Command c) {
+        File exe = c.path().toFile();
+        if (c.source() == ServerLocator.Source.BUNDLED && !exe.canExecute()) exe.setExecutable(true);
+        return exe;
+    }
+
     private static final class Process extends OSProcessStreamConnectionProvider {
         private final @Nullable String error;
 
@@ -60,9 +67,7 @@ public final class TurtleLanguageServerFactory implements LanguageServerFactory 
                     ServerLocator.exe(os),
                     File.pathSeparator);
             if (found instanceof ServerLocator.Command c) {
-                File exe = c.path().toFile();
-                // A plugin zip may lose the executable bit.
-                if (!exe.canExecute()) exe.setExecutable(true);
+                File exe = runnable(c);
                 GeneralCommandLine line = new GeneralCommandLine(exe.getAbsolutePath());
                 // The project's folder, when it is on disk: a working directory
                 // that does not exist stops the process from starting.

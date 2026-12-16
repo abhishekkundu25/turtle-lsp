@@ -18,7 +18,7 @@ plain JUnit tests (`ServerLocatorTest`) and one IDE test class on
 `windows-latest`, and add it to the `ci-ok` list (~:753-772).
 
 **Blocked by:** 12 and 15 (lock only: `build.gradle.kts` and
-`ServerLocatorTest.java`). **Status:** todo. **Size:** S (about 5 lines of
+`ServerLocatorTest.java`). **Status:** done. **Size:** S (about 5 lines of
 Gradle; about 30 lines of workflow).
 
 Files: `editors/jetbrains/build.gradle.kts` (~:146-158, ~:179), `.github/workflows/ci.yml` (a new job beside `jetbrains`, and `ci-ok`), `editors/jetbrains/src/test/java/io/github/abhishekkundu25/turtlelsp/ServerLocatorTest.java` (a Windows case).

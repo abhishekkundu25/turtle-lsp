@@ -18,7 +18,7 @@
   quote on Windows) ends discovery with an exception. A malformed configured
   path is an error that names it; a malformed `PATH` entry is skipped.
 
-**Blocked by:** 12 (lock only: `ServerLocatorTest.java`). **Status:** todo.
+**Blocked by:** 12 (lock only: `ServerLocatorTest.java`). **Status:** done.
 **Size:** S (about 30 lines).
 
 Files: `ServerLocator.java` (~:36-58), `TurtleLanguageServerFactory.java` (~:56-66), `editors/jetbrains/src/test/java/io/github/abhishekkundu25/turtlelsp/ServerLocatorTest.java`.

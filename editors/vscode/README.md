@@ -112,7 +112,7 @@ with these limits:
 - The extension does not fetch `owl:imports` from the web.
 - It reads at most 2,000 files and 50 MB of RDF, and says how many files it read.
 - It reads `turtle-lsp.json` only at the root of the first folder (with the same limits and warnings as on the desktop).
-- It reads a folder you add after the start only after **Turtle: Restart Language Server**.
+- It reads a folder you add after the start only after **Turtle: Restart Language Server**, which also drops the files of a folder you removed.
 - `turtle.server.path` does not apply.
 
 ## Other editors

@@ -6,7 +6,8 @@
 -- (Cargo.toml), checked against that release's SHA256SUMS and, when the `gh`
 -- command is installed, against the release's build attestation. A machine
 -- with no release download for it (or no such release yet) builds the server
--- with cargo instead. The old binary stays until the new one is complete.
+-- with cargo instead. The old binary stays until the new one is complete and
+-- has run here.
 -- TURTLE_LSP_RELEASE_URL replaces the release's download URL (for tests and
 -- mirrors); downloads from it are not held to https or attested.
 
@@ -28,11 +29,14 @@ end
 -- Time limits in milliseconds: nothing here may hang an install for ever.
 local LIMIT = { download = 300000, hash = 60000, extract = 120000, verify = 120000, build = 1800000, probe = 10000 }
 
--- Runs `cmd`, killing it after `limit`; returns vim.system's result.
+-- Runs `cmd`, killing it after `limit`; returns vim.system's result. A
+-- command stopped by a signal (its exit code can be 0) is an error.
 local function exec(cmd, limit, opts)
   local r = vim.system(cmd, vim.tbl_extend("force", { text = true, timeout = limit }, opts or {})):wait()
   if r.code == 124 and r.signal ~= 0 then
     error(table.concat(cmd, " ") .. " did not finish within " .. math.floor(limit / 1000) .. " s", 0)
+  elseif r.signal ~= 0 then
+    error(table.concat(cmd, " ") .. " was stopped by signal " .. r.signal, 0)
   end
   return r
 end
@@ -57,18 +61,15 @@ local function version()
   error("no version in Cargo.toml", 0)
 end
 
--- The release asset for this machine, if there is one.
+-- The release asset for this machine, if there is one
+-- (test/fixtures/release-targets.json lists them).
 local function asset()
   local u = vim.uv.os_uname()
-  local os_name, arch = u.sysname, u.machine
-  local arm = arch == "arm64" or arch == "aarch64"
-  local x64 = arch == "x86_64" or arch == "AMD64" or arch == "x64"
-  if os_name == "Darwin" then
-    return arm and "turtle-lsp-darwin-arm64.tar.gz" or x64 and "turtle-lsp-darwin-x64.tar.gz" or nil
-  elseif os_name == "Linux" then
-    return arm and "turtle-lsp-linux-arm64.tar.gz" or x64 and "turtle-lsp-linux-x64.tar.gz" or nil
-  elseif windows then
-    return x64 and "turtle-lsp-win32-x64.zip" or nil
+  local m = u.machine:lower()
+  local arch = (m == "arm64" or m == "aarch64") and "arm64" or (m == "x86_64" or m == "amd64" or m == "x64") and "x64"
+  local os_name = windows and "win32" or ({ Darwin = "darwin", Linux = "linux" })[u.sysname]
+  if arch and os_name then
+    return "turtle-lsp-" .. os_name .. "-" .. arch .. (windows and ".zip" or ".tar.gz")
   end
 end
 
@@ -124,13 +125,21 @@ local function attest(archive)
   say("build attestation verified")
 end
 
--- Moves the finished binary into bin/, replacing the old one only now.
+-- Moves the finished binary into bin/, replacing the old one only now and
+-- only with one that runs here. Returns what its --version printed.
 local function install(from)
+  -- A binary for another machine does not even start (ENOEXEC).
+  local started, probe = pcall(exec, { from, "--version" }, LIMIT.probe)
+  if not started or probe.code ~= 0 then
+    local why = started and "--version exited " .. probe.code or tostring(probe)
+    error("the new " .. exe .. " does not run on this machine (" .. why .. "); the installed server is unchanged", 0)
+  end
   local to = root .. "/bin/" .. exe
   local ok, err = vim.uv.fs_rename(from, to)
   if not ok then
     error("could not replace " .. to .. ": " .. tostring(err) .. " (is the server running? stop it and try again)", 0)
   end
+  return vim.trim(probe.stdout ~= "" and probe.stdout or probe.stderr)
 end
 
 -- A directory under bin/ for this run's downloads and extraction.
@@ -140,8 +149,8 @@ local function scratch()
   return dir
 end
 
--- The release's server into bin/. Returns true, or false and the reason when
--- there is no download for this machine's release.
+-- The release's server into bin/. Returns its version, or false and the
+-- reason when there is no download for this machine's release.
 local function download()
   local name = asset()
   if not name then
@@ -171,15 +180,16 @@ local function download()
     attest(archive)
     local out = tmp .. "/out"
     vim.fn.mkdir(out, "p")
-    run({ "tar", "-xf", archive, "-C", out }, LIMIT.extract)
+    -- Windows' own tar: Git's GNU tar, often first on PATH, cannot read a zip.
+    local tar = windows and (os.getenv("SystemRoot") or "C:\\Windows") .. "\\System32\\tar.exe" or "tar"
+    run({ tar, "-xf", archive, "-C", out }, LIMIT.extract)
     if vim.fn.filereadable(out .. "/" .. exe) ~= 1 then
       error(name .. " has no " .. exe, 0)
     end
     if not windows then
       vim.uv.fs_chmod(out .. "/" .. exe, tonumber("755", 8))
     end
-    install(out .. "/" .. exe)
-    return true
+    return install(out .. "/" .. exe)
   end)
   vim.fn.delete(tmp, "rf")
   if not ok then
@@ -197,10 +207,23 @@ local function build(reason)
     )
   end
   say((reason and reason .. "; " or "") .. "building with cargo (a few minutes)")
-  run({ "cargo", "build", "--release", "--locked" }, LIMIT.build, { cwd = root })
+  -- The binary where Cargo put it (CARGO_TARGET_DIR, build.target-dir, a
+  -- target triple), as its JSON messages name it.
+  local out = run({ "cargo", "build", "--release", "--locked", "--message-format=json-render-diagnostics" }, LIMIT.build, { cwd = root })
+  local built
+  for line in vim.gsplit(out, "\n", { plain = true }) do
+    local ok, m = pcall(vim.json.decode, line)
+    if ok and type(m) == "table" and m.reason == "compiler-artifact" and type(m.executable) == "string"
+      and m.target.name == "turtle-lsp" and vim.tbl_contains(m.target.kind, "bin") then
+      built = m.executable
+    end
+  end
+  if not built then
+    error("cargo build named no turtle-lsp binary", 0)
+  end
   vim.fn.mkdir(root .. "/bin", "p")
-  local built = root .. "/target/release/" .. exe
-  local staged = root .. "/bin/." .. exe .. ".new"
+  -- Ends in .exe on Windows, so that it runs for the probe.
+  local staged = root .. "/bin/.new-" .. exe
   local ok, err = vim.uv.fs_copyfile(built, staged)
   if not ok then
     os.remove(staged)
@@ -209,16 +232,13 @@ local function build(reason)
   if not windows then
     vim.uv.fs_chmod(staged, tonumber("755", 8))
   end
-  local installed, why = pcall(install, staged)
+  local installed, res = pcall(install, staged)
   os.remove(staged)
   if not installed then
-    error(why, 0)
+    error(res, 0)
   end
+  return res
 end
 
-local ok, why = download()
-if not ok then
-  build(why)
-end
-local v = exec({ root .. "/bin/" .. exe, "--version" }, LIMIT.probe)
-say("installed " .. vim.trim(v.stdout ~= "" and v.stdout or v.stderr))
+local installed, why = download()
+say("installed " .. (installed or build(why)))

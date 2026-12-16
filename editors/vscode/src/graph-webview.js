@@ -5,26 +5,17 @@
 import { createGraphView } from "../../../web/app/graph/view.js"
 import "../../../web/app/graph/graph.css"
 import "./graph-webview.css"
+import { pageRequests } from "./graph-requests.js"
 
 const vscode = acquireVsCodeApi()
-const pending = new Map()
-const diagnostics = new Map()
-let nextId = 0
-
-function request(method, params) {
-  const id = ++nextId
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject })
-    vscode.postMessage({ type: "request", id, method, params })
-  })
-}
+const requests = pageRequests((m) => vscode.postMessage(m))
 
 const container = document.getElementById("graph")
 const view = createGraphView({
   container,
-  request,
+  request: requests.request,
   reveal: (uri, range) => vscode.postMessage({ type: "reveal", uri, range }),
-  diagnostics: (uri) => diagnostics.get(uri) ?? [],
+  diagnostics: requests.diagnostics,
   store: {
     get: (key) => vscode.getState()?.[key],
     set: (key, value) => vscode.setState({ ...vscode.getState(), [key]: value }),
@@ -53,12 +44,7 @@ new MutationObserver(() => {
 window.addEventListener("message", (event) => {
   const m = event.data
   if (m?.type === "response") {
-    const p = pending.get(m.id)
-    if (!p) return
-    pending.delete(m.id)
-    for (const [uri, list] of Object.entries(m.diagnostics ?? {})) diagnostics.set(uri, list)
-    if (m.error) p.reject(new Error(m.error))
-    else p.resolve(m.result)
+    requests.receive(m)
   } else if (m?.type === "refresh") {
     view.refresh()
   } else if (m?.type === "theme") {

@@ -36,8 +36,8 @@ const REASONING_LABELS = { off: "Off", default: "Default rules", complete: "Comp
  *   | { kind: "error", message: string, at: string | undefined }} Table
  * @typedef {{ column: number, descending: boolean }} Sort
  * @typedef {{ type: "ready" } | { type: "rerun", reasoning: Reasoning }
- *   | { type: "copy", order: number[] | undefined }
- *   | { type: "export", format: "csv" | "json", order: number[] | undefined }
+ *   | { type: "copy", view: number, order: number[] | undefined }
+ *   | { type: "export", view: number, format: "csv" | "json", order: number[] | undefined }
  *   | { type: "drawn", status: string }} Message
  */
 
@@ -163,11 +163,11 @@ export function parseMessage(m) {
     }
     case "copy": {
       const o = parseOrder(m.order)
-      return o.ok ? { type: "copy", order: o.order } : undefined
+      return o.ok && isCount(m.view) ? { type: "copy", view: m.view, order: o.order } : undefined
     }
     case "export": {
       const o = parseOrder(m.order)
-      return o.ok && (m.format === "csv" || m.format === "json") ? { type: "export", format: m.format, order: o.order } : undefined
+      return o.ok && isCount(m.view) && (m.format === "csv" || m.format === "json") ? { type: "export", view: m.view, format: m.format, order: o.order } : undefined
     }
     case "drawn":
       return typeof m.status === "string" ? { type: "drawn", status: m.status } : undefined
@@ -493,6 +493,8 @@ function mount() {
   const root = document.getElementById("results")
   /** @type {View} */
   let view = { phase: "running" }
+  // The host's number for `view`, sent back with Copy and Export.
+  let number = 0
   /** @type {Sort | undefined} */
   let sort = api.getState()?.sort
   const currentOrder = () => (view.result && view.result.answer.kind !== "ask" ? order(tableOf(view.result.answer, view.result.prefixes), sort) : undefined)
@@ -517,8 +519,8 @@ function mount() {
     }
     const action = button.dataset.action
     if (action === "rerun") api.postMessage({ type: "rerun", reasoning: root.querySelector("#reasoning").value })
-    else if (action === "copy") api.postMessage({ type: "copy", order: currentOrder() })
-    else if (action === "export-csv" || action === "export-json") api.postMessage({ type: "export", format: action.slice(7), order: currentOrder() })
+    else if (action === "copy") api.postMessage({ type: "copy", view: number, order: currentOrder() })
+    else if (action === "export-csv" || action === "export-json") api.postMessage({ type: "export", view: number, format: action.slice(7), order: currentOrder() })
   })
   root.addEventListener("change", (e) => {
     if (e.target.id === "reasoning") api.postMessage({ type: "rerun", reasoning: e.target.value })
@@ -526,6 +528,7 @@ function mount() {
   window.addEventListener("message", (e) => {
     if (e.data?.type !== "show") return
     view = e.data.view
+    number = e.data.number
     draw()
   })
   draw()

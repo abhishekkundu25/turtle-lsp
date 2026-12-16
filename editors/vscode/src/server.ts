@@ -156,3 +156,13 @@ export function planWorkspace(folders: readonly FolderUri[]): WorkspacePlan {
     notice: { message, browserUrl, ...(cloneUrl ? { cloneUrl } : {}) },
   }
 }
+
+/**
+ * Whether the server started for the folders `before` must restart for the
+ * folders `after`: it reads its roots once, when it starts. So when the
+ * ordered list of folders on disk changes, or whether a server runs at all.
+ */
+export function restartFor(before: readonly FolderUri[], after: readonly FolderUri[]): boolean {
+  const onDisk = (folders: readonly FolderUri[]) => JSON.stringify(folders.filter((f) => f.scheme === "file").map((f) => [f.authority, f.path]))
+  return onDisk(before) !== onDisk(after) || planWorkspace(before).runServer !== planWorkspace(after).runServer
+}

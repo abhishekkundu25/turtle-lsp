@@ -13,7 +13,7 @@ keep that string for phase changes and for "ready"; write an export from a
 background task. What is shown and what is exported do not change.
 
 **Blocked by:** 10 (lock: `QueryResults.java`, the same completion path).
-**Status:** todo. **Size:** S to M (about 60 lines).
+**Status:** done. **Size:** S to M (about 60 lines).
 
 Files: `QueryResults.java` (~:205-275, ~:304-356), `JcefResultsView.java` (~:68-70), `IdeFeaturesTest.java`.
 
@@ -21,3 +21,14 @@ Files: `QueryResults.java` (~:205-275, ~:304-356), `JcefResultsView.java` (~:68-
 - [ ] The view receives the same content as before for a small and a large result (`RecordingView`, ~:684-713, compares it with a literal for the small one), and a rerun shows the old result while the new one runs, as today.
 - [ ] `testAnExportOfALargeResultIsWrittenWhole`: the exported file's bytes equal the server's rows, and the EDT wait bound above holds during the export.
 - [ ] `(cd editors/jetbrains && ./gradlew --no-daemon test)`.
+
+**Measured** (macOS, Apple silicon, loaded by other builds; headless IDE,
+a recording page that builds the script text as `JcefResultsView` does;
+best of three): the longest EDT wait while a 100,000-row result is shown
+was 122 ms on `main` (runs: 134, 122, 179) and 27 ms after (runs: 28, 37,
+32, 27). While it is exported: 21 ms after (runs: 32, 22, 21); `main` has no
+hook for the save dialog, so it has no figure. The 100,000 rows come from a
+fake server behind the lookup hook of ticket 10, in the form LSP4IJ hands
+over (Gson's maps, lists and doubles): the real server answers at most
+`query.maxRows` rows (1,000 by default), which only the client's settings
+can raise.

@@ -16,7 +16,7 @@
   it loads and sends it with each request; the host echoes it (`answer`,
   `graph.ts` ~:124-145); the page ignores an answer with another token.
 
-**Blocked by:** 01 (the stand-in, for the host half). **Status:** todo.
+**Blocked by:** 01 (the stand-in, for the host half). **Status:** done.
 **Size:** S (about 25 lines).
 
 Files: `editors/vscode/src/graph.ts` (~:124-156), `editors/vscode/src/graph-webview.js` (~:9-20, ~:53-67), `editors/vscode/test/graph.test.mjs` (new), `editors/vscode/test/suite.cjs`.

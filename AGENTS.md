@@ -86,6 +86,18 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
 (cd editors/vscode && npm run build && timeout 120 npm run test:web)  # the browser entry in VS Code for the Web; needs web/build.mjs first and Google Chrome
 ```
 
+- The VS Code Node tests load the extension's own source through
+  `editors/vscode/test/host.mjs`, a stand-in for the `vscode` module whose
+  fakes hold any asynchronous call until the test settles it. Test a race
+  of the extension there, not with timers.
+  `editors/vscode/test/lifecycle-orders.test.mjs` runs every order in which
+  the completions of a flow can come; a new flow goes there too.
+- The Neovim tests (`test/nvim.test.mjs`, `test/nvim-plugin.test.mjs`) run
+  the `nvim` on `PATH`; CI runs them on Neovim 0.12.6, and on Linux also on
+  0.11.7. The JetBrains tests (`editors/jetbrains`, `./gradlew test`, JDK
+  21) download an IDE, so they are CI's: the `jetbrains` job on Linux and
+  `jetbrains-windows` on Windows.
+
 - Name a wall-clock lib test `timing_…`: CI runs those serially, apart
   from the parallel run. CI's Tests, VS Code and Browser jobs build without
   fat LTO; a nightly run (`schedule` in `ci.yml`) builds with the shipped
@@ -156,7 +168,13 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
    script again. Read the removed terms it prints against the publisher's
    release notes. A term the publisher's file lacks goes in
    `data/vocab-patches.tsv` with its reason, never in an extract.
-5. Push the tag `vX.Y.Z` on a commit of `main` whose CI passed. The release
+5. A target added to or removed from the release goes first in
+   `test/fixtures/release-targets.json`, the one list of the archives a
+   release publishes. `test/release-targets.test.mjs` then fails for each
+   place that chooses an archive and disagrees (`release.yml`, `build.lua`,
+   `install.sh`, `install.ps1`), and `ServerLocatorTest` for the JetBrains
+   plugin.
+6. Push the tag `vX.Y.Z` on a commit of `main` whose CI passed. The release
    workflow publishes to the Marketplace from the GitHub environment
    `release`, which must hold the `VSCE_PAT` secret, and to Open VSX and
    JetBrains Marketplace when the repository variables `OVSX_PUBLISH` and

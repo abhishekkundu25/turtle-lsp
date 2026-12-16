@@ -65,7 +65,7 @@ final class JcefResultsView implements ResultsView {
     }
 
     @Override
-    public void show(@NotNull JsonObject view) {
+    public void show(@NotNull String view) {
         run("window.__turtleShow && window.__turtleShow(" + view + ")");
     }
 

@@ -18,7 +18,7 @@ run. The panel already numbers its runs (`runs`; `finish`, `fail` and
   Copy and Export; `parseMessage` (~:155-177) reads it; the host acts only
   when it is the number of the view on screen.
 
-**Blocked by:** 01 (the stand-in, for `B2/T8/b2-T8-12`). **Status:** todo.
+**Blocked by:** 01 (the stand-in, for `B2/T8/b2-T8-12`). **Status:** done.
 **Size:** S (about 25 lines).
 
 Files: `editors/vscode/src/query-results.ts` (~:77-102, ~:177-237), `editors/vscode/src/query-results-view.js` (~:155-177, ~:518-530), `editors/vscode/test/query-results.test.mjs`, `editors/vscode/test/query-results-panel.test.mjs` (new), `editors/vscode/test/suite.cjs`.

@@ -142,10 +142,9 @@ val queryResultsPage = tasks.register<Copy>("queryResultsPage") {
 sourceSets.main { resources.srcDir(queryResultsPage.map { queryResults.get() }) }
 
 val serverDir = providers.gradleProperty("serverDir").orElse("")
-// The server the tests start: the one this repository builds, or -PtestServer.
-val testServer = providers.gradleProperty("testServer")
-    .orElse(rootDir.resolve("../../target/release/turtle-lsp").absolutePath)
-// This machine's folder under server/, named as ServerLocator.platform names it.
+// This machine's folder under server/, named as ServerLocator.platform names
+// it, and the server's file name there (test/release-targets.test.mjs holds
+// both to test/fixtures/release-targets.json).
 val hostPlatform = run {
     val os = System.getProperty("os.name").lowercase()
     val arch = System.getProperty("os.arch")
@@ -156,6 +155,10 @@ val hostPlatform = run {
     }
     "$o-" + (if (arch == "aarch64" || arch == "arm64") "arm64" else "x64")
 }
+val hostExe = if (hostPlatform.startsWith("win32")) "turtle-lsp.exe" else "turtle-lsp"
+// The server the tests start: the one this repository builds, or -PtestServer.
+val testServer = providers.gradleProperty("testServer")
+    .orElse(rootDir.resolve("../../target/release/$hostExe").absolutePath)
 
 tasks {
     // Every sandbox (buildPlugin's, runIde's, the tests') gets the grammars,
@@ -176,7 +179,7 @@ tasks {
     prepareTestSandbox {
         // Plain values, not the script's: the configuration cache keeps them.
         val platform = hostPlatform
-        val exe = if (platform.startsWith("win32")) "turtle-lsp.exe" else "turtle-lsp"
+        val exe = hostExe
         from(testServer) {
             into(pluginName.map { "$it/server/$platform" })
             rename { exe }
@@ -190,7 +193,13 @@ tasks {
     }
     val testCacheDir = layout.buildDirectory.dir("tmp/turtle-lsp-cache")
     test {
+        // A failure in full, with its causes and stack: CI keeps no test reports.
+        testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
         systemProperty("turtle.lsp.test.server", testServer.get())
+        // The release's archive targets, which ServerLocatorTest holds ServerLocator to.
+        val releaseTargets = rootDir.resolve("../../test/fixtures/release-targets.json")
+        inputs.file(releaseTargets)
+        systemProperty("turtle.lsp.release.targets", releaseTargets.absolutePath)
         // Background tasks stay in the background, as in the IDE. In test mode the
         // platform runs them on the calling thread: LSP4IJ's task for the
         // server's $/progress then holds the message reader until the test ends.
