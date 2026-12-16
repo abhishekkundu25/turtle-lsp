@@ -26,7 +26,7 @@ class test the ticket or the oracle ticket names.
 | 04 | [One fixer per query; a stale SPARQL spelling fix does nothing](04-sparql-fixer.md) | `A1/A1/A1-13`, `B2/T3/b2-T3-10` | done | — | **`src/sparql/features/actions.rs`** (~:29-160), **`src/batch.rs`** (~:694-731), `src/sparql/features/mod.rs`, `test/sparql-actions.test.mjs` |
 | 05 | [An RDF fix needs the finding it was made for](05-live-finding.md) | `A1/A4/A4-13`, `B2/T3/b2-T3-1`, `B2/T3/b2-T3-2`, `B2/T3/b2-T3-3` | done | `json::path_to` (PR 01, ticket 06) | **`src/features/quickfix.rs`** (~:243-290, ~:505-533), **`src/features/diagnostics.rs`** (~:116-131, ~:181-187, ~:806-836), `test/unknown-term.test.mjs`, `test/label-lints.test.mjs` |
 | 06 | [An edit never changes what the file is read as; an empty Extract does nothing](06-kind-and-extract.md) | `B2/T3/b2-T3-6`, `B2/T3/b2-T3-7` | done | — (reads the file-kind table of PR 03) | **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, beside ~:627), **`src/features/quickfix.rs`** (~:386-400), `test/refactor.test.mjs`, `test/cli.test.mjs` |
-| 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | todo | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
+| 07 | [A JSON-LD rename collects each range once, in linear time](07-rename-changes.md) | `A1/A2/A2-15`, `A1/S3/S3-08` | done | — | **`src/features/navigation/jsonld.rs`** (~:108-170) |
 | 08 | [Import quick fixes for a whole document in linear time](08-fetch-actions.md) | `B2/T7/b2-T7-14` | todo | — | `src/imports/mod.rs` (~:613-640) |
 | 09 | [The fix oracle](09-fix-oracle.md) | — | todo | 01-06 | `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333) |
 | 10 | [Close-out, PR 08](10-close-out.md) | — | todo | 01-09 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
@@ -194,6 +194,14 @@ One implementer can take 01, 02, 03 in order; the others are independent.
   not `codeAction/resolve`: no lazily resolved action (Shorten all,
   Extract prefix) can make Turtle start as XML, so the resolve path has no
   case to show. `resolve` calls `keeps_kind` all the same.
+
+- **07, no field beside the list.** The spec puts a set of ranges per URI
+  beside the list in `Changes`. `navigation::rename` (PR 09's
+  `src/features/navigation.rs`) builds `Changes { by_uri }` by struct
+  literal, so a new field would edit PR 09's file. `Changes::push` takes all
+  the edits of one call and makes the range set once per call, seeded from
+  the edits already there; `push_spans` calls it once per file, so the URI
+  is resolved once. Same lookups, no new field.
 
 ## Coverage
 

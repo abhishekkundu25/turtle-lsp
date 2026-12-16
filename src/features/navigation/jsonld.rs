@@ -114,15 +114,33 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
+    /// Adds `edits` to those of `uri`. An edit one already there makes (the
+    /// same range and text) is that edit; `Err` for another text at a range
+    /// that has one: two readings of one place cannot both be written. The
+    /// ranges there are looked up in a set, made once per call.
     pub(crate) fn push(
         &mut self,
         uri: &str,
-        range: lsp_types::Range,
-        new_text: String,
+        edits: impl IntoIterator<Item = (lsp_types::Range, String)>,
     ) -> Result<(), String> {
-        let edits = self.by_uri.entry(super::edited_uri(uri)?).or_default();
-        if !edits.iter().any(|e| e.range == range) {
-            edits.push(TextEdit { range, new_text });
+        let list = self.by_uri.entry(super::edited_uri(uri)?).or_default();
+        let mut at: HashMap<lsp_types::Range, usize> =
+            list.iter().enumerate().map(|(i, e)| (e.range, i)).collect();
+        for (range, new_text) in edits {
+            match at.get(&range) {
+                Some(&i) if list[i].new_text == new_text => {}
+                Some(&i) => {
+                    return Err(format!(
+                        "can't rename in {}: one place would get two texts, '{}' and '{new_text}'",
+                        super::shown(uri),
+                        list[i].new_text
+                    ));
+                }
+                None => {
+                    at.insert(range, list.len());
+                    list.push(TextEdit { range, new_text });
+                }
+            }
         }
         Ok(())
     }
@@ -159,14 +177,10 @@ impl Changes {
         }
         let lines = crate::analysis::LineIndex::new(text);
         let pos = |o| crate::analysis::position_in(&lines, text, enc, o);
-        for (span, t) in edits {
-            self.push(
-                uri,
-                lsp_types::Range::new(pos(span.start), pos(span.end)),
-                t,
-            )?;
-        }
-        Ok(())
+        let ranges = edits
+            .into_iter()
+            .map(|(span, t)| (lsp_types::Range::new(pos(span.start), pos(span.end)), t));
+        self.push(uri, ranges)
     }
 }
 
@@ -501,6 +515,82 @@ mod tests {
         assert_eq!(
             apply(ctx, &changes.values().next().unwrap()[..]),
             r#"{"@context": {"label": "http://ex.org/name"}}"#
+        );
+    }
+    /// One range gets one edit: the same edit twice is one, and two texts
+    /// for one range are an error, not the first kept in silence.
+    #[test]
+    fn two_texts_for_one_range_are_an_error() {
+        let uri = "file:///w/a.jsonld";
+        let range = |from: u32, to: u32| {
+            lsp_types::Range::new(
+                lsp_types::Position::new(0, from),
+                lsp_types::Position::new(0, to),
+            )
+        };
+        let mut changes = Changes::default();
+        let edit = |from, to, text: &str| [(range(from, to), text.to_string())];
+        changes.push(uri, edit(1, 5, "label")).unwrap();
+        changes.push(uri, edit(1, 5, "label")).unwrap();
+        changes.push(uri, edit(8, 9, "x")).unwrap();
+        let texts = |c: &Changes| -> Vec<String> {
+            let edits = c.by_uri.values().flatten();
+            edits.map(|e| e.new_text.clone()).collect()
+        };
+        assert_eq!(texts(&changes), ["label", "x"]);
+        let refused = changes.push(uri, edit(1, 5, "title")).unwrap_err();
+        assert_eq!(
+            refused,
+            "can't rename in /w/a.jsonld: one place would get two texts, 'label' and 'title'"
+        );
+        assert_eq!(texts(&changes), ["label", "x"]);
+    }
+
+    /// A1/A2/A2-15 (and A1/S3/S3-08): renaming a term with N uses in one
+    /// file takes time in proportion to N: each edit's range is looked up
+    /// in a set, not among all the edits before it. Double the uses, at
+    /// most 2.2 times the time plus 5 ms; the best of three runs each,
+    /// taken in turn. N is 10,000, one use per line (a 0.5 MB text).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_rename_with_many_uses_in_one_file_is_linear() {
+        use crate::features::navigation::{PrefixScope, RdfXml, rename};
+        let run = |n: usize| {
+            let uses: String = (0..n)
+                .map(|i| format!(",\n{{\"@id\": \"http://ex.org/{i}\", \"name\": \"n\"}}"))
+                .collect();
+            let text = format!(
+                "{{\"@context\": {{\"name\": \"http://ex.org/name\"}}, \"@graph\": [{{}}{uses}]}}"
+            );
+            let a = Analysis::with_syntax(
+                "file:///w/a.jsonld".into(),
+                &text,
+                Arc::default(),
+                true,
+                Syntax::JsonLd,
+            );
+            let pos = a.position(Encoding::Utf16, text.find("name").unwrap() as u32 + 1);
+            let scope = PrefixScope {
+                file: None,
+                file_of: &mut |_| None,
+            };
+            let k = Knowledge::default();
+            let start = std::time::Instant::now();
+            let edit = rename(&a, &k, Encoding::Utf16, pos, "label", scope, RdfXml::Edit).unwrap();
+            let took = start.elapsed().as_secs_f64();
+            let edits: usize = edit.changes.unwrap().values().map(Vec::len).sum();
+            assert_eq!(edits, n + 1);
+            took
+        };
+        let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..3 {
+            small = small.min(run(10_000));
+            big = big.min(run(20_000));
+        }
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "10,000 uses: {small:.3}s, 20,000 uses: {big:.3}s, ratio {:.2}",
+            big / small
         );
     }
 }
