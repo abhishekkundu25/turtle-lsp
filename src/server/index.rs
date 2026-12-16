@@ -24,6 +24,10 @@ pub(super) struct Index {
     reparsed_tx: Sender<Reparsed>,
     #[cfg(not(target_arch = "wasm32"))]
     reparsed_rx: Receiver<Reparsed>,
+    /// The reparses started whose result was not received yet: each sends
+    /// one message, also when it fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    in_flight: usize,
 }
 
 impl Index {
@@ -37,6 +41,8 @@ impl Index {
             reparsed_tx,
             #[cfg(not(target_arch = "wasm32"))]
             reparsed_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            in_flight: 0,
         }
     }
 
@@ -87,9 +93,29 @@ impl Index {
         self.reparsed_rx.clone()
     }
 
-    /// Where a thread sends the files it parsed again.
+    /// A reparse starts: where its thread sends the files it parsed again,
+    /// or why it could not. It sends once.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn reparsed_sender(&self) -> Sender<Reparsed> {
+    pub(super) fn reparse_started(&mut self) -> Sender<Reparsed> {
+        self.in_flight += 1;
         self.reparsed_tx.clone()
+    }
+
+    /// A receive on [`Index::reparsed`] gave the result of a reparse.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn reparse_landed(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+
+    /// Wait for the result of a reparse in flight; `None` at once when
+    /// there is none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn wait_reparsed(&mut self) -> Option<Reparsed> {
+        if self.in_flight == 0 {
+            return None;
+        }
+        let done = self.reparsed_rx.recv().ok();
+        self.reparse_landed();
+        done
     }
 }

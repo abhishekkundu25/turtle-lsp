@@ -250,6 +250,9 @@ pub(crate) struct Workspace {
     /// before one asked for contexts its record did not hold yet
     /// ([`Workspace::add_reparsed`]).
     context_changes: u64,
+    /// The open context files edited since their closed users were parsed
+    /// ([`Workspace::settle_contexts`]), by key.
+    unsettled_contexts: rustc_hash::FxHashSet<String>,
     /// What changed on disk since the workspace was created, kept until the
     /// initial index is merged (see [`Workspace::expect_initial_index`]).
     touched: Option<Touched>,
@@ -515,8 +518,10 @@ impl Workspace {
     /// due for diagnostics. An edit to a prefixes.ttl analyzes the open
     /// documents below it again, when it changes a prefix, and changes
     /// knowledge; the indexed files read the saved file, and follow when it
-    /// is saved or closed (re-reading the workspace per keystroke stalls). An edit to a context file analyzes the open
-    /// documents that use it again.
+    /// is saved or closed (re-reading the workspace per keystroke stalls).
+    /// An edit to a context file analyzes the open documents that use it
+    /// again; the indexed ones follow when a request reads them
+    /// ([`Workspace::settle_contexts`]).
     pub(crate) fn change_doc(
         &mut self,
         uri: &str,

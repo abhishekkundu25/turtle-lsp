@@ -166,12 +166,7 @@ fn a_file_the_index_read_with_old_prefixes_is_parsed_again_after_the_merge() {
     std::fs::write(&prefixes, "@prefix ex: <http://new.example/ns#> .\n").unwrap();
     s.watched_files_changed(vec![event(&prefixes, FileChangeType::CHANGED)]);
     s.merge_index(Ok(files));
-    let done = s
-        .index
-        .reparsed()
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the merge left a.ttl to parse again");
-    s.reindexed(done);
+    // The request waits for the parse that the merge started.
     let answer = s
         .request(Request::new(
             1.into(),

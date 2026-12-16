@@ -1036,6 +1036,37 @@ test("renaming a term of a workspace context file renames it there and in the do
   assert.equal(F.applyEdits(F.USES_CTX_FILE, changes[uri]), F.USES_CTX_FILE.replace('"nickname":', '"alias":'))
 })
 
+// B2/T1/b2-T1-12: one unsaved space in a shared context moves the term's key,
+// and the closed documents that use the context were parsed before it.
+test("renaming a term in a context with an unsaved edit renames it in the closed files that use the context", { timeout: 25_000 }, async (t) => {
+  const context = '{"@context":{"name":"urn:p"}}'
+  const user = '{"@context":"context.jsonld","@id":"urn:s","name":"Alice"}'
+  const dir = workspace(t, { "context.jsonld": context, "closed.jsonld": user, "open.jsonld": user }, { remove: false })
+  const at = (name) => uriOf(path.join(dir, name))
+  const server = await startServer({ cwd: dir })
+  t.after(async () => {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  await server.request("workspace/symbol", { query: "" })
+  server.open(at("context.jsonld"), context, "jsonld")
+  server.open(at("open.jsonld"), user, "jsonld")
+  await server.diagnosticsFor(at("open.jsonld"))
+  const unsaved = context.replace("{", "{ ")
+  server.change(at("context.jsonld"), unsaved)
+  const edit = await server.request("textDocument/rename", {
+    textDocument: { uri: at("context.jsonld") },
+    position: { line: 0, character: unsaved.indexOf("name") + 1 },
+    newName: "title",
+  })
+  const changes = changesOf(edit)
+  const renamed = (name, text) => F.applyEdits(text, changes[at(name)] ?? [])
+  assert.equal(renamed("context.jsonld", unsaved), unsaved.replace("name", "title"))
+  for (const name of ["open.jsonld", "closed.jsonld"]) {
+    assert.equal(renamed(name, user), user.replace('"name"', '"title"'), name)
+  }
+})
+
 test("renaming an IRI out of @vocab writes the JSON-LD use as a compact IRI", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
   const edit = await s.request("textDocument/rename", { textDocument: { uri }, position: F.inside(F.EDIT_ANN_TYPE, 1), newName: "foaf:Gizmo" })

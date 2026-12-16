@@ -2,9 +2,9 @@
 //! contexts each document asked for, and the documents analyzed or parsed
 //! again when a context changes.
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::Effects;
-use super::{Doc, DocKind, Workspace, canonical, file_key, is_view, path_to_uri, uri_to_path};
+use super::{
+    Doc, DocKind, Effects, Workspace, canonical, file_key, is_view, path_to_uri, uri_to_path,
+};
 use crate::jsonld::loader::{self, Bundled};
 use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::syntax::Syntax;
@@ -217,12 +217,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Whether any kept analysis asked for the context file `key`
-    /// ([`file_key`]).
-    pub(super) fn uses_context(&self, key: &str) -> bool {
-        !self.context_users(|u| u == key).is_empty()
-    }
-
     /// The JSON-LD context at `url` was fetched in the background (or the
     /// fetch failed): the documents that use it are analyzed or parsed
     /// again.
@@ -250,11 +244,52 @@ impl Workspace {
         if disk {
             self.context_changes += 1;
         }
+        // No document uses any context: nothing to look for, at a keystroke.
+        if self
+            .context_uses
+            .get_mut()
+            .is_ok_and(|uses| uses.is_empty())
+        {
+            return false;
+        }
         let key = file_key(url);
         // A use is recorded under the file the loader reads too. The changed
         // file's is asked for when the disk changed, not on a keystroke.
         let read = if disk { read_key(&key) } else { None };
-        self.contexts_changed(|u| u == key || read.as_deref() == Some(u), disk)
+        let used = self.contexts_changed(|u| u == key || read.as_deref() == Some(u), disk);
+        if disk {
+            self.unsettled_contexts.remove(&key);
+        } else if used {
+            // An unsaved edit: the closed users are parsed when asked for.
+            self.unsettled_contexts.insert(key);
+        }
+        used
+    }
+
+    /// Parse again the indexed documents that use an open context file
+    /// edited since they were parsed, with the buffer's text: before an
+    /// answer that reads them (a term's identity holds the span of its key
+    /// in the context). An edit does not do it: a keystroke in a context
+    /// file parses no closed file.
+    pub(crate) fn settle_contexts(&mut self) -> Effects {
+        if self.unsettled_contexts.is_empty() {
+            return Effects::default();
+        }
+        let keys = std::mem::take(&mut self.unsettled_contexts);
+        let closed: Vec<PathBuf> = self
+            .context_users(|u| keys.contains(u))
+            .into_iter()
+            .filter(|u| !self.open.contains_key(u) && self.disk.contains_key(u))
+            .filter_map(|u| uri_to_path(&u))
+            .collect();
+        if closed.is_empty() {
+            return Effects::default();
+        }
+        self.index_paths(closed);
+        Effects {
+            data: true,
+            ..Effects::knowledge()
+        }
     }
 
     /// [`Workspace::context_changed`] for every context URL that `wanted`

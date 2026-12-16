@@ -2313,6 +2313,43 @@ fn a_deleted_folder_takes_its_context_file_along() {
     assert_eq!(context_errors(&mut ws, &uri(&closed)).len(), 1);
 }
 
+/// B2/T1/b2-T1-12: an unsaved edit of an open context file analyzes its
+/// open users again and parses no closed file; the closed users are parsed
+/// with the buffer's text when a request that reads them asks, once.
+#[test]
+fn an_edit_to_an_open_context_parses_no_closed_file_until_asked() {
+    let root = TempDir::new("fx-context-settle");
+    let ctx = write(&root.0, "ctx.jsonld", &named_in("c"));
+    let closed = write(&root.0, "d.jsonld", &using("ctx.jsonld"));
+    let mut ws = Workspace::new(vec![root.0.clone()], PrefixMap::default());
+    ws.index_paths(vec![closed.clone()]);
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    let passes = || INDEX_PASSES.with(|c| c.get());
+    let before = passes();
+    let unsaved = vec![full(&named_in("c2"))];
+    ws.change_doc(&uri(&ctx), 2, unsaved, Encoding::Utf16);
+    assert_eq!(passes(), before, "an edit parsed a closed file");
+    let indexed =
+        |ws: &Workspace| predicates(&ws.indexed_analysis(&uri(&closed)).unwrap().parsed.triples);
+    assert_eq!(indexed(&ws), ["http://example.org/c#name"]);
+
+    assert_eq!(ws.settle_contexts(), knowledge_and_data());
+    assert_eq!(passes(), before + 1);
+    assert_eq!(indexed(&ws), ["http://example.org/c2#name"]);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+    assert_eq!(passes(), before + 1, "a second call parsed again");
+
+    // No document uses a context: an edit looks for none.
+    ws.close_doc(&uri(&ctx));
+    std::fs::write(&closed, r#"{"@id": "http://example.org/d"}"#).unwrap();
+    ws.files_changed(&[(closed, Change::Changed)]);
+    let before = passes();
+    ws.open_doc(uri(&ctx), named_in("c"), 1);
+    assert_eq!(ws.settle_contexts(), Effects::default());
+    assert_eq!(passes(), before);
+}
+
 /// JSON-LD documents that name one context file under different spellings
 /// (an escaped letter, on Windows a lower-case drive) all follow edits, a
 /// save and a close of the file under its canonical URI. A web context URL

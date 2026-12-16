@@ -460,7 +460,8 @@ impl Workspace {
             // differs from the file; once it is the file's text (the editor
             // read the file again), the closed users follow, as on a save.
             let saved = open.is_none_or(|d| {
-                self.uses_context(&key) && read_text(path).is_some_and(|t| t == d.text)
+                self.unsettled_contexts.contains(&key)
+                    && read_text(path).is_some_and(|t| t == d.text)
             });
             let open = open.is_some();
             if saved && self.context_changed(&key, true) {

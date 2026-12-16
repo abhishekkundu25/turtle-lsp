@@ -696,6 +696,7 @@ impl Server {
                 }
                 recv(self.index.reparsed()) -> done => {
                     if let Ok(done) = done {
+                        self.index.reparse_landed();
                         self.guarded("reindexing", |s| s.reindexed(done));
                     }
                     None
@@ -1236,7 +1237,8 @@ impl Server {
         let reader = self.ws.reader();
         #[cfg(not(target_arch = "wasm32"))]
         if self.spawn == Spawn::Thread {
-            let (tx, failed) = (self.index.reparsed_sender(), self.index.reparsed_sender());
+            let tx = self.index.reparse_started();
+            let failed = tx.clone();
             let started = self.spawn.run(
                 "reindex",
                 WORKER_STACK,
@@ -1462,6 +1464,21 @@ impl Server {
             let got = self.index.wait();
             self.index_arrived(got);
         }
+    }
+
+    /// A request that reads other files (rename, references, definition,
+    /// ...) must not answer from closed files as they were before a change
+    /// that reaches them: wait for the reparses in flight (their prefixes
+    /// changed) and merge them, and parse again the closed users of open
+    /// context files edited since. Requests that stay in one document do
+    /// not call this and do not wait.
+    fn settle_cross_file(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Some(done) = self.index.wait_reparsed() {
+            self.reindexed(done);
+        }
+        let fx = self.ws.settle_contexts();
+        self.apply(fx);
     }
 
     /// A document was opened or edited: act on what that means, and let
@@ -1692,6 +1709,7 @@ impl Server {
                 json(&hover)
             }
             GotoDefinition::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1700,6 +1718,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             GotoTypeDefinition::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1708,6 +1727,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             GotoImplementation::METHOD => {
+                self.settle_cross_file();
                 let p = params!(GotoDefinitionParams);
                 let at = p.text_document_position_params;
                 let locs = self
@@ -1716,6 +1736,7 @@ impl Server {
                 json(&locs.map(GotoDefinitionResponse::Array))
             }
             References::METHOD => {
+                self.settle_cross_file();
                 let p = params!(ReferenceParams);
                 let at = p.text_document_position;
                 json(&self.session().references(
@@ -1734,6 +1755,7 @@ impl Server {
                 )
             }
             PrepareRenameRequest::METHOD => {
+                self.settle_cross_file();
                 let p = params!(TextDocumentPositionParams);
                 match self
                     .session()
@@ -1744,6 +1766,7 @@ impl Server {
                 }
             }
             Rename::METHOD => {
+                self.settle_cross_file();
                 let p = params!(RenameParams);
                 let at = p.text_document_position;
                 match self
@@ -1762,6 +1785,7 @@ impl Server {
                 json(&syms.map(DocumentSymbolResponse::Nested))
             }
             WorkspaceSymbolRequest::METHOD => {
+                self.settle_cross_file();
                 let p = params!(WorkspaceSymbolParams);
                 json(&WorkspaceSymbolResponse::Flat(
                     self.session().workspace_symbols(&p.query),
@@ -1810,6 +1834,7 @@ impl Server {
                 )
             }
             TypeHierarchyPrepare::METHOD => {
+                self.settle_cross_file();
                 let p = params!(TypeHierarchyPrepareParams);
                 let at = p.text_document_position_params;
                 json(
@@ -1819,6 +1844,7 @@ impl Server {
                 )
             }
             TypeHierarchySupertypes::METHOD | TypeHierarchySubtypes::METHOD => {
+                self.settle_cross_file();
                 let item = params!(TypeHierarchySupertypesParams).item;
                 let mut s = self.session();
                 json(&if req.method == TypeHierarchySupertypes::METHOD {
