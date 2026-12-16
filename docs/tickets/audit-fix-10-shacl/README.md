@@ -16,7 +16,7 @@ earlier waves move some of them.
 | 03 | [Custom components: Core skipped, every value checked, messages inherited](03-custom-components.md) | `A1/S7/S7-2`, `A1/A4/A4-01`, `B1/S7/B1-S7-6`, `A1/S7/S7-5` | todo | 02 (lock) | **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` |
 | 04 | [Qualified sibling shapes are found once per parent](04-qualified-siblings.md) | `A1/A4/A4-12` | todo | 01 (lock) | **`src/shacl/validate.rs`** (`Compiler` ~:537-548, `qualified` ~:847-891, ~:1500), **`src/shacl/validate/tests.rs`** |
 | 05 | [A recursive shape gives one answer, in linear work](05-recursion.md) | `A1/S7/S7-1`, `B1/S7/B1-S7-1` | done | — | **`src/shacl/validate.rs`** (`Run` ~:940-985, `conforms` ~:1184-1204, `check` ~:1264-1323, root loop ~:2211), **`src/shacl/validate/tests.rs`** |
-| 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | todo | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
+| 06 | [A large valid workspace is not cut by the step budget](06-step-budget.md) | `B1/S7/B1-S7-5` | done | 05 | **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs`, **`src/shacl/validate/tests.rs`** |
 | 07 | [The shared shapes are compiled once for all datasets](07-compiled-shapes.md) | `A1/S7/S7-11`, `A1/S7/S7-12` | todo | 03, 04, 06, 18 (lock) | **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs`, **`src/features/shacl_validate.rs`** (`Shared`, `validate_unit` ~:424-536), **`src/shacl/validate/tests.rs`** |
 | 08 | [A result on a literal focus node is shown in the data file](08-literal-focus.md) | `A1/S7/S7-13` | done | — | **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`** |
 | 09 | [Completion reads shapes as the validator does](09-shape-facts.md) | `B2/T2/T2-08`, `B2/T2/T2-09`, `B2/T2/T2-13` | done | — | `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs`, `test/completion-ranking.test.mjs` |
@@ -232,6 +232,24 @@ Each has a recommendation the ticket is written for.
   fixture relied on an untyped class target. `model::subclasses` gives the
   classes in walk order, not as a set, so that the components keep their
   order.
+- **06:** a root focus node that uses up its shape checks stops its root
+  shape: the other focus nodes of that shape are not validated, and the
+  next root shape is (decision 10-B says "the next focus node"; user story
+  14 says "only that shape cut"). An exponential shape costs one
+  allowance per shape, not one per focus node: the CLI has no cancel, and
+  with 40,000,000 checks a focus node (what one whole validation had
+  before) N focus nodes would take N times about 3 s. The results of the
+  cut focus node are dropped, as for the step budget. The rows MinCount,
+  MaxCount and HasValue of `every_constraint_loop_is_metered` also change
+  to `Poll`: their input is 20,000 focus nodes, and their cost was the
+  shape check per focus node. `shape_checks_stop_at_the_step_budget` is
+  now `shape_checks_stop_at_the_allowance_of_the_focus_node`, with the
+  same poll count. The step failure's message says "of property paths and
+  constraints"; the new failure says "shape checks". The audit's input
+  (`audit3/repro/b1-S7/budget/gen.py 1000000 45`, `check .`, no-LTO
+  build): one `sh:minCount` violation on `ex:z` and no failure, 7.3 s
+  (base: the "40000000 steps" failure and no violation, 6.6 s; machine
+  load 60-70).
 
 ## Follow-ups
 

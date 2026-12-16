@@ -32,9 +32,10 @@
 //!   [`model::path`]) checks nothing and is unknown, with a [`Failure`] that
 //!   is an error;
 //! - a validation has a [`Budget`]: past its result cap it stops with
-//!   [`Report::capped`] set, past its steps (of path evaluation, one per
-//!   shape check, and of the constraints [`meter`] names) with a
-//!   [`Failure`];
+//!   [`Report::capped`] set, past its steps (of path evaluation and of the
+//!   constraints [`meter`] names) with a [`Failure`]. Each root focus node
+//!   has its own allowance of shape checks: one that uses it up stops its
+//!   root shape, with a [`Failure`], and the next root shape is validated;
 //! - an implicit class target is also taken from `owl:Class` (common in
 //!   ontologies that type their shapes' classes with OWL);
 //! - `sh:pattern` uses the `regex` crate (linear time); XPath's `x` flag
@@ -937,13 +938,15 @@ impl Compiler<'_, '_> {
 
 /// What one validation may spend before it stops: results kept, and steps:
 /// those of path evaluation (closure and sequence work, which a graph can
-/// make quadratic or worse), one per shape check (shape-valued constraints
-/// past the depth limit, never cached, can make those exponential), and
-/// those of constraints whose work can exceed their values (see [`meter`]).
+/// make quadratic or worse) and those of constraints whose work can exceed
+/// their values (see [`meter`]). Shape checks are counted per root focus
+/// node, as `checks`: shape-valued constraints that keep no answer can
+/// make those exponential, and a linear number of them is never cut.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Budget {
     pub(crate) results: usize,
     pub(crate) steps: u64,
+    pub(crate) checks: u64,
 }
 
 impl Default for Budget {
@@ -954,6 +957,7 @@ impl Default for Budget {
         Budget {
             results,
             steps: 40_000_000,
+            checks: 40_000_000,
         }
     }
 }
@@ -1023,9 +1027,13 @@ struct Run<'r, 'g, 'a> {
     stopped: bool,
     budget: Budget,
     steps: u64,
+    /// Shape checks the root focus node being validated may still make.
+    checks: u64,
     since_poll: u64,
     /// The step budget ran out.
     exhausted: bool,
+    /// The root focus node being validated ran out of shape checks.
+    cut: bool,
     /// Unknown answers met so far: each failure, depth cut and check of an
     /// incomplete shape. A check during which it moved is unknown, unless a
     /// logical constraint settled it ([`Run::settled`]).
@@ -1353,10 +1361,7 @@ impl Run<'_, '_, '_> {
         if self.halted() {
             return Verdict::Unknown;
         }
-        // Shape-valued constraints that check a shape directly
-        // (`sh:property`) keep no answer, so they can make checks
-        // exponential without a path step: each check is a step.
-        self.spend(1, si);
+        self.spend_check();
         if self.halted() {
             return Verdict::Unknown;
         }
@@ -1447,6 +1452,7 @@ impl Run<'_, '_, '_> {
     ) -> bool {
         crate::rdf::graph::clear_small(&mut self.unknown);
         self.again = false;
+        self.checks = self.budget.checks;
         let before = out.len();
         let mut sink = Sink::new(out, room).known(known);
         self.check(si, focus, &mut sink);
@@ -2288,8 +2294,10 @@ fn report_known(
         stopped: false,
         budget,
         steps: budget.steps,
+        checks: budget.checks,
         since_poll: 0,
         exhausted: false,
+        cut: false,
         unknowns: 0,
         failures: comp.failures,
         min_batch,
@@ -2356,11 +2364,18 @@ fn report_known(
             if run.stopped {
                 return None;
             }
-            if run.exhausted {
+            if run.exhausted || run.cut {
                 // The check ran out of steps part way: its values and the
                 // shapes it asked about are partial, so what it found may be
                 // false. The Cut failure says the rest is not validated.
                 out.truncate(before);
+            }
+            if run.cut {
+                // Its other focus nodes would likely cost as much: the next
+                // root shape is validated.
+                run.cut = false;
+                capped = false;
+                continue 'shapes;
             }
             if out.len() > before
                 && let Some(&from) = scope.as_ref().and_then(|s| s.reached_from.get(&focus))

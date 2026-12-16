@@ -876,6 +876,7 @@ fn skipped_sparql_rows_spend_steps() {
     let budget = Budget {
         steps: 50,
         results: 3,
+        ..Budget::default()
     };
     let r = bounded(&body, budget, || false).unwrap();
     assert!(cut_by_steps(&r), "{:?}", r.failures);
@@ -1734,8 +1735,7 @@ const XSD_INTEGER: &str = "<http://www.w3.org/2001/XMLSchema#integer>";
 enum Meter {
     /// Linear in its values: polled, never cut by the step budget.
     Poll,
-    /// Its work can exceed its values (or is a shape check a value): it
-    /// spends steps.
+    /// Its work can exceed its values: it spends steps.
     Charge,
 }
 
@@ -1758,8 +1758,8 @@ fn large(c: &C) -> (Meter, String) {
             on_values(&format!("sh:datatype {XSD_INTEGER}"), ints()),
         ),
         C::NodeKind(_) => (Poll, on_values("sh:nodeKind sh:Literal", ints())),
-        C::MinCount(_) => (Charge, on_focus_nodes("sh:minCount 1")),
-        C::MaxCount(_) => (Charge, on_focus_nodes("sh:maxCount 1")),
+        C::MinCount(_) => (Poll, on_focus_nodes("sh:minCount 1")),
+        C::MaxCount(_) => (Poll, on_focus_nodes("sh:maxCount 1")),
         C::Range(..) => (Poll, on_values("sh:minInclusive 0", ints())),
         C::MinLength(_) => (
             Poll,
@@ -1811,17 +1811,17 @@ fn large(c: &C) -> (Meter, String) {
                 format!("{}ex:x ex:q 1000000 .\n", ints()),
             ),
         ),
-        C::Not(_) => (Charge, on_values("sh:not ex:U", ints())),
-        C::And(_) => (Charge, on_values("sh:and ( ex:T )", ints())),
-        C::Or(_) => (Charge, on_values("sh:or ( ex:T )", ints())),
-        C::Xone(_) => (Charge, on_values("sh:xone ( ex:T )", ints())),
-        C::Node(_) => (Charge, on_values("sh:node ex:T", ints())),
+        C::Not(_) => (Poll, on_values("sh:not ex:U", ints())),
+        C::And(_) => (Poll, on_values("sh:and ( ex:T )", ints())),
+        C::Or(_) => (Poll, on_values("sh:or ( ex:T )", ints())),
+        C::Xone(_) => (Poll, on_values("sh:xone ( ex:T )", ints())),
+        C::Node(_) => (Poll, on_values("sh:node ex:T", ints())),
         C::Property(_) => (
-            Charge,
+            Poll,
             on_values("sh:property [ sh:path ex:r ; sh:maxCount 1 ]", ints()),
         ),
         C::Qualified { .. } => (
-            Charge,
+            Poll,
             on_values(
                 "sh:qualifiedValueShape ex:T ; sh:qualifiedMinCount 0",
                 ints(),
@@ -1834,7 +1834,7 @@ fn large(c: &C) -> (Meter, String) {
                 ints()
             ),
         ),
-        C::HasValue(_) => (Charge, on_focus_nodes("sh:hasValue 0")),
+        C::HasValue(_) => (Poll, on_focus_nodes("sh:hasValue 0")),
         C::In(_) => (
             Poll,
             on_values(&format!("sh:in ( {} )", lines(|i| format!("{i} "))), ints()),
@@ -1895,6 +1895,7 @@ fn every_constraint_loop_is_metered() {
     let budget = Budget {
         steps: 10_000,
         results: 3,
+        ..Budget::default()
     };
     let mut unmetered = Vec::new();
     for (component, meter, body) in rows {
@@ -1988,6 +1989,13 @@ fn cut_by_steps(r: &Report) -> bool {
         .any(|f| f.kind == FailureKind::Cut && f.message.contains("steps"))
 }
 
+/// A root focus node used up its shape checks.
+fn cut_by_checks(r: &Report) -> bool {
+    r.failures
+        .iter()
+        .any(|f| f.kind == FailureKind::Cut && f.message.contains("shape checks"))
+}
+
 /// The values not checked once the step budget ran out conformed to
 /// ex:T as far as sh:not could tell: a false violation for each.
 #[test]
@@ -2040,6 +2048,111 @@ fn results_before_the_step_budget_ran_out_are_kept() {
     assert!(cut_by_steps(&r), "{:?}", r.failures);
     // About two steps per focus node: some finished, each a true result.
     assert!((5..100).contains(&r.results.len()), "{}", r.results.len());
+}
+
+/// `n` instances of ex:C, each valid against a shape with 45 property
+/// shapes, then ex:d against a second shape it violates once.
+fn many_valid(n: usize) -> String {
+    let mut data = String::from("ex:S sh:targetClass ex:C .\n");
+    for k in 0..45 {
+        data.push_str(&format!(
+            "ex:S sh:property [ sh:path ex:p{k} ; sh:maxCount 1 ] .\n"
+        ));
+    }
+    data.push_str("ex:T sh:targetClass ex:D ; sh:property [ sh:path ex:q ; sh:minCount 1 ] .\nex:d a ex:D .\n");
+    for i in 0..n {
+        data.push_str(&format!("ex:i{i} a ex:C ; ex:p0 {i} .\n"));
+    }
+    data
+}
+
+/// 46,000 shape checks, each linear work: no step budget cuts them, and
+/// the shape after them is validated.
+#[test]
+fn a_large_valid_input_is_not_cut_by_the_step_budget() {
+    let budget = Budget {
+        steps: 10_000,
+        ..Budget::default()
+    };
+    let r = bounded(&many_valid(1_000), budget, || false).unwrap();
+    assert!(r.failures.is_empty(), "{:?}", r.failures);
+    assert_eq!(r.results.len(), 1);
+}
+
+/// A root focus node that uses up its shape checks is cut, with a failure
+/// on its root shape; the shapes after it are validated.
+#[test]
+fn an_exhausted_root_stops_only_itself() {
+    let mut body = String::from("ex:S0 sh:targetNode ex:x ; sh:not ex:S1 .\n");
+    for i in 1..3_000 {
+        let j = i + 1;
+        body.push_str(&format!(
+            "ex:S{i} sh:property ex:S{j} , ex:T{j} .\nex:T{i} sh:property ex:S{j} , ex:T{j} .\n"
+        ));
+    }
+    body.push_str("ex:Z sh:targetNode ex:y ; sh:property [ sh:path ex:q ; sh:minCount 1 ] .\n");
+    let budget = Budget {
+        steps: 100_000,
+        checks: 100_000,
+        ..Budget::default()
+    };
+    let p = parse(
+        &format!("{HEAD}{body}"),
+        &PrefixMap::default(),
+        Syntax::Turtle,
+    );
+    let g = Graph::new(&[&p.triples]);
+    let r = report_over(
+        &g,
+        Arc::new(|| false),
+        None,
+        MIN_BATCH,
+        budget,
+        |_| true,
+        now,
+    )
+    .unwrap();
+    let name = |id: Id| match g.term(id) {
+        Term::Iri(i) => i.as_str().trim_start_matches("http://example.com/"),
+        _ => "_",
+    };
+    let found: Vec<(&str, &str)> = r
+        .results
+        .iter()
+        .map(|v| (name(v.focus), v.component.as_str()))
+        .collect();
+    let min_count = format!("{}MinCountConstraintComponent", crate::shacl::SH);
+    assert_eq!(found, [("y", min_count.as_str())]);
+    // The ladder also passes the depth limit on the way.
+    let cut: Vec<&str> = r
+        .failures
+        .iter()
+        .filter(|f| f.kind == FailureKind::Cut && f.message.contains("shape checks"))
+        .map(|f| name(f.node))
+        .collect();
+    assert_eq!(cut, ["S0"], "{:?}", r.failures);
+}
+
+/// Shape checks grow with the focus nodes, not faster: 45 property shapes
+/// on N = 16,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise
+/// (base: linear too, but cut at 40 million checks for the whole
+/// validation, about 870,000 instances).
+#[test]
+fn timing_shape_checks_over_many_focus_nodes_are_linear() {
+    let time = |n: usize| {
+        let body = many_valid(n);
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let r = bounded(&body, Budget::default(), || false).unwrap();
+                assert_eq!((r.results.len(), r.failures.len()), (1, 0));
+                start.elapsed().as_secs_f64()
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let (n, two_n) = (time(16_000), time(32_000));
+    assert!(n >= 0.02, "{n}");
+    assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
 }
 
 /// A shape that checks itself through sh:node asks for its SPARQL check
@@ -2380,7 +2493,7 @@ fn cancelling_stops_inside_shape_checks() {
 }
 
 #[test]
-fn shape_checks_stop_at_the_step_budget() {
+fn shape_checks_stop_at_the_allowance_of_the_focus_node() {
     let polls = Arc::new(AtomicUsize::new(0));
     let counted = polls.clone();
     let cancel = move || {
@@ -2388,20 +2501,20 @@ fn shape_checks_stop_at_the_step_budget() {
         false
     };
     let budget = Budget {
-        steps: 100_000,
+        checks: 100_000,
         ..Budget::default()
     };
     let r = ladder("sh:property", budget, cancel).unwrap();
-    // sh:not over a check the budget cut short would say ex:x conforms
+    // sh:not over a check the allowance cut short would say ex:x conforms
     // to ex:S1: a false violation.
     assert!(r.results.is_empty(), "{:?}", r.results);
-    assert!(cut_by_steps(&r), "{:?}", r.failures);
-    // The poll before the focus node, then one per POLL_EVERY steps and
-    // values looked at (one value a check) up to the budget: no check ran
-    // past it.
+    assert!(cut_by_checks(&r), "{:?}", r.failures);
+    // The poll before the focus node, then one per POLL_EVERY checks and
+    // values looked at (one value a check) up to the allowance: no check
+    // ran past it.
     assert_eq!(
         polls.load(Ordering::Relaxed) as u64,
-        1 + 2 * budget.steps / POLL_EVERY
+        1 + 2 * budget.checks / POLL_EVERY
     );
 }
 
