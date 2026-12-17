@@ -1631,8 +1631,20 @@ pub(crate) mod tests {
     #[test]
     fn a_query_in_a_string_not_yet_closed_gets_sparql_completion() {
         let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+        // What follows the cursor is never read: a backslash ending the
+        // line, a tag or datatype on the next line, a bad escape or a CRLF.
+        let tails = [
+            "",
+            "\n<urn:T> a sh:NodeShape .\n",
+            "\\\n<urn:T> a sh:NodeShape .\n",
+            "\n@en .\n",
+            "\n^^<http://www.w3.org/2001/XMLSchema#string> .\n",
+            "\n# C:\\Users\\alice\n<urn:T> a sh:NodeShape .\n",
+            "\n# \\unit",
+            "\r\n<urn:T> a sh:NodeShape .\r\n",
+        ];
         for q in ["\"\"\"", "'''", "\"", "'"] {
-            for tail in ["", "\n<urn:T> a sh:NodeShape .\n"] {
+            for tail in tails {
                 let text = format!(
                     "{head}<urn:S> sh:select {q}SELECT $this WHERE {{ $this <urn:p> ?o . FI{tail}"
                 );
@@ -1650,6 +1662,52 @@ pub(crate) mod tests {
                 assert_eq!(done, text.replacen(" FI", " FILTER", 1), "{text:?}");
             }
         }
+    }
+
+    /// Right after the opening quotes, a query starts; not inside the
+    /// opening quotes of a long string.
+    #[test]
+    fn right_after_the_opening_quotes_a_query_starts() {
+        for q in ["\"", "\"\"\""] {
+            let text =
+                format!("@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:S> sh:select {q}");
+            let labels: Vec<String> = items_at(&text, &format!("select {q}"))
+                .into_iter()
+                .map(|i| i.label)
+                .collect();
+            assert!(labels.iter().any(|l| l == "SELECT"), "{q}: {labels:?}");
+        }
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:S> sh:select \"\"\"";
+        assert_eq!(items_at(text, "select \"").len(), 0);
+    }
+
+    /// A prefix line added to a short string not yet closed is escaped,
+    /// after an escape before the cursor, and the string stays open.
+    #[test]
+    fn a_prefix_line_added_to_an_open_short_string_is_escaped() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                    <urn:S> sh:select \"SELECT ?s WHERE { ?s <urn:p> \\\"x\\\" . ?s foaf:na";
+        let a = Analysis::new(
+            "file:///w/doc.ttl".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        );
+        let item = items_at(text, "foaf:na")
+            .into_iter()
+            .find(|i| i.label == "foaf:name")
+            .expect("foaf:name");
+        let Some(CompletionTextEdit::Edit(main)) = item.text_edit else {
+            panic!("no edit")
+        };
+        let mut edits = vec![main];
+        edits.extend(item.additional_text_edits.into_iter().flatten());
+        let done = crate::features::refactor::apply(&a, Encoding::Utf16, &edits);
+        assert_eq!(
+            done,
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             <urn:S> sh:select \"PREFIX foaf: <http://xmlns.com/foaf/0.1/>\\n\\nSELECT ?s WHERE { ?s <urn:p> \\\"x\\\" . ?s foaf:name"
+        );
     }
 
     /// What follows the cursor in a long string not yet closed is not read
