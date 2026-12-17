@@ -90,6 +90,15 @@ impl<'t> Tokens<'t> {
         found
     }
 
+    /// Whether the object whose `{` is the last token before `at` has a
+    /// member `name`.
+    pub(crate) fn object_before_has(&self, at: usize, name: &str) -> bool {
+        let i = self.toks.partition_point(|t| (t.span.start as usize) < at);
+        i.checked_sub(1)
+            .filter(|&i| self.toks[i].kind == TokenKind::LBrace)
+            .is_some_and(|i| self.member_value(i, name).is_some())
+    }
+
     /// The token of the value of the `@context` of the object whose `{` is
     /// token `open`.
     fn context(&self, open: usize) -> Option<usize> {

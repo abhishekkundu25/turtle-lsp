@@ -12,7 +12,7 @@ name the safe fixes, the contract comment on `Fix::safe`
 `sparql::features::actions` (the fixer), this README's statuses and
 departures, and the spec's status.
 
-**Blocked by:** 01-09. **Status:** todo. **Size:** docs only.
+**Blocked by:** 01-09. **Status:** done (the close-out commit). **Size:** docs only.
 
 Files: `CHANGELOG.md`, `README.md` (the `--fix` rows only), `ARCHITECTURE.md`, `docs/specs/audit-fix-08-safe-fixes.md`, this README.
 

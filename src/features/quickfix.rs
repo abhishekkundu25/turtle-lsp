@@ -7,11 +7,11 @@
 //! the one file-wide action. [`code_actions`] answers `textDocument/codeAction`
 //! with both.
 
-use super::diagnostics::SOURCE;
+use super::diagnostics::{self, Found, SOURCE};
 use super::prefixes::{declaration_edit, declaration_keyword, declarations_edit};
 use crate::analysis::{Analysis, Encoding};
-use crate::features::curation::LABEL_WHITESPACE;
-use crate::features::refactor::text_edits_in;
+use crate::features::curation::{self, LABEL_WHITESPACE};
+use crate::features::refactor::{keeps_kind, text_edits_in};
 use crate::jsonld;
 use crate::jsonld::context_edit::Tokens;
 use crate::knowledge::Knowledge;
@@ -244,6 +244,9 @@ pub(crate) struct Fixer<'a> {
     flagged: OnceCell<Flagged>,
     /// The JSON-LD document's tokens, where a `@context` member is added.
     json: OnceCell<Tokens<'a>>,
+    /// [`Fixer::replaceable`]: the replacements `unknown-term`,
+    /// `undescribed-term` and `label-whitespace` propose now.
+    replacements: [OnceCell<FxHashSet<(Span, String)>>; 3],
 }
 
 /// The spans of the prefix declarations the diagnostics flag in the document
@@ -270,6 +273,7 @@ impl<'a> Fixer<'a> {
             tokens: OnceCell::new(),
             flagged: OnceCell::new(),
             json: OnceCell::new(),
+            replacements: Default::default(),
         }
     }
 
@@ -282,10 +286,48 @@ impl<'a> Fixer<'a> {
         (start <= end).then(|| Span::new(start, end))
     }
 
-    /// The span `r` names, when the text there is still `was`.
-    fn written(&self, r: Range, was: &str) -> Option<Span> {
-        let span = self.span(r)?;
-        (self.a.text.get(span.start as usize..span.end as usize) == Some(was)).then_some(span)
+    /// Whether the document as it is now has a finding of `code` at `span`
+    /// whose fix writes `replace`: a client's diagnostic is fixed only
+    /// where one is. One made for an older text can name the same bytes
+    /// where they are no label any more, or a name another prefix binding
+    /// gives another IRI. The findings of a code are made once, by the
+    /// check that reports them.
+    fn replaceable(&self, code: &str, span: Span, replace: &str) -> bool {
+        let (a, k) = (self.a, self.k);
+        let of = |found: &Found| match FixData::of(&found.diagnostic) {
+            Some(FixData::Replace { replace, .. }) => Some((found.span, replace)),
+            _ => None,
+        };
+        let live = match code {
+            "unknown-term" => self.replacements[0].get_or_init(|| {
+                diagnostics::term_findings(a, k)
+                    .0
+                    .iter()
+                    .filter_map(of)
+                    .collect()
+            }),
+            crate::features::lint::CODE => self.replacements[1].get_or_init(|| {
+                let found = crate::features::lint::undescribed_terms(a, k, self.enc);
+                let mut found: Vec<Found> = found
+                    .into_iter()
+                    .filter_map(|diagnostic| {
+                        let span = self.span(diagnostic.range)?;
+                        Some(Found { span, diagnostic })
+                    })
+                    .collect();
+                // Here, not in the diagnostics: it reads the whole JSON.
+                if a.parsed.syntax.family() == Family::JsonLd {
+                    let found = found.iter_mut().map(|f| (f.span, &mut f.diagnostic));
+                    diagnostics::no_colliding_keys(a, found);
+                }
+                found.iter().filter_map(of).collect()
+            }),
+            _ => self.replacements[2].get_or_init(|| {
+                let found = curation::whitespace(a, 0..a.parsed.triples.len());
+                found.iter().filter_map(|(_, f)| of(f)).collect()
+            }),
+        };
+        live.contains(&(span, replace.to_string()))
     }
 
     /// The declarations `unused-prefix` and `duplicate-prefix` flag now, as
@@ -402,21 +444,23 @@ impl<'a> Fixer<'a> {
         })
     }
 
+    /// The quick fix `title` for `d`; none when its edits would change what
+    /// the file is read as ([`keeps_kind`]).
     fn quick(
         &self,
         title: String,
         d: &Diagnostic,
         edits: Vec<TextEdit>,
         preferred: bool,
-    ) -> CodeAction {
-        CodeAction {
+    ) -> Option<CodeAction> {
+        keeps_kind(self.a, self.enc, &edits).then(|| CodeAction {
             title,
             kind: Some(CodeActionKind::QUICKFIX),
             diagnostics: Some(vec![d.clone()]),
             edit: self.edit(edits),
             is_preferred: Some(preferred),
             ..Default::default()
-        }
+        })
     }
 
     /// The quick fixes for `d` alone, preferred first among them as the
@@ -431,8 +475,12 @@ impl<'a> Fixer<'a> {
             return Vec::new();
         };
         let (a, enc) = (self.a, self.enc);
+        // A prefix diagnostic is fixed only in the syntax family it was
+        // made for: one made before the text changed family would write
+        // the other syntax.
+        let jsonld = a.parsed.syntax.family() == Family::JsonLd;
         match code.as_str() {
-            "undeclared-prefix" => {
+            "undeclared-prefix" if !jsonld => {
                 let Some(FixData::UndeclaredPrefix {
                     prefix, candidates, ..
                 }) = FixData::of(d)
@@ -450,7 +498,7 @@ impl<'a> Fixer<'a> {
                 let mut out = Vec::new();
                 for (i, c) in candidates.iter().enumerate() {
                     let edit = self.declaration(&prefix, &c.namespace, at);
-                    out.push(self.quick(
+                    out.extend(self.quick(
                         candidate_title(&prefix, c, keyword),
                         d,
                         vec![edit],
@@ -462,7 +510,7 @@ impl<'a> Fixer<'a> {
                         continue;
                     };
                     let edit = self.declaration(&prefix, &c.namespace, at);
-                    out.push(self.quick(
+                    out.extend(self.quick(
                         format!("Add prefix '{prefix}:' and import <{onto}>"),
                         d,
                         vec![edit, insert],
@@ -471,7 +519,7 @@ impl<'a> Fixer<'a> {
                 }
                 out
             }
-            jsonld::lint::UNDEFINED_PREFIX => {
+            jsonld::lint::UNDEFINED_PREFIX if jsonld => {
                 let Some(FixData::UndefinedPrefix { prefix, namespace }) = FixData::of(d) else {
                     return Vec::new();
                 };
@@ -481,15 +529,26 @@ impl<'a> Fixer<'a> {
                 else {
                     return Vec::new();
                 };
-                let member = format!("{}: {}", Value::from(prefix), Value::from(namespace));
+                let member = format!("{}: {}", Value::from(&*prefix), Value::from(namespace));
                 let tokens = self.json.get_or_init(|| Tokens::new(&a.text));
                 let (at, del, new_text) =
                     tokens.add_member_in(&a.source_index, offset as usize, &member);
+                // First in an object with the key already, the member counts
+                // for nothing (the last one does): the reader took another
+                // context than the one the text shows.
+                if new_text.starts_with(&member) && tokens.object_before_has(at, &prefix) {
+                    return Vec::new();
+                }
                 let edit = TextEdit {
                     range: a.range(enc, Span::new(at as u32, (at + del) as u32)),
                     new_text,
                 };
-                vec![self.quick(format!("Add {member} to the @context"), d, vec![edit], true)]
+                Vec::from_iter(self.quick(
+                    format!("Add {member} to the @context"),
+                    d,
+                    vec![edit],
+                    true,
+                ))
             }
             "unused-prefix" | "duplicate-prefix" => {
                 let title = if code == "unused-prefix" {
@@ -507,23 +566,25 @@ impl<'a> Fixer<'a> {
                 };
                 let span = removal(&a.text, span);
                 let edits = self.text_edits(vec![(span, String::new())]);
-                vec![self.quick(title.to_string(), d, edits, true)]
+                Vec::from_iter(self.quick(title.to_string(), d, edits, true))
             }
             "unknown-term" | crate::features::lint::CODE => {
-                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(span) = self.written(d.range, &was) else {
+                let live = |s: &Span| self.replaceable(code, *s, &replace);
+                let Some(span) = self.span(d.range).filter(live) else {
                     return Vec::new();
                 };
                 let edits = self.text_edits(vec![(span, replace.clone())]);
-                vec![self.quick(format!("Change to '{replace}'"), d, edits, true)]
+                Vec::from_iter(self.quick(format!("Change to '{replace}'"), d, edits, true))
             }
             LABEL_WHITESPACE => {
-                let Some(FixData::Replace { replace, was }) = FixData::of(d) else {
+                let Some(FixData::Replace { replace, .. }) = FixData::of(d) else {
                     return Vec::new();
                 };
-                let Some(span) = self.written(d.range, &was) else {
+                let live = |s: &Span| self.replaceable(code, *s, &replace);
+                let Some(span) = self.span(d.range).filter(live) else {
                     return Vec::new();
                 };
                 let edits = match a.parsed.syntax.family() {
@@ -536,7 +597,12 @@ impl<'a> Fixer<'a> {
                     // no quick fix writes OWL Functional syntax or OWL/XML.
                     Family::ReadOnly => return Vec::new(),
                 };
-                vec![self.quick("Trim the label's whitespace".to_string(), d, edits, true)]
+                Vec::from_iter(self.quick(
+                    "Trim the label's whitespace".to_string(),
+                    d,
+                    edits,
+                    true,
+                ))
             }
             _ => Vec::new(),
         }
@@ -1246,44 +1312,45 @@ mod tests {
         );
     }
 
-    /// "Change to" a full IRI after `<` leaves `<` the operator: the query parses.
+    /// "Change to" a full IRI after `<` leaves `<` the operator: the query
+    /// parses. The workspace describes `<http://e/label~>`, which no prefixed
+    /// name spells, so "did you mean" for `ex:labell` is the full IRI.
     #[test]
     fn a_change_to_a_full_iri_keeps_the_operator_apart() {
-        let text = "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:typo) }\n";
-        let q = crate::analysis::SparqlAnalysis::new("file:///t/q.rq".into(), text, Arc::default());
-        let at = text.find("ex:typo").unwrap() as u32;
-        let mut d = Diagnostic {
-            range: Range::new(
-                q.position(Encoding::Utf8, at),
-                q.position(Encoding::Utf8, at + 7),
-            ),
-            code: Some(NumberOrString::String("unknown-term".into())),
-            source: Some(SOURCE.into()),
-            ..Default::default()
-        };
-        FixData::Replace {
-            replace: "<http://f/type>".into(),
-            was: "ex:typo".into(),
+        let mut vocab = String::from("@prefix ex: <http://e/> .\n<http://e/label~> ex:p \"x\" .\n");
+        for t in [
+            "p", "alpha", "beta", "gamma", "delta", "kappa", "omega", "sigma",
+        ] {
+            vocab.push_str(&format!("ex:{t} ex:p \"x\" .\n"));
         }
-        .attach(&mut d);
+        let v = Analysis::new("file:///t/vocab.ttl".into(), &vocab, Arc::default(), false);
+        let mut k = Knowledge::default();
+        k.set(
+            "file:///t/vocab.ttl",
+            crate::knowledge::Source::Disk,
+            Arc::new(v),
+        );
+        let text = "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<ex:labell) }\n";
+        let q = crate::analysis::SparqlAnalysis::new("file:///t/q.rq".into(), text, Arc::default());
+        let diagnostics =
+            crate::sparql::features::diagnostics(&q, &k, Encoding::Utf8, &Default::default());
         let params = CodeActionParams {
             text_document: TextDocumentIdentifier {
                 uri: "file:///t/q.rq".parse().unwrap(),
             },
-            range: d.range,
+            range: Range::default(),
             context: CodeActionContext {
-                diagnostics: vec![d],
+                diagnostics,
                 ..Default::default()
             },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let k = Knowledge::default();
         let actions = crate::sparql::features::code_actions(&q, &k, Encoding::Utf8, &params, false);
         let out = applied_to_query(&q, actions, "Change to");
         assert_eq!(
             out,
-            "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<<http://f/type>) }\n"
+            "PREFIX ex: <http://e/>\nSELECT * { ?a ex:p ?o FILTER(?a<<http://e/label~>) }\n"
         );
         assert!(
             spargebra::SparqlParser::new().parse_query(&out).is_ok(),
@@ -1394,6 +1461,31 @@ mod tests {
         }
     }
 
+    /// A1/A4/A4-13: a `label-whitespace` fix is made for a label. Replayed
+    /// on a text where the same bytes are the value of another property,
+    /// it would rewrite data: no fix.
+    #[test]
+    fn a_label_fix_replayed_on_a_literal_that_is_no_label_gets_no_fix() {
+        let head = "@prefix ex: <http://example.org/> .\n\
+                    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let label = format!("{head}ex:a rdfs:label \" x \" .\n");
+        let code = format!("{head}ex:a ex:code    \" x \" .\n");
+        assert_eq!(label.find("\" x \""), code.find("\" x \""));
+        let trims = |fixes: Vec<String>| fixes.iter().any(|t| t.starts_with("Trim"));
+        assert!(!trims(replayed(&label, &code)));
+        assert!(trims(replayed(&label, &label)));
+    }
+
+    /// A spelling fix is made for the IRI the name had. After the prefix
+    /// binds another namespace, the same bytes name another term: no fix.
+    #[test]
+    fn a_spelling_fix_replayed_under_another_prefix_binding_gets_no_fix() {
+        let doc = |ns: &str| format!("@prefix s: <{ns}> .\n<urn:a> s:nam \"x\" .\n");
+        let (schema, other) = (doc("http://schema.org/"), doc("http://schemb.org/"));
+        assert_eq!(replayed(&schema, &other), Vec::<String>::new());
+        assert_eq!(replayed(&schema, &schema), ["Change to 's:name'"]);
+    }
+
     /// A position converts exactly only where it names a character boundary
     /// of the text: what [`Analysis::offset`] clamps is `None`.
     #[test]
@@ -1481,6 +1573,44 @@ mod tests {
         assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
     }
 
+    /// A prefix diagnostic of one syntax family gets no fix in a document
+    /// that is now read as the other (a `.rdf` file whose text went from
+    /// JSON-LD to Turtle, or back): the fix would write the other syntax.
+    #[test]
+    fn a_prefix_diagnostic_of_another_syntax_family_gets_no_fix() {
+        let uri: Uri = "file:///t/doc.rdf".parse().unwrap();
+        let k = Knowledge::default();
+        let jsonld = "{\"@context\": {\"a\": \"urn:a\"}, \"@id\": \"foaf:me\"}\n";
+        let at = jsonld.find("foaf").unwrap();
+        let turtle = format!("<urn:s> <urn:p>{}foaf:me .\n", " ".repeat(at - 15));
+        assert_eq!(turtle.find("foaf"), Some(at));
+        let read = |text: &str| Analysis::new(uri.to_string(), text, Arc::default(), true);
+        let (jsonld, turtle) = (read(jsonld), read(&turtle));
+        assert_eq!(
+            (jsonld.parsed.syntax, turtle.parsed.syntax),
+            (Syntax::JsonLd, Syntax::Turtle)
+        );
+        for (before, after, code) in [
+            (&jsonld, &turtle, jsonld::lint::UNDEFINED_PREFIX),
+            (&turtle, &jsonld, "undeclared-prefix"),
+        ] {
+            let stale: Vec<Diagnostic> = diagnostics(before, &k, Encoding::Utf8)
+                .into_iter()
+                .filter(|d| d.code == Some(NumberOrString::String(code.into())))
+                .collect();
+            assert_eq!(stale.len(), 1, "{code}");
+            let fixer = Fixer::new(before, &k, Encoding::Utf8, &uri);
+            assert!(!fixer.for_diagnostic(&stale[0]).is_empty(), "{code}");
+            let fixer = Fixer::new(after, &k, Encoding::Utf8, &uri);
+            let titles: Vec<_> = fixer
+                .for_diagnostic(&stale[0])
+                .into_iter()
+                .map(|c| c.title)
+                .collect();
+            assert_eq!(titles, Vec::<String>::new(), "{code}");
+        }
+    }
+
     /// The same in JSON-LD: a prefix the `@context` defines now gets no
     /// second member.
     #[test]
@@ -1512,6 +1642,16 @@ mod tests {
             true,
         );
         let fixer = Fixer::new(&after, &k, Encoding::Utf8, &uri);
+        assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
+        // B1/S10/S10b-1: nor when the context is now one that did not load,
+        // which may define the prefix.
+        let offline = Analysis::new(
+            uri.to_string(),
+            "{\"@context\": \"http://127.0.0.1:9/ctx.jsonld\",\n \"@id\": \"foaf:me\"}\n",
+            Arc::default(),
+            true,
+        );
+        let fixer = Fixer::new(&offline, &k, Encoding::Utf8, &uri);
         assert_eq!(fixer.for_diagnostic(&stale[0]), Vec::<CodeAction>::new());
     }
 }

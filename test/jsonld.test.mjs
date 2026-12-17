@@ -331,12 +331,13 @@ test("the jsonld-undefined-prefix fix adds the prefix to the @context, and the v
   assert.ok(texts.includes(F.NO_PREFIX_FIXED.replace('"rdfs:labl"', '"rdfs:label"')), JSON.stringify(texts))
 })
 
-test("check --fix adds each missing prefix to the @context", { timeout: 25_000 }, (t) => {
+test("check --fix --unsafe-fixes adds each missing prefix to the @context", { timeout: 25_000 }, (t) => {
   const w = workspace(t, { "np.jsonld": F.NO_PREFIX })
   const before = checkJson(w)
   assert.deepEqual(cliRanges(before.of("np.jsonld", "jsonld-undefined-prefix")), cliExpected([F.NO_PREFIX_DEF, F.NO_PREFIX_TYPE, F.NO_PREFIX_KEY]), before.out)
-  assert.ok(before.of("np.jsonld", "jsonld-undefined-prefix").every((d) => d.fixes?.[0]?.safe), before.out)
-  run(w, ["check", "--fix"])
+  // A new prefix changes what a compact IRI means (decision D3b): unsafe.
+  assert.ok(before.of("np.jsonld", "jsonld-undefined-prefix").every((d) => d.fixes?.[0]?.safe === false), before.out)
+  run(w, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
   const text = fs.readFileSync(path.join(w, "np.jsonld"), "utf8")
   assert.match(text, /"rdfs": "http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#"/)
   assert.match(text, /"schema": "/)

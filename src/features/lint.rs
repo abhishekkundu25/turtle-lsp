@@ -8,7 +8,7 @@
 //! diagnostic is a warning with a replace fix; otherwise information.
 
 use crate::analysis::{Analysis, Encoding};
-use crate::features::diagnostics::{SOURCE, TermUse};
+use crate::features::diagnostics::{SOURCE, TermUse, jsonld_spelling};
 use crate::features::prefixes::Sweep;
 use crate::features::quickfix::FixData;
 use crate::knowledge::{Knowledge, namespace_of};
@@ -159,6 +159,9 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
     let mut ontologies: Option<FxHashSet<u32>> = None;
     let mut prefixes = None;
     let mut scope = None;
+    // JSON-LD spellings, by the context at the use and what is written
+    // there: a file repeats one misspelt key in many objects.
+    let mut spelt = FxHashMap::default();
     let uses = a
         .parsed
         .refs
@@ -209,24 +212,36 @@ pub(crate) fn undescribed_terms(a: &Analysis, k: &Knowledge, enc: Encoding) -> V
                     .get_or_insert_with(|| jsonld_prefixes(a))
                     .get(p)
                     .cloned()
+            } else if jsonld {
+                // `full` spells it in the context at the use.
+                None
             } else {
                 let scope = scope.get_or_insert_with(|| Sweep::new(a));
                 scope.at(span.start).get(p).cloned()
             }
         },
         |span| a.range(enc, span),
-        |written, used, s| {
+        |u, s| {
             if xml {
-                s.to_string()
+                Some(s.to_string())
             } else if jsonld {
-                jsonld_iri(written, used, s)
+                let bare = a.text.get(u.span.start as usize..u.span.end as usize);
+                let ctx = a
+                    .source_index
+                    .context_at(u.span.start)
+                    .map(std::ptr::from_ref);
+                let key = (ctx, bare, u.prefix, u.iri);
+                let spell = || jsonld_spelling(a, &TermUse { bare, ..*u }, s);
+                spelt.entry(key).or_insert_with(spell).clone()
             } else {
-                format!("<{s}>")
+                Some(format!("<{s}>"))
             }
         },
     );
     // No fix edits RDF/XML (only a rename and completion do): the
     // suggestion stays in the message, with no fix to apply.
+    // A JSON-LD fix that would write a key its object has is taken when a
+    // fix is asked for (`quickfix`): that check reads the whole JSON.
     if !super::writes(a.parsed.syntax) {
         for d in &mut found {
             d.data = None;
@@ -262,20 +277,6 @@ pub(crate) fn jsonld_prefixes(a: &Analysis) -> PrefixMap {
     out
 }
 
-/// How JSON-LD writes `suggestion` where `written` (expanding to `used`)
-/// is: as a term when `written` is one that `@vocab` expanded (`colur` for
-/// `.../colur`), else as the absolute IRI (a JSON string, no brackets).
-fn jsonld_iri(written: &str, used: &str, suggestion: &str) -> String {
-    if !written.contains(':')
-        && let Some(vocab) = used.strip_suffix(written)
-        && let Some(term) = suggestion.strip_prefix(vocab)
-        && plain_local(term)
-    {
-        return term.to_string();
-    }
-    suggestion.to_string()
-}
-
 /// The `undescribed-term` diagnostics for `uses` (the document decides which
 /// of its IRIs count: RDF documents leave out subjects, which describe).
 /// `skip` leaves out a flagged use by its span, `namespace` resolves a
@@ -299,13 +300,13 @@ where
         skip,
         |p, _| namespace(p),
         range,
-        |_, _, s| format!("<{s}>"),
+        |_, s| Some(format!("<{s}>")),
     )
 }
 
 /// [`undescribed`], where `namespace` resolves a prefix name at a use's
-/// span and `full(written, used, suggestion)` writes a suggestion that no
-/// prefix shortens, in place of `written` (which expands to `used`).
+/// span and `full(use, suggestion)` writes a suggestion that no prefix
+/// shortens in place of the use; `None` attaches no fix.
 #[allow(clippy::too_many_arguments)]
 fn undescribed_written<'a, K>(
     uses: impl Iterator<Item = TermUse<'a, K>>,
@@ -314,7 +315,7 @@ fn undescribed_written<'a, K>(
     mut skip: impl FnMut(Span) -> bool,
     mut namespace: impl FnMut(&str, Span) -> Option<String>,
     range: impl Fn(Span) -> Range,
-    full: impl Fn(&str, &str, &str) -> String,
+    mut full: impl FnMut(&TermUse<'a, K>, &str) -> Option<String>,
 ) -> Vec<Diagnostic>
 where
     K: std::ops::Deref<Target = str> + IriKey + Copy + Eq + std::hash::Hash,
@@ -352,15 +353,14 @@ where
                     .filter(|l| plain_local(l))
                     .map(|l| format!("{prefix}:{l}"))
             });
-            let replacement = pname.unwrap_or_else(|| full(written, &u.iri, &s));
+            let replacement = pname.or_else(|| full(&u, &s));
             d.severity = Some(DiagnosticSeverity::WARNING);
-            d.message
-                .push_str(&format!(". Did you mean '{replacement}'?"));
-            FixData::Replace {
-                replace: replacement,
-                was: written.to_string(),
+            let shown = replacement.as_deref().unwrap_or(&s);
+            d.message.push_str(&format!(". Did you mean '{shown}'?"));
+            if let Some(replace) = replacement {
+                let was = written.to_string();
+                FixData::Replace { replace, was }.attach(&mut d);
             }
-            .attach(&mut d);
         }
         out.push(d);
     }
@@ -585,6 +585,54 @@ mod tests {
                     false
                 ),
             ]
+        );
+    }
+
+    /// A JSON-LD `undescribed-term` fix writes a string that reads back as
+    /// its suggestion in the context at the use (a term of the context may
+    /// take the word). The key check is the fixer's
+    /// (`batch::tests::jsonld_undescribed_fixes_keep_every_key_and_read_back`).
+    #[test]
+    fn jsonld_undescribed_fixes_read_back() {
+        use crate::knowledge::Source;
+        use std::sync::Arc;
+        let mut vocab = String::from("@prefix ex: <http://example.org/> .\n");
+        for t in ["name", "label", "city", "alpha", "beta", "gamma"] {
+            vocab.push_str(&format!("ex:{t} ex:name \"x\" .\n"));
+        }
+        let fixes = |text: &str| {
+            let mut k = Knowledge::default();
+            let v = Analysis::new("file:///w/vocab.ttl".into(), &vocab, Arc::default(), false);
+            k.set("file:///w/vocab.ttl", Source::Disk, Arc::new(v));
+            let a = Arc::new(Analysis::new(
+                "file:///w/a.jsonld".into(),
+                text,
+                Arc::default(),
+                true,
+            ));
+            k.set("file:///w/a.jsonld", Source::Open, a.clone());
+            undescribed_terms(&a, &k, Encoding::Utf8)
+                .into_iter()
+                .map(|d| match FixData::of(&d) {
+                    Some(FixData::Replace { replace, .. }) => Some(replace),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let vocab_ctx = r#""@context":{"@vocab":"http://example.org/"}"#;
+        assert_eq!(
+            fixes(
+                r#"{"@context":{"@vocab":"http://example.org/","label":"http://other.org/wrong"},"@id":"http://example.org/b","labl":"hello"}"#
+            ),
+            [Some("http://example.org/label".to_string())],
+            "a term of the context takes the word"
+        );
+        // Still the short spelling when it reads back.
+        assert_eq!(
+            fixes(&format!(
+                r#"{{{vocab_ctx},"@id":"http://example.org/c","labl":"hello"}}"#
+            )),
+            [Some("label".to_string())]
         );
     }
 }

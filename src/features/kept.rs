@@ -88,19 +88,7 @@ impl Kept {
         let n = a.parsed.triples.len();
         let on = |check: Check| check.runs_on(a.parsed.syntax);
         let (vocab, own) = if on(Check::TermUses) {
-            match a.parsed.syntax {
-                Syntax::JsonLd => diagnostics::jsonld_term_uses(a, k),
-                Syntax::Turtle
-                | Syntax::TriG
-                | Syntax::NTriples
-                | Syntax::NQuads
-                | Syntax::RdfXml
-                | Syntax::OwlFunctional
-                | Syntax::OwlXml => {
-                    let uses = a.parsed.refs.iter().filter(|r| !a.is_end_tag(r));
-                    diagnostics::term_uses(a, k, uses)
-                }
-            }
+            diagnostics::term_findings(a, k)
         } else {
             Default::default()
         };
