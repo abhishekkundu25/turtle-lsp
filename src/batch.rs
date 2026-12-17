@@ -43,6 +43,14 @@ use std::sync::Arc;
 /// Rounds of [`fix_all`] before giving up on fixes that keep producing fixes.
 const MAX_FIX_ROUNDS: usize = 20;
 
+#[cfg(test)]
+thread_local! {
+    /// The work of [`fix_all`]'s rounds on this thread: the taken edits an
+    /// edit is compared with, and the bytes of the texts built. A clock
+    /// cannot tell it from a slow machine.
+    static FIX_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Diagnostic codes whose fixes rename a term to a "did you mean" candidate.
 /// The rename may change what the data says, so these fixes are unsafe.
 const RENAME_CODES: [&str; 2] = ["unknown-term", lint::CODE];
@@ -657,6 +665,8 @@ impl<'a> EditTransaction<'a> {
             // starts last at or before this one's end is the only one that
             // can meet it.
             let near = self.taken[i].range(..=e).next_back();
+            #[cfg(test)]
+            FIX_WORK.with(|w| w.set(w.get() + near.map_or(0, |(_, there)| there.len())));
             let met = near.filter(|(_, there)| there.iter().any(|(te, _)| *te >= s));
             let at_start = met.is_some_and(|(ts, _)| *ts == s);
             let there = met.map_or(&[][..], |(_, there)| there);
@@ -721,6 +731,8 @@ impl<'a> EditTransaction<'a> {
                 }
             }
             out.push_str(&f.text[at..]);
+            #[cfg(test)]
+            FIX_WORK.with(|w| w.set(w.get() + out.len()));
             Some(out)
         };
         self.files.iter().zip(self.taken).map(build).collect()
@@ -2082,37 +2094,34 @@ mod tests {
         assert_eq!((again.applied, again.left, again.capped), (5, 0, false));
     }
 
-    /// B2/T3/b2-T3-12: N independent fixes in one file are applied in time
-    /// in proportion to N: each edit is looked up among the taken ones by
-    /// its offset, and the text is built once. Double the labels, at most
-    /// 2.2 times the time plus 5 ms (as the other short timing tests); the
-    /// best of three runs each. N is 10,000, where a run takes about 20 ms
-    /// and the analysis stays in the processor's cache; the pairwise scan
-    /// and the splice per edit this guards took 0.2 s there and 0.8 s at
-    /// 20,000.
-    #[cfg(not(debug_assertions))]
+    /// B2/T3/b2-T3-12: N independent fixes in one file are applied with
+    /// work in proportion to N: each edit is compared with the one taken
+    /// edit that can meet it, found by its offset, and the text is built
+    /// once. Counted ([`FIX_WORK`]), not timed: a count is the same on a
+    /// loaded machine. Double the labels, at most 2.05 times the work. The
+    /// pairwise scan and the splice per edit this guards (before 08/01)
+    /// counted 4.0 times the work per doubling (77M, 311M, 1,247M); now
+    /// 75,835, 153,835 and 309,835.
     #[test]
-    fn timing_independent_label_fixes_scale_linearly() {
+    fn independent_label_fixes_do_work_in_proportion() {
         let settings = Settings::default();
-        let best = |n: usize| {
+        let work = |n: usize| {
             let text: String = (0..n)
                 .map(|i| format!("<http://x/s{i}> rdfs:label \" n{i} \" .\n"))
                 .collect();
             let files = [file("a.ttl", &format!("{RDFS}{text}"))];
-            let run = || {
-                let start = std::time::Instant::now();
-                let out = fix_all(&files, &settings, true);
-                assert_eq!(out.applied, n);
-                start.elapsed().as_secs_f64()
-            };
-            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+            FIX_WORK.with(|w| w.set(0));
+            let out = fix_all(&files, &settings, true);
+            assert_eq!(out.applied, n);
+            FIX_WORK.with(|w| w.get())
         };
-        let (small, big) = (best(10_000), best(20_000));
-        assert!(
-            big <= 2.2 * small + 0.005,
-            "10,000 labels: {small:.3}s, 20,000 labels: {big:.3}s, ratio {:.2}",
-            big / small
-        );
+        let counts: Vec<usize> = [2_000, 4_000, 8_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 2,000, 4,000 and 8,000 labels: {counts:?}"
+            );
+        }
     }
 
     /// B2/T5/b2-T5-9: a clean check of N files does work in proportion to
