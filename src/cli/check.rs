@@ -249,12 +249,7 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
         }
         None => write(&mut std::io::BufWriter::new(std::io::stdout().lock())),
     };
-    match written {
-        Ok(()) => {}
-        // A reader that stopped early (`| head`) is not a failure.
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
-        Err(e) => return Err(format!("cannot write the report: {e}")),
-    }
+    super::written(written, "the report")?;
     let problems = summary.errors + summary.warnings + summary.infos + summary.hints;
     if (format == Format::Concise || a.statistics || a.output_file.is_some()) && problems > 0 {
         eprintln!("{}", output::summary_line(&summary));

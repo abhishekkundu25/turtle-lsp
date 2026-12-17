@@ -117,7 +117,7 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
                 }
             }
         };
-        to_stdout(written)?;
+        super::written(written, "to stdout")?;
     }
     if a.json {
         listed.sort_by(|x, y| x["path"].as_str().cmp(&y["path"].as_str()));
@@ -134,10 +134,10 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
                 "filesChecked": ws.files.len() + ws.unread.len() - passed_over,
             },
         });
-        to_stdout(writeln!(out, "{report}"))?;
+        super::written(writeln!(out, "{report}"), "to stdout")?;
     }
     // Standard input's text is the output: losing its end is a failure.
-    to_stdout(out.flush())?;
+    super::written(out.flush(), "to stdout")?;
     let s = |n: usize| if n == 1 { "" } else { "s" };
     if changed > 0 && !stdin {
         let verb = if dry {
@@ -162,14 +162,4 @@ pub(crate) fn run(a: FormatArgs) -> Result<i32, String> {
 /// A file `--format json` lists as not formatted, and why.
 fn not_formatted(path: &str, reason: &str) -> Value {
     json!({ "path": path, "status": "not-formatted", "reason": reason })
-}
-
-/// A write to stdout; a reader that stopped early (`| head`) is not a failure.
-fn to_stdout(written: std::io::Result<()>) -> Result<(), String> {
-    match written {
-        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
-            Err(format!("cannot write to stdout: {e}"))
-        }
-        _ => Ok(()),
-    }
 }

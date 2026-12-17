@@ -357,8 +357,33 @@ fn dispatch(command: &str, rest: &[String]) -> Result<i32, Failure> {
 }
 
 fn help(text: &str) -> i32 {
-    print!("{text}");
-    0
+    match print_out(text) {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("turtle-lsp: {why}");
+            2
+        }
+    }
+}
+
+/// What a write to stdout came to: a reader that stopped early (`| head`)
+/// is not a failure; another error is, saying what could not be written.
+pub(crate) fn written(result: std::io::Result<()>, what: &str) -> Result<(), String> {
+    match result {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write {what}: {e}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `text` on stdout, through [`written`].
+pub(crate) fn print_out(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    written(
+        out.write_all(text.as_bytes()).and_then(|()| out.flush()),
+        "to stdout",
+    )
 }
 
 #[cfg(test)]

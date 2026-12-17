@@ -1471,3 +1471,18 @@ Ontology(AnnotationAssertion(rdfs:label ex:Thing " Thing "))
   assert.ok(bytes("data.rdf").equals(before))
   assert.equal(read(ws, "onto.ofn"), functional)
 })
+
+test("help and usage do not fail when the reader has gone", async () => {
+  for (const args of [["--help"], ["help"], ["help", "check"]]) {
+    const r = await new Promise((resolve) => {
+      const p = spawn(serverPath, args, { env: { ...process.env, NO_COLOR: "1" } })
+      // The reader goes before the first byte: every write fails.
+      p.stdout.destroy()
+      let err = ""
+      p.stderr.on("data", (d) => (err += d))
+      p.on("close", (code) => resolve({ code, err }))
+    })
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.err}`)
+    assert.doesNotMatch(r.err, /panicked/, args.join(" "))
+  }
+})

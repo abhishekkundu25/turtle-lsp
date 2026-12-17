@@ -17,7 +17,6 @@ use super::files::{self, Context};
 use crate::batch::{self, BatchFile, Disk};
 use crate::query::{Answer, Limits, QueryError, render};
 use serde_json::Value;
-use std::io::Write;
 
 /// The name an inline (`-e`) query goes by, in messages and as its file name
 /// (in the current folder: its base IRI and where its prefixes.ttl is found).
@@ -93,13 +92,7 @@ pub(crate) fn run(a: QueryArgs) -> Result<i32, Failure> {
     if let Some(line) = outcome.inferred.sentence() {
         eprintln!("{line}");
     }
-    let mut out = std::io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => {}
-        // A reader that stopped early (`| head`) is not a failure.
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
-        Err(e) => return Err(format!("cannot write to stdout: {e}").into()),
-    }
+    super::print_out(&text)?;
     Ok(code)
 }
 

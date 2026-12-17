@@ -9,7 +9,6 @@ use super::output::{CODES, ENCODING_CODE, IO_CODE};
 use crate::settings::Settings;
 use crate::vocab::EditBuf;
 use serde_json::{Value, json};
-use std::io::Write;
 
 /// The output of `codes` and `explain`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,13 +223,7 @@ pub(crate) fn run_explain(a: ExplainArgs) -> Result<i32, String> {
 }
 
 fn print(text: &str) -> Result<i32, String> {
-    let mut out = std::io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => Ok(0),
-        // A reader that stopped early (`| head`) is not a failure.
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
-        Err(e) => Err(format!("cannot write to stdout: {e}")),
-    }
+    super::print_out(text).map(|()| 0)
 }
 
 #[cfg(test)]

@@ -41,10 +41,8 @@ fn main() {
 /// The process's exit code.
 fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
-        Some("--help" | "-h") => {
-            print!("{}", turtle_lsp::cli::USAGE);
-            return 0;
-        }
+        // `help`, which a closed stdout does not fail.
+        Some("--help" | "-h") => return turtle_lsp::cli::run(&["help".to_string()]),
         // A command, or a word that is none: that fails instead of starting
         // the server and waiting on stdin. Flags (`--stdio`) start the server.
         Some(word) if !word.starts_with('-') => return turtle_lsp::cli::run(args),
