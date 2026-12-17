@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(count(""), 0);
         // A break at each place of a text of each length, among bytes one
         // bit away from a break's.
-        let plain = "\u{b}\u{c}\u{e}\u{8}\u{1a}\u{1d}é\u{2028}".repeat(3);
+        let plain = "\u{b}\u{c}\u{e}\u{8}\u{0}\t\u{1a}\u{1d}é\u{2028}".repeat(3);
         for (len, _) in plain.char_indices() {
             assert!(!has_break(&plain[..len]), "{len}");
             for (at, _) in plain[..len].char_indices() {

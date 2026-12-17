@@ -616,6 +616,18 @@ fn terms_in_finds_local_names_with_a_colon() {
     put_ttl(&mut k, "a", "ex:b a owl:Class .\n");
     assert_eq!(names(k.terms_in("http://ex.org/")), ["ex:b"]);
     assert!(k.colon_namespaces.is_empty());
+    // A namespace that keeps one of its two terms stays listed.
+    put_ttl(
+        &mut k,
+        "a",
+        "<http://ex.org/Part:1> a owl:Class .\n<http://ex.org/Part:2> a owl:Class .\n",
+    );
+    put_ttl(&mut k, "a", "<http://ex.org/Part:2> a owl:Class .\n");
+    assert_eq!(names(k.terms_in("http://ex.org/")), ["ex:Part:2"]);
+    assert!(!k.colon_namespaces.is_empty());
+    put_ttl(&mut k, "a", "");
+    assert!(names(k.terms_in("http://ex.org/")).is_empty());
+    assert!(k.colon_namespaces.is_empty());
 }
 
 /// A1/A3/A3-10: the terms of several namespaces asked at once are those
