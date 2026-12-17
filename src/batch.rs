@@ -216,6 +216,21 @@ pub struct Problem {
     pub fixes: Vec<Fix>,
 }
 
+impl Problem {
+    /// Its code ([`code_of`]).
+    pub fn code(&self) -> Option<&str> {
+        code_of(&self.diagnostic)
+    }
+}
+
+/// The code of `d`: turtle-lsp writes no numeric code.
+pub(crate) fn code_of(d: &Diagnostic) -> Option<&str> {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(s)) => Some(s),
+        Some(lsp_types::NumberOrString::Number(_)) | None => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Fix {
     pub title: String,

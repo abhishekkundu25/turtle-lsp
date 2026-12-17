@@ -10,14 +10,10 @@ use std::io::Write;
 
 /// The SHACL or reasoning run was skipped: shown as a warning, so a check
 /// never passes without validation unnoticed.
-const SKIPPED: [&str; 2] = ["shacl-skipped", crate::reasoning::SKIPPED_CODE];
-
-fn code(d: &Diagnostic) -> &str {
-    match &d.code {
-        Some(NumberOrString::String(s)) => s,
-        _ => "",
-    }
-}
+const SKIPPED: [&str; 2] = [
+    crate::features::shacl_validate::SKIPPED_CODE,
+    crate::reasoning::SKIPPED_CODE,
+];
 
 /// A file in the report: its problems, as shown and sorted.
 struct Checked<'a> {
@@ -53,7 +49,9 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
     let keep = |c: &str| {
         (a.select.is_empty() || a.select.iter().any(|s| s == c)) && !a.ignore.iter().any(|s| s == c)
     };
-    let shown = |d: &Diagnostic| keep(code(d)) && severity(d) <= a.min_severity;
+    let shown = |d: &Diagnostic| {
+        keep(batch::code_of(d).unwrap_or_default()) && severity(d) <= a.min_severity
+    };
 
     if a.fix {
         let outcome = batch::fix_all_on_disk(&batch, &settings, a.unsafe_fixes, &disk, &shown);
@@ -132,15 +130,15 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
         let mut problems: Vec<Problem> = fr
             .problems
             .into_iter()
-            .filter(|p| file.reported || SKIPPED.contains(&code(&p.diagnostic)))
+            .filter(|p| file.reported || SKIPPED.contains(&p.code().unwrap_or_default()))
             // A skipped SHACL or reasoning run says the check is incomplete:
             // hidden only by its code.
             .filter(|p| {
-                let c = code(&p.diagnostic);
+                let c = p.code().unwrap_or_default();
                 shown(&p.diagnostic) || (SKIPPED.contains(&c) && keep(c))
             })
             .map(|mut p| {
-                if SKIPPED.contains(&code(&p.diagnostic)) {
+                if SKIPPED.contains(&p.code().unwrap_or_default()) {
                     p.diagnostic.severity = Some(DiagnosticSeverity::WARNING);
                 }
                 p
@@ -151,7 +149,7 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
         }
         problems.sort_by(|x, y| {
             let (r, s) = (x.diagnostic.range.start, y.diagnostic.range.start);
-            let (cx, cy) = (code(&x.diagnostic), code(&y.diagnostic));
+            let (cx, cy) = (x.code(), y.code());
             (r.line, r.character, cx).cmp(&(s.line, s.character, cy))
         });
         checked.push(Checked {

@@ -6,7 +6,6 @@
 //! language server.
 
 use lsp_server::Message;
-use lsp_types::NumberOrString;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::time::Duration;
@@ -160,11 +159,7 @@ fn analyse(files: &[BatchFile], settings: &Settings) -> Value {
                 .iter()
                 .map(|p| {
                     let d = &p.diagnostic;
-                    let code = match &d.code {
-                        Some(NumberOrString::String(s)) => json!(s),
-                        Some(NumberOrString::Number(n)) => json!(n.to_string()),
-                        None => Value::Null,
-                    };
+                    let code = p.code();
                     let fixes: Vec<Value> = p.fixes.iter().map(fix_json).collect();
                     json!({
                         "range": d.range,
