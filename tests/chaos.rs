@@ -6961,15 +6961,54 @@ fn ill_answered(method: &str, answer: Option<&lsp_server::Response>) -> Option<S
     }
 }
 
+/// A client's capabilities: each one the server reads (`src/server/caps.rs`)
+/// on or off, code actions (which a client without literals is not
+/// offered) on three times in four.
+fn sweep_capabilities(rng: &mut Rng) -> serde_json::Value {
+    use serde_json::json;
+    let mut on = || rng.below(2) == 0;
+    let formats = |plain: bool| match plain {
+        true => json!(["plaintext"]),
+        false => json!(["markdown", "plaintext"]),
+    };
+    let (snippets, plain_docs, plain_hover, tree) = (on(), on(), on(), on());
+    let (resolve, annotations, watch) = (on(), on(), on());
+    let actions = on() || on();
+    let mut caps = json!({
+        "textDocument": {
+            "completion": {"completionItem": {"snippetSupport": snippets, "documentationFormat": formats(plain_docs)}},
+            "hover": {"contentFormat": formats(plain_hover)},
+            "documentSymbol": {"hierarchicalDocumentSymbolSupport": tree},
+        },
+        "workspace": {
+            "workspaceEdit": {"documentChanges": true},
+            "didChangeWatchedFiles": {"dynamicRegistration": watch},
+        },
+    });
+    if actions {
+        caps["textDocument"]["codeAction"] = json!({
+            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}},
+            "dataSupport": true,
+            "resolveSupport": {"properties": if resolve { vec!["edit"] } else { vec![] }},
+        });
+    }
+    if annotations {
+        caps["workspace"]["workspaceEdit"]["changeAnnotationSupport"] = json!({});
+    }
+    caps
+}
+
 /// Open `text` as `uri` in a new embedded server and send it every method
 /// of [`SERVER_METHODS`], with positions and ranges `rng` picks and items
 /// the earlier answers gave; then a change, and every request again.
-/// `Err` names the first request answered badly.
-fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<(), String> {
+/// `Err` names the first request answered badly; `Ok` the methods that got
+/// an answer with something in it.
+fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<Vec<&'static str>, String> {
     use lsp_server::{Message, Notification, Request};
     use serde_json::{Value, json};
+    let capabilities = sweep_capabilities(rng);
     let (mut server, _) = turtle_lsp::server::Embedded::start(
-        json!({"processId": null, "rootUri": null, "capabilities": {}}),
+        json!({"processId": null, "rootUri": null, "capabilities": capabilities}),
     )?;
     let language = if sparql { "sparql" } else { "" };
     let notify = |server: &mut turtle_lsp::server::Embedded, method: &str, params: Value| {
@@ -6985,6 +7024,7 @@ fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<(), Strin
     );
     let mut id = 0;
     let mut text = text.to_string();
+    let mut answered = Vec::new();
     for round in 0..2 {
         // An LSP position anywhere in the text, past its end at times.
         let lines: Vec<&str> = text.split('\n').collect();
@@ -7077,8 +7117,13 @@ fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<(), Strin
                     "query": "SELECT * WHERE { ?s ?p ?o } LIMIT 3",
                     "files": [uri]
                 }),
-                // The notifications come after every request.
-                _ => break,
+                // Sent after every request.
+                "textDocument/didChange"
+                | "textDocument/didSave"
+                | "workspace/didChangeConfiguration"
+                | "workspace/didChangeWatchedFiles"
+                | "textDocument/didClose" => continue,
+                other => panic!("the sweep has no params for {other}"),
             };
             id += 1;
             let request = Request::new(id.into(), method.into(), params);
@@ -7101,6 +7146,9 @@ fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<(), Strin
                 return Err(format!("round {round}: {why}"));
             }
             if let Some(Ok(result)) = answer.map(|r| r.response_result.clone()) {
+                if !result.is_null() && result.as_array().is_none_or(|a| !a.is_empty()) {
+                    answered.push(method);
+                }
                 last.insert(method, result);
             }
         }
@@ -7144,7 +7192,7 @@ fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<(), Strin
         "textDocument/didClose",
         json!({"textDocument": {"uri": uri}}),
     );
-    Ok(())
+    Ok(answered)
 }
 
 /// The mutated documents of every generator, each opened in its own
@@ -7199,7 +7247,7 @@ fn every_request_is_answered(k: usize) {
             sweep(&mut rng, &uri, &text, syntax.is_none())
         }));
         let why = match r {
-            Ok(Ok(())) => continue,
+            Ok(Ok(_)) => continue,
             Ok(Err(why)) => format!("{uri}: {why}"),
             Err(e) => format!("{uri}: {}", panic_message(&*e)),
         };
@@ -7208,6 +7256,20 @@ fn every_request_is_answered(k: usize) {
             failure_report("requests", seed, asked, i, ext, &text, &why)
         );
     }
+}
+
+/// Neon review of PR 12, finding 6: the sweep's clients take code actions,
+/// so the actions, their resolves and their commands are asked for.
+#[test]
+fn the_sweep_gets_code_actions() {
+    let text = "@prefix ex: <http://example.org/> .\nex:a ex:p foaf:b .\n";
+    let with_actions = (0..8)
+        .filter(|&i| {
+            let answered = sweep(&mut Rng::at(1, i), "file:///chaos/doc.ttl", text, false);
+            answered.unwrap().contains(&"textDocument/codeAction")
+        })
+        .count();
+    assert!(with_actions > 0);
 }
 
 #[test]
