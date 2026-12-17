@@ -50,8 +50,7 @@ fn run(args: &[String]) -> i32 {
     }
     // The server is not running yet, so stdout is free for the answer.
     if args.iter().any(|a| a == "--version") {
-        println!("turtle-lsp {}", env!("CARGO_PKG_VERSION"));
-        return 0;
+        return turtle_lsp::cli::run(&["--version".to_string()]);
     }
     match turtle_lsp::server::run() {
         Ok(true) => 0,

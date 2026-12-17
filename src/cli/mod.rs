@@ -352,6 +352,8 @@ fn dispatch(command: &str, rest: &[String]) -> Result<i32, Failure> {
             Some("explain") => EXPLAIN_USAGE,
             Some(other) => return Err(format!("no help for '{other}'\n\n{USAGE}").into()),
         }),
+        // From `main`, which reads `--version` among the server's flags.
+        "--version" => help(concat!("turtle-lsp ", env!("CARGO_PKG_VERSION"), "\n")),
         _ => return Err(format!("unknown command '{command}'\n\n{USAGE}").into()),
     })
 }
