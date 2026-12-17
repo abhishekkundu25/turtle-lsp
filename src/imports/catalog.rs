@@ -66,6 +66,17 @@ impl Catalog {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes of base URLs [`parse_catalog`] made or copied on this thread.
+    static BASE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn base_bytes(base: &Option<url::Url>) {
+    BASE_BYTES.with(|c| c.set(c.get() + base.as_ref().map_or(0, |b| b.as_str().len())));
+}
+
 /// The `<uri name="..." uri="..."/>` entries of an XML catalog (in the OASIS
 /// catalog namespace or in none), with targets resolved against `dir` and
 /// the `xml:base` in scope. Anything else is ignored.
@@ -75,8 +86,9 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
     let mut out = Vec::new();
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
-    // The base of each open element, innermost last.
-    let mut bases = vec![crate::workspace::file_url_of(dir, true)];
+    // The base of each open element, innermost last, shared: only an
+    // `xml:base` makes a new one.
+    let mut bases = vec![crate::workspace::file_url_of(dir, true).map(std::rc::Rc::new)];
     loop {
         let tag = match scanner.next() {
             Event::Eof => break,
@@ -95,10 +107,15 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
         };
         let outer = bases.last().cloned().flatten();
         let base = match attr(Some(XML_NS), "base") {
-            Some(b) => match outer {
-                Some(o) => o.join(&b).ok(),
-                None => url::Url::parse(&b).ok(),
-            },
+            Some(b) => {
+                let made = match outer {
+                    Some(o) => o.join(&b).ok(),
+                    None => url::Url::parse(&b).ok(),
+                };
+                #[cfg(test)]
+                base_bytes(&made);
+                made.map(std::rc::Rc::new)
+            }
             None => outer,
         };
         bases.push(base.clone());
@@ -246,6 +263,26 @@ mod tests {
             parse_catalog(xml, Path::new("rel")),
             [("http://ex.com/k".into(), want)]
         );
+    }
+
+    /// Under a long `xml:base`, an element costs what it holds, not the
+    /// base again: twice the base and twice the elements, at most twice
+    /// the work (the chaos test's "long base" OWL/XML document took 5 to 7
+    /// times PR 11's time in `parse_catalog`).
+    #[test]
+    fn a_long_xml_base_is_not_copied_for_each_element() {
+        let work = |n: usize| {
+            let xml = format!(
+                r#"<catalog xml:base="http://ex.com/{}/">{}<uri name="http://ex.com/a" uri="a.ttl"/></catalog>"#,
+                "a".repeat(n),
+                "<group/>".repeat(n)
+            );
+            BASE_BYTES.with(|c| c.set(0));
+            assert_eq!(parse_catalog(&xml, dir()).len(), 1);
+            BASE_BYTES.with(|c| c.get())
+        };
+        let (small, big) = (work(2_000), work(4_000));
+        assert!(big as f64 <= 2.05 * small as f64, "{small} then {big}");
     }
 
     #[test]
