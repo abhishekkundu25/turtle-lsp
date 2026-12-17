@@ -212,6 +212,8 @@ struct Beside<'a> {
     dir: &'a Path,
     roots: &'a [PathBuf],
     inner: &'a dyn ContextLoader,
+    /// A context was read from a file, which may change on its own.
+    read: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -219,11 +221,16 @@ impl ContextLoader for Beside<'_> {
     fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
         let path = url
             .strip_prefix(self.folder)
+            .filter(|_| !self.folder.is_empty())
             .filter(|rest| !rest.is_empty() && !rest.contains(['?', '#']))
+            // Below the folder: no root, drive or `..` of its own.
+            .map(Path::new)
+            .filter(|rest| rest.components().all(|c| matches!(c, Component::Normal(_))))
             .and_then(|rest| fs_policy_path(&self.dir.join(rest), self.roots).ok())
             .filter(|p| p.is_file());
         match path {
             Some(path) => {
+                self.read.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::jsonld::loader::read_context_file(&path).map(|text| RemoteDocument {
                     url: url.to_string(),
                     text: text.into(),
@@ -685,11 +692,14 @@ fn load_file(
     let (format, guessed) = format_of(&path.to_string_lossy(), &bytes)?;
     let base_read = read_from.as_deref().unwrap_or(base);
     #[cfg(not(target_arch = "wasm32"))]
+    let folder = url::Url::parse(base_read).and_then(|u| u.join("./"));
+    #[cfg(not(target_arch = "wasm32"))]
     let beside = Beside {
-        folder: &base_read[..base_read.rfind('/').map_or(0, |i| i + 1)],
+        folder: folder.as_ref().map_or("", |u| u.as_str()),
         dir: path.parent().unwrap_or(Path::new("")),
         roots: inputs.roots,
         inner: inputs.contexts,
+        read: Default::default(),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let contexts: &dyn ContextLoader = match origin {
@@ -719,9 +729,13 @@ fn load_file(
             }
         }
     }
-    // A JSON-LD file whose context failed is read again next pass: the
-    // context may be there by then.
-    if o.analysis.parsed.syntax != Syntax::JsonLd || o.truncated.is_none() {
+    // A JSON-LD file whose context failed, or came from a file beside it,
+    // is read again next pass: the context may be there, or other, by then.
+    #[cfg(not(target_arch = "wasm32"))]
+    let beside = beside.read.into_inner();
+    #[cfg(target_arch = "wasm32")]
+    let beside = false;
+    if o.analysis.parsed.syntax != Syntax::JsonLd || (o.truncated.is_none() && !beside) {
         let kept = Kept {
             modified,
             len: meta.len(),

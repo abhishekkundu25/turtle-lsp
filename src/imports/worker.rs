@@ -1099,6 +1099,56 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Neon review of PR 12, finding 4: the folder of an IRI with no path
+    /// is its root; a context path that names a root of its own is no
+    /// file beside; a context changed on disk is read again.
+    #[test]
+    fn a_context_beside_is_found_by_the_iri_folder_and_read_again_when_changed() {
+        let root = tmp("beside-folder");
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join("other").join("ctx.jsonld"), CONTEXT).unwrap();
+        let far = format!(
+            "http://ex.com/o/{}",
+            root.join("other").join("ctx.jsonld").display()
+        );
+        fs::write(root.join("far.jsonld"), USES.replace("ctx.jsonld", &far)).unwrap();
+        fs::write(root.join("beside.jsonld"), USES).unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com" uri="beside.jsonld"/><uri name="http://ex.com/o/far" uri="far.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com", "http://ex.com/o/far"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let mut memo = Memo::default();
+        let done = resolve(&j, &mut memo, &|| false).unwrap();
+        let st = statuses(&done);
+        assert!(matches!(st["http://ex.com"], Status::Loaded(_)), "{st:?}");
+        assert!(
+            !matches!(st["http://ex.com/o/far"], Status::Loaded(_)),
+            "{st:?}"
+        );
+        let labelled = |done: &Done| {
+            triples_of(done, "//ex.com")
+                .iter()
+                .any(|t| t.contains("rdf-schema#label"))
+        };
+        assert!(labelled(&done));
+        fs::write(
+            root.join("ctx.jsonld"),
+            CONTEXT.replace("rdf-schema#label", "rdf-schema#comment"),
+        )
+        .unwrap();
+        let done = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(!labelled(&done), "{:?}", triples_of(&done, "//ex.com"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A context that failed once is asked for again on the next pass: the
     /// parse that missed it is not kept.
     #[test]
