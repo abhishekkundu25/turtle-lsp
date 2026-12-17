@@ -1892,59 +1892,62 @@ fn timing_abbreviated_iris_with_a_long_namespace_check_in_linear_time() {
     }
 }
 
-/// Twice the input in at most 2.2 times the time: `make(n)` and
-/// `make(2n)` parsed and mapped one after the other, 40 times each, the
-/// fastest of each compared. The inputs stay small (well inside the
-/// caches), so that the time measures the work; one parse takes a few
-/// milliseconds, under the 20 ms the scaling tests elsewhere use, because a
-/// batch of parses long enough for it is too often cut by other work on a
-/// loaded machine, and the fastest of many single parses is not.
+/// Twice the input in at most 2.05 times the work: `make(n)` and
+/// `make(2n)` parsed and mapped, each counted by `measure` on this thread
+/// ([`crate::owx::timing::work`]), which no machine's load changes. A first
+/// parse, not counted, interns the IRIs.
 #[track_caller]
-fn doubles_in_linear_time(what: &str, n: usize, make: impl Fn(usize) -> String) {
-    let time = |text: &str| {
-        let t = std::time::Instant::now();
-        drop(parse(text, None));
-        t.elapsed()
-    };
-    let (small_text, big_text) = (make(n), make(2 * n));
-    let (mut small, mut big) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..40 {
-        small = small.min(time(&small_text));
-        big = big.min(time(&big_text));
-    }
-    eprintln!("{what}: {small:?} at {n}, {big:?} at {}", 2 * n);
-    assert!(
-        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-        "{what}: {big:?} at {}, {small:?} at {n}",
-        2 * n
-    );
+fn doubles_in_linear_work(
+    what: &str,
+    n: usize,
+    measure: impl Fn(&crate::owx::timing::work::Work) -> u64,
+    make: impl Fn(usize) -> String,
+) {
+    use crate::owx::timing::work::{counted, doubles_within};
+    doubles_within(what, n, 2.05, measure, |n| {
+        let text = make(n);
+        drop(parse(&text, None));
+        counted(|| drop(parse(&text, None))).1
+    });
 }
 
 /// A1/A3/A3-7: a pairwise axiom maps its annotation for each pair; with N
 /// individuals and an annotation IRI 16N characters long, both grown, the
-/// time stays linear in the text.
+/// bytes the mapper hashes to find IRIs stay linear in the text (the
+/// annotation's IRI is not keyed again for each pair).
 #[test]
-fn timing_a_long_annotation_iri_on_a_pairwise_axiom_maps_in_linear_time() {
-    doubles_in_linear_time("pairwise annotation", 4_000, |n| {
-        let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
-        let iri = format!("http://x/{}", "a".repeat(16 * n));
-        in_ontology(&format!(
-            "SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})"
-        ))
-    });
+fn a_long_annotation_iri_on_a_pairwise_axiom_maps_in_linear_work() {
+    doubles_in_linear_work(
+        "pairwise annotation: bytes hashed",
+        4_000,
+        |w| w.units,
+        |n| {
+            let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
+            let iri = format!("http://x/{}", "a".repeat(16 * n));
+            in_ontology(&format!(
+                "SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})"
+            ))
+        },
+    );
 }
 
 /// One item with many annotations does not slow every item after it: M
-/// annotations on one axiom, then N small axioms, both doubled.
+/// annotations on one axiom, then N small axioms, both doubled; the map
+/// capacity cleared between items stays linear.
 #[test]
-fn timing_a_huge_item_does_not_slow_the_items_after_it() {
-    doubles_in_linear_time("a huge item, then small ones", 4_000, |n| {
-        let annotations: String = (0..n)
-            .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
-            .collect();
-        let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
-        in_ontology(&format!("SubClassOf({annotations} :A :B)\n{small}"))
-    });
+fn a_huge_item_does_not_slow_the_items_after_it() {
+    doubles_in_linear_work(
+        "a huge item, then small ones: slots cleared",
+        4_000,
+        |w| w.units,
+        |n| {
+            let annotations: String = (0..n)
+                .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
+                .collect();
+            let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
+            in_ontology(&format!("SubClassOf({annotations} :A :B)\n{small}"))
+        },
+    );
 }
 
 /// A generated document the size of `hp-edit.owl` (31 MB), in the shape

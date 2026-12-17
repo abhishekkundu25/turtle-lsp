@@ -730,6 +730,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             return Ok(iri);
         }
         let key = self.source.key(self.doc, i);
+        // The bytes the lookup hashes.
+        #[cfg(test)]
+        crate::owx::timing::work::unit(key.written.len());
         if let Some(&iri) = self.memo.get(&key) {
             self.by_node[i] = Some(iri);
             return Ok(iri);
@@ -1289,6 +1292,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
         if self.roles.capacity() > 4 * self.roles.len().max(16) {
             self.roles = FxHashMap::default();
         } else {
+            // Clearing writes every slot of the capacity.
+            #[cfg(test)]
+            crate::owx::timing::work::unit(self.roles.capacity());
             self.roles.clear();
         }
     }

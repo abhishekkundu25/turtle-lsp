@@ -99,9 +99,10 @@ fn timing_a_large_owl_xml_document_reads_within_budget() {
 
 /// One `xml:lang` on the root, `1000·s` characters long, inherited by
 /// `1000·s` literals (s = 4, then 8): the mapping takes the tag once, not
-/// once per literal, so twice the input takes at most 2.2 times the time.
+/// once per literal, so twice the input allocates at most 2.05 times the
+/// bytes ([`work`]).
 #[test]
-fn timing_literals_under_a_long_inherited_xml_lang_map_in_linear_time() {
+fn literals_under_a_long_inherited_xml_lang_map_in_linear_work() {
     let make = |s: usize| {
         let tag = format!("en-x{}", "-aaaaaaaa".repeat(1000 * s / 9));
         let items: String = (0..1000 * s)
@@ -123,23 +124,16 @@ fn timing_literals_under_a_long_inherited_xml_lang_map_in_linear_time() {
             .any(|t| matches!(&t.o, crate::syntax::Node::Literal { lang: Some(_), .. })),
         "the literals take the root's language"
     );
-    // The two sizes one after the other, 40 times each, the fastest of
-    // each compared (see `doubles_in_linear_time` in `ofn::tests`).
-    let time = |text: &str| {
-        let t = Instant::now();
-        drop(super::parse(text, None));
-        t.elapsed()
-    };
-    let (small_text, big_text) = (make(4), make(8));
-    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
-    for _ in 0..40 {
-        small = small.min(time(&small_text));
-        big = big.min(time(&big_text));
-    }
-    eprintln!("inherited xml:lang: {small:?} at 4, {big:?} at 8");
-    assert!(
-        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-        "{big:?} at 8, {small:?} at 4"
+    work::doubles_within(
+        "inherited xml:lang: bytes",
+        4,
+        2.05,
+        |w| w.bytes,
+        |s| {
+            let text = make(s);
+            drop(super::parse(&text, None));
+            work::counted(|| drop(super::parse(&text, None))).1
+        },
     );
 }
 
@@ -304,6 +298,10 @@ pub(crate) mod work {
         pub comparisons: u64,
         /// Bytes of bases read, resolved or as written ([`base_read`]).
         pub base_bytes: u64,
+        /// Units of work a test-only hook in product code counts where
+        /// nothing allocates ([`unit`]): names compared, bytes hashed, map
+        /// capacity cleared.
+        pub units: u64,
     }
 
     thread_local! {
@@ -311,7 +309,7 @@ pub(crate) mod work {
         /// the allocator reads it without allocating.
         static ON: Cell<bool> = const { Cell::new(false) };
         static WORK: Cell<Work> = const {
-            Cell::new(Work { allocations: 0, bytes: 0, hashes: 0, comparisons: 0, base_bytes: 0 })
+            Cell::new(Work { allocations: 0, bytes: 0, hashes: 0, comparisons: 0, base_bytes: 0, units: 0 })
         };
     }
 
@@ -330,6 +328,39 @@ pub(crate) mod work {
         let out = f();
         ON.set(false);
         (out, WORK.get())
+    }
+
+    /// `n` units of work done on this thread, counted while [`counted`]
+    /// runs: the hook product code calls under `#[cfg(test)]` where the work
+    /// it bounds allocates nothing.
+    pub(crate) fn unit(n: usize) {
+        add(|w| w.units += n as u64);
+    }
+
+    /// `run(n)` and `run(2 * n)` do work in proportion by `measure` (bytes
+    /// allocated, or units): the larger at most `max` times the smaller,
+    /// whatever the machine and its load. Returns the work of each.
+    #[track_caller]
+    pub(crate) fn doubles_within(
+        what: &str,
+        n: usize,
+        max: f64,
+        measure: impl Fn(&Work) -> u64,
+        run: impl Fn(usize) -> Work,
+    ) -> [Work; 2] {
+        let [small, big] = [run(n), run(2 * n)];
+        let (s, b) = (measure(&small), measure(&big));
+        eprintln!(
+            "{what}: {s} at {n}, {b} at {}, x{:.3}",
+            2 * n,
+            b as f64 / s as f64
+        );
+        assert!(
+            b as f64 <= s as f64 * max,
+            "{what}: {b} at {}, {s} at {n}: more than {max} times",
+            2 * n
+        );
+        [small, big]
     }
 
     /// `run(n)` and `run(2 * n)` allocate in proportion: the larger at most
