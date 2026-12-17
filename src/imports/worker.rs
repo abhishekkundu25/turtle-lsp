@@ -53,7 +53,8 @@ pub(super) const CRASHED: &str = "the import resolver stopped after an internal 
 /// Why imports are unresolved when no thread could be started for them.
 pub(super) const NO_THREAD: &str = "the import resolver could not be started";
 
-/// The answer of pass `generation` that resolved none of `imports`.
+/// The answer of pass `generation` that resolved none of `imports`: Fetch
+/// may load those that name web addresses.
 pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
     Done {
         generation,
@@ -63,7 +64,11 @@ pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
             .collect(),
         loaded: vec![],
         files: FxHashSet::default(),
-        fetchable: FxHashSet::default(),
+        fetchable: imports
+            .iter()
+            .filter(|i| is_web(without_fragment(i)))
+            .map(|i| norm(i).to_string())
+            .collect(),
     }
 }
 

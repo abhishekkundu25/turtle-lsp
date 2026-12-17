@@ -616,14 +616,15 @@ impl Imports {
 
 /// Whether `iri` is in a [`Done::fetchable`] set.
 pub(crate) fn fetchable_in(set: &FxHashSet<String>, iri: &str) -> bool {
-    !set.is_empty() && set.contains(norm(iri))
+    set.contains(norm(iri))
 }
 
 /// Diagnostics on the imports of `a`: information on one not loaded
 /// (`unresolved-import`), a warning on one with an error in it
 /// (`import-truncated`). The status of each import is looked up by `status`;
-/// an unresolved one that `fetchable` says Fetch can load is marked for the
-/// quick fix ([`FixData::Fetch`](crate::features::quickfix::FixData)).
+/// an unresolved one is marked with whether `fetchable` says Fetch can load
+/// it ([`FixData::Fetch`](crate::features::quickfix::FixData)), when it is
+/// or its IRI is a web address.
 pub fn diagnostics_with<'s>(
     a: &Analysis,
     enc: Encoding,
@@ -655,8 +656,11 @@ pub fn diagnostics_with<'s>(
                 message: message.clone(),
                 ..Default::default()
             };
-            if code == UNRESOLVED && fetchable(o) {
-                FixData::Fetch { fetch: true }.attach(&mut d);
+            if code == UNRESOLVED
+                && let fetch = fetchable(o)
+                && (fetch || is_web(without_fragment(o)))
+            {
+                FixData::Fetch { fetch }.attach(&mut d);
             }
             Some(d)
         })
@@ -709,8 +713,12 @@ pub(crate) fn fetch_actions(
         let Some(&iri) = imports.get(&d.range) else {
             continue;
         };
-        let marked = matches!(FixData::of(d), Some(FixData::Fetch { .. }));
-        if !marked && !is_web(without_fragment(&iri)) {
+        // A client may send the diagnostic back without its mark.
+        let fetch = match FixData::of(d) {
+            Some(FixData::Fetch { fetch }) => fetch,
+            _ => is_web(without_fragment(&iri)),
+        };
+        if !fetch {
             continue;
         }
         out.push(CodeActionOrCommand::CodeAction(CodeAction {
@@ -983,7 +991,7 @@ mod tests {
         a: &Analysis,
         status: impl Fn(&str) -> Option<&'s Status>,
     ) -> Vec<Diagnostic> {
-        diagnostics_with(a, Encoding::Utf16, status, |_| false)
+        diagnostics_with(a, Encoding::Utf16, status, |i| is_web(without_fragment(i)))
     }
 
     #[test]
@@ -1043,6 +1051,31 @@ mod tests {
         other.code = Some(NumberOrString::String("unused-prefix".into()));
         params.context.diagnostics = vec![other];
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
+    }
+
+    /// Neon review of PR 12, finding 8: a web IRI that a catalog maps to a
+    /// missing local file is no Fetch: the catalog's file is what loads.
+    #[test]
+    fn no_fetch_for_a_web_import_that_a_catalog_maps_to_a_file() {
+        let text = format!("<http://ex.com/me> <{OWL_IMPORTS}> <http://ex.com/x> .\n");
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        let missing = Status::Unresolved("the catalog's file is missing".into());
+        let diags = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing), |_| false);
+        assert_eq!(diags.len(), 1);
+        let params = CodeActionParams {
+            text_document: lsp_types::TextDocumentIdentifier {
+                uri: "file:///d.ttl".parse().unwrap(),
+            },
+            range: lsp_types::Range::default(),
+            context: lsp_types::CodeActionContext {
+                diagnostics: diags,
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let got = fetch_actions(&a, Encoding::Utf16, &params);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     /// B2/T7/b2-T7-14: one code-action request with the diagnostics of N

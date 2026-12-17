@@ -57,8 +57,9 @@ pub(crate) enum FixData {
     /// that replaces the diagnostic's range, and the text that was there
     /// when the diagnostic was made. Where other text stands now, no fix.
     Replace { replace: String, was: String },
-    /// `unresolved-import`: the Fetch command can load the import, whose IRI
-    /// may name no web address (a catalog maps it to one).
+    /// `unresolved-import`: whether the Fetch command can load the import,
+    /// whose IRI may name no web address (a catalog maps it to one), or a
+    /// web address that a catalog maps to a file.
     Fetch { fetch: bool },
 }
 
@@ -124,7 +125,6 @@ impl FixData {
             }
             crate::imports::UNRESOLVED => data["fetch"]
                 .as_bool()
-                .filter(|f| *f)
                 .map(|fetch| FixData::Fetch { fetch }),
             _ => None,
         }
