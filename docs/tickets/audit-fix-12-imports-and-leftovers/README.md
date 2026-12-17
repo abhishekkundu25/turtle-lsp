@@ -32,9 +32,9 @@ waves move some of them.
 | 17 | [The chaos tests ask every request; the oracle edits a second file](17-chaos-and-oracle-coverage.md) | — (CI gap 12, issue #97) | done | 01-16, 18 | `tests/chaos.rs`, `src/oracle.rs` (~:61-131, ~:243-285) |
 | 18 | [Clean-ups in files no other PR of this wave edits](18-hygiene-early.md) | — (plan 3C) | done | 02 (lock) | **`src/features/quickfix.rs`** (~:670-695), `src/ide/edit.rs` (~:78-87), `src/cli/codes.rs`, `src/cli/args.rs`, `src/cli/query.rs` (~:39), `src/vocab.rs`, `src/features/completion/owx.rs`, `src/workspace/kinds.rs` |
 | 19 | [Clean-ups that wait for PRs 10 and 11](19-hygiene-after-merge.md) | — (plan 3C) | done | the merge of PR 10 and PR 11; 18 | `src/lib.rs`, `src/sparql/mod.rs`, `src/jsonld/mod.rs`, `src/features/refactor.rs`, **`src/cli/mod.rs`**, `src/features/shacl_validate.rs`, `src/shacl/sparql.rs`, `src/features/shacl_lint/sparql.rs`, **`src/batch.rs`**, `src/cli/check.rs`, `src/cli/output.rs`, `src/cli/format.rs`, `src/cli/query.rs`, `src/cli/codes.rs`, `src/main.rs`, `web/engine/src/api.rs`, `src/ofn/mod.rs`, `src/owx/mod.rs`, **`test/cli.test.mjs`** |
-| 20 | [Placeholder: a reasoning run stops inside a round](20-in-round-cancel.md) | — (PR 04's ticket 22, if it moves; needs turbowl#22) | todo (placeholder) | the release of turbowl#22; PR 04's close-out | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, `src/reasoning/worker.rs` (tests), `test/query-lsp.test.mjs` |
-| 21 | [Close-out, PR 12](21-close-out.md) | — | todo | 01-20 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
-| 04/19 | [One "newest job wins" worker](../audit-fix-04-protocol/19-worker-latest.md) (carried from PR 04) | — (plan items O2, O7) | todo | the merge of PR 10 | `src/worker.rs`, `src/features/shacl_validate.rs`, `src/server/shacl.rs`, `src/reasoning/worker.rs`, `src/reasoning/diagnostics.rs`, `src/server/reasoning.rs`, `src/server/workspace_diagnostics.rs` |
+| 20 | [Placeholder: a reasoning run stops inside a round](20-in-round-cancel.md) | — (PR 04's ticket 22, if it moves; needs turbowl#22) | moved to a later PR (turbowl#22 is not released) | the release of turbowl#22; PR 04's close-out | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, `src/reasoning/worker.rs` (tests), `test/query-lsp.test.mjs` |
+| 21 | [Close-out, PR 12](21-close-out.md) | — | done | 01-19 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `AGENTS.md`, the spec, this README |
+| 04/19 | [One "newest job wins" worker](../audit-fix-04-protocol/19-worker-latest.md) (carried from PR 04) | — (plan items O2, O7) | not built; moved to a later PR | the merge of PR 10 | `src/worker.rs`, `src/features/shacl_validate.rs`, `src/server/shacl.rs`, `src/reasoning/worker.rs`, `src/reasoning/diagnostics.rs`, `src/server/reasoning.rs`, `src/server/workspace_diagnostics.rs` |
 
 **Carried from PR 04.** PR 04's close-out moved two of its tickets here.
 Its ticket 19 (`worker::Latest`, row `04/19` above) closes no finding and
@@ -192,9 +192,69 @@ released and PR 04 has moved it, or it is closed.
   `Status`.
 - **12-E (ticket 01):** an empty HTTP 204 is a document.
 
+## Ticket 20 and the carried ticket 04/19
+
+- **Ticket 20 is not in this PR.** turbowl#22 (a cancel inside a
+  reasoning round) is still open and not released; the pin stays
+  `turbowl` v0.2.3. The ticket moves, unchanged, to the PR after the
+  release: its red test, `timing_a_run_of_one_long_round_stops_at_its_time_limit`
+  in `src/reasoning/worker.rs`, the pin in `Cargo.toml`, `Cargo.lock` and
+  `web/engine/Cargo.lock`, and one test in `test/query-lsp.test.mjs`. It
+  closes no finding.
+- **Ticket 04/19 (`worker::Latest`) is not built either.** It closes no
+  finding (decision 04-D). `src/worker.rs` has no `Latest`; the three
+  "newest job wins" loops and the import worker stay as they are. It
+  moves to a later PR with ticket 20.
+
 ## Departures
 
-(none yet)
+- Ticket 02 is built on a cherry-pick of PR 08's ticket 08 (`96c4eadc`,
+  the same change as `c8608033` on `main`), as PR 08 was not merged when
+  ticket 02 started. The later merge of `origin/main` kept one copy of
+  the code. Ticket 02 changed 113 source lines, not about 50: the set of
+  fetchable imports goes through `DiagnosticInputs::import_fetchable`,
+  the server and the workspace-diagnostics job, and
+  `imports::diagnostics_with` has a fourth argument (`tests/chaos.rs`
+  passes it).
+- Ticket 03: `test/lsp-client.mjs` lets a test leave `.context.jsonld`
+  and `.context.url` files in its private cache, as it does `.jsonld` and
+  `.url` files.
+- Ticket 04 changed 258 source lines and removed 53, not about 150: an
+  `Inputs` struct carries the loader, the prefixes and the network flag
+  through `load` and `load_file`, and the context loader beside a
+  catalog-mapped file (choice 12-B) is not built for the browser
+  (`be59637f`). A follow-up (`7b58f897`) keeps no parse whose context
+  failed, so the next pass tries the context again.
+- Ticket 05: a follow-up (`a23f923a`) adds a catalog with a byte order
+  mark and one with Protégé's DOCTYPE line to the class test.
+- Ticket 07: its timing test measures one pass, the best of 5, with 5 ms
+  of slack. One pass at 20,000 ontologies takes about 1.4 ms, under the
+  20 ms the ticket's rule asks a timed case to take; repeated passes on
+  one thread showed an allocator effect, not growth.
+- Ticket 08 changed 54 source lines, not about 35. The W3C test
+  `turtle12-version-08` needs the exception after a `VERSION` string. The
+  chaos run of ticket 17 found a regression of this ticket, fixed in
+  `efc335dd` (see below).
+- Ticket 09: oxttl 0.2 does not read `~ []`, so the grammar table's
+  count against oxttl writes it as `~ _:anon`.
+- Ticket 12 changed 50 source lines, not about 12: `ide::plain`, outside
+  the ticket's files, reads the escapes back for a client that takes
+  plain text. A follow-up (`e7e88048`) escapes only a document's label
+  and comment; the built-in vocabularies' texts are Markdown.
+- Ticket 14: the chaos test's JSON-LD format check pinned "an empty
+  document is not formatted"; `68d50af0` changes that check.
+- Ticket 18: `cli/query.rs` is not changed. It already reads through
+  `workspace::without_bom` (PR 01), and `workspace::read_text` would drop
+  the I/O error from the message. The sentence of
+  `workspace/kinds.rs` is true since PR 03 and stays.
+- Ticket 19: `jsonld::Dropped` stays public. `tests/chaos.rs` reads
+  `Analysis::dropped` and each item's span, so the type has a consumer.
+- Ticket 21: `ARCHITECTURE.md` names more than one thread started
+  outside `src/worker.rs`. Besides `sparql::format`'s check, `query`
+  runs a scoped watcher thread beside a reasoning run, and the main loop,
+  the wire and the client-process watcher have threads of their own. The
+  close-out names all of them. The plan's "import rows" of
+  `bench/perf.mjs` do not exist; `jsonld-contexts` is the nearest row.
 
 ## What ticket 17 found
 
@@ -256,6 +316,113 @@ released and PR 04 has moved it, or it is closed.
   warns in OWL/XML only).
 - A window that crosses a `{` in the TriG splice, in place of the full
   parse ticket 08 falls back to.
+- The doc comment of `jsonld::loader::DesktopLoader` still names the
+  cached context `<sha256>.jsonld`; since ticket 03 it is
+  `<sha256>.context.jsonld`.
+- `bench/perf.mjs` has no row for imports: resolving a few hundred local
+  and cached imports, and a JSON-LD import with remote contexts.
+- Ticket 20 and the carried ticket 04/19 (above).
+
+## Open points for the maintainer
+
+1. Issue #228: a comment with the state of the twelve PRs (the "State"
+   section of [the map](../audit-fix/README.md)).
+2. Issue #97: ticket 17's request sweep closes it; close it when this PR
+   is merged.
+3. Ticket 20 and the carried ticket 04/19 move to a later PR (above).
+
+## Validation (17 December 2026)
+
+The checks ran on `da5c70d0` (this branch with `origin/main` d932beb7,
+PRs 01 to 11, merged in; the close-out changes documents only), one at a
+time, each test run under `timeout 120`. The test builds were release
+builds without LTO, as in CI's test jobs. Load average 2 to 7 on 12
+cores.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| `tools/check-vendor.sh` | Passed: spargebra 0.4.7 with its 7 patches, spareval 0.2.7 with its 2 |
+| Library unit tests (`--skip timing_`) | 2,116 passed |
+| `timing_` tests, one thread | 86 passed in 17 s; none failed, so none was run again |
+| Public interface (`--doc`) | 1 passed |
+| The 27 files of `tests/` but `chaos`, one at a time | 154 passed, 1 failed: `vocabulary` `three_corpus_files_get_only_the_listed_unknown_terms`, which fails on `main` d932beb7 too (below). The longest run took 14 s (`corpus_edits`) |
+| `tests/chaos.rs` without `mutated_` (default iterations) | 51 passed |
+| CI's chaos run, `CHAOS_ITERS=30000`, default seed, each test of `-- mutated_` alone | 28 passed: the 4 request sweeps (`every_request_is_answered_on_mutated_documents_*`) and turtle, jsonld, sparql, rdfxml, functional and owlxml, 4 shards each. The longest (rdfxml) took 22 s |
+| `test/*.test.mjs` but `latency`, one file at a time, with the pending reporter (70 files, the Neovim tests and `resources` among them) | 1,095 tests: 1,091 passed, 1 pending (`invalid-literal:xml-literal`, still failing), 3 skipped (a Windows-only test, the private fixtures, and the release tag check without `RELEASE_TAG`) |
+| `npm run test:latency` | 13 passed |
+| `node web/build.mjs`, then the 26 runs of `web/test/` (`editor.test.mjs` in three parts) | 371 passed. The engine is 3,833,095 bytes gzipped (budget 4,000,000); `engine.test.mjs` 47 passed |
+| VS Code: `npm run build`, the Node test files and `npm run test:web` | 198 passed; 17 of 17 web checks passed |
+| Coverage: `python3 -I docs/audits/2026-12-15/coverage.py`, and the wave D script (`coverage.py <tree> 12`) | Both passed: 29 bugs (21 medium, 8 low) and 1 duplicate, each in one ticket; all 355 open bugs of the plan in one ticket each. Each of the 30 IDs is under Unreleased in `CHANGELOG.md` once |
+
+After the runs no server, browser or test process of this worktree was
+left, and `test/resources.test.mjs` (19 passed) found no listener, server
+or cache folder left by the import tests. No test reached the internet:
+the fetch tests serve their documents from a local listener.
+
+`three_corpus_files_get_only_the_listed_unknown_terms` fails as PR 07's
+and PR 11's close-outs recorded it: the local copy of `brick.ttl` is newer
+than the test's list (`rdf:Class`, `unit:CentiM_H20_4DEG_C`,
+`unit:Kilo-FT3`). It fails the same way on `main` d932beb7, built
+apart. This branch changes only a comment of `src/vocab.rs` among the
+files the test reads.
+
+### Benchmark against `main`
+
+`origin/main` (d932beb7) and this branch were built with the shipped
+profile (`cargo build --release --locked`, fat LTO), each in its own
+target folder under `target/hand/`; a copy of the `main` binary was the
+A/A control. `node bench/perf.mjs --only
+editing,check-cli,big-trig,trig-shacl,trig-shacl-widen,jsonld-contexts,big-file,big-file-peak`
+ran 15 rounds, with the order of `main`, branch and control rotated each
+round. The bench has no import scenario; `jsonld-contexts` is the
+nearest row. Each cell is the minimum and the median over the 15 runs of
+the row's p50 (ms), or of its memory figure. Load average 1.8 to 3.5.
+
+| Row | main min / median | branch min / median | control min / median | Verdict |
+|---|---|---|---|---|
+| editing: initial index merged | 22.4 / 23.2 | 22.5 / 23.2 | 22.8 / 23.0 | same |
+| editing: didOpen -> diagnostics (30,005 lines) | 6.2 / 6.3 | 6.2 / 6.3 | 6.1 / 6.3 | same |
+| editing: keystroke -> diagnostics | 1.5 / 1.5 | 1.5 / 1.5 | 1.5 / 1.5 | same |
+| editing: completion of an object | 0.4 / 0.5 | 0.4 / 0.5 | 0.4 / 0.5 | same |
+| editing: documentSymbol | 5.7 / 5.8 | 5.7 / 5.8 | 5.8 / 5.9 | same |
+| editing: format (30,005 lines) | 4.4 / 4.6 | 4.5 / 4.6 | 4.5 / 4.5 | same |
+| editing: run query | 16.5 / 16.6 | 16.5 / 16.6 | 16.5 / 16.7 | same |
+| editing: server RSS at the end (MB) | 185 / 193 | 186 / 198 | 179 / 195 | same (below) |
+| jsonld-contexts: Turtle keystroke beside 200 JSON-LD context users | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | same |
+| big file: didOpen -> diagnostics (2.4 MB) | 19.0 / 19.1 | 18.9 / 19.1 | 18.9 / 19.0 | same |
+| big file: keystroke -> diagnostics (2.4 MB) | 4.9 / 5.0 | 5.0 / 5.0 | 4.9 / 5.0 | same |
+| big-file-peak: format --check, committed bytes per input byte | 54.4 / 54.4 | 54.4 / 54.4 | 54.4 / 54.4 | same |
+| big-file-peak: check --no-shacl, committed bytes per input byte | 41.7 / 41.7 | 41.6 / 41.7 | 41.7 / 41.7 | same |
+| big-trig: TriG didOpen -> diagnostics (2.7 MB, one block) | 18.6 / 18.9 | 18.6 / 18.6 | 18.5 / 18.8 | same |
+| big-trig: TriG keystroke past statement 64 | 4.8 / 4.9 | 4.8 / 4.9 | 4.8 / 4.9 | same |
+| trig-shacl: didSave -> SHACL diagnostics (200 datasets) | 5.0 / 5.1 | 5.1 / 5.1 | 5.0 / 5.1 | same |
+| trig-shacl: keystroke while validating | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | same |
+| trig-shacl-widen: didSave -> SHACL diagnostics | 4.8 / 4.8 | 4.8 / 4.9 | 4.8 / 4.8 | same (alone, below) |
+| check-cli: 202 files, 180,000 triples, 1 shape | 50.8 / 51.1 | 50.8 / 51.4 | 50.6 / 51.1 | same (below) |
+
+Every row of the 31 the scenarios print is within the control's spread.
+The server's resident memory at the end of `editing` has a median 5 MB
+above `main`, but its 15 figures (186 to 204 MB) lie inside the
+control's (179 to 204 MB); resident memory is not a checked figure, and
+the committed memory of `big-file-peak` is the same. Two timed rows
+moved more than the control's, and were run again alone, 15 rotated
+rounds:
+
+| Row | main min / median | branch min / median | control min / median |
+|---|---|---|---|
+| trig-shacl-widen: didSave -> SHACL diagnostics | 4.8 / 4.9 | 4.8 / 4.9 | 4.8 / 4.9 |
+| check-cli: 202 files, 180,000 triples, 1 shape | 50.7 / 51.1 | 50.8 / 51.5 | 50.7 / 51.2 |
+
+`trig-shacl-widen` is the same. `check-cli`'s median is 0.3 to 0.4 ms
+(0.7%) above `main` in both sets, and its minimum is the same. The same
+`check` over the same workspace, measured by `/usr/bin/time -l` in 15
+rotated rounds, retires the same instructions: median 1.750e9 on the
+branch, 1.748e9 on `main` and 1.752e9 on the control (branch 1.0009 times
+`main`, control 1.0018). Its cycles (branch 1.009, control 1.023) and its
+peak memory (145 MB on all three) are the same too. The wall-clock gap is
+within what the binaries' layout moves; it is not counted as a
+regression.
 
 ## Coverage
 
