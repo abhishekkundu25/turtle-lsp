@@ -12,7 +12,7 @@ say the rest.
 
 | Module | Owns | Called by |
 |---|---|---|
-| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
+| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string, and the one writer of a literal in Turtle form; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
 | `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
 | `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `batch`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
@@ -26,8 +26,8 @@ say the rest.
 | `fetch` | Web requests: redirects, the address rule, size, time and request budgets, the cache file layout (not in the browser build) | `imports`, `jsonld` |
 | `features` | Completion, hover, diagnostics, formatting and the other editor features of RDF documents | `batch`, `diagnose`, `extensions`, `ide`, `imports`, `oracle`, `query`, `reasoning`, `server`, `settings`, `sparql`, `workspace` |
 | `diagnose` | The diagnostics composer: one document's diagnostics, the same for the editor and `check` | `batch`, `ide`, `oracle`, `server`, `workspace` |
-| `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation | `extensions`, `features`, `knowledge` |
-| `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`) | `features`, `ide`, `query`, `server` |
+| `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation. `shacl::validate::compile` compiles the shapes of a graph once (`Compiled`); a run over TriG and N-Triples datasets compiles the shared graph once, and each dataset reuses that compile unless it adds a shape triple | `extensions`, `features`, `knowledge` |
+| `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`), and the project prefixes a run reads (`reasoning::project_prefixes`) | `batch`, `features`, `ide`, `query`, `server` |
 | `rdf` | The union of documents' triples as a graph and as a SPARQL dataset | `analysis`, `features`, `imports`, `query`, `reasoning`, `shacl` |
 | `query` | Running SPARQL queries and rendering the results; with `query.reasoning` on, a query reads one list of documents and external imports, reasons over it (`reasoning::infer`) and queries all its triples and inferred triples without a filter | `batch`, `cli`, `extensions`, the browser engine |
 | `settings` | Client settings and their layers | `batch`, `cli`, `diagnose`, `extensions`, `features`, `ide`, `oracle`, `query`, `reasoning`, `server`, `sparql`, the browser engine |
@@ -78,10 +78,11 @@ Inside the larger modules, these files hold one part each:
 | `src/layout/printer.rs` | `Printer`, which both formatters write through; `Style` holds the two places where their triple layouts differ |
 | `src/syntax/lines.rs` | Where a line ends: at `\n`, at `\r\n` (one break) or at a lone `\r`, as the lexers and `analysis::LineStarts` read it. Every reader that asks which line a byte is on, or where that line starts or ends, asks here: the N-Triples line rule, the sniffer, the formatters' token documents, the folds, quick fixes and error positions |
 | `src/syntax/splice.rs` | The statement splice: the parse after one edit, from the parse before it and the statements around the edit, or a `Fallback` that says why the caller parses in full |
-| `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it |
+| `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it. `literal` is the one writer of a literal in Turtle form, bare only when Turtle reads the bare form back with the same datatype: SHACL messages, query results and completion use it |
 | `src/jsonld/json.rs` | The JSON reader, and the one escape reader that its decoder, `value` and `source_offset` share; `escape` and `quoted` for text written into a JSON string or key; `path_to`, where an offset is (the objects around it, the members it is in, the key or value it is in), the one cursor of the JSON-LD features; `parse_skipping`, a parse that passes the closed objects its reader does not need |
 | `src/features/prefixes.rs` | The prefix scope: which binding governs a prefix at an offset (`Scope::at`, `binding`, `effective`, `used_names`) for every document kind. A pass over a document or a query keeps one scope (`Sweep`, and `Sweep::query` for a query's `PREFIX` lines), and a scope writes an IRI through its own `Shortener`. `directive_runs` finds the runs of directives of a Turtle-family document, for the imports fold, the `prefixes` symbol and Organise prefixes; `declaration_keyword` says which keyword the document declares with; `vocabulary_name` writes an IRI with a well-known vocabulary's prefix only where no prefix of the document takes that name. Rename, go-to-definition, hover, organise prefixes, the unused-prefix check and completion ask it |
-| `src/shacl/validate/meter.rs` | What a validation spends and where it stops: the `Sink` for results and `Run::poll`, `Run::charge` and `Run::each`, the only loop over a focus node's values |
+| `src/shacl/validate/meter.rs` | What a validation spends and where it stops: the `Sink` for results and `Run::poll`, `Run::charge` and `Run::each`, the only loop over a focus node's values. Path steps and the constraints it names spend the validation's one step budget (`Run::spend`); shape checks spend the allowance of the root focus node being validated (`Run::spend_check`, `Budget::checks`), so one costly focus node stops only its root shape |
+| `web/app/shacl.js` | The SHACL status of a Toolbox run, read from the codes of its results: "does not conform" with a `shacl-violation`, else "incomplete" with any of the four codes of what was not checked, else "conforms". The Toolbox page and `web/test/engine.test.mjs` use it |
 | `src/shacl/validate/scope.rs` | The focus nodes of a dataset overlay: the shared nodes its triples reach through each shape's paths, or all of them when a shape cannot be bounded |
 | `src/features/kept.rs` | `Kept`: the findings an open document keeps between edits, for the checks that keep them, and what each update checks again |
 | `src/oracle.rs` | The incremental oracle: a document edited through the workspace must give what a fresh workspace opened on the final text gives (public, hidden from the docs, for the tests) |
@@ -361,11 +362,12 @@ and in the browser:
   `tests/w3c_sparql_eval.rs` checks it against the W3C evaluation tests.
 
 `diagnose::document` composes what a document shows (its own diagnostics,
-then unresolved imports, then SHACL results) for the server, for workspace
-diagnostics and for `batch`, so the editor and `check` cannot disagree
-(`tests/diagnostics_agree.rs`). The one difference is the number of syntax
-errors. The editor and the browser toolbox show the first 1,000 of a
-Turtle-family document and one error that says there are more
+then unresolved imports, then SHACL results, then reasoning findings) for
+the server, for workspace diagnostics and for `batch`, so the editor and
+`check` cannot disagree (`tests/diagnostics_agree.rs`). The one difference
+is the number of syntax problems. The editor and the browser toolbox show
+the first 1,000 of a Turtle-family document and one note that says how
+many more there are, as severe as the most severe one it hides
 (`features::diagnostics::MAX_SYNTAX_ERRORS`); `check` reports all of them.
 An OWL Functional or OWL/XML document has a limit of its own, in its
 frontend: at most 10,000 errors (`ofn::MAX_ERRORS`, which `owx` takes

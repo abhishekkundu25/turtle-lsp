@@ -120,7 +120,11 @@ mod gates {
             _ => String::new(),
         };
         assert!(d.iter().all(|d| code(d) == CODE), "{:?}", d.last());
-        assert!(d.last().unwrap().message.starts_with("More than"));
+        let more = diagnostics::MAX_SYNTAX_ERRORS;
+        assert_eq!(
+            d.last().unwrap().message,
+            format!("{more} more syntax problems are not shown")
+        );
     }
 
     #[test]

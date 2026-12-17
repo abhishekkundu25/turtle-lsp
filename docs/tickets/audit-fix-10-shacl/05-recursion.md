@@ -33,7 +33,7 @@ depth failure and no false `sh:not` result) and
 as in `timing_a_closure_from_every_node_of_a_20k_chain_stops_at_the_step_budget`).
 
 **Blocked by:** none (lane of its own in `validate.rs`: `Run`, `conforms`,
-`check`). **Status:** todo. **Size:** M (about 60 source lines; three tests
+`check`). **Status:** done. **Size:** M (about 60 source lines; three tests
 rewritten).
 
 Files: **`src/shacl/validate.rs`** (`Run` ~:940-985, its initialiser ~:2131-2156, `conforms` ~:1184-1204, `check` ~:1264-1323, the root loop ~:2211), **`src/shacl/validate/tests.rs`**.

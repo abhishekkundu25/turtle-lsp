@@ -39,7 +39,7 @@ Nothing is needed from TurbOWL beyond the pinned v0.2.3 (`Cargo.toml`
 ~:50); turbowl#22 is not a prerequisite (without it a CLI run can pass its
 10 s limit by one round).
 
-**Blocked by:** 11 (lock: `analyse_in`). **Status:** todo. **Size:** M
+**Blocked by:** 11 (lock: `analyse_in`). **Status:** done. **Size:** M
 (about 120 lines).
 
 Files: **`src/batch.rs`** (~:274, ~:293-297, ~:648-654, new `Input::reasoning` after ~:690), `src/reasoning/mod.rs`, `src/reasoning/worker.rs` (the helper), **`src/server.rs`** (`reason` ~:1962-1990), **`src/cli/output.rs`** (~:365-546), **`src/cli/check.rs`** (~:122-133), **`test/cli.test.mjs`**, **`tests/diagnostics_agree.rs`**, `test/cli-codes.test.mjs`.

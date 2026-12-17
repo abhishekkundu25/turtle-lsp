@@ -160,3 +160,32 @@ test("a SPARQL target may use MINUS, VALUES and SERVICE as the validator allows"
   assert.equal(found[0].code, "shacl-sparql-unsupported")
   s.close(uri)
 })
+
+// A1/S7/S7-6: the subquery that drops $this is found in the query's
+// tokens, not by counting the word SELECT in its text.
+test("the subquery that drops $this is marked, whatever is written before it", async () => {
+  let n = 0
+  const exists = (projection) =>
+    `{ SELECT ?a WHERE { ?a ?b ?c } } FILTER EXISTS { SELECT ${projection} WHERE { $this ?p ?o } }`
+  const marked = async (where) => {
+    const text = shapes(where)
+    const uri = uriOf(path.join(dir, `subquery-${n++}.ttl`))
+    s.open(uri, text)
+    const found = sparql(await s.diagnosticsFor(uri))
+    s.close(uri)
+    const lines = text.split("\n")
+    const at = (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character
+    return { text, found: found.map((d) => ({ code: d.code, start: at(d.range.start), end: at(d.range.end) })) }
+  }
+  // The first inner SELECT drops $this; the EXISTS one returns it.
+  let { text, found } = await marked(exists("$this"))
+  const first = text.indexOf("{ SELECT ?a") + 2
+  assert.deepEqual(found, [{ code: "shacl-sparql-unsupported", start: first, end: first + 6 }])
+  // SELECT * returns $this: still the one finding, on the first.
+  ;({ text, found } = await marked(exists("*")))
+  assert.deepEqual(found, [{ code: "shacl-sparql-unsupported", start: first, end: first + 6 }])
+  // A comment that says SELECT is not the subquery.
+  ;({ text, found } = await marked(`# SELECT in a comment\n                { SELECT ?a WHERE { ?a ?b ?c } }`))
+  const sub = text.indexOf("{ SELECT ?a") + 2
+  assert.deepEqual(found, [{ code: "shacl-sparql-unsupported", start: sub, end: sub + 6 }])
+})

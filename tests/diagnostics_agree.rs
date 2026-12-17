@@ -9,7 +9,7 @@ use lsp_server::{Message, Notification};
 use serde_json::{Value, json};
 use turtle_lsp::batch::{self, BatchFile, Options};
 use turtle_lsp::server::Embedded;
-use turtle_lsp::settings::Settings;
+use turtle_lsp::settings::{Layer, Settings};
 
 /// What the server publishes for `text` opened at `file:///work/{name}`.
 fn published(name: &str, text: &str) -> Vec<Value> {
@@ -76,6 +76,87 @@ fn an_open_document_has_the_diagnostics_check_reports() {
         let (server, check) = (published(name, text), batched(name, text));
         assert!(check.len() >= 3, "{name}: {check:?}");
         assert_eq!(server, check, "{name}");
+    }
+}
+
+/// The class of B1/S10/S10b-3: with `reasoning.diagnostics` on, a
+/// document open in the server, once its reasoning has run, has the
+/// diagnostics `batch::analyse` reports under the same settings, reasoning
+/// findings and skipped-run notes included.
+#[test]
+fn an_open_document_has_the_reasoning_findings_check_reports() {
+    let text = "@prefix ex: <http://example.org/> .\n\
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        ex:Cat a owl:Class ; owl:disjointWith ex:Dog .\n\
+        ex:Dog a owl:Class .\n\
+        ex:Kitten rdfs:subClassOf ex:Cat .\n\
+        ex:tom a ex:Kitten, ex:Dog .\n\
+        ex:age a owl:FunctionalProperty ; a owl:DatatypeProperty .\n";
+    for settings in [
+        json!({"reasoning": {"rules": "default", "diagnostics": true}}),
+        json!({"reasoning": {"rules": "complete", "diagnostics": true}}),
+        json!({"reasoning": {"rules": "default", "diagnostics": true, "maxTriples": 1}}),
+        json!({"reasoning": {"rules": "default", "diagnostics": false}}),
+    ] {
+        let (mut server, _) = Embedded::start(json!({
+            "processId": null, "rootUri": null, "capabilities": {},
+            "initializationOptions": settings,
+        }))
+        .unwrap();
+        let uri = "file:///work/cats.ttl";
+        let open = Message::Notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument": {"uri": uri, "languageId": "turtle", "version": 1, "text": text}}),
+        ));
+        let mut sent = server.handle(vec![open]);
+        // The reasoning run waits for a pause in typing: run the timers.
+        let start = std::time::Instant::now();
+        while let Some(ms) = server.due_in_ms() {
+            if start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
+            sent.extend(server.tick());
+        }
+        let published = sent
+            .into_iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Notification(n)
+                    if n.method == "textDocument/publishDiagnostics" && n.params["uri"] == uri =>
+                {
+                    n.params["diagnostics"].as_array().cloned()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let files = [BatchFile::named("cats.ttl", text.to_string(), false)];
+        let opts = Options {
+            fixes: false,
+            ..Options::default()
+        };
+        let report = batch::analyse(
+            &files,
+            &Settings::from_layers([(Layer::Client, &settings)]),
+            &opts,
+        );
+        let batched: Vec<Value> = report.files[0]
+            .problems
+            .iter()
+            .map(|p| serde_json::to_value(&p.diagnostic).unwrap())
+            .collect();
+        let reasoned = |ds: &[Value]| {
+            ds.iter()
+                .filter(|d| {
+                    let c = d["code"].as_str().unwrap_or_default();
+                    c.starts_with("turbowl/") || c == "reasoning-skipped"
+                })
+                .count()
+        };
+        let on = settings["reasoning"]["diagnostics"] == true;
+        assert_eq!(reasoned(&batched) > 0, on, "{settings}: {batched:#?}");
+        assert_eq!(published, batched, "{settings}");
     }
 }
 
@@ -384,8 +465,14 @@ fn uri_of(path: &Path) -> String {
 /// What `turtle-lsp check --format json` reports in `root`: lines by the
 /// file's path below the root.
 fn checked(root: &Path) -> HashMap<String, Vec<String>> {
+    checked_paths(root, &[])
+}
+
+/// [`checked`] of the files or folders `paths` (relative to `root`).
+fn checked_paths(root: &Path, paths: &[&str]) -> HashMap<String, Vec<String>> {
     let out = Command::new(binary())
         .args(["check", "--format", "json"])
+        .args(paths)
         .current_dir(root)
         .env("TURTLE_LSP_CACHE_DIR", root.join(".cache"))
         .output()
@@ -511,4 +598,248 @@ fn closed_files_agree() {
         assert_eq!(&closed, check, "the push on close, {name}");
         assert_eq!(&pull(&mut editor), check, "a pull after the close, {name}");
     }
+}
+
+/// The class of B2/T5/b2-T5-2: `check` of one file reports, for every file
+/// it shows (the file, and the files it reads as context that it names),
+/// what `check` of the whole folder reports for that file, under the
+/// workspace's settings.
+#[test]
+fn a_subset_check_reports_what_the_folder_check_reports() {
+    let root = std::env::temp_dir().join(format!("turtle-lsp-subset-agree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join(".cache")).unwrap();
+    /// Removes the folder when the test ends, also when it fails.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _folder = Folder(root.clone());
+    let files = [
+        (
+            "shapes.ttl",
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.org/> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:C ;\n\
+             \x20   sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n",
+        ),
+        (
+            "data.ttl",
+            "@prefix ex: <http://example.org/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:x a ex:C ; rdfs:labl \"x\" .\n",
+        ),
+        ("other.ttl", "<http://example.org/y> foaf:name \"y\" .\n"),
+    ];
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    for settings in [
+        r#"{"shacl":{"maxTriples":1},"lint":{"ignore":["shacl-skipped"]}}"#,
+        r#"{"shacl":{"maxTriples":1}}"#,
+        r#"{"lint":{"ignore":["unknown-term","shacl-violation"]}}"#,
+        r#"{}"#,
+    ] {
+        std::fs::write(root.join("turtle-lsp.json"), settings).unwrap();
+        let whole = checked(&root);
+        for (name, _) in files {
+            let one = checked_paths(&root, &[name]);
+            for (shown, lines) in &one {
+                let none = Vec::new();
+                let all = whole.get(shown).unwrap_or(&none);
+                assert_eq!(lines, all, "check {name}, {shown}, settings {settings}");
+            }
+        }
+    }
+}
+
+/// What `Embedded` publishes last for each of `files`, opened and saved
+/// with `settings` from the client: lines by name.
+fn embedded(settings: &Value, files: &[(&str, &str)]) -> HashMap<String, Vec<String>> {
+    let (mut server, _) = Embedded::start(json!({
+        "processId": null, "rootUri": null, "capabilities": {},
+        "initializationOptions": settings,
+    }))
+    .unwrap();
+    let uri = |name: &str| format!("file:///work/{name}");
+    let mut sent = Vec::new();
+    for (name, text) in files {
+        sent.extend(server.handle(vec![Message::Notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument": {"uri": uri(name), "languageId": "turtle", "version": 1, "text": text}}),
+        ))]));
+    }
+    for (name, _) in files {
+        sent.extend(server.handle(vec![Message::Notification(Notification::new(
+            "textDocument/didSave".into(),
+            json!({"textDocument": {"uri": uri(name)}}),
+        ))]));
+    }
+    // Validation and reasoning wait for a pause: run the timers.
+    let start = Instant::now();
+    while let Some(ms) = server.due_in_ms() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the timers never stop"
+        );
+        std::thread::sleep(Duration::from_millis(ms.max(0.0) as u64));
+        sent.extend(server.tick());
+    }
+    let mut out = HashMap::new();
+    for m in sent {
+        if let Message::Notification(n) = m
+            && n.method == "textDocument/publishDiagnostics"
+        {
+            let name = n.params["uri"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("file:///work/");
+            out.insert(name.to_string(), lines_of_server(&n.params["diagnostics"]));
+        }
+    }
+    out
+}
+
+/// `lines` with the severity of a skipped SHACL or reasoning run left out:
+/// `check` shows one as a warning, so that a check never passes without
+/// validation unnoticed (`SKIPPED` in `src/cli/check.rs`); the editor shows
+/// its own severity.
+fn without_skip_severity(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            let (range, rest) = l.split_once(' ').unwrap();
+            match rest.split_once('[') {
+                Some((_, code))
+                    if code.starts_with("shacl-skipped]")
+                        || code.starts_with("reasoning-skipped]") =>
+                {
+                    format!("{range} skipped[{code}")
+                }
+                _ => l.clone(),
+            }
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The settings oracle (tickets 11 and 12): one workspace with
+/// `lint.ignore`, `shacl.maxTriples` and `reasoning.diagnostics` set,
+/// checked whole, checked file by file and open in the editor, gives each
+/// file one list.
+#[test]
+fn check_and_the_editor_agree_under_the_settings() {
+    let root =
+        std::env::temp_dir().join(format!("turtle-lsp-settings-agree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join(".cache")).unwrap();
+    /// Removes the folder when the test ends, also when it fails.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _folder = Folder(root.clone());
+    let files = [
+        (
+            "shapes.ttl",
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.org/> .\n\
+             ex:S a sh:NodeShape ; sh:targetClass ex:Cat ;\n\
+             \x20   sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n",
+        ),
+        (
+            "cats.ttl",
+            "@prefix ex: <http://example.org/> .\n\
+             @prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:Cat a owl:Class ; owl:disjointWith ex:Dog .\n\
+             ex:Dog a owl:Class .\n\
+             ex:tom a ex:Cat , ex:Dog ; rdfs:labl \"Tom\" .\n",
+        ),
+        ("other.ttl", "<http://example.org/y> foaf:name \"y\" .\n"),
+    ];
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    // The codes the folder check showed, over all the settings.
+    let mut seen: Vec<String> = Vec::new();
+    for settings in [
+        json!({"lint": {"ignore": ["unknown-term"]}, "shacl": {"maxTriples": 1}, "reasoning": {"diagnostics": true}}),
+        json!({"lint": {"ignore": ["shacl-violation", "turbowl/cax-dw"]}, "reasoning": {"diagnostics": true}}),
+        json!({"lint": {"ignore": ["shacl-skipped", "reasoning-skipped"]}, "shacl": {"maxTriples": 1}, "reasoning": {"diagnostics": true, "maxTriples": 1}}),
+        json!({"reasoning": {"diagnostics": true, "maxTriples": 1}}),
+        json!({"reasoning": {"diagnostics": false}}),
+    ] {
+        std::fs::write(root.join("turtle-lsp.json"), settings.to_string()).unwrap();
+        let whole = checked(&root);
+        for line in whole.values().flatten() {
+            let code = line.split_once('[').unwrap().1.split_once(']').unwrap().0;
+            if !seen.iter().any(|c| c == code) {
+                seen.push(code.to_string());
+            }
+        }
+        let editor = embedded(&settings, &files);
+        let none = Vec::new();
+        let reasoning_skipped = |l: &String| l.contains("[reasoning-skipped]");
+        let told = whole.values().flatten().any(reasoning_skipped);
+        for (name, _) in files {
+            let all = whole.get(name).unwrap_or(&none);
+            for (shown, lines) in &checked_paths(&root, &[name]) {
+                let mut all = whole.get(shown).unwrap_or(&none).clone();
+                // A file read as context is shown for its skipped runs only.
+                if shown != name {
+                    all.retain(|l| {
+                        l.contains("[shacl-skipped]") || l.contains("[reasoning-skipped]")
+                    });
+                }
+                assert_eq!(lines, &all, "check {name}, {shown}, settings {settings}");
+            }
+            // The editor tells a skipped reasoning run on each open
+            // document; check tells it once, on the file with the smallest
+            // URI.
+            let open = editor.get(name).unwrap_or(&none);
+            assert_eq!(
+                open.iter().any(reasoning_skipped),
+                told,
+                "the editor, {name}, settings {settings}"
+            );
+            let other = |lines: &[String]| {
+                let kept: Vec<String> = lines
+                    .iter()
+                    .filter(|l| !reasoning_skipped(l))
+                    .cloned()
+                    .collect();
+                without_skip_severity(&kept)
+            };
+            assert_eq!(
+                other(open),
+                other(all),
+                "the editor, {name}, settings {settings}"
+            );
+        }
+    }
+    // What the settings act on was there to compare.
+    for code in [
+        "shacl-violation",
+        "shacl-skipped",
+        "reasoning-skipped",
+        "unknown-term",
+        "undeclared-prefix",
+    ] {
+        assert!(
+            seen.iter().any(|c| c == code),
+            "{code} never shown: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().any(|c| c.starts_with("turbowl/")),
+        "no reasoning finding: {seen:?}"
+    );
 }

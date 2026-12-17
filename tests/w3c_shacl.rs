@@ -238,16 +238,18 @@ fn cases(suite: &Suite, url: &str) -> Vec<Case> {
     out
 }
 
-/// None when the test passes, else what differed.
-fn run(suite: &Suite, case: &mut Case) -> Option<String> {
+/// None when the test passes, else what differed. `extra` is read with
+/// the test's files.
+fn run(suite: &Suite, case: &mut Case, extra: Option<&Parsed>) -> Option<String> {
     let data = load(suite, &case.data);
     let shapes_doc;
-    let docs: Vec<&[turtle_lsp::syntax::Triple]> = if case.shapes == case.data {
+    let mut docs: Vec<&[turtle_lsp::syntax::Triple]> = if case.shapes == case.data {
         vec![&data.triples]
     } else {
         shapes_doc = load(suite, &case.shapes);
         vec![&data.triples, &shapes_doc.triples]
     };
+    docs.extend(extra.map(|e| e.triples.as_slice()));
     let g = Graph::new(&docs);
     let report = validate_report(&g, &|| false, None, json::valid, elapsed).expect("not cancelled");
     if case.failure {
@@ -312,8 +314,8 @@ fn run(suite: &Suite, case: &mut Case) -> Option<String> {
     None
 }
 
-/// Runs every test of `suite`; returns (passed, total).
-fn run_suite(suite: &Suite) -> (usize, usize) {
+/// Runs every test of `suite`, each with `extra`; returns (passed, total).
+fn run_suite(suite: &Suite, extra: Option<&Parsed>) -> (usize, usize) {
     let mut all = Vec::new();
     files(&suite.dir(), &mut all);
     all.sort();
@@ -324,7 +326,7 @@ fn run_suite(suite: &Suite) -> (usize, usize) {
     for f in &all {
         for mut case in cases(suite, &url_of(suite, f)) {
             total += 1;
-            let failure = run(suite, &mut case);
+            let failure = run(suite, &mut case, extra);
             let allowed = suite
                 .allowed
                 .iter()
@@ -341,8 +343,13 @@ fn run_suite(suite: &Suite) -> (usize, usize) {
     std::io::Write::write_all(
         &mut std::io::stderr(),
         format!(
-            "W3C SHACL {}: {passed}/{total} pass, {} allowed failures\n",
+            "W3C SHACL {}{}: {passed}/{total} pass, {} allowed failures\n",
             suite.name,
+            if extra.is_some() {
+                " (with extra triples)"
+            } else {
+                ""
+            },
             suite.allowed.len()
         )
         .as_bytes(),
@@ -363,12 +370,81 @@ fn run_suite(suite: &Suite) -> (usize, usize) {
 
 #[test]
 fn w3c_shacl_core() {
-    let (_, total) = run_suite(&CORE);
+    let (_, total) = run_suite(&CORE, None);
     assert!(total >= 98, "only {total} tests found");
 }
 
 #[test]
 fn w3c_shacl_sparql() {
-    let (_, total) = run_suite(&SPARQL);
+    let (_, total) = run_suite(&SPARQL, None);
     assert!(total >= 23, "only {total} tests found");
+}
+
+/// The Core constraint components of `shacl.ttl` and their mandatory
+/// parameters.
+const CORE_COMPONENTS: &[(&str, &[&str])] = &[
+    ("And", &["and"]),
+    ("Class", &["class"]),
+    ("Closed", &["closed"]),
+    ("Datatype", &["datatype"]),
+    ("Disjoint", &["disjoint"]),
+    ("Equals", &["equals"]),
+    ("HasValue", &["hasValue"]),
+    ("In", &["in"]),
+    ("LanguageIn", &["languageIn"]),
+    ("LessThan", &["lessThan"]),
+    ("LessThanOrEquals", &["lessThanOrEquals"]),
+    ("MaxCount", &["maxCount"]),
+    ("MaxExclusive", &["maxExclusive"]),
+    ("MaxInclusive", &["maxInclusive"]),
+    ("MaxLength", &["maxLength"]),
+    ("MinCount", &["minCount"]),
+    ("MinExclusive", &["minExclusive"]),
+    ("MinInclusive", &["minInclusive"]),
+    ("MinLength", &["minLength"]),
+    ("Node", &["node"]),
+    ("NodeKind", &["nodeKind"]),
+    ("Not", &["not"]),
+    ("Or", &["or"]),
+    ("Pattern", &["pattern"]),
+    ("Property", &["property"]),
+    (
+        "QualifiedMaxCount",
+        &["qualifiedValueShape", "qualifiedMaxCount"],
+    ),
+    (
+        "QualifiedMinCount",
+        &["qualifiedValueShape", "qualifiedMinCount"],
+    ),
+    ("UniqueLang", &["uniqueLang"]),
+    ("Xone", &["xone"]),
+];
+
+/// Every Core component declared again with a SPARQL validator that every
+/// value violates, as `shacl.ttl` and DASH declare them together.
+fn core_components_declared() -> Parsed {
+    let mut doc = format!(
+        "@prefix sh: <{}> .\n<urn:x:fails> a sh:SPARQLAskValidator ; sh:ask \"ASK {{ FILTER (false) }}\" .\n",
+        shacl::SH
+    );
+    for (component, params) in CORE_COMPONENTS {
+        doc.push_str(&format!(
+            "sh:{component}ConstraintComponent a sh:ConstraintComponent ; sh:validator <urn:x:fails>"
+        ));
+        for p in *params {
+            doc.push_str(&format!(" ; sh:parameter [ sh:path sh:{p} ]"));
+        }
+        doc.push_str(" .\n");
+    }
+    let p = parse_with_base(&doc, &PrefixMap::default(), Syntax::Turtle, None);
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    p
+}
+
+/// Declaring the Core components again, with a validator, changes no
+/// result: the validator implements them already.
+#[test]
+fn w3c_shacl_core_with_its_components_declared() {
+    let (_, total) = run_suite(&CORE, Some(&core_components_declared()));
+    assert!(total >= 98, "only {total} tests found");
 }

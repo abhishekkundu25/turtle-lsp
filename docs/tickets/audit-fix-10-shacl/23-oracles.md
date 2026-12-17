@@ -21,7 +21,7 @@ the ticket that owns the code, with a unit test on the reduced input.
    over the whole `run` with N documents, N datasets, recursive shapes and
    a custom component, N and 2N, `t(2N) <= 2.2 * t(N)` (tickets 04 to 07).
 
-**Blocked by:** 05, 07, 12, 16, 19. **Status:** todo. **Size:** tests
+**Blocked by:** 05, 07, 12, 16, 19. **Status:** done. **Size:** tests
 only (about 250 lines).
 
 Files: **`src/shacl/validate/tests.rs`**, **`tests/diagnostics_agree.rs`**, `test/shacl-validate.test.mjs`, **`src/features/shacl_validate.rs`** (tests).

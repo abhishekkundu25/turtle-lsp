@@ -12,7 +12,7 @@ predicate is in the `sh:` namespace is passed over, so that a literal that
 is also a parameter value is not placed in the shapes file.
 
 **Blocked by:** none (lock: 07 edits other functions of the file).
-**Status:** todo. **Size:** S (about 10 lines).
+**Status:** done. **Size:** S (about 10 lines).
 
 Files: **`src/features/shacl_validate.rs`** (`Placer::described` ~:866-892), **`test/cli.test.mjs`**.
 

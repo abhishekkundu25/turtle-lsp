@@ -8,9 +8,9 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 use serde_json::json;
 use std::io::Write;
 
-/// The SHACL run was skipped: shown as a warning, so a check never passes
-/// without validation unnoticed.
-const SHACL_SKIPPED: &str = "shacl-skipped";
+/// The SHACL or reasoning run was skipped: shown as a warning, so a check
+/// never passes without validation unnoticed.
+const SKIPPED: [&str; 2] = ["shacl-skipped", crate::reasoning::SKIPPED_CODE];
 
 fn code(d: &Diagnostic) -> &str {
     match &d.code {
@@ -124,22 +124,23 @@ pub(crate) fn run(a: CheckArgs) -> Result<i32, String> {
     };
     let report = batch::analyse_on_disk(&batch, &settings, &opts, &disk);
 
-    // Every reported file and every context file with a skipped SHACL run,
+    // Every reported file and every context file with a skipped SHACL or
+    // reasoning run,
     // and the reported files that could not be read.
     let mut checked: Vec<Checked> = Vec::new();
     for (file, fr) in ws.files.iter().zip(report.files) {
         let mut problems: Vec<Problem> = fr
             .problems
             .into_iter()
-            .filter(|p| file.reported || code(&p.diagnostic) == SHACL_SKIPPED)
-            // A skipped SHACL run says the check is incomplete: hidden only
-            // by its code.
+            .filter(|p| file.reported || SKIPPED.contains(&code(&p.diagnostic)))
+            // A skipped SHACL or reasoning run says the check is incomplete:
+            // hidden only by its code.
             .filter(|p| {
-                let skipped = code(&p.diagnostic) == SHACL_SKIPPED;
-                shown(&p.diagnostic) || (skipped && keep(SHACL_SKIPPED))
+                let c = code(&p.diagnostic);
+                shown(&p.diagnostic) || (SKIPPED.contains(&c) && keep(c))
             })
             .map(|mut p| {
-                if code(&p.diagnostic) == SHACL_SKIPPED {
+                if SKIPPED.contains(&code(&p.diagnostic)) {
                     p.diagnostic.severity = Some(DiagnosticSeverity::WARNING);
                 }
                 p

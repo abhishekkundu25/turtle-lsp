@@ -15,7 +15,7 @@
 use super::Path;
 use crate::rdf::dataset::{BLANK, Index, STerm};
 use crate::rdf::graph::Id;
-use crate::sparql::lexer::{tokenize, too_complex};
+use crate::sparql::lexer::{Token, TokenKind, tokenize, too_complex};
 use crate::sparql::spargebra_input::{text_for_spargebra, too_wide};
 use rustc_hash::FxHashMap;
 use spareval::{
@@ -86,29 +86,32 @@ pub(crate) fn constraint_role() -> Role {
 }
 
 /// Parses `text` with `prefixes` and checks it against the SHACL-SPARQL
-/// restrictions; `$PATH` becomes `path`. The top-level projection is extended
-/// with every pre-bound variable so the bindings reach the whole query.
+/// restrictions; the variable `PATH` (`$PATH` or `?PATH`, not in a string or
+/// a comment) becomes `path`, so a `PATH` that is not a predicate fails to
+/// parse. The top-level projection is extended with every pre-bound
+/// variable so the bindings reach the whole query.
 pub(crate) fn prepare(
     text: &str,
     prefixes: &[(String, String)],
     path: Option<&Path>,
     role: &Role,
 ) -> Result<Query, String> {
-    let text = match path {
-        Some(p) => replace_path(text, &path_sparql(p)),
-        None => text.to_string(),
-    };
     let mut parser = SparqlParser::new();
     for (name, ns) in prefixes {
         parser = parser
             .with_prefix(name, ns)
             .map_err(|e| format!("namespace <{ns}> of prefix {name}: {e}"))?;
     }
-    let tokens = tokenize(&text);
-    if let Some((_, why)) = too_complex(&text, &tokens) {
+    let mut tokens = tokenize(text);
+    let spliced = path.and_then(|p| with_path(text, &tokens, &path_sparql(p)));
+    if let Some(spliced) = &spliced {
+        tokens = tokenize(spliced);
+    }
+    let text = spliced.as_deref().unwrap_or(text);
+    if let Some((_, why)) = too_complex(text, &tokens) {
         return Err(why);
     }
-    let text = text_for_spargebra(&text, &tokens);
+    let text = text_for_spargebra(text, &tokens);
     let mut query = parser.parse_query(&text).map_err(|e| e.to_string())?;
     if let Some(why) = too_wide(&query) {
         return Err(format!("the query is too complex: {why}"));
@@ -352,26 +355,19 @@ fn group(p: &Path) -> String {
     }
 }
 
-/// `text` with each `$PATH` (not followed by a name character) replaced.
-fn replace_path(text: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("$PATH") {
-        let after = &rest[i + 5..];
-        out.push_str(&rest[..i]);
-        if after
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        {
-            out.push_str("$PATH");
-        } else {
+/// `text` with each variable token `$PATH` or `?PATH` of `tokens` replaced
+/// by `with`; None when it has none.
+fn with_path(text: &str, tokens: &[Token], with: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut from = 0;
+    for t in tokens {
+        if t.kind == TokenKind::Var && &t.text(text)[1..] == "PATH" {
+            out.push_str(&text[from..t.span.start as usize]);
             out.push_str(with);
+            from = t.span.end as usize;
         }
-        rest = after;
     }
-    out.push_str(rest);
-    out
+    (from > 0).then(|| out + &text[from..])
 }
 
 /// The job's cancel check, polled while a query runs.
@@ -1553,10 +1549,12 @@ mod tests {
     fn paths_and_templates() {
         let p = |l: &str| Path::Predicate(Iri::intern(&format!("http://e/{l}")));
         let path = Path::Sequence(vec![p("a"), Path::Inverse(Box::new(p("b")))]);
+        let text = "$this $PATH ?v . $PATHS ?PATH \"$PATH\" # $PATH";
         assert_eq!(
-            replace_path("$this $PATH ?v . $PATHS", &path_sparql(&path)),
-            "$this (<http://e/a>/^<http://e/b>) ?v . $PATHS"
+            with_path(text, &tokenize(text), &path_sparql(&path)).unwrap(),
+            "$this (<http://e/a>/^<http://e/b>) ?v . $PATHS (<http://e/a>/^<http://e/b>) \"$PATH\" # $PATH"
         );
+        assert_eq!(with_path("$PATHS", &tokenize("$PATHS"), "x"), None);
         let lookup = |n: &str| (n == "v").then(|| Term::from(Literal::from("x")));
         assert_eq!(fill("a {?v} {$v} {?w} {", &lookup), "a x x {?w} {");
     }

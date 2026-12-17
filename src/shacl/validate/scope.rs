@@ -7,9 +7,9 @@
 //! everywhere (it adds shapes, or subclasses of a class the shape reads),
 //! keeps every focus node.
 
-use super::super::model::{self, Path, Shapes};
+use super::super::model::{self, Path};
 use super::super::{SH, vocab};
-use super::{C, MAX_DEPTH, Run, Shape, ShapeIx};
+use super::{C, Compiled, MAX_DEPTH, Run, Shape, ShapeIx};
 use crate::rdf::graph::{Graph, Id};
 use crate::syntax::Iri;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -24,33 +24,52 @@ pub(super) const WALK_CAP: usize = 16_384;
 pub(super) const READ_CAP: usize = 8 * WALK_CAP;
 
 /// What a dataset read over a shared graph adds.
+#[derive(Clone, Copy)]
 pub(super) struct Added<'r> {
     /// The nodes its triples mention, sorted.
     nodes: &'r [Id],
-    /// It states a shape triple (a SHACL predicate, or of a shape's node).
+    /// It states a shape triple: a SHACL predicate or object (`a
+    /// sh:NodeShape`), a triple of a shape's node, the type of a node that
+    /// is a subclass of a SHACL shape or component class, or a cell of a
+    /// list named by an IRI.
     shapes: bool,
     /// It states `rdfs:subClassOf`.
     subclasses: bool,
+    /// It states `owl:imports`, which the prefix declarations of the
+    /// shapes' queries follow, and they have one.
+    imports: bool,
 }
 
 impl<'r> Added<'r> {
-    /// What `g`'s own triples ([`Graph::added`]) add, with `nodes` the
-    /// nodes they mention.
-    pub(super) fn new(g: &Graph, model: &Shapes, nodes: &'r [Id]) -> Added<'r> {
+    /// What `g`'s own triples ([`Graph::added`]) add to the shapes
+    /// `compiled` has, with `nodes` the nodes they mention.
+    pub(super) fn new(g: &Graph, compiled: &Compiled, nodes: &'r [Id]) -> Added<'r> {
         let v = vocab::get();
-        let (mut shapes, mut subclasses) = (false, false);
+        let (mut shapes, mut subclasses, mut imports) = (false, false, false);
         for (i, t) in g.added() {
             if g.is_repeat(i) {
                 continue;
             }
             subclasses |= t.p == v.sub_class_of;
-            shapes |= t.p.as_str().starts_with(SH) || model.get(t.s).is_some();
+            imports |= t.p == v.owl_imports;
+            shapes = shapes
+                || t.p.as_str().starts_with(SH)
+                || g.as_iri(t.o).is_some_and(|o| o.starts_with(SH))
+                || compiled.is_shape(t.s)
+                || ((t.p == v.rdf_first || t.p == v.rdf_rest) && g.as_iri(t.s).is_some())
+                || (t.p == v.rdf_type && compiled.shape_classes.contains(&t.o));
         }
         Added {
             nodes,
             shapes,
             subclasses,
+            imports: imports && compiled.has_queries(),
         }
+    }
+
+    /// It can change the shapes: they are compiled again.
+    pub(super) fn changes_shapes(&self) -> bool {
+        self.shapes || self.subclasses || self.imports
     }
 }
 
@@ -63,7 +82,7 @@ pub(super) struct Scope {
 
 /// What a check of a shape reads around its focus node.
 #[derive(Default)]
-struct Reach {
+pub(super) struct Reach {
     /// Path steps from the focus node to the farthest node whose triples it
     /// reads; `None` when it reads none (only the terms of its values).
     depth: Option<usize>,
@@ -116,12 +135,17 @@ struct Walk {
 /// from its nodes for each depth and steps asked for: kept.
 #[derive(Default)]
 pub(super) struct Reaches {
-    known: FxHashMap<ShapeIx, Option<Rc<Reach>>>,
+    /// What each shape reads: it depends on the shapes only, so it is kept
+    /// with them ([`Compiled`]) from one dataset to the next.
+    pub(super) known: Known,
     stack: Vec<ShapeIx>,
     walks: Vec<Walk>,
     /// The rows those walks read.
     rows: usize,
 }
+
+/// What each shape reads, by shape.
+pub(super) type Known = FxHashMap<ShapeIx, Option<Rc<Reach>>>;
 
 impl Reaches {
     /// What a check of shape `si` reads; `None` when it has no bound: a

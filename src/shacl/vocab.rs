@@ -118,7 +118,7 @@ pub(crate) enum Param {
     In,
 }
 
-const PARAMS: [(&str, Param); 27] = [
+pub(super) const PARAMS: [(&str, Param); 27] = [
     ("class", Param::Class),
     ("datatype", Param::Datatype),
     ("nodeKind", Param::NodeKind),

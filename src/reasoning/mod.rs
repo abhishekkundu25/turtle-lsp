@@ -46,7 +46,7 @@ pub(crate) use infer::{Closure, Halt, base_order, infer};
 pub(crate) use proof::{Names, Shown};
 pub(crate) use state::{Budget, Inferred, NoProof};
 pub(crate) use state::{HOVER_WAIT, Proof, Shared, Types};
-pub(crate) use worker::{Cancel, Job, Outcome, Stopped, Worker, run_inline};
+pub(crate) use worker::{Cancel, Job, Outcome, Stopped, Worker, project_prefixes, run_inline};
 
 use crate::settings::Reasoning;
 

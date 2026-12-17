@@ -22,7 +22,7 @@
   (constraint, validator, component, shape), then only the helper's order
   and the two expected values of the table test change.
 
-**Blocked by:** 02 (lock: `components`). **Status:** todo. **Size:** M
+**Blocked by:** 02 (lock: `components`). **Status:** done. **Size:** M
 (about 60 lines).
 
 Files: **`src/shacl/validate.rs`** (`Component` ~:212-219, `components` ~:290-330, `sparql_constraint` ~:737-761, `component_uses` ~:763-845), **`src/shacl/validate/tests.rs`**, `tests/w3c_shacl.rs` (the class test).

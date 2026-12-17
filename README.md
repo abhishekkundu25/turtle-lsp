@@ -79,8 +79,8 @@ but the shape checks (mistakes in the shapes themselves) do not run on them.
 - **OWL Functional syntax (`.ofn`, or a `.owl` that holds it)**: the OBO edit files ROBOT and Protégé write are read as RDF/XML files are: their axioms become RDF triples by the W3C mapping, so their terms count in other files, and hover, definition, references, the outline, `query`, SHACL and reasoning see them. Each error is at its exact span (`ofn-syntax`), in the editors and in `check`. Completion offers the keywords and terms the grammar takes at the cursor, with the prefixes the file declares, the project's (`prefixes.ttl`, the `prefixes` setting) and the well-known ones; a term of a prefix the file does not declare yet adds its `Prefix(…)` line. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes Functional syntax. See [OWL Functional syntax](#owl-functional-syntax-ofn).
 - **OWL/XML (`.owx`, or a `.owl` that holds it)**: read as Functional syntax is, by the same W3C mapping, so the same features see it. Errors are at their exact spans (`xml-syntax`, `owx-syntax`), and an axiom with an error is left out. Completion offers the elements the schema takes at the cursor and the IRIs of the element's kind, and a term of a well-known prefix the file does not declare yet adds its `<Prefix>` element. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes OWL/XML. See [OWL/XML](#owlxml-owx).
 - **Conformance**: W3C Turtle, TriG, N-Triples and N-Quads test suites, RDF 1.1 and 1.2: 1137/1137 pass (`tests/w3c_conformance.rs`); W3C SPARQL 1.1 and 1.2 syntax suites: 425/426 (`tests/w3c_sparql.rs`); W3C SPARQL 1.1 query evaluation through the query engine: 176 of the 183 tests in scope (`tests/w3c_sparql_eval.rs`); W3C JSON-LD 1.1 toRdf, expand and remote-doc suites: every test in scope but two (`tests/w3c_jsonld.rs`, see [JSON-LD](#json-ld)); W3C RDF/XML suite: 166/166 (`src/rdfxml/grammar.rs`); the Functional-Syntax inputs of the approved W3C OWL 2 test cases: 78/78 parse with no error (`src/ofn/tests.rs`), and the 57 of them with an RDF/XML text of the same ontology give its graph, but for 6 where the two texts differ (`tests/ofn_oracle.rs`).
-- **SHACL validation**: on save, and about a second after you stop typing, the workspace is validated against its SHACL shapes in the background (Turtle files together; each TriG or N-Triples dataset with them, never merged with another dataset) (SHACL Core and SHACL-SPARQL; W3C suites 98/98 and 23/23, `tests/w3c_shacl.rs`). Results appear on the offending triple, with the shape as related information. Settings `turtle.shacl.enabled`, `turtle.shacl.maxTriples` (default 2,000,000: the most triples one run validates, the shared triples and every dataset together; `0` for no limit) and `turtle.shacl.onType` (validate while typing; on by default). What validation could not check is reported, not passed over: a failed SHACL-SPARQL query or a check cut short is a `shacl-failure` warning, and a shape whose `sh:path` cannot be read is a `shacl-invalid-path` error.
-- **Reasoning** (on by default, with TurbOWL's default rules; `turtle.reasoning.rules` = `off` turns it off): TurbOWL, an OWL 2 RL reasoner, works out what the workspace and its imports imply, in the background after open, save and a pause in typing. Hover on a resource lists its inferred types under "Inferred", each with its proof: one W3C rule per step, each triple it rests on a link to its line. With `turtle.reasoning.diagnostics` on (off by default, since SHACL shapes often check the same rules), TurbOWL's findings, such as a member of two disjoint classes, are diagnostics on the term at fault, each triple of the proof a link to its line (`turbowl/<rule>`). `default` runs TurbOWL's default rules; `complete` runs every W3C OWL 2 RL rule and is slower. `turtle.reasoning.maxTriples` (default 2,000,000; `0` for no limit) is the most triples a run reads; past it, reasoning is skipped with a note. It also bounds the inferred triples read for hover: past it, hover says the list may be incomplete. An edit stops the run going on, and a run stops after 10 s; either way hover keeps the last result, and a stop at the time limit is reported (once as a message, then in the log) until a run finishes. Edits to SPARQL files do not rerun reasoning.
+- **SHACL validation**: on save, and about a second after you stop typing, the workspace is validated against its SHACL shapes in the background (Turtle files together; each TriG or N-Triples dataset with them, never merged with another dataset) (SHACL Core and SHACL-SPARQL; W3C suites 98/98 and 23/23, `tests/w3c_shacl.rs`). Results appear on the offending triple, with the shape as related information. Settings `turtle.shacl.enabled`, `turtle.shacl.maxTriples` (default 2,000,000: the most triples one run validates, the shared triples and every dataset together; `0` for no limit) and `turtle.shacl.onType` (validate while typing; on by default). What validation could not check is reported, not passed over: a failed SHACL-SPARQL query, a check cut short, a shape parameter that cannot be read (a count that is no integer, an `sh:in` that is no list, a value of the wrong kind) and a SPARQL target that selects nodes outside the data graph are each a `shacl-failure` warning, and a shape whose `sh:path` cannot be read is a `shacl-invalid-path` error. Each focus node of a shape with a target may take 40 million shape checks; one that takes more stops that shape with a `shacl-failure`, and the next shape is validated. A result's message is the shape's `sh:message`, else the SPARQL constraint's or validator's, else the component's (SHACL 2.1.5). A shape typed with a subclass of `sh:NodeShape` or `sh:PropertyShape` is a shape, and a class has an implicit class target only when it is typed as a shape too.
+- **Reasoning** (on by default, with TurbOWL's default rules; `turtle.reasoning.rules` = `off` turns it off): TurbOWL, an OWL 2 RL reasoner, works out what the workspace and its imports imply, in the background after open, save and a pause in typing. Hover on a resource lists its inferred types under "Inferred", each with its proof: one W3C rule per step, each triple it rests on a link to its line. With `turtle.reasoning.diagnostics` on (off by default, since SHACL shapes often check the same rules), TurbOWL's findings, such as a member of two disjoint classes, are diagnostics on the term at fault, each triple of the proof a link to its line (`turbowl/<rule>`); `turtle-lsp check` reports them too. `default` runs TurbOWL's default rules; `complete` runs every W3C OWL 2 RL rule and is slower. `turtle.reasoning.maxTriples` (default 2,000,000; `0` for no limit) is the most triples a run reads; past it, reasoning is skipped with a note. It also bounds the inferred triples read for hover: past it, hover says the list may be incomplete. An edit stops the run going on, and a run stops after 10 s; either way hover keeps the last result, and a stop at the time limit is reported (once as a message, then in the log) until a run finishes. Edits to SPARQL files do not rerun reasoning.
 
 ## Tested against the real world
 
@@ -403,7 +403,9 @@ ex:S sh:sparql [ sh:prefixes ex:P ; sh:select """
   declare with `sh:declare` (in this file, in the ontologies it
   `owl:imports`, or wherever the workspace describes them), as for the
   checks below; the file's own `@prefix` lines do not count, unless a
-  `sh:prefixes` value is declared nowhere.
+  `sh:prefixes` value is declared nowhere. Then the `@prefix` lines in
+  scope at the query count too, and a prefix the shapes declare wins over
+  them.
 - **Hover** on prefixes and terms.
 - **Checks** of `sh:select` and `sh:ask` queries as you type: syntax errors
   at the token, prefixes the query does not declare
@@ -1483,7 +1485,10 @@ sites that allow other pages to read them (CORS) answer.
 ## Check from the command line
 
 `turtle-lsp check` reports what the editor would show, SHACL validation
-included, without an editor. `turtle-lsp format` formats files. With no
+included, without an editor. With `reasoning.diagnostics` on in
+`turtle-lsp.json`, it runs TurbOWL once over the workspace and reports its
+findings (`turbowl/<rule>`); a run cut short by `reasoning.maxTriples` or
+its time limit is a `reasoning-skipped` warning. `turtle-lsp format` formats files. With no
 subcommand, `turtle-lsp` is the language server, as before. A word that is
 not a command is an error (exit 2); it does not start the server.
 `turtle-lsp help check` (or `format`, `query`, `codes`, `explain`), or the
@@ -1592,13 +1597,13 @@ The exit code counts the problems that are left, as without `--fix`.
 | `--unsafe-fixes` | needs `--fix`; also apply "did you mean" renames of terms, the trim of a label's whitespace and a prefix added to a JSON-LD `@context` (it gives a compact IRI already written another IRI), which can change meaning |
 | `--max-warnings N` | exit 1 when there are more than N warnings |
 | `--exit-zero` | exit 0 when the run completes, whatever it found |
-| `--select CODE,...` | report only these diagnostic codes (an unknown code is an error) |
+| `--select CODE,...` | report only these diagnostic codes (an unknown code is an error; any `turbowl/` code is known) |
 | `--ignore CODE,...` | do not report these codes (an unknown code is an error) |
 | `--no-shacl` | skip SHACL validation |
 | `--network` | fetch `owl:imports` and JSON-LD contexts that are not in the cache (off by default) |
 | `--max-diagnostics N` | print at most N problems per file, the most severe kept; the summary still counts all |
 | `--max-problems N` | print at most N problems in all, the most severe kept (default 50 for the concise format on stdout, no cap otherwise; `0`: no cap) |
-| `--min-severity S` | `error`, `warning`, `info` or `hint`: leave out less severe problems, as `--ignore` does (a skipped SHACL run is always reported) |
+| `--min-severity S` | `error`, `warning`, `info` or `hint`: leave out less severe problems, as `--ignore` does (a skipped SHACL or reasoning run is always reported) |
 | `--statistics` | print a count per code instead of the problems (not with `--format`) |
 
 `format` takes `--root DIR`, `--check`, `--diff`, `-` with
@@ -1631,7 +1636,8 @@ Codes include `syntax`, `undeclared-prefix`, `unused-prefix`,
 `unknown-term`, `deprecated-term`, `undescribed-term`, `duplicate-label`,
 `label-whitespace`, `multiple-labels`, the house-style codes (see
 [Features](#features)), `invalid-literal`, `unresolved-import`,
-`shacl-violation`, `shacl-failure`, `shacl-invalid-path`, `io` and
+`shacl-violation`, `shacl-failure`, `shacl-invalid-path`, `shacl-skipped`,
+`reasoning-skipped` and the TurbOWL findings `turbowl/<rule>`, `io` and
 `encoding`, for JSON-LD `json-syntax`, `jsonld-context`,
 `jsonld-undefined-term`, `jsonld-undefined-prefix`, `invalid-iri` and
 `invalid-language-tag`, for RDF/XML `xml-syntax`, `rdfxml-syntax`,

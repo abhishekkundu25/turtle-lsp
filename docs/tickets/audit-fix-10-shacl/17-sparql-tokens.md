@@ -18,7 +18,7 @@ duplicate `A1/A4/A4-09`), `A1/S7/S7-6`.
   projection. `selects_all`, `is_word` and the text searches of
   `find_word` and `find_assignment` (~:215-263) are deleted.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (about 120 changed
+**Blocked by:** none. **Status:** done. **Size:** M (about 120 changed
 lines; four text scanners go).
 
 Files: `src/shacl/sparql.rs` (`prepare` ~:91-130, `replace_path` ~:355-375, test `paths_and_templates` ~:1553), **`src/features/shacl_lint/sparql.rs`** (`lint` ~:76, `unsupported` and helpers ~:162-263), **`src/shacl/validate/tests.rs`**, `test/shacl-sparql-lint.test.mjs`.

@@ -19,7 +19,7 @@ scan (about 35 lines) is deleted; `predicates_for` (~:166-171) and
 `objects_for` (~:241-246) read the stored path.
 
 **Blocked by:** none. Builds on PR 07 (ticket 07 edits `facts.rs`, ticket
-09 edits other hunks of `ranking.rs`). **Status:** todo. **Size:** S
+09 edits other hunks of `ranking.rs`). **Status:** done. **Size:** S
 (about 60 changed lines, 35 deleted).
 
 Files: `src/knowledge/facts.rs` (~:47-58, ~:587-717), **`src/features/completion/ranking.rs`** (~:161-246, ~:729-767), `src/knowledge/tests.rs` (the oracle `shapes_from_the_model` ~:1212-1355), `test/completion-ranking.test.mjs`.

@@ -48,6 +48,18 @@ pub(crate) struct Job {
     pub(crate) cancel: Cancel,
 }
 
+/// The project's prefixes of each of `docs` whose syntax takes none, by
+/// URI, for [`Job::project`]; `prefixes_for` gives a document's.
+pub(crate) fn project_prefixes(
+    docs: &[(Source, Arc<Analysis>)],
+    mut prefixes_for: impl FnMut(&str) -> Arc<PrefixMap>,
+) -> FxHashMap<String, Arc<PrefixMap>> {
+    docs.iter()
+        .filter(|(s, a)| *s != Source::External && !a.parsed.syntax.has_prefixes())
+        .map(|(_, a)| (a.uri.clone(), prefixes_for(&a.uri)))
+        .collect()
+}
+
 /// The handle that stops a job's run from another thread. Clones share it;
 /// once tripped it stays tripped.
 #[derive(Clone, Debug, Default)]
@@ -75,6 +87,18 @@ pub(crate) struct Outcome {
     /// Why the run stopped before it finished, with no diagnostics; `None`
     /// when it finished, was skipped or crashed.
     pub(crate) stopped: Option<Stopped>,
+}
+
+impl Outcome {
+    /// The diagnostics where no earlier result is shown (`check`, the
+    /// browser): a run stopped at its time limit says so on each open
+    /// document.
+    pub(crate) fn findings(self) -> ByUri {
+        match self.stopped {
+            Some(Stopped::TimeLimit { limit, .. }) => diagnostics::stopped(&self.docs, limit),
+            _ => self.diagnostics,
+        }
+    }
 }
 
 /// Why a run stopped before it finished. It left the state as it was.
@@ -1151,6 +1175,13 @@ mod tests {
         assert_eq!(out.stopped, Some(Stopped::TimeLimit { limit, kept: None }));
         assert_eq!(shared.shown_generation(), None);
         assert!(shared.fresh_for_test().is_none());
+        // Where no result is shown (`check`), each open document says so.
+        let notes = out.findings();
+        let skipped = Some(lsp_types::NumberOrString::String(
+            super::super::SKIPPED_CODE.into(),
+        ));
+        assert!(!notes.is_empty());
+        assert!(notes.values().all(|d| d.len() == 1 && d[0].code == skipped));
     }
 
     #[test]
