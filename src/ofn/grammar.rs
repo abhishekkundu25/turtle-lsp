@@ -95,8 +95,8 @@ struct Prefix<'a> {
 }
 
 /// Where the items of the ontology are.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Phase {
     Imports,
     Annotations,
     Axioms,

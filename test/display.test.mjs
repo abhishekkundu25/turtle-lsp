@@ -125,6 +125,21 @@ describe("display (UTF-16 positions)", () => {
     assert.equal(hints[0].position.line, line)
   })
 
+  test("inlay hints: none outside the range asked, and a JSON-LD hint after the closing quote", async () => {
+    // A range that ends inside the second ex:P0042: its hint, after it, is out.
+    const second = positionOf(data, "ex:café ex:P0042")
+    const range = { start: { line: second.line, character: 0 }, end: { line: second.line, character: second.character - 2 } }
+    assert.deepEqual(await s.request("textDocument/inlayHint", { textDocument: { uri }, range }), [])
+    const json = '{"@context": {"ex": "https://example.com/plant#"}, "@id": "ex:pump1", "ex:P0042": 1}\n'
+    const jsonUri = uriOf(path.join(dir, "__inlay.jsonld"))
+    s.open(jsonUri, json, "jsonld")
+    await s.diagnosticsFor(jsonUri)
+    const hints = await s.request("textDocument/inlayHint", { textDocument: { uri: jsonUri }, range: wholeFile })
+    s.close(jsonUri)
+    const quote = positionOf(json, '"ex:P0042"')
+    assert.deepEqual(labels(hints), [["pump pressure", quote.line, quote.character]])
+  })
+
   test("didChangeConfiguration switches labels to all, then off", async () => {
     s.notify("workspace/didChangeConfiguration", { settings: { turtle: { inlayHints: { labels: "all" } } } })
     const all = await s.request("textDocument/inlayHint", { textDocument: { uri }, range: wholeFile })
@@ -133,6 +148,28 @@ describe("display (UTF-16 positions)", () => {
     s.notify("workspace/didChangeConfiguration", { settings: { turtle: { inlayHints: { labels: "off" } } } })
     assert.deepEqual(await s.request("textDocument/inlayHint", { textDocument: { uri }, range: wholeFile }), [])
     s.notify("workspace/didChangeConfiguration", { settings: { turtle: { inlayHints: { labels: "opaque" } } } })
+  })
+
+  // A1/S8/S8-6: each run of declarations folds alone, and the `prefixes`
+  // symbol covers the first; neither hides the statement between them.
+  test("folding ranges: each run of prefix declarations folds alone", async () => {
+    const runs = path.join(dir, "runs.ttl")
+    const u = uriOf(runs)
+    const text = "@prefix a: <urn:a:> .\n# why\n@prefix b: <urn:b:> .\n<urn:s> <urn:p> 1 .\n@prefix c: <urn:c:> .\n@prefix d: <urn:d:> .\n"
+    s.open(u, text)
+    await s.diagnosticsFor(u)
+    const folds = await s.request("textDocument/foldingRange", { textDocument: { uri: u } })
+    assert.deepEqual(
+      folds.filter((f) => f.kind === "imports").map((f) => [f.startLine, f.endLine]),
+      [
+        [0, 2],
+        [4, 5],
+      ],
+    )
+    const symbols = await s.request("textDocument/documentSymbol", { textDocument: { uri: u } })
+    const prefixes = symbols.find((x) => x.name === "prefixes")
+    assert.deepEqual([prefixes.range.start.line, prefixes.range.end.line, prefixes.detail], [0, 2, "4"])
+    s.close(u)
   })
 })
 
@@ -257,4 +294,52 @@ describe("display follows an edit of another file", () => {
       fs.rmSync(cwd, { recursive: true, force: true })
     }
   })
+})
+
+test("the outline of a subject with many types stays small, and a JSON-LD graph holds its own nodes", async () => {
+  const cwd = tempDir("turtle-display-outline-")
+  const s = await startServer({ cwd })
+  try {
+    const ttl = uriOf(path.join(cwd, "many.ttl"))
+    const text = Array.from({ length: 1000 }, (_, i) => `<urn:s> a <urn:C${String(i).padStart(4, "0")}> .\n`).join("")
+    s.open(ttl, text)
+    await s.diagnosticsFor(ttl)
+    const syms = await s.request("textDocument/documentSymbol", { textDocument: { uri: ttl } })
+    assert.equal(syms.length, 1000)
+    assert.equal(syms[0].detail, "urn:C0000, urn:C0001, urn:C0002, … (+997)")
+    assert.ok(JSON.stringify(syms).length < 300_000, `${JSON.stringify(syms).length} bytes`)
+    const jsonld = uriOf(path.join(cwd, "graph.jsonld"))
+    s.open(
+      jsonld,
+      '{"@context": {"ex": "http://example.org/"}, "@id": "ex:g", "@graph": [{"@id": "ex:a", "ex:p": 1}], "ex:creator": {"@id": "ex:n", "ex:name": "N"}}\n',
+      "jsonld",
+    )
+    await s.diagnosticsFor(jsonld)
+    const outline = (await s.request("textDocument/documentSymbol", { textDocument: { uri: jsonld } })).map((x) => [
+      x.name,
+      (x.children ?? []).map((c) => c.name),
+    ])
+    assert.deepEqual(outline, [["ex:g", ["ex:a"]], ["ex:n", []]])
+  } finally {
+    await s.stop()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test("hover on an IRI shows no label taken from an undeclared name", async () => {
+  const cwd = tempDir("turtle-display-unresolved-")
+  const u = uriOf(path.join(cwd, "a.ttl"))
+  const s = await startServer({ cwd })
+  try {
+    // `ex:` is not declared: the first triple is about no IRI, not <ex:x>.
+    const text = 'ex:x <http://www.w3.org/2000/01/rdf-schema#label> "Wrong label" .\n<ex:x> <urn:p> 1 .\n'
+    s.open(u, text)
+    await s.diagnosticsFor(u)
+    const hover = await s.request("textDocument/hover", { textDocument: { uri: u }, position: positionOf(text, "<ex:x>", 2) })
+    assert.ok(hover, "a hover")
+    assert.ok(!JSON.stringify(hover).includes("Wrong label"), JSON.stringify(hover))
+  } finally {
+    await s.stop()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
 })

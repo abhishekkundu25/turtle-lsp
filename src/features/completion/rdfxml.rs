@@ -39,7 +39,7 @@ use crate::rdfxml::expected::{self, Expected, Node, Value};
 use crate::rdfxml::rename::escaped;
 use crate::rdfxml::xml::cursor::Document;
 use crate::rdfxml::xml::is_nc_name;
-use crate::syntax::{Iri, PrefixMap, RDF, RDF_TYPE};
+use crate::syntax::{Iri, PrefixMap, RDF, RDF_TYPE, has_scheme};
 use crate::vocab::{TermKind, VOCABS, split_namespace};
 use lsp_types::*;
 use rustc_hash::FxHashSet;
@@ -125,11 +125,15 @@ pub(super) fn complete(
         }
         _ => {}
     }
+    let at = super::typed_term(a, k, offset as u32);
     let (cands, incomplete) = match &e.slot {
-        expected::Slot::NodeElement => elements(k, typed, &e, None, &prefixes),
-        expected::Slot::PropertyElement(node) => elements(k, typed, &e, Some(node), &prefixes),
+        expected::Slot::NodeElement => elements(k, typed, &e, None, &prefixes, at),
+        expected::Slot::PropertyElement(node) => elements(k, typed, &e, Some(node), &prefixes, at),
         expected::Slot::Value { of, quote, entity } => {
-            values(k, typed, of, *quote, *entity, &prefixes)
+            let base = base_in(a.parsed.document_base.as_deref(), &e.bases);
+            let escape = |s: &str| escaped(s, *quote);
+            let typed = Typed::new(typed, &doc.decoded(typed), base.as_ref(), &escape);
+            values(k, &typed, of, *entity, &prefixes, at)
         }
         expected::Slot::EndTag { .. } | expected::Slot::Attribute(_) => unreachable!(),
     };
@@ -317,6 +321,7 @@ fn elements(
     e: &Expected<'_>,
     node: Option<&Node>,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
     let default = e.prefixes.get("").map(|ns| &**ns);
     let (slot, ranked) = match node {
@@ -453,33 +458,45 @@ fn elements(
     }
     let mut seen: FxHashSet<String> = extras.iter().filter_map(|c| c.iri.clone()).collect();
     cands.retain(|c| c.iri.as_ref().is_none_or(|i| seen.insert(i.clone())));
-    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
-    incomplete |= finish(&mut extras, Ranking::default(), slot, typed, k, prefixes);
+    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes, at);
+    incomplete |= finish(
+        &mut extras,
+        Ranking::default(),
+        slot,
+        typed,
+        k,
+        prefixes,
+        at,
+    );
     let room = LIMIT.saturating_sub(extras.len());
     if cands.len() > room {
         cands.truncate(room);
         incomplete = true;
     }
     cands.append(&mut extras);
-    finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
+    finish(
+        &mut cands,
+        Ranking::default(),
+        slot,
+        typed,
+        k,
+        prefixes,
+        None,
+    );
     (cands, incomplete)
 }
 
 /// The IRIs offered in an attribute value, and whether the list is cut.
 fn values(
     k: &Knowledge,
-    typed: &str,
+    value: &Typed<'_>,
     of: &Value,
-    quote: u8,
     entity: Option<(&str, &str)>,
     prefixes: &PrefixMap,
+    at: Option<Iri>,
 ) -> (Vec<Candidate>, bool) {
-    // What the value reads as: the entity's replacement text first.
-    let iri_typed = match entity {
-        Some((name, ns)) => format!("{ns}{}", &typed[name.len() + 2..]),
-        None => typed.to_string(),
-    };
-    let matches = matcher(&iri_typed);
+    let typed = value.raw;
+    let matches = |iri: &str| value.matches(iri);
     let (slot, ranked) = match of {
         Value::About => (Slot::Subject, Ranking::default()),
         Value::Type => (Slot::Class, Ranking::default()),
@@ -532,9 +549,11 @@ fn values(
             // Bundled vocabularies are skipped while nothing is typed, and
             // before a `#`, `/` or `:` is typed matching checks only the
             // local name so typing a scheme or namespace can add matches.
+            // What is typed is the value as read (`&#84;` is `T`).
+            let read = &value.read;
             incomplete =
-                skipped_vocabularies || (!typed.is_empty() && !typed.contains(['#', '/', ':']));
-            iris(k, typed, slot, vocabularies, &fits, best, quote)
+                skipped_vocabularies || (!read.is_empty() && !read.contains(['#', '/', ':']));
+            iris(k, value, slot, vocabularies, &fits, best)
         }
     };
     // Not the node itself, as its own object.
@@ -550,7 +569,7 @@ fn values(
     let wanted = |_: &str| true;
     let write = |iri: &str| {
         (matches(iri) && is_absolute(iri))
-            .then(|| written(iri, entity, quote))
+            .then(|| written(iri, entity, value))
             .flatten()
             .map(|l| (l, None))
     };
@@ -562,41 +581,40 @@ fn values(
         &wanted,
         &write,
     );
-    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes);
+    incomplete |= finish(&mut cands, Ranking::default(), slot, typed, k, prefixes, at);
     (cands, incomplete)
 }
 
 /// `iri` written as a value: after the entity reference it starts with
-/// (`None` outside the entity's namespace), else whole, escaped for its
-/// `quote`s.
-fn written(iri: &str, entity: Option<(&str, &str)>, quote: u8) -> Option<String> {
+/// (`None` outside the entity's namespace), else as `value` writes it.
+fn written(iri: &str, entity: Option<(&str, &str)>, value: &Typed<'_>) -> Option<String> {
     match entity {
         Some((name, ns)) => {
             let l = iri.strip_prefix(ns)?;
             (!l.contains(['&', '<', '\'', '"'])).then(|| format!("&{name};{l}"))
         }
-        None => Some(escaped(iri, quote)),
+        None => Some(value.write(iri)),
     }
 }
 
-/// The terms whose IRI matches `typed` ([`matcher`]) and `fits` keeps,
-/// written whole between `quote`s: those the workspace describes, and with
-/// `vocabularies` the bundled vocabularies' too, after them (as Turtle
-/// ranks terms found by local name). Only the best ones are built (as
-/// [`Best`] says).
+/// The terms whose IRI matches what was typed ([`Typed::matches`]) and
+/// `fits` keeps, written as it writes them: those the workspace describes,
+/// and with `vocabularies` the bundled vocabularies' too, after them (as
+/// Turtle ranks terms found by local name). Only the best ones are built
+/// (as [`Best`] says).
 fn iris(
     k: &Knowledge,
-    typed: &str,
+    value: &Typed<'_>,
     slot: Slot,
     vocabularies: bool,
     fits: super::Fits,
     best: Best,
-    quote: u8,
 ) -> Vec<Candidate> {
     // (IRI, kind, the bundled vocabulary's term)
     let mut rows: Vec<(String, TermKind, Option<&crate::vocab::Term>)> = Vec::new();
     let mut seen = FxHashSet::default();
-    let matches = matcher(typed);
+    let typed: &str = &value.read;
+    let matches = |iri: &str| value.matches(iri);
     if vocabularies {
         // The IRI typed up to its last `#`, `/` or `:`: the namespaces it may
         // be in, and the local names that may match the rest.
@@ -653,7 +671,7 @@ fn iris(
                 .to_string();
             Candidate {
                 tier: ranking::NONE,
-                label: escaped(&iri, quote),
+                label: value.write(&iri),
                 kind: match term {
                     Some(t) => term_item_kind(t.kind),
                     None => match kind {
@@ -684,17 +702,110 @@ fn ranked(slot: Slot, kind: TermKind, term: Option<&crate::vocab::Term>) -> u8 {
     rank(slot, kind) + term.map_or(0, |t| 2 + u8::from(t.deprecated) * 5)
 }
 
-/// Whether an IRI matches what was typed of a value: a part of the IRI up
-/// to a `#`, `/` or `:` and a part of what follows it
-/// (`http://example.org/onto#Per`), or a part of the local name (`Per`).
-/// `typed` is cut once: every candidate is matched against it, and a value
-/// may be long.
-fn matcher(typed: &str) -> impl Fn(&str) -> bool + '_ {
-    let cut = typed.rfind(['#', '/', ':']);
-    move |iri| match cut {
-        Some(i) => iri.get(..=i) == Some(&typed[..=i]) && fuzzy(&typed[i + 1..], &iri[i + 1..]),
-        None => fuzzy(typed, split_namespace(iri).1),
+/// An IRI being typed in an XML attribute value or element text, as the
+/// reader reads it, for both XML syntaxes: what offers are matched on,
+/// and how one is written where it was typed.
+pub(super) struct Typed<'a> {
+    /// As written, up to the cursor.
+    pub(super) raw: &'a str,
+    /// As read: its references expanded and, a relative reference (no
+    /// scheme, and a `#` or a `/`), resolved against the base in scope.
+    pub(super) read: String,
+    /// Where `read` is cut, once (a value may be long, and every candidate
+    /// is matched against it): at its last `#`, `/` or `:`.
+    cut: Option<usize>,
+    /// What an offer keeps of `raw`: what stands for `read` up to the cut,
+    /// written as it was (a reference, a relative path). `None` where the
+    /// two do not end alike: an offer is then written whole.
+    kept: Option<&'a str>,
+    /// For a relative reference, the base and what was read before the
+    /// cut, unresolved: an offer must resolve to the IRI it stands for.
+    relative: Option<(&'a oxiri::Iri<String>, String)>,
+    escape: &'a dyn Fn(&str) -> String,
+}
+
+impl<'a> Typed<'a> {
+    /// `raw`, which the scanner reads as `decoded`, under `base`; `escape`
+    /// writes a text for the place it is typed in.
+    pub(super) fn new(
+        raw: &'a str,
+        decoded: &str,
+        base: Option<&'a oxiri::Iri<String>>,
+        escape: &'a dyn Fn(&str) -> String,
+    ) -> Typed<'a> {
+        let base = base.filter(|_| !has_scheme(decoded) && decoded.contains(['#', '/']));
+        let resolved = base.and_then(|b| b.resolve(&oxiri::IriRef::parse(decoded).ok()?).ok());
+        let base = base.filter(|_| resolved.is_some());
+        let read = resolved.map_or_else(|| decoded.to_string(), oxiri::Iri::into_inner);
+        let cut = read.rfind(['#', '/', ':']);
+        // What follows the cut, as it is written: itself, or escaped. The
+        // text before it must not end inside a reference.
+        let tail = cut.map_or("", |i| &read[i + 1..]);
+        let whole = |head: &&str| head.rfind('&') <= head.rfind(';');
+        let head = decoded.strip_suffix(tail).filter(|_| cut.is_some());
+        let kept = raw
+            .strip_suffix(tail)
+            .or_else(|| raw.strip_suffix(escape(tail).as_str()))
+            .filter(whole)
+            .filter(|_| head.is_some());
+        let relative = base.zip(head.map(str::to_string));
+        Typed {
+            raw,
+            cut,
+            kept,
+            relative,
+            escape,
+            read,
+        }
     }
+
+    /// Whether `iri` matches what was typed: a part of the IRI up to a
+    /// `#`, `/` or `:` and a part of what follows it
+    /// (`http://example.org/onto#Per`), or a part of the local name (`Per`).
+    pub(super) fn matches(&self, iri: &str) -> bool {
+        match self.cut {
+            Some(i) => {
+                iri.get(..=i) == Some(&self.read[..=i]) && fuzzy(&self.read[i + 1..], &iri[i + 1..])
+            }
+            None => fuzzy(&self.read, split_namespace(iri).1),
+        }
+    }
+
+    /// `iri` written where this was typed: what was typed up to the cut as
+    /// it was written, then the rest of `iri`, so that a relative reference
+    /// stays relative and a reference stays one; whole where `iri` does not
+    /// start so, or would not be read back.
+    pub(super) fn write(&self, iri: &str) -> String {
+        let rest = self.cut.zip(self.kept).and_then(|(i, kept)| {
+            let rest = iri
+                .get(i + 1..)
+                .filter(|_| iri.get(..=i) == self.read.get(..=i))?;
+            let reads = self.relative.as_ref().is_none_or(|(base, head)| {
+                oxiri::IriRef::parse(format!("{head}{rest}"))
+                    .ok()
+                    .and_then(|r| base.resolve(&r).ok())
+                    .is_some_and(|r| r.as_str() == iri)
+            });
+            reads.then(|| format!("{kept}{}", (self.escape)(rest)))
+        });
+        rest.unwrap_or_else(|| (self.escape)(iri))
+    }
+}
+
+/// The base in scope under `bases`, the `xml:base` values outermost first,
+/// in a document at `document`: each resolved against the one outside it,
+/// one that is no IRI passed over.
+pub(super) fn base_in(document: Option<&str>, bases: &[String]) -> Option<oxiri::Iri<String>> {
+    let document = document.and_then(|d| oxiri::Iri::parse(d.to_string()).ok());
+    bases.iter().fold(document, |base, raw| {
+        let inner = match &base {
+            Some(b) => oxiri::IriRef::parse(raw.as_str())
+                .ok()
+                .and_then(|r| b.resolve(&r).ok()),
+            None => oxiri::Iri::parse(raw.clone()).ok(),
+        };
+        inner.or(base)
+    })
 }
 
 /// What the ranking needs of `node`: the classes its element names and the
@@ -1220,6 +1331,60 @@ mod tests {
         }
     }
 
+    /// Story 19: the IRI the half-typed value names is read as a term of
+    /// the document; it is no candidate unless something else names it.
+    #[test]
+    fn the_value_being_typed_is_not_offered() {
+        let described = "  <owl:Class rdf:about=\"http://example.org/Purchase\"/>\n";
+        let node = "  <ex:Pump rdf:about=\"http://example.org/p1\">\n    <ex:feeds rdf:resource=\"";
+        let doctype = "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [ <!ENTITY ex \"http://example.org/\"> ]>\n";
+        let entity = |body: &str| onto(body).replace("<?xml version=\"1.0\"?>\n", doctype);
+        for (marked, typed, want) in [
+            (
+                onto(&format!(
+                    "{described}  <owl:Class rdf:about=\"http://example.org/Purch|\"/>\n"
+                )),
+                "http://example.org/Purch",
+                "http://example.org/Purchase",
+            ),
+            (
+                onto(&format!(
+                    "{described}{node}http://example.org/Purch|\"/>\n  </ex:Pump>\n"
+                )),
+                "http://example.org/Purch",
+                "http://example.org/Purchase",
+            ),
+            (
+                entity(&format!("{described}{node}&ex;Purch|\"/>\n  </ex:Pump>\n")),
+                "&ex;Purch",
+                "&ex;Purchase",
+            ),
+        ] {
+            let labels = at(&marked).labels();
+            assert!(has(&labels, want), "{typed}: {labels:?}");
+            assert!(!has(&labels, typed), "{typed}: {labels:?}");
+            // Named by another statement too: still a term.
+            let named = marked.replace(
+                described,
+                &format!("{described}  <owl:Class rdf:about=\"http://example.org/Purch\"/>\n"),
+            );
+            let labels = at(&named).labels();
+            assert!(has(&labels, typed), "{typed}, named: {labels:?}");
+        }
+    }
+
+    /// Story 20: an empty `rdf:about` reads as the document's own IRI.
+    #[test]
+    fn an_empty_about_does_not_offer_the_document() {
+        let labels = at(&onto("  <owl:Class rdf:about=\"|\"/>\n")).labels();
+        assert!(has(&labels, "http://example.org/Pump"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l.starts_with("file:")), "{labels:?}");
+        // Nor the element name being typed.
+        let labels = at(&onto("  <rdf:Bag rdf:about=\"#bag\"><rdf:l|</rdf:Bag>\n")).labels();
+        assert!(has(&labels, "rdf:language"), "{labels:?}");
+        assert!(!has(&labels, "rdf:l"), "{labels:?}");
+    }
+
     /// Story 25: `rdf:resource` by the property: classes for `rdf:type` and
     /// `rdfs:subClassOf`, properties for `rdfs:subPropertyOf`, instances of
     /// the range first for the others.
@@ -1306,13 +1471,9 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [\n  <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#\">\n  <!ENTITY ex \"http://example.org/\">\n]>\n",
         );
         let at = at(&marked);
-        // The document's own `&xsd;str` is a term it uses, as in Turtle.
-        assert_eq!(
-            at.labels()[..2],
-            ["&xsd;str", "&xsd;string"],
-            "{:?}",
-            at.labels()
-        );
+        // The document's own `&xsd;str` is only what is typed.
+        assert_eq!(at.labels()[0], "&xsd;string", "{:?}", at.labels());
+        assert!(!at.labels().iter().any(|l| l == "&xsd;str"));
         assert_eq!(at.replaced("&xsd;string"), "&xsd;str");
         let at = super::tests::at(&marked.replace("&xsd;str|", "&ex;Pu|"));
         assert!(has(&at.labels(), "&ex;Pump"), "{:?}", at.labels());
@@ -1321,6 +1482,175 @@ mod tests {
             "{:?}",
             at.labels()
         );
+    }
+
+    /// The IRI the document reads where `item` was accepted, and the line
+    /// it is on.
+    fn read_back(at: &At, item: &CompletionItem) -> (String, String) {
+        let after = at.accepted(item);
+        let a = Analysis::new(URI.into(), &after, Arc::default(), true);
+        assert!(
+            a.parsed.errors.len() <= at.a.parsed.errors.len(),
+            "{}: {:?}\n{after}",
+            item.label,
+            a.parsed.errors
+        );
+        let Some(CompletionTextEdit::Edit(e)) = &item.text_edit else {
+            panic!("no edit")
+        };
+        let start = at.a.offset(Encoding::Utf16, e.range.start).unwrap();
+        let iri = a.ref_at(start).map(|r| r.iri.to_string());
+        let line = after[..start as usize].matches('\n').count();
+        (
+            iri.unwrap_or_default(),
+            after
+                .lines()
+                .nth(line)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        )
+    }
+
+    /// Audit A1/S4/S4-6: the typed value is matched as the reader reads it,
+    /// its references expanded, and an item keeps what was typed as it was
+    /// written.
+    #[test]
+    fn a_typed_value_with_an_escape_still_matches() {
+        let other = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/a&bc> a owl:Class .\n<http://example.org/q?a=1&b=2#Car> a owl:Class .\n";
+        let open = "  <ex:Pump rdf:about=\"http://example.org/p1\">\n    <rdf:type rdf:resource=";
+        for (typed, label, iri) in [
+            (
+                "\"http://example.org/a&amp;b|\"",
+                "http://example.org/a&amp;bc",
+                "http://example.org/a&bc",
+            ),
+            (
+                "'http://example.org/a&amp;|'",
+                "http://example.org/a&amp;bc",
+                "http://example.org/a&bc",
+            ),
+            // After the escape, in the part matched loosely.
+            (
+                "\"http://example.org/q?a=1&amp;b=2#c|\"",
+                "http://example.org/q?a=1&amp;b=2#Car",
+                "http://example.org/q?a=1&b=2#Car",
+            ),
+            // The reference is kept as it was written.
+            (
+                "\"http://example.org/q?a=1&#38;b=2#C|\"",
+                "http://example.org/q?a=1&#38;b=2#Car",
+                "http://example.org/q?a=1&b=2#Car",
+            ),
+            (
+                "\"http&#58;//example.org/a&#x26;b|\"",
+                "http://example.org/a&amp;bc",
+                "http://example.org/a&bc",
+            ),
+        ] {
+            let at = at_with(
+                &onto(&format!("{open}{typed}/>\n  </ex:Pump>\n")),
+                &[("file:///w/other.ttl", other)],
+            );
+            assert!(has(&at.labels(), label), "{typed}: {:?}", at.labels());
+            // Each item reads back as the IRI it stands for.
+            for item in at.items() {
+                let data = item.data.as_ref().and_then(|d| d["iri"].as_str());
+                let (read, line) = read_back(&at, &item);
+                assert_eq!(Some(read.as_str()), data, "{typed}: {line}");
+            }
+            let (read, line) = read_back(&at, &at.item(label));
+            assert_eq!(read, iri, "{typed}: {line}");
+        }
+    }
+
+    /// Audit A1/S6/S6-2 and B1/S4/S4b-3: a relative reference is matched
+    /// as the reader resolves it, against the `xml:base` in scope or the
+    /// document's URL, and an item is written relative as it was typed.
+    #[test]
+    fn a_relative_reference_is_completed_relative() {
+        let terms = "  <owl:Class rdf:about=\"#Purchase\"/>\n  <rdfs:Datatype rdf:about=\"#Price\"/>\n  <owl:Class rdf:about=\"parts/Pulley\"/>\n";
+        let node = "  <ex:Pump rdf:about=\"http://example.org/p1\">\n    ";
+        // The document's URL is the base.
+        let here = "file:///w/onto.owl";
+        for (typed, label, iri) in [
+            (
+                "  <owl:Class rdf:about=\"#Pu|\"/>\n".to_string(),
+                "#Purchase",
+                format!("{here}#Purchase"),
+            ),
+            (
+                format!("{node}<rdfs:seeAlso rdf:resource=\"#Pu|\"/>\n  </ex:Pump>\n"),
+                "#Purchase",
+                format!("{here}#Purchase"),
+            ),
+            (
+                "  <rdf:Description rdf:type=\"#Pu|\"/>\n".to_string(),
+                "#Purchase",
+                format!("{here}#Purchase"),
+            ),
+            (
+                format!("{node}<ex:power rdf:datatype=\"#Pr|\">1</ex:power>\n  </ex:Pump>\n"),
+                "#Price",
+                format!("{here}#Price"),
+            ),
+            // A path, and nothing after the `#` yet.
+            (
+                format!("{node}<rdfs:seeAlso rdf:resource=\"parts/pu|\"/>\n  </ex:Pump>\n"),
+                "parts/Pulley",
+                "file:///w/parts/Pulley".to_string(),
+            ),
+            (
+                format!("{node}<rdf:type rdf:resource='#|'/>\n  </ex:Pump>\n"),
+                "#Purchase",
+                format!("{here}#Purchase"),
+            ),
+        ] {
+            let at = at(&onto(&format!("{terms}{typed}")));
+            assert!(has(&at.labels(), label), "{typed}: {:?}", at.labels());
+            let (read, line) = read_back(&at, &at.item(label));
+            assert_eq!(read, iri, "{typed}: {line}");
+            assert!(
+                line.contains(&format!("{label}\"")) || line.contains(&format!("{label}'")),
+                "{line}"
+            );
+        }
+        // An `xml:base` on an ancestor is the base, each resolved against
+        // the one outside it.
+        let based = |body: &str| {
+            onto(&format!("{terms}{body}")).replace(
+                "xmlns:ex=\"http://example.org/\">",
+                "xmlns:ex=\"http://example.org/\" xml:base=\"http://example.org/shop/all\">",
+            )
+        };
+        for (typed, label, iri) in [
+            (
+                "  <owl:Class rdf:about=\"#Pu|\"/>\n",
+                "#Purchase",
+                "http://example.org/shop/all#Purchase",
+            ),
+            (
+                "  <rdf:Description xml:base=\"parts/\"><rdf:type rdf:resource=\"pu|\"/></rdf:Description>\n",
+                "http://example.org/shop/parts/Pulley",
+                "http://example.org/shop/parts/Pulley",
+            ),
+            (
+                "  <rdf:Description xml:base=\"parts/\"><rdf:type rdf:resource=\"./pu|\"/></rdf:Description>\n",
+                "./Pulley",
+                "http://example.org/shop/parts/Pulley",
+            ),
+            (
+                "  <rdf:Description><rdf:type xml:base=\"other\" rdf:resource=\"#Pu|\"/></rdf:Description>\n",
+                "#Purchase",
+                "http://example.org/shop/other#Purchase",
+            ),
+        ] {
+            let other = "<http://example.org/shop/other#Purchase> a <http://www.w3.org/2002/07/owl#Class> .\n";
+            let at = at_with(&based(typed), &[("file:///w/other.ttl", other)]);
+            assert!(has(&at.labels(), label), "{typed}: {:?}", at.labels());
+            let (read, line) = read_back(&at, &at.item(label));
+            assert_eq!(read, iri, "{typed}: {line}");
+        }
     }
 
     /// Story 28: a part of an IRI or of its local name narrows the list.
@@ -1962,6 +2292,14 @@ mod tests {
         }
         let labels = at(&onto(&format!("{open}<rdf:type rdf:resource=\"Th|\"/>\n"))).labels();
         assert!(has(&labels, &format!("{OWL}Thing")), "{labels:?}");
+        // Neon review: a `#` in a character reference is none of the
+        // value's (`&#84;` is `T`): the local name is still typed.
+        for typed in ["Thin", "&#84;hin"] {
+            let value = format!("{open}<rdf:type rdf:resource=\"{typed}|\"/>\n");
+            let list = at(&onto(&value)).list();
+            assert!(list.items.len() < super::LIMIT, "{typed}");
+            assert!(list.is_incomplete, "{typed} should be incomplete");
+        }
     }
 
     #[test]

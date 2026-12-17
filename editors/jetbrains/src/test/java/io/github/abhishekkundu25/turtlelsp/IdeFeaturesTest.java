@@ -21,6 +21,7 @@ import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.codeStyle.CodeStyleManager;
+import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.testFramework.PlatformTestUtil;
 import com.intellij.testFramework.PsiTestUtil;
 import com.intellij.testFramework.UsefulTestCase;
@@ -335,7 +336,7 @@ public class IdeFeaturesTest extends UsefulTestCase {
                 return doc != null && !doc.getDiagnostics().isEmpty();
             }, 10_000));
             boolean hasDiag = waitUntil(
-                    () -> fixture.doHighlighting().stream().anyMatch(h -> h.getDescription() != null), 10_000);
+                    () -> highlight().stream().anyMatch(h -> h.getDescription() != null), 10_000);
             assertTrue("expected editor diagnostic for " + c.name, hasDiag);
 
             // Formatting
@@ -1100,5 +1101,32 @@ public class IdeFeaturesTest extends UsefulTestCase {
             return doc != null
                     && doc.getDiagnostics().stream().anyMatch(d -> d.toString().contains("unused-prefix"));
         }, 5000));
+    }
+
+    /**
+     * {@code fixture.doHighlighting()}, again when LSP4IJ restarted the daemon
+     * during it. LSP4IJ refreshes its inlay hints when the server's answers
+     * arrive, and that refresh restarts the daemon; when the restart lands
+     * while the test highlights, the platform throws "changes are not allowed
+     * during highlighting". The restart is LSP4IJ's, not this plugin's. Any
+     * other error, or the same one 20 times in a row, still fails the test.
+     */
+    private List<HighlightInfo> highlight() {
+        for (int tries = 1; ; tries++) {
+            try {
+                return fixture.doHighlighting();
+            } catch (AssertionError e) {
+                if (tries >= 20 || !restartedDuringHighlighting(e)) throw e;
+                PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+            }
+        }
+    }
+
+    private static boolean restartedDuringHighlighting(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.contains("changes are not allowed during highlighting")) return true;
+        }
+        return false;
     }
 }

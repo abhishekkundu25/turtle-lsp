@@ -11,7 +11,7 @@ order). `diagnostics::undeclared_prefixes` (`src/features/diagnostics.rs`
 the literal `"@prefix"`, as the fix's title does
 (`src/features/quickfix.rs` ~:439, read only).
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/features/prefixes.rs`** (~:386-397 and one test), **`src/features/diagnostics.rs`** (~:652 only; PR 08 edits ~:116-131, ~:181-187, ~:806-836), `test/cli.test.mjs` is NOT edited (PR 08 owns it).
 

@@ -37,8 +37,8 @@ mod counts;
 use counts::Posting;
 mod facts;
 pub(crate) use facts::{
-    DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_PROPERTY,
-    header_properties, text_key,
+    DocFacts, PropertyConstraint, Shape, TERM_CLASS, TERM_CONCEPT, TERM_ONTOLOGY, TERM_PROPERTY,
+    TERM_SHAPE, header_properties, text_key, type_kind, types_kind,
 };
 mod mirror;
 pub(crate) use mirror::Mirror;
@@ -267,6 +267,10 @@ pub struct Knowledge {
     entries: IriMap<Entry>,
     marks: IriMap<Marks>,
     namespaces: FxHashMap<Iri, Namespace>,
+    /// The namespaces ending in `:` that hold terms, by [`colon_root`]:
+    /// where the terms whose local name holds a colon are
+    /// ([`Knowledge::terms_by_namespace`]).
+    colon_namespaces: FxHashMap<Box<str>, FxHashSet<Iri>>,
     /// Prefix name -> namespace -> number of workspace files.
     bindings: FxHashMap<Iri, FxHashMap<Iri, u32>>,
     generation: u64,
@@ -294,6 +298,12 @@ pub struct Knowledge {
 }
 
 pub(crate) const OWL_ONTOLOGY: &str = "http://www.w3.org/2002/07/owl#Ontology";
+
+/// `ns` up to its last `#` or `/`, or empty without one: the same for a
+/// namespace and those that extend it by a tail with neither.
+fn colon_root(ns: &str) -> &str {
+    ns.rfind(['#', '/']).map_or("", |i| &ns[..=i])
+}
 
 /// The namespace part of an IRI: up to and including its last `#`, `/` or `:`,
 /// or the longer-named well-known vocabulary namespace it starts with (see

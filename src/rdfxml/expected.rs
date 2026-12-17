@@ -53,6 +53,10 @@ pub(crate) struct Expected<'d> {
     /// false when replacing a self-closing typed node inside
     /// `rdf:parseType="Triple"` (removing its `rdf:type` triple leaves zero).
     pub(crate) allow_description: bool,
+    /// The `xml:base` values in scope at the offset, outermost first: a
+    /// relative reference there resolves against the last, each resolved
+    /// against the one before it, the first against the document's URL.
+    pub(crate) bases: Vec<String>,
     /// The root element's start tag, where a declaration goes: `None` when
     /// it is broken (not closed by `>`, its last value not closed) or read
     /// from an entity, where none can.
@@ -187,6 +191,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
             prefixes: c.prefixes,
             taken: Vec::new(),
             allow_description: true,
+            bases: Vec::new(),
             root: None,
         });
     }
@@ -211,6 +216,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
     let mut self_root = None;
     let mut allow_description = true;
     let mut declarable = true;
+    let bases = c.bases();
     let (slot, span) = match c.at {
         At::Name(span) => {
             let typed = text.get(span.start as usize..span.end as usize)?;
@@ -352,6 +358,7 @@ pub(crate) fn at<'d>(text: &'d str, doc: &'d Document<'_>, offset: usize) -> Opt
         prefixes: c.prefixes,
         taken,
         allow_description,
+        bases,
         root,
     })
 }
@@ -420,19 +427,31 @@ enum Body {
 
 /// What the body of `tag`, in the elements `open`, starts with. It has
 /// none when it is empty (`/>`, as the scanner reads the tag), or when what
-/// follows its start tag, after white space, is the end of the text or an
-/// end tag that closes it: its own or an open element's. One that closes
-/// nothing the scanner passes over, and what follows it is the body.
+/// follows its start tag, after white space, comments and processing
+/// instructions, is the end of the text or an end tag that closes it: its
+/// own or an open element's. One that closes nothing the scanner passes
+/// over, and what follows it is the body.
 fn body(text: &str, tag: &Tag<'_>, open: &[Element<'_>]) -> Body {
-    let after = text
-        .get(tag.span.end as usize..)
-        .unwrap_or("")
-        .trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if tag.empty {
+        return Body::Empty;
+    }
+    let mut after = text.get(tag.span.end as usize..).unwrap_or("");
+    loop {
+        after = after.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let (rest, close) = match after.strip_prefix("<!--") {
+            Some(rest) => (rest, "-->"),
+            None => match after.strip_prefix("<?") {
+                Some(rest) => (rest, "?>"),
+                None => break,
+            },
+        };
+        after = rest.find(close).map_or("", |i| &rest[i + close.len()..]);
+    }
     let closes = |end: &str| {
         let name = &end[..end.bytes().position(xml::ends_name).unwrap_or(end.len())];
         name == tag.name.raw || open.iter().any(|e| e.tag.name.raw == name)
     };
-    if tag.empty || after.is_empty() || after.strip_prefix("</").is_some_and(closes) {
+    if after.is_empty() || after.strip_prefix("</").is_some_and(closes) {
         Body::Empty
     } else if after.starts_with('<') && !after.starts_with("<![CDATA[") {
         Body::Markup
@@ -1147,6 +1166,35 @@ mod tests {
         }
     }
 
+    /// Neon re-check: an empty element has no body to read, so what
+    /// follows it is not scanned (an unclosed comment runs to the end).
+    #[test]
+    fn timing_an_empty_element_s_body_is_not_scanned() {
+        let open = format!("{HEAD}  <rdf:Description rdf:about=\"{EX}s\">\n    <ex:p |/>");
+        let rest = "x".repeat(4 << 20);
+        let cost = |after: &str| {
+            let marked = format!("{open}{after}{rest}");
+            let offset = marked.find('|').expect("a cursor");
+            let text = marked.replacen('|', "", 1);
+            let doc = Document::read(&text);
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    for _ in 0..20 {
+                        std::hint::black_box(at(&text, &doc, offset));
+                    }
+                    t.elapsed()
+                })
+                .min()
+                .expect("five rounds")
+        };
+        let (closed, open_comment) = (cost("<!-- c -->"), cost("<!-- c "));
+        assert!(
+            open_comment < closed * 3,
+            "closed {closed:?}, unclosed {open_comment:?}"
+        );
+    }
+
     /// Audit A1/A2/A2-07: a property element holds one object. Where its
     /// content gives one, no attribute that gives another is offered: none
     /// beside a child node, `rdf:datatype` alone beside text.
@@ -1159,6 +1207,9 @@ mod tests {
             "<ex:C/>",
             "\n      <ex:C rdf:about=\"x\"/>\n    ",
             "<rdf:Description/>",
+            // Neon review: a comment or a PI is no content.
+            "<!-- note --> <ex:C/>",
+            "<?pi x?><ex:C/>",
         ] {
             assert_eq!(
                 attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
@@ -1166,7 +1217,13 @@ mod tests {
                 "{body}"
             );
         }
-        for body in ["text", "\n  Alice ", "<![CDATA[text]]>", "&amp;"] {
+        for body in [
+            "text",
+            "\n  Alice ",
+            "<![CDATA[text]]>",
+            "&amp;",
+            "<!-- note -->text",
+        ] {
             assert_eq!(
                 attrs(&format!("{open}<ex:p |>{body}</ex:p>{close}")),
                 [Datatype, ParseType, Id, XmlLang],
@@ -1177,10 +1234,15 @@ mod tests {
         for marked in [
             format!("{open}<ex:p |></ex:p>{close}"),
             format!("{open}<ex:p |>\n    </ex:p>{close}"),
+            format!("{open}<ex:p |><!-- note --></ex:p>{close}"),
+            format!("{open}<ex:p |> <?pi x?> <!-- a --><!-- b -->\n</ex:p>{close}"),
             format!("{open}<ex:p |/>{close}"),
             format!("{open}<ex:p |>{close}"),
             format!("{open}<ex:p |"),
             format!("{open}<ex:p |\n    <ex:q>text</ex:q>{close}"),
+            // CI chaos (seed 1592590361, iteration 26153): a `<` that
+            // starts no tag after it is not its content yet either.
+            format!("{open}<ex:p |\n    <{close}"),
         ] {
             assert_eq!(
                 attrs(&marked),

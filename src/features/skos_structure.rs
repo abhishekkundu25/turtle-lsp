@@ -17,7 +17,7 @@ use crate::features::curation::prefixes_of;
 use crate::features::diagnostics::Found;
 use crate::knowledge::Knowledge;
 use crate::syntax::names::shorten;
-use crate::syntax::{Iri, Node, PrefixMap, Role, Span};
+use crate::syntax::{BlankId, Iri, Node, PrefixMap, Role, Span};
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
@@ -117,9 +117,16 @@ fn is_hierarchy(v: &Vocab, p: Iri) -> bool {
     .contains(&p)
 }
 
+/// A concept: an IRI, or a blank node of the document.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Concept {
+    Iri(Iri),
+    Blank(BlankId),
+}
+
 /// What makes two labels the same: subject, text, datatype, language, direction.
 type Key<'a> = (
-    Iri,
+    Concept,
     &'a str,
     Iri,
     Option<Iri>,
@@ -155,19 +162,21 @@ impl Structure<'_> {
             let Some(rank) = v.labels.iter().position(|p| *p == t.p) else {
                 continue;
             };
-            let (
-                Node::Iri(s),
-                Node::Literal {
-                    value,
-                    datatype,
-                    lang,
-                    dir,
-                },
-            ) = (&t.s, &t.o)
+            let Node::Literal {
+                value,
+                datatype,
+                lang,
+                dir,
+            } = &t.o
             else {
                 continue;
             };
-            let key = (*s, &**value, *datatype, *lang, *dir);
+            let s = match &t.s {
+                Node::Iri(i) => Concept::Iri(*i),
+                Node::Blank(b) => Concept::Blank(*b),
+                Node::Literal { .. } | Node::Triple(_) => continue,
+            };
+            let key = (s, &**value, *datatype, *lang, *dir);
             let slot = strongest.entry(key).or_insert(rank);
             *slot = (*slot).min(rank);
             given.push((key, rank, t.o_span));
@@ -179,11 +188,11 @@ impl Structure<'_> {
             if rank == first || !seen.insert((span, rank)) {
                 continue;
             }
-            let (subject, weak, strong) = (
-                self.name(&s),
-                self.name(&v.labels[rank]),
-                self.name(&v.labels[first]),
-            );
+            let subject = match s {
+                Concept::Iri(s) => self.name(&s),
+                Concept::Blank(_) => "A blank node".to_string(),
+            };
+            let (weak, strong) = (self.name(&v.labels[rank]), self.name(&v.labels[first]));
             let message = format!("{subject} has \"{value}\" as both {strong} and {weak}");
             out.push(Self::warning(span, SKOS_LABEL_OVERLAP, message));
         }
@@ -443,6 +452,23 @@ mod tests {
         assert_eq!(
             d[0].message,
             "ex:a has \"Pump\" as both skos:prefLabel and skos:altLabel"
+        );
+    }
+
+    /// A1/A4/A4-17: a blank-node concept is checked as an IRI one is, and
+    /// two blank nodes are two concepts.
+    #[test]
+    fn a_blank_concept_with_overlapping_labels_is_reported() {
+        let text = format!(
+            "{PREFIXES}[ a skos:Concept ; skos:prefLabel \"Pump\" ; skos:altLabel \"Pump\" ] .\n\
+             _:x skos:prefLabel \"Valve\" .\n_:y skos:altLabel \"Valve\" .\n"
+        );
+        let a = Analysis::new("file:///x/a.ttl".to_string(), &text, Arc::default(), true);
+        let d = diagnostics(&a, &Knowledge::default(), Encoding::Utf16, true, true);
+        let messages: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["A blank node has \"Pump\" as both skos:prefLabel and skos:altLabel"]
         );
     }
 

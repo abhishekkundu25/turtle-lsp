@@ -164,6 +164,54 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **A term's kind comes from the meta-classes of its types, not from how a
+  type's name ends.** An instance of `ex:BusinessClass` or of
+  `ex:RentalProperty` was shown as a class or a property in the outline,
+  workspace symbols, the type hierarchy, completion and the graph view. A
+  term's kind now comes only from the RDF, RDFS, OWL, SKOS and SHACL
+  meta-classes among its types and from its `rdfs:subClassOf` and
+  `rdfs:subPropertyOf` statements; an instance of any other class is an
+  individual. A term with no type that is the subject of `rdfs:subClassOf`
+  is a class, also in OWL Functional and OWL/XML completion.
+  <!-- B1/S8/B6, A1/S10/S10-6 -->
+- **`sh:datatype` accepts a vocabulary term only when its vocabulary types
+  it `rdfs:Datatype`.** `sh:datatype foaf:Person` was accepted, as was every
+  vocabulary class; it is now flagged. `geo:wktLiteral` and
+  `rdf:PlainLiteral` are accepted. The schema.org list has no datatypes, so
+  `sh:datatype schema:Date` is flagged too.
+  <!-- A1/S7/S7-15 -->
+- **The outline of a subject with many types stays small.** A subject's
+  detail is its label, or else its first three types and `, … (+N)` for the
+  others. Every statement of the subject repeated the whole type list: the
+  outline of a 24 KB file that gives one subject 1,000 types, one per
+  statement, was 11 MB of JSON, and is now 248 KB.
+  <!-- A1/A4/A4-20 -->
+- **Completion writes IRIs with many prefixes faster.** The shortener
+  looks a namespace up, where it tried every prefix for every IRI. A word
+  completed as an object with 40 more prefixes declared takes 9 ms where
+  it took 23 to 30 ms (the median of ten benchmark runs each).
+  <!-- B2/T2/T2-14 -->
+- **`check --fix` and `check --format json` take linear time on many uses of
+  an undeclared prefix** after an `@prefix` declaration. The keyword of the
+  fix was searched for in all tokens, once per fix. On 40,000 uses,
+  `check --format json` took about 6 s and now takes about 1 s.
+  <!-- A1/S1/S1-5 -->
+- **SPARQL diagnostics, the rewrite code actions and the SPARQL part of a
+  term rename take linear time.** They built the prefix scope again from
+  every earlier `PREFIX` line for each reference, so an update with a
+  prologue before each of many operations, or a query with many prefixes
+  and IRIs, took seconds.
+  <!-- A1/S2/S2-1, A1/A1/A1-11, B2/T1/b2-T1-7 -->
+- **More requests take linear time in their input**: Organise prefixes on
+  thousands of declarations; OWL Functional completion with hundreds of
+  OBO-style (`…/GO_`) prefixes, which now reads each namespace's terms once;
+  Go to Implementation on a class with many instances; predicate completion
+  and the semantic tokens of one token on a subject with thousands of
+  types (the class limit of completion now applies to the direct types
+  too); a CONSTRUCT result with many predicates on one subject; and a
+  `turtle/query` over thousands of files, which is now accepted at once,
+  so that a cancel can run.
+  <!-- B2/T3/b2-T3-11, A1/A3/A3-10, A1/A5/A5-8, B2/T2/T2-15, B2/T4/b2-T4-5, A1/A1/A1-15, B2/T6/b2-T6-15 -->
 
 ### Fixed
 
@@ -351,6 +399,142 @@
   `@index` or another string with the same text. The trim is still an
   unsafe fix: `check --fix --unsafe-fixes`, or the quick fix in the editor.
   <!-- B2/T3/b2-T3-4 -->
+- **Completion no longer offers the reference you are typing as a term**,
+  in Turtle, RDF/XML, OWL/XML and OWL Functional. The half-typed IRI, or
+  the base of an empty value, came back as a term of the document, often
+  first. It is still offered when another statement, another file or a
+  bundled vocabulary names it.
+  <!-- A1/S6/S6-4, B1/S4/S4b-4, A1/S4/S4-7 -->
+- **An item is no longer joined to the word at the cursor.** In Turtle,
+  with nothing typed before a word, the item was written against it:
+  `ex:since true2020`. It now gets a space after it.
+- **RDF/XML and OWL/XML: an attribute accepted right after a closing quote
+  gets a space before it.** It was written against the quote
+  (`rdf:about="x"rdf:type=""`), which the reader refuses. An attribute
+  name is now offered only after white space.
+  <!-- A1/S6/S6-1, A1/A2/A2-08 -->
+- **RDF/XML and OWL/XML: IRIs are offered in a value that holds an escape
+  or a relative reference.** A typed `&amp;`, `&#58;` or relative `#Pu`
+  matched nothing in `rdf:about`, `rdf:resource`, `rdf:type`,
+  `rdf:datatype` or an OWL/XML `IRI`. The typed text is now read as the
+  reader reads it, a relative reference against `xml:base` or the file's
+  URL, and the item keeps the text as you typed it.
+  <!-- A1/S4/S4-6, B1/S6/S6-K1, A1/S6/S6-2, B1/S4/S4b-3 -->
+- **RDF/XML offers no attribute that gives a property a second object.**
+  Beside a child node no attribute that sets the object is offered; beside
+  text only `rdf:datatype`. `rdf:resource` and `rdf:nodeID` come only on
+  an empty element.
+  <!-- A1/A2/A2-07 -->
+- **RDF/XML offers no attribute that adds a triple inside
+  `rdf:parseType="Triple"`**: no `rdf:type` on the node element, no
+  `rdf:ID` on the property element. Each broke the triple term.
+  <!-- A1/A2/A2-09 -->
+- **RDF/XML offers no reserved name as a property element**, such as
+  `rdf:Description` or `rdf:ID`, also when the workspace uses it.
+  <!-- B2/T2/T2-04 -->
+- **RDF/XML offers `rdf:li` as a property element**, as it offers
+  `rdf:Description` as a node element.
+  <!-- B1/S4/S4b-5 -->
+- **OWL/XML gives no item in an `<IRI>` text that a comment, a CDATA
+  section or a processing instruction continues.** The reader joins the
+  pieces into one IRI, and the item replaced only the first piece, so the
+  IRI was not the one you chose.
+  <!-- A1/A3/A3-1, A1/S6/S6-3, B1/S6/S6-K2, B2/T2/T2-05 -->
+- **OWL/XML offers `versionIRI` only on an `Ontology` that has
+  `ontologyIRI`**, as the reader requires.
+  <!-- B2/T2/T2-16 -->
+- **The `<Prefix>` that OWL/XML completion adds goes where it belongs.**
+  When the last `<Prefix>` came from an entity reference, the new one went
+  after the axioms of that entity; it now goes before the reference. A
+  comment on the line of the last `<Prefix>` stays beside it.
+  <!-- A1/A3/A3-11, B1/S6/S6-N4 -->
+- **OWL Functional completion follows the order of the ontology.**
+  `Import` is no longer offered after an annotation or an axiom, nor an
+  ontology annotation after an axiom.
+  <!-- A1/A3/A3-3, A1/S5/S5-2 -->
+- **OWL Functional offers nothing after the `)` that closes the
+  ontology.** It offered `Prefix` and `Ontology`, which the grammar refuses
+  there. `Ontology` is also not offered when the ontology header follows
+  the cursor.
+  <!-- B1/S5/S5b-2 -->
+- **OWL Functional offers nothing right after a `<`.** A prefixed name
+  went inside the full IRI being typed.
+  <!-- A1/A3/A3-12, A1/S5/S5-4 -->
+- **An OWL Functional snippet sees a `(` after a comment.** A keyword
+  accepted before a comment and its `(` wrote its operands a second time.
+  <!-- B2/T2/T2-17 -->
+- **On an OWL Functional constructor's name, only keywords are offered.**
+  A term accepted there left the operands behind:
+  `SubClassOf(:Pump :Hose(:feeds :Hose))`.
+- **OWL Functional offers nothing right before a string.** Each term
+  offered there was one operand too many.
+- **OWL Functional completion offers the project's prefixes.** A `.ofn`
+  file got only its own and the well-known prefixes; the prefixes of the
+  project's `prefixes.ttl` and of the `prefixes` setting were not offered.
+  They are now, with their namespaces' terms, and accepting one adds its
+  `Prefix(…)` line.
+  <!-- B1/S5/S5b-5 -->
+- **Turtle offers nothing in a comment or in a string not yet closed.** It
+  offered terms there, and could add a `@prefix` line. An `sh:select`
+  string not yet closed now gets no completion either; before, it got
+  Turtle terms, not SPARQL.
+  <!-- A1/A4/A4-08, A1/S8/S8-4, B2/T2/T2-02 -->
+- **Turtle completion in a prefix declaration** offers prefix names on
+  the name, then the well-known namespace of that name, and nothing else.
+  It offered terms, and an accepted item added a second declaration.
+  <!-- B1/S8/B4 -->
+- **A SHACL `sh:in` value accepted at the start of a string replaces the
+  literal**, with its language tag or datatype. It was written beside the
+  old string. A value that would span lines is not offered.
+  <!-- B2/T2/T2-12 -->
+- **Turtle completion after a `PREFIX`, `BASE` or `VERSION` line** offers
+  subjects. It offered predicates or objects.
+  <!-- A1/S8/S8-1 -->
+- **Turtle completes the second and later items of a collection, and the
+  object after a predicate with an undeclared prefix, as objects.** It
+  offered predicates.
+  <!-- A1/S8/S8-5 -->
+- **Turtle completion around `<< … >>` finds the right slot**: subject,
+  predicate and object inside it, and a predicate after it.
+  <!-- B1/S8/B5 -->
+- **TriG offers no directive inside a graph block**, and none between a
+  graph name and its `{`.
+  <!-- B2/T2/T2-18 -->
+- **Turtle offers no `true` or `false` after `^^`**, where a datatype IRI
+  goes.
+  <!-- B2/T2/T2-03 -->
+- **Turtle and TriG offer nothing after a complete object**, before `;`,
+  `.`, a language tag or `>>`. They offered predicates and `a`.
+- **A two-word SPARQL keyword accepted before its own second word writes
+  the first word only.** `ORD| BY` gives `ORDER BY`, not `ORDER BY BY`.
+  This holds in `sh:select` strings too.
+  <!-- B2/T2/T2-19 -->
+- **Completion on a SPARQL `PREFIX` label offers prefix names**, with no
+  term and no second declaration. It rewrote the label and added a
+  `PREFIX` line.
+  <!-- B2/T2/T2-06 -->
+- **SPARQL variable completion works right after an IRI.** `$` always
+  starts a variable; `?` does unless it makes a path optional.
+  <!-- A1/A1/A1-06 -->
+- **SPARQL completion in a property path** reads the place after `/`,
+  `|`, `^`, `!` or a path's `(` as a predicate: `a` and the properties
+  come first again.
+  <!-- B1/S2/S2b-4 -->
+- **SPARQL offers pattern keywords only where a pattern can start**: not
+  after `GRAPH` or `SERVICE`, and not inside a collection or a triple
+  term.
+  <!-- B1/S2/S2b-5 -->
+- **SPARQL offers no keyword where the IRI of a `PREFIX` or `BASE` line
+  goes.** It offered every query and update keyword there.
+- **SPARQL offers `SELECT`'s keywords in order.** Right after `SELECT`,
+  before the projection, it no longer offers `WHERE`, `FROM` or `NAMED`.
+  `NAMED` comes only after `FROM` or `USING`.
+- **SPARQL offers no function after `AS`**, where only a variable goes,
+  and `IN` and `NOT IN` only after an operand.
+- **SPARQL offers no aggregate inside an aggregate**, which the reader
+  refuses (`COUNT(AVG …)`).
+- **SPARQL offers `UNION` only after a group**, not after `{`, a triple,
+  `OPTIONAL { }` or `GRAPH ?g { }`.
 - **Open Folder in Place keeps unsaved edits** when you choose the same
   folder again in the browser editor. Files you did not edit refresh from
   disk. If both copies changed, Save asks before overwriting the disk copy.
@@ -489,6 +673,66 @@
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.
+- **A functional data property is offered where a data property goes** in
+  OWL Functional and OWL/XML completion. `owl:FunctionalProperty` names
+  both property kinds, and it made the term an object property too. A type
+  that names one kind now decides.
+  <!-- A1/A3/A3-4 -->
+- **Two different IRIs are never shown as one name.** Query results, SPARQL
+  hover, the type hierarchy and the graph wrote an IRI with a well-known
+  vocabulary's prefix also where the query bound that prefix to another
+  namespace, so `foaf:name` could stand for two IRIs. Such an IRI is now
+  written in full.
+  <!-- A1/A1/A1-07 -->
+- **The imports fold and the `prefixes` outline symbol cover the prefix
+  declarations only.** With declarations in two places, they covered the
+  statements between them, and the fold hid them. Each run of declarations
+  now folds alone, and the symbol covers the first run.
+  <!-- A1/S8/S8-6, A1/A4/A4-15 -->
+- **Organise prefixes is offered when a comment sits inside `@base`**
+  (`@base # why` with the IRI on the next line).
+  <!-- B2/T3/b2-T3-9 -->
+- **The `undeclared-prefix` message suggests the keyword the file uses.**
+  In a file that declares its prefixes with `PREFIX`, it suggested an
+  `@prefix` line.
+  <!-- A1/S8/S8-10 -->
+- **OWL Functional completion offers local names that hold a colon**, such
+  as `ex:Part:1` under `Prefix(ex:=<http://example.org/>)`.
+  <!-- A1/A3/A3-13 -->
+- **A triple with an undeclared prefix describes nothing.** With `ex:`
+  undeclared, `ex:x rdfs:label "L"` gave a label to the IRI `ex:x`, its
+  spelling read as an IRI, and hover showed it there. Such a triple now
+  gives no label, type or super class.
+  <!-- A1/A1/A1-16 -->
+- **JSON-LD outline nodes are under the graph they are written in.** A
+  node written after a `@graph` member was listed inside that graph.
+  <!-- A1/S3/S3-02 -->
+- **An N-Quads subject is listed once in the outline**, however it is
+  spelled.
+  <!-- A1/A4/A4-16 -->
+- **A JSON-LD label hint comes after the closing quote**, not inside the
+  string.
+  <!-- A1/S8/S8-9 -->
+- **Inlay hints come only inside the range the editor asks for.** The
+  range was compared with the term, not with the place of its hint.
+  <!-- A1/A4/A4-14 -->
+- **Terms inside a quoted triple `<< … >>` keep their colours**: the
+  predicate as a property, the datatype as a datatype and the object of
+  `rdf:type` as a class. A quoted triple still asserts nothing.
+  <!-- B2/T4/b2-T4-9 -->
+- **The `@type` of a JSON-LD value object is coloured as a datatype.**
+  <!-- B1/S1/b1-S1-2 -->
+- **No `undescribed-term` on a SPARQL graph name**, a `SERVICE` endpoint or
+  a `LOAD` source.
+  <!-- B1/S2/S2b-6 -->
+- **`missing-label` and `missing-definition` give the same answer wherever
+  the label or definition is written.** In the document itself they did
+  not count `sh:name` or `dcterms:description`; in other documents they
+  did.
+  <!-- A1/S8/S8-7 -->
+- **`skos-label-overlap` checks blank-node concepts.** The message names
+  such a concept "A blank node".
+  <!-- A1/A4/A4-17 -->
 - **"Organise prefixes" in Turtle keeps the file header.** A comment such
   as a licence directly above the first prefix moved with it or was
   deleted when the prefix was unused.
@@ -643,7 +887,10 @@
   <!-- B1/S9/B1-S9-7 -->
 - **A change of `prefixes.ttl` is no longer dropped as unchanged** when
   another file had read the new text before the change event came. The
-  other files of the folder kept the old prefixes until a restart.
+  other files of the folder kept the old prefixes until a restart. Nor is
+  it dropped when the file is written again with other text of the same
+  length within one tick of the file system's clock: the change is told by
+  what the file says, not by its modification time and length.
   <!-- B1/S9/B1-S9-6 -->
 - **A new `prefixes.ttl` that is not saved yet supplies its prefixes** to
   the open files below it.

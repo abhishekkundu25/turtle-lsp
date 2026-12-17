@@ -24,7 +24,7 @@ the state at the cursor:
 The keyword match in `complete_in` (~:243-252) reads the two new facts
 (graph interior, datatype) from the slot.
 
-**Blocked by:** none. **Status:** todo. **Size:** M.
+**Blocked by:** none. **Status:** done. **Size:** M.
 
 Files: **`src/features/completion.rs`** (~:76-83 `Slot`, ~:243-252, ~:901-943 and tests; ticket 07 edits ~:150-205 and ~:829-841), `test/trig.test.mjs`, `test/completion-ranking.test.mjs` (run only).
 

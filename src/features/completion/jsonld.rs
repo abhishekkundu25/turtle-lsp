@@ -290,6 +290,7 @@ fn complete_cut(
         typed,
         k,
         &prefixes,
+        None,
     );
     let replace = a.range(enc, word);
     // Where a prefix is declared: found for the first item that adds one.

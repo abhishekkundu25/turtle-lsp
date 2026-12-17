@@ -20,7 +20,7 @@ duplicate `A1/S5/S5-2`), `B1/S5/S5b-2`, `A1/A3/A3-12` (with its duplicate
   caller (~:97-102) use the Functional lexer's next token after the cursor,
   which skips comments, to see an existing `(`.
 
-**Blocked by:** none. **Status:** todo. **Size:** M.
+**Blocked by:** none. **Status:** done. **Size:** M.
 
 Files: **`src/ofn/expected.rs`** (~:240-470 and tests; `prefixes` ~:520-533 is not edited here, and PR 07 does not edit this file: its ticket 06 changes the caller of `prefixes` in `completion/ofn.rs` ~:63), **`src/features/completion/ofn.rs`** (~:97-102 in `complete`, ~:222-232 and tests; PR 07 edits ~:63 in `complete`, `terms` ~:115-158 and `kinds` ~:264-290), `src/ofn/grammar.rs` (visibility of `Phase`), `test/ofn-completion.test.mjs`.
 

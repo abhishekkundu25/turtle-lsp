@@ -1,6 +1,6 @@
 //! Hover: what a term is, where it is described, and its label/comment.
 
-use super::prefixes::{Binding, Naming, Scope, binding};
+use super::prefixes::{Binding, Naming, Scope, binding, vocabulary_name};
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld::source::Origin as DefOrigin;
 use crate::knowledge::Knowledge;
@@ -257,17 +257,11 @@ pub(crate) fn file_label(uri: &str) -> String {
 }
 
 /// `iri` as `prefix:local` with the document's prefixes, else with the
-/// well-known vocabulary's prefix, else `<iri>`.
+/// well-known vocabulary's prefix where `prefixes` leave that name free,
+/// else `<iri>`.
 pub(crate) fn short(iri: &str, prefixes: &PrefixMap) -> String {
     shorten(iri, prefixes)
-        .or_else(|| {
-            let (v, local) = VOCABS.lookup(iri)?;
-            shorten(
-                iri,
-                &PrefixMap::from_iter([(v.prefix.to_string(), v.namespace.to_string())]),
-            )
-            .filter(|_| !local.is_empty())
-        })
+        .or_else(|| vocabulary_name(iri, |name| prefixes.contains_key(name)))
         .unwrap_or_else(|| format!("<{iri}>"))
 }
 
@@ -376,6 +370,97 @@ pub(crate) fn md(value: String, range: Range) -> Hover {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// The IRI a name [`short`] gives reads back as: `<iri>`, or
+    /// `prefix:local` under `prefixes`, or under the bundled vocabulary of
+    /// that prefix when `prefixes` has no such name.
+    fn read_back(name: &str, prefixes: &PrefixMap) -> String {
+        if let Some(iri) = name.strip_prefix('<').and_then(|n| n.strip_suffix('>')) {
+            return iri.to_string();
+        }
+        let (prefix, local) = name.split_once(':').expect(name);
+        let ns = match prefixes.get(prefix) {
+            Some(ns) => ns.as_str(),
+            None => VOCABS.by_prefix(prefix).expect(name).namespace,
+        };
+        format!("{ns}{local}")
+    }
+
+    /// For random scopes over overlapping, shadowed and OBO-style
+    /// namespaces (a fixed seed), [`short`] never gives two IRIs the same
+    /// text, and the text reads back as the IRI.
+    #[test]
+    fn a_shown_name_reads_back_as_its_iri() {
+        const NAMESPACES: [&str; 10] = [
+            "http://xmlns.com/foaf/0.1/",
+            "http://www.w3.org/2000/01/rdf-schema#",
+            "http://www.w3.org/2004/02/skos/core#",
+            "http://schema.org/",
+            "https://schema.org/",
+            "http://purl.org/dc/terms/",
+            "http://example.org/",
+            "http://example.org/a/",
+            "http://purl.obolibrary.org/obo/GO_",
+            "urn:x:",
+        ];
+        const NAMES: [&str; 9] = [
+            "foaf", "rdfs", "skos", "schema", "dcterms", "ex", "a", "GO", "",
+        ];
+        const LOCALS: [&str; 12] = [
+            "Person", "label", "name", "a:b", "0001", "x_y", "", "a b", "é", "-x", "a.", "Part:1",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..2_000 {
+            let prefixes: PrefixMap = (0..next(5))
+                .map(|_| {
+                    (
+                        NAMES[next(NAMES.len())].into(),
+                        NAMESPACES[next(NAMESPACES.len())].into(),
+                    )
+                })
+                .collect();
+            let mut shown: std::collections::HashMap<String, String> = Default::default();
+            for ns in NAMESPACES {
+                for local in LOCALS {
+                    let iri = format!("{ns}{local}");
+                    let name = short(&iri, &prefixes);
+                    assert_eq!(
+                        read_back(&name, &prefixes),
+                        iri,
+                        "{name} under {prefixes:?}"
+                    );
+                    if let Some(other) = shown.insert(name.clone(), iri.clone()) {
+                        assert_eq!(other, iri, "{name} under {prefixes:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A1/A1/A1-07: the vocabulary's prefix writes an IRI only where the
+    /// given prefixes do not bind that name to another namespace; with no
+    /// such binding the vocabulary fallback still applies.
+    #[test]
+    fn a_shadowed_vocabulary_prefix_is_not_used() {
+        let mine = PrefixMap::from_iter([("schema".into(), "http://example.org/s/".into())]);
+        assert_eq!(
+            short("http://schema.org/name", &mine),
+            "<http://schema.org/name>"
+        );
+        assert_eq!(short("http://example.org/s/name", &mine), "schema:name");
+        let none = PrefixMap::default();
+        assert_eq!(
+            short("http://www.w3.org/2000/01/rdf-schema#label", &none),
+            "rdfs:label"
+        );
+        assert_eq!(short("http://schema.org/name", &none), "schema:name");
+    }
 
     /// The prefix part of a JSON-LD compact IRI shows the prefix term of
     /// the context that holds there.

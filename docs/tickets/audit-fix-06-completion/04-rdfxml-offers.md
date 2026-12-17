@@ -19,7 +19,7 @@
   second list), for ranked terms too; a property slot gets `rdf:li` as a
   node slot gets `rdf:Description`.
 
-**Blocked by:** 01 (same file). **Status:** todo. **Size:** M.
+**Blocked by:** 01 (same file). **Status:** done. **Size:** M.
 
 Files: **`src/rdfxml/expected.rs`** (~:233-243, ~:313-318, ~:442-545 and tests), **`src/features/completion/rdfxml.rs`** (~:314-455, ~:796-818 and tests), `src/rdfxml/grammar.rs` (visibility of one function), `test/rdfxml-completion.test.mjs`.
 

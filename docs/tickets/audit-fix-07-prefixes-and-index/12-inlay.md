@@ -8,7 +8,7 @@ quote that follows the span. `inlay_hints` (~:24-34) keeps a reference
 that overlaps the requested range; it also drops a hint whose placed
 position is outside the range.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: `src/features/inlay.rs` (~:24-60 and tests), `test/jsonld.test.mjs` is NOT edited (PR 09 owns it): the protocol case goes in `test/display.test.mjs`.
 

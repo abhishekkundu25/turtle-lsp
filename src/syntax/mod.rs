@@ -268,11 +268,21 @@ pub enum Role {
     Predicate,
     Object,
     Datatype,
-    /// Inside a triple term or reified triple.
-    Quoted,
+    /// Inside a triple term or reified triple, at that triple's `Part`:
+    /// read for display; the quoted triple asserts nothing.
+    Quoted(Part),
     /// The name of a TriG graph block (`ex:g { ... }`, `GRAPH ex:g { ... }`)
     /// or the graph label of an N-Quads line.
     Graph,
+}
+
+/// Where a term of a quoted triple stands in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Subject,
+    Predicate,
+    Object,
+    Datatype,
 }
 
 impl Role {

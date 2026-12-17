@@ -24,7 +24,6 @@ use super::disk::{ParseJob, Reader};
 use super::*;
 use crate::analysis::same_analysis;
 use crate::settings::Settings;
-use std::collections::BTreeMap;
 
 // ---- the folder ----
 
@@ -206,9 +205,6 @@ struct World {
     unreported: Vec<(PathBuf, Change)>,
     in_flight: std::collections::VecDeque<Flight>,
     index: InitialIndex,
-    /// The length of each file as last written: the next write differs, so
-    /// that a stamp (modification time and length) tells them apart.
-    lengths: BTreeMap<&'static str, usize>,
     /// The settings prefixes in effect.
     settings: PrefixMap,
     /// The session works in `sub/`: a random sequence takes half of its
@@ -241,7 +237,6 @@ impl World {
             unreported: Vec::new(),
             in_flight: Default::default(),
             index: InitialIndex::Expected,
-            lengths: BTreeMap::new(),
             settings: PrefixMap::default(),
             in_sub: false,
             log: Vec::new(),
@@ -258,21 +253,6 @@ impl World {
 
     fn is_open(&self, name: &str) -> bool {
         self.open.iter().any(|(n, ..)| *n == name)
-    }
-
-    /// `text` for the file `name`, padded so that its length is not the
-    /// length of what the file last held.
-    fn padded(&mut self, name: &'static str, text: &str) -> String {
-        let last = self.lengths.get(name).copied();
-        let mut text = text.to_string();
-        if last == Some(text.len()) {
-            text.push_str(if name.ends_with(".jsonld") {
-                "\n\n"
-            } else {
-                "# pad\n"
-            });
-        }
-        text
     }
 
     /// Act on what a change means, as `Server::apply` does: a reparse
@@ -294,7 +274,14 @@ impl World {
         };
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
-        self.lengths.insert(name, text.len());
+        // The clock of this file system does not move: every write has one
+        // modification time, as writes within one tick of a coarse clock
+        // have (NTFS, and the kernel's clock on Linux). Many of the texts
+        // have one length too, so a file's modification time and length
+        // say nothing of what it holds: only its text does.
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
         self.unreported.push((path, change));
     }
 
@@ -305,15 +292,12 @@ impl World {
             Event::Delete(name) => {
                 let path = self.path(name);
                 if std::fs::remove_file(&path).is_ok() {
-                    self.lengths.remove(name);
                     self.unreported.push((path, Change::Deleted));
                 }
             }
             Event::DeleteFolder(name) => {
                 let path = self.path(name);
                 if std::fs::remove_dir_all(&path).is_ok() {
-                    let below = |n: &str| self.root.join(n).starts_with(&path);
-                    self.lengths.retain(|n, _| !below(n));
                     self.unreported.push((path, Change::Deleted));
                 }
             }
@@ -597,15 +581,14 @@ fn random_event(world: &mut World, rng: &mut Rng) -> Event {
         3..=4 => CONTEXT,
         _ => rng.pick(&all),
     };
-    let text = |world: &mut World, rng: &mut Rng, name: &'static str| {
+    let text = |rng: &mut Rng, name: &'static str| {
         let texts = texts(name);
-        let text = &texts[rng.below(texts.len())];
-        world.padded(name, text)
+        texts[rng.below(texts.len())].clone()
     };
     match rng.below(100) {
         0..=21 => {
             let name = weighted(rng);
-            Event::Write(name, text(world, rng, name))
+            Event::Write(name, text(rng, name))
         }
         22..=27 => Event::Publish,
         28..=33 => Event::Delete(weighted(rng)),
@@ -615,7 +598,7 @@ fn random_event(world: &mut World, rng: &mut Rng) -> Event {
         48..=53 => Event::ReportOne,
         54..=63 => {
             let name = weighted(rng);
-            let unsaved = rng.chance(50).then(|| text(world, rng, name));
+            let unsaved = rng.chance(50).then(|| text(rng, name));
             Event::Open(name, unsaved)
         }
         64..=73 => match world.open.len() {
@@ -625,7 +608,7 @@ fn random_event(world: &mut World, rng: &mut Rng) -> Event {
                 // Sometimes the file's text: the editor read it again.
                 match read_text(&world.path(name)).filter(|_| rng.chance(30)) {
                     Some(on_disk) => Event::Edit(name, on_disk),
-                    None => Event::Edit(name, text(world, rng, name)),
+                    None => Event::Edit(name, text(rng, name)),
                 }
             }
         },
@@ -1032,6 +1015,53 @@ fn a_deleted_folder_forgets_which_prefix_file_served_it() {
             Event::Report,
             write("sub/b.ttl", USES_EX),
             Event::Report,
+        ],
+    );
+}
+
+/// Found by the random run on Windows (sequence 186 of the default run):
+/// a prefixes.ttl is saved, then deleted and written again with other text
+/// of the same length, within one tick of the clock. Its modification time
+/// and length are those of the save.
+#[test]
+fn a_prefix_file_rewritten_with_the_stamp_of_its_save_is_read_again() {
+    let world = indexed("same-stamp", &[("prefixes.ttl", ONE), ("a.ttl", USES_EX)]);
+    replay(
+        world,
+        vec![
+            open("prefixes.ttl", ONE),
+            edit("prefixes.ttl", TWO),
+            Event::Save("prefixes.ttl"),
+            Event::Report,
+            Event::Delete("prefixes.ttl"),
+            write("prefixes.ttl", ONE),
+        ],
+    );
+}
+
+/// Found by the random run once its clock stood still: a prefixes.ttl is
+/// deleted and made again as it was, and a document below is analyzed in
+/// between, before the events come.
+#[test]
+fn a_prefix_file_gone_and_back_as_it_was_reaches_what_was_read_meanwhile() {
+    let files = [
+        ("prefixes.ttl", ONE),
+        ("a.ttl", USES_EX),
+        ("sub/prefixes.ttl", TWO),
+    ];
+    let world = indexed("gone-and-back", &files);
+    replay(
+        world,
+        vec![
+            write("prefixes.ttl", TWO),
+            Event::Report,
+            // An event elsewhere empties the folder cache.
+            write("sub/prefixes.ttl", NO_EX),
+            Event::Report,
+            Event::Delete("prefixes.ttl"),
+            open("a.ttl", USES_EX),
+            Event::Publish,
+            write("prefixes.ttl", TWO),
         ],
     );
 }

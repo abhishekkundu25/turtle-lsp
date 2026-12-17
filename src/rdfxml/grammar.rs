@@ -127,7 +127,7 @@
 //!   are [`Role::Subject`], but for the `rdf:about` of a nested node element
 //!   that gives no triple of its own (a collection item that only names a
 //!   class): [`Role::Object`], as that IRI is in Turtle. Every reference
-//!   inside a triple term is [`Role::Quoted`]. Everything read from one
+//!   inside a triple term is [`Role::Quoted`], with its place there. Everything read from one
 //!   entity reference has its span, and the first reference stands for
 //!   them all, so references never overlap; the others are only in the
 //!   triples, which is where a rename looks for the IRIs an RDF/XML
@@ -142,8 +142,9 @@
 
 use super::xml::{self, Attr, End, Event, Name, Ns, Refs, Scanner, Tag};
 use crate::syntax::{
-    BlankId, Direction, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, PrefixUse, RDF,
-    Ref, Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD, has_scheme,
+    BlankId, Direction, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, Part,
+    PrefixUse, RDF, Ref, Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD,
+    has_scheme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -806,11 +807,15 @@ impl<'a> Grammar<'a> {
     }
 
     fn role(&self, role: Role) -> Role {
-        if self.in_triple > 0 {
-            Role::Quoted
-        } else {
-            role
+        if self.in_triple == 0 {
+            return role;
         }
+        Role::Quoted(match role {
+            Role::Predicate => Part::Predicate,
+            Role::Object => Part::Object,
+            Role::Datatype => Part::Datatype,
+            _ => Part::Subject,
+        })
     }
 
     fn push_ref(&mut self, span: Span, iri: Iri, role: Role, form: Form) {
