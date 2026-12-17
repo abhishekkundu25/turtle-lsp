@@ -64,11 +64,7 @@ pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
             .collect(),
         loaded: vec![],
         files: FxHashSet::default(),
-        fetchable: imports
-            .iter()
-            .filter(|i| is_web(without_fragment(i)))
-            .map(|i| norm(i).to_string())
-            .collect(),
+        fetchable: web_imports(imports.iter()),
     }
 }
 

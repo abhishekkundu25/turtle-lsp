@@ -185,6 +185,15 @@ pub(crate) fn unloaded_note(iri: &str) -> String {
     )
 }
 
+/// Of `imports` (none loaded), those Fetch can load when no catalog is read:
+/// the web addresses. The browser fetches them itself.
+fn web_imports<'i>(imports: impl Iterator<Item = &'i String>) -> FxHashSet<String> {
+    imports
+        .filter(|i| is_web(without_fragment(i)))
+        .map(|i| norm(i).to_string())
+        .collect()
+}
+
 /// The workspace's imports that stay unresolved when nothing can be loaded
 /// (the browser build): every `owl:imports` no workspace document declares
 /// as its ontology or version IRI, sorted. What [`Imports::unresolved`]
@@ -502,12 +511,13 @@ impl Imports {
                     (i.clone(), st)
                 })
                 .collect();
+            let unloaded = req.imports.iter().filter(|i| !local.contains(norm(i)));
             return Some(Done {
                 generation: self.generation,
                 status,
                 loaded: vec![],
                 files: FxHashSet::default(),
-                fetchable: FxHashSet::default(),
+                fetchable: web_imports(unloaded),
             });
         }
         let job = Job {
@@ -1358,5 +1368,21 @@ mod tests {
             ]
         );
         assert_eq!(req.local, ["http://ex.com/lib", "http://ex.com/lib/1.0"]);
+    }
+
+    /// The browser loads nothing, and fetches a web import itself: Fetch
+    /// stays offered there (Neon review of PR 12, finding 8).
+    #[test]
+    fn in_the_browser_fetch_can_load_the_web_imports() {
+        let mut k = Knowledge::default();
+        let text =
+            format!("<http://ex.com/app> <{OWL_IMPORTS}> <https://ex.com/o#>, <urn:x:y> .\n");
+        let a = Analysis::new("file:///app.ttl".into(), &text, Arc::default(), false);
+        k.set("file:///app.ttl", Source::Disk, Arc::new(a));
+        let mut imports = Imports::with_spawn(Spawn::Inline);
+        let done = imports.sync(&k, &[], false, Arc::default()).unwrap();
+        assert_eq!(done.status.len(), 2, "{:?}", done.status);
+        assert!(fetchable_in(&done.fetchable, "https://ex.com/o#"));
+        assert!(!fetchable_in(&done.fetchable, "urn:x:y"));
     }
 }
