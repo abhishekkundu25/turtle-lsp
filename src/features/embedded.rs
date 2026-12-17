@@ -337,10 +337,27 @@ impl<'a> Queries<'a> {
 }
 
 /// The value of the string not yet closed that starts at document offset
-/// `start`, up to `doc`: decoded as if it were closed there.
+/// `start`, up to `doc`: decoded as if it were closed there. `None` when
+/// `doc` is inside an escape (`\u46` of `F`), as in a closed string:
+/// cut there, the escape would read as another character.
 fn open_value(text: &str, start: u32, doc: u32) -> Option<String> {
     let src = text.get(start as usize..doc as usize)?;
     let w = strings::Quote::of(src).width();
+    let raw = src.as_bytes().get(w..)?;
+    let mut i = 0;
+    while i < raw.len() {
+        i += match raw[i] {
+            b'\\' => match raw.get(i + 1) {
+                Some(b'u') => 6,
+                Some(b'U') => 10,
+                _ => 2,
+            },
+            _ => 1,
+        };
+    }
+    if i > raw.len() {
+        return None;
+    }
     let mut closed = String::with_capacity(src.len() + w);
     closed.push_str(src);
     closed.push_str(src.get(..w)?);
@@ -622,7 +639,10 @@ pub(crate) fn completion(
     let value;
     let e = if open {
         let start = a.parsed.triples[i].o_span.start;
-        value = open_value(&a.text, start, offset)?;
+        let Some(v) = open_value(&a.text, start, offset) else {
+            return Some(none);
+        };
+        value = v;
         qs.embed_to(i, offset, &value)
     } else {
         qs.embed(i)?

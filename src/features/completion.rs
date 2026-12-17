@@ -1681,6 +1681,25 @@ pub(crate) mod tests {
         assert_eq!(items_at(text, "select \"").len(), 0);
     }
 
+    /// A cursor inside an escape of a string not yet closed gets nothing,
+    /// as in a closed string: cut there, `\u46` would read as `F`.
+    #[test]
+    fn nothing_is_offered_inside_an_escape_of_an_open_query() {
+        for q in ["\"", "\"\"\""] {
+            for (text, needle) in [
+                ("?o . \\u4600", "?o . \\u46"),
+                ("?o . \\U00460000", "?o . \\U0046"),
+                ("?o . \\u46", "?o . \\u46"),
+                ("?o . \\", "?o . \\"),
+            ] {
+                let text = format!(
+                    "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:S> sh:select {q}SELECT $this WHERE {{ $this <urn:p> {text}"
+                );
+                assert_eq!(items_at(&text, needle).len(), 0, "{text:?}");
+            }
+        }
+    }
+
     /// A prefix line added to a short string not yet closed is escaped,
     /// after an escape before the cursor, and the string stays open.
     #[test]
