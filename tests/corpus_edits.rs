@@ -212,6 +212,7 @@ impl Edited {
             self.batches.push(Batch {
                 changes: std::mem::take(&mut self.changes),
                 analyse,
+                companion: None,
             });
         }
     }

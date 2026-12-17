@@ -40,6 +40,11 @@ pub struct Batch {
     /// Ask for the analysis and the diagnostics after this batch. After the
     /// last batch they are always asked for.
     pub analyse: bool,
+    /// An edit of the document beside the edited one, sent before this
+    /// batch's changes: `Some(n)` picks one of the companion's edits
+    /// ([`companion_edit`]), which change what the edited document is told
+    /// about the terms it uses.
+    pub companion: Option<u32>,
 }
 
 /// What an edit session that matched the full rebuild left.
@@ -64,47 +69,57 @@ pub fn check(
     batches: Vec<Batch>,
     enc: Encoding,
 ) -> Result<Report, String> {
-    check_against(syntax, start, batches, enc, None)
+    check_against(syntax, start, batches, enc, None, None)
 }
 
 /// [`check`], with the fresh workspace opened on `fresh` instead of the
-/// edited text when it is given (the oracle's own tests).
+/// edited text, and on `fresh_other` instead of the companion's, when they
+/// are given (the oracle's own tests).
 fn check_against(
     syntax: Syntax,
     start: &str,
     batches: Vec<Batch>,
     enc: Encoding,
     fresh: Option<&str>,
+    fresh_other: Option<&str>,
 ) -> Result<Report, String> {
     let uri = format!("file:///oracle/doc.{}", extension(syntax));
-    let other = companion(syntax, start);
+    let other_syntax = companion_syntax(start);
+    let other_uri = format!("file:///oracle/other.{}", extension(other_syntax));
+    let other_uri = other_uri.as_str();
+    let mut other = companion(syntax, start, other_syntax);
     let settings = settings();
     let mut ws = Workspace::new(Vec::new(), PrefixMap::default());
     ws.set_check_incremental(true);
     open(&mut ws, &uri, start.to_string(), syntax);
-    ws.open_doc_as(OTHER.into(), other.clone(), 0, Syntax::Turtle);
+    ws.open_doc_as(other_uri.into(), other.clone(), 0, other_syntax);
     // As a client asks on open: the edits then have an analysis to go stale.
     kept_diagnostics(&mut ws, &uri, enc, &settings);
-    kept_diagnostics(&mut ws, OTHER, enc, &settings);
+    kept_diagnostics(&mut ws, other_uri, enc, &settings);
     let mut text = start.to_string();
     for (i, batch) in batches.into_iter().enumerate() {
+        if let Some(ch) = batch.companion.and_then(|n| companion_edit(&other, n, enc)) {
+            apply(&mut other, &ch, enc);
+            ws.change_doc(other_uri, i as i32 + 1, vec![ch], enc);
+        }
         for ch in &batch.changes {
             apply(&mut text, ch, enc);
         }
         ws.change_doc(&uri, i as i32 + 1, batch.changes, enc);
         if batch.analyse {
             kept_diagnostics(&mut ws, &uri, enc, &settings);
-            kept_diagnostics(&mut ws, OTHER, enc, &settings);
+            kept_diagnostics(&mut ws, other_uri, enc, &settings);
         }
     }
     let got_diags = kept_diagnostics(&mut ws, &uri, enc, &settings);
-    let got_other = kept_diagnostics(&mut ws, OTHER, enc, &settings);
+    let got_other = kept_diagnostics(&mut ws, other_uri, enc, &settings);
     let mut fresh_ws = Workspace::new(Vec::new(), PrefixMap::default());
     let want_text = fresh.unwrap_or(&text).to_string();
     open(&mut fresh_ws, &uri, want_text, syntax);
-    fresh_ws.open_doc_as(OTHER.into(), other, 0, Syntax::Turtle);
+    let other = fresh_other.map_or(other, str::to_string);
+    fresh_ws.open_doc_as(other_uri.into(), other, 0, other_syntax);
     let want_diags = diagnostics(&mut fresh_ws, &uri, enc, &settings);
-    let want_other = diagnostics(&mut fresh_ws, OTHER, enc, &settings);
+    let want_other = diagnostics(&mut fresh_ws, other_uri, enc, &settings);
 
     let (Some(got), Some(want)) = (ws.analysis(&uri), fresh_ws.analysis(&uri)) else {
         return Err("analysis: missing".into());
@@ -232,15 +247,19 @@ fn is_language_tag(tag: &str) -> bool {
         && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-/// The document beside the edited one.
-const OTHER: &str = "file:///oracle/other.ttl";
+/// The line of the companion that says a term of the edited document is
+/// deprecated, and the one that describes another.
+const DEPRECATED: &str = "owl:deprecated true";
+const DESCRIBED: &str = "a owl:Class ; rdfs:comment \"described beside\"";
 
-/// A Turtle document with a term for each of the first labels of `text`, a
-/// `syntax` document, labelled the same: where the edited document keeps
-/// one of those labels on a term, the two documents report each other's
-/// term (`duplicate-label`). Typed as a class and a property, so its kind
-/// collides with any.
-fn companion(syntax: Syntax, text: &str) -> String {
+/// A Turtle or TriG (`other`) document with a term for each of the first
+/// labels of `text`, a `syntax` document, labelled the same: where the
+/// edited document keeps one of those labels on a term, the two documents
+/// report each other's term (`duplicate-label`). Typed as a class and a
+/// property, so its kind collides with any. It also deprecates the first
+/// term `text` names and describes the second, so an edit of it changes
+/// the edited document's diagnostics ([`companion_edit`]).
+fn companion(syntax: Syntax, text: &str, other: Syntax) -> String {
     const LABELS: [&str; 2] = [
         "http://www.w3.org/2000/01/rdf-schema#label",
         "http://www.w3.org/2004/02/skos/core#prefLabel",
@@ -252,10 +271,11 @@ fn companion(syntax: Syntax, text: &str) -> String {
         false,
         syntax,
     );
-    let mut out = String::from(
+    let out = String::from(
         "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
          @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
     );
+    let mut body = String::new();
     let labels = a.parsed.triples.iter().filter_map(|t| match &t.o {
         Node::Literal { value, lang, .. } if LABELS.contains(&t.p.as_str()) => Some((value, *lang)),
         _ => None,
@@ -278,11 +298,56 @@ fn companion(syntax: Syntax, text: &str) -> String {
                 c => quoted.push(c),
             }
         }
-        out += &format!(
+        body += &format!(
             "<http://oracle.example/other/{i}> a owl:Class , owl:ObjectProperty ; rdfs:label \"{quoted}\"{lang} .\n"
         );
     }
-    out
+    let mut named = a
+        .parsed
+        .refs
+        .iter()
+        .map(|r| r.iri.as_str())
+        .filter(|i| !i.contains(['>', '\\', '"', ' ', '\n']) && oxiri::Iri::parse(*i).is_ok());
+    let first = named.next();
+    if let Some(iri) = first {
+        body += &format!("<{iri}> {DEPRECATED} .\n");
+    }
+    if let Some(iri) = named.find(|i| Some(*i) != first) {
+        body += &format!("<{iri}> {DESCRIBED} .\n");
+    }
+    match other {
+        Syntax::TriG => format!("{out}<http://oracle.example/graph> {{\n{body}}}\n"),
+        _ => out + &body,
+    }
+}
+
+/// The companion's syntax: TriG one time in four.
+fn companion_syntax(start: &str) -> Syntax {
+    [Syntax::Turtle, Syntax::TriG][usize::from(start.len().is_multiple_of(4))]
+}
+
+/// Edit `n` of the companion `text` (see [`Batch::companion`]): the term it
+/// deprecates is not, or is again; the term it describes is an individual,
+/// or a class again; a broken line at its end, or none.
+fn companion_edit(text: &str, n: u32, enc: Encoding) -> Option<TextDocumentContentChangeEvent> {
+    let swap = |a: &str, b: &str| {
+        let (at, from, to) = match text.find(a) {
+            Some(at) => (at, a, b),
+            None => (text.find(b)?, b, a),
+        };
+        Some(change(text, at..at + from.len(), to, enc))
+    };
+    match n % 3 {
+        0 => swap(DEPRECATED, "owl:deprecated false"),
+        1 => swap(DESCRIBED, "a owl:NamedIndividual"),
+        _ => {
+            const BROKEN: &str = "<urn:x:broken> <urn:x:p>\n";
+            match text.strip_suffix(BROKEN) {
+                Some(rest) => Some(change(text, rest.len()..text.len(), "", enc)),
+                None => Some(change(text, text.len()..text.len(), BROKEN, enc)),
+            }
+        }
+    }
 }
 
 fn extension(syntax: Syntax) -> &'static str {
@@ -307,6 +372,7 @@ mod tests {
         Batch {
             changes,
             analyse: true,
+            companion: None,
         }
     }
 
@@ -398,6 +464,7 @@ mod tests {
                 Batch {
                     changes: vec![first, second],
                     analyse: false,
+                    companion: None,
                 },
                 batch(vec![]),
             ],
@@ -455,7 +522,15 @@ mod tests {
     fn a_difference_is_named_by_field() {
         let enc = Encoding::Utf16;
         let differs = |other: &str| {
-            check_against(Syntax::Turtle, TTL, vec![batch(vec![])], enc, Some(other)).unwrap_err()
+            check_against(
+                Syntax::Turtle,
+                TTL,
+                vec![batch(vec![])],
+                enc,
+                Some(other),
+                None,
+            )
+            .unwrap_err()
         };
         // Same length, same tokens: the IRI of one ref differs.
         let err = differs(&TTL.replace("ex:C", "ex:D"));
@@ -476,8 +551,62 @@ mod tests {
             vec![batch(vec![])],
             enc,
             Some(&format!("{TTL}# y\n")),
+            None,
         )
         .unwrap_err();
         assert!(err.starts_with("text: edited"), "{err}");
+    }
+
+    /// A batch that edits the companion: each of its edits, analysed after
+    /// or not, gives what a fresh open of both texts gives. Deprecating a
+    /// term the edited document uses changes its diagnostics: a fresh
+    /// workspace with the companion as it was (a kept diagnostic gone stale
+    /// across files) differs from the edited one.
+    #[test]
+    fn an_edit_of_the_companion_reaches_the_edited_documents_diagnostics() {
+        let enc = Encoding::Utf16;
+        let text = TTL.replace(
+            "ex:b rdfs:subClassOf ex:a",
+            "ex:b rdfs:subClassOf ex:a , ex:C",
+        );
+        for start in [text.clone(), format!("{text}\n")] {
+            let syntax = companion_syntax(&start);
+            let before = companion(Syntax::Turtle, &start, syntax);
+            assert!(
+                before.contains(DEPRECATED) && before.contains(DESCRIBED),
+                "{before}"
+            );
+            for n in 0..3 {
+                for analyse in [false, true] {
+                    let edit = Batch {
+                        changes: vec![],
+                        analyse,
+                        companion: Some(n),
+                    };
+                    check(
+                        Syntax::Turtle,
+                        &start,
+                        vec![edit.clone(), batch(vec![])],
+                        enc,
+                    )
+                    .unwrap_or_else(|e| panic!("{syntax:?} edit {n}: {e}"));
+                    // Twice: the edit undoes itself.
+                    check(
+                        Syntax::Turtle,
+                        &start,
+                        vec![edit.clone(), edit.clone()],
+                        enc,
+                    )
+                    .unwrap_or_else(|e| panic!("{syntax:?} edit {n} twice: {e}"));
+                    if n != 0 {
+                        continue;
+                    }
+                    let stale =
+                        check_against(Syntax::Turtle, &start, vec![edit], enc, None, Some(&before));
+                    // The index differs first; the diagnostics with it.
+                    assert!(stale.is_err(), "{syntax:?} edit {n}: {stale:?}");
+                }
+            }
+        }
     }
 }

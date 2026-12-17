@@ -29,7 +29,7 @@ waves move some of them.
 | 14 | [An empty JSON-LD file is formatted](14-empty-jsonld-format.md) | `A1/S3/S3-10` | done | — | `src/jsonld/format.rs` (~:21-26), **`test/cli.test.mjs`**, **`tests/format.rs`** |
 | 15 | [OWL/XML: an absolute IRI whose dot segments are removed gets a warning](15-owx-dot-segments.md) | `B1/S6/S6-N3` | done | — | `src/owx/reader.rs` (`joins` ~:962-990), `src/owx/tests.rs`, `src/owx/timing.rs` |
 | 16 | [A file named on the command line and skipped makes the run incomplete](16-skipped-named-file.md) | `A1/S10/S10-5` | done | — | `src/cli/files.rs` (~:344-371), **`src/cli/mod.rs`** (help, other branch only), **`test/cli.test.mjs`**, `test/cli-help-examples.test.mjs` |
-| 17 | [The chaos tests ask every request; the oracle edits a second file](17-chaos-and-oracle-coverage.md) | — (CI gap 12, issue #97) | todo | 01-16, 18 | `tests/chaos.rs`, `src/oracle.rs` (~:61-131, ~:243-285) |
+| 17 | [The chaos tests ask every request; the oracle edits a second file](17-chaos-and-oracle-coverage.md) | — (CI gap 12, issue #97) | done | 01-16, 18 | `tests/chaos.rs`, `src/oracle.rs` (~:61-131, ~:243-285) |
 | 18 | [Clean-ups in files no other PR of this wave edits](18-hygiene-early.md) | — (plan 3C) | done | 02 (lock) | **`src/features/quickfix.rs`** (~:670-695), `src/ide/edit.rs` (~:78-87), `src/cli/codes.rs`, `src/cli/args.rs`, `src/cli/query.rs` (~:39), `src/vocab.rs`, `src/features/completion/owx.rs`, `src/workspace/kinds.rs` |
 | 19 | [Clean-ups that wait for PRs 10 and 11](19-hygiene-after-merge.md) | — (plan 3C) | todo | the merge of PR 10 and PR 11; 18 | `src/lib.rs`, `src/sparql/mod.rs`, `src/jsonld/mod.rs`, `src/features/refactor.rs`, **`src/cli/mod.rs`**, `src/features/shacl_validate.rs`, `src/shacl/sparql.rs`, `src/features/shacl_lint/sparql.rs`, **`src/batch.rs`**, `src/cli/check.rs`, `src/cli/output.rs`, `src/cli/format.rs`, `src/cli/query.rs`, `src/cli/codes.rs`, `src/main.rs`, `web/engine/src/api.rs`, `src/ofn/mod.rs`, `src/owx/mod.rs`, **`test/cli.test.mjs`** |
 | 20 | [Placeholder: a reasoning run stops inside a round](20-in-round-cancel.md) | — (PR 04's ticket 22, if it moves; needs turbowl#22) | todo (placeholder) | the release of turbowl#22; PR 04's close-out | `Cargo.toml`, `Cargo.lock`, `web/engine/Cargo.lock`, `src/reasoning/worker.rs` (tests), `test/query-lsp.test.mjs` |
@@ -195,6 +195,23 @@ released and PR 04 has moved it, or it is closed.
 ## Departures
 
 (none yet)
+
+## What ticket 17 found
+
+- **CI chaos, seed 1592590355** (`mutated_rdfxml_never_panics_1`
+  iteration 1369, `_4` iteration 29968; on `main` too): completing
+  `rdf:parseType` on a property element with text or a node element in it
+  added "text where RDF/XML has only elements". The server offers the
+  attribute there on purpose (audit A1/A2/A2-07,
+  `test/rdfxml-completion.test.mjs`); the chaos check wrote `Resource`,
+  which holds neither. It writes `Literal`, which holds any content.
+  Reduced input:
+  `a_parse_type_on_a_property_element_with_content_is_checked_with_literal`
+  in `tests/chaos.rs`. No product change (ecb00524).
+- The request sweep (`every_request_is_answered_on_mutated_documents_*`)
+  and the companion edits of the oracle found nothing in a run of
+  `CHAOS_ITERS=200000` with the new seed 777017 (20,000 sessions of every
+  request; 200,000 edit sessions).
 
 ## Follow-ups
 
