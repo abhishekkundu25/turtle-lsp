@@ -225,10 +225,10 @@ fn read(text: &str, base: Option<&str>, rec: Option<Recorder>) -> (Parsed, Vec<U
         let event = scanner.next();
         // The comments read before this event belong to an open XML
         // literal (canonical XML with comments).
-        for &span in &scanner.comments()[comments..] {
-            g.comment(span);
+        if scanner.comments().len() > comments {
+            g.comments(&scanner.comments()[comments..]);
+            comments = scanner.comments().len();
         }
-        comments = scanner.comments().len();
         match event {
             Event::Eof => break,
             Event::Start(tag) => {
@@ -773,6 +773,30 @@ impl<'a> Grammar<'a> {
         }
     }
 
+    /// RDF/XML 7.2.9: `rdf:RDF` takes `xml:lang`, `xml:base`, `its:` and
+    /// `rdf:version` only; every other attribute is reported.
+    #[cold]
+    #[inline(never)]
+    fn refuse_on_rdf(&mut self, a: &Attrs<'_, '_>) {
+        self.refuse(
+            "rdf:RDF",
+            [
+                (a.id, "rdf:ID"),
+                (a.node_id, "rdf:nodeID"),
+                (a.about, "rdf:about"),
+                (a.resource, "rdf:resource"),
+                (a.datatype, "rdf:datatype"),
+                (a.parse_type, "rdf:parseType"),
+                (a.annotation, "rdf:annotation"),
+                (a.annotation_node, "rdf:annotationNodeID"),
+                (a.type_, "rdf:type"),
+            ],
+        );
+        for (_, attr) in &a.props {
+            self.error(attr.name.span, "a property attribute cannot be on rdf:RDF");
+        }
+    }
+
     /// Report each attribute given: `what` cannot be on `place`.
     fn refuse<'t>(
         &mut self,
@@ -1245,24 +1269,7 @@ impl<'a> Grammar<'a> {
         let refs_before = self.out.refs.len();
         match self.stack.last() {
             None if tag.name.is(RDF, "RDF") => {
-                // 7.2.9: `xml:lang`, `xml:base`, `its:` and `rdf:version`.
-                self.refuse(
-                    "rdf:RDF",
-                    [
-                        (a.id, "rdf:ID"),
-                        (a.node_id, "rdf:nodeID"),
-                        (a.about, "rdf:about"),
-                        (a.resource, "rdf:resource"),
-                        (a.datatype, "rdf:datatype"),
-                        (a.parse_type, "rdf:parseType"),
-                        (a.annotation, "rdf:annotation"),
-                        (a.annotation_node, "rdf:annotationNodeID"),
-                        (a.type_, "rdf:type"),
-                    ],
-                );
-                for (_, attr) in &a.props {
-                    self.error(attr.name.span, "a property attribute cannot be on rdf:RDF");
-                }
+                self.refuse_on_rdf(&a);
                 let env = Env {
                     dir: self.dir_of(&a, &env),
                     ..env
@@ -1577,21 +1584,7 @@ impl<'a> Grammar<'a> {
                 items: Vec::new(),
             },
             ParseType::Triple if self.in_triple >= MAX_TRIPLE_DEPTH => {
-                self.too_deep = true;
-                self.error(
-                    tag.name.span,
-                    format!(
-                        "triple terms nest deeper than {MAX_TRIPLE_DEPTH}: this one is not read"
-                    ),
-                );
-                // Its content read as text, giving nothing.
-                State::Literal {
-                    env,
-                    prop: Prop { p: None, ..prop },
-                    out: String::new(),
-                    names: Vec::new(),
-                    written: Written::default(),
-                }
+                self.too_deep_term(tag.name.span, env, prop)
             }
             ParseType::Triple => {
                 self.in_triple += 1;
@@ -1603,6 +1596,25 @@ impl<'a> Grammar<'a> {
             }
         };
         self.stack.push(state);
+    }
+
+    /// A triple term past [`MAX_TRIPLE_DEPTH`]: reported, and its content
+    /// read as text, giving nothing.
+    #[cold]
+    #[inline(never)]
+    fn too_deep_term(&mut self, at: Span, env: Env, prop: Prop) -> State {
+        self.too_deep = true;
+        self.error(
+            at,
+            format!("triple terms nest deeper than {MAX_TRIPLE_DEPTH}: this one is not read"),
+        );
+        State::Literal {
+            env,
+            prop: Prop { p: None, ..prop },
+            out: String::new(),
+            names: Vec::new(),
+            written: Written::default(),
+        }
     }
 
     /// The triple of a property element, with its reification and
@@ -1840,10 +1852,15 @@ impl<'a> Grammar<'a> {
         self.write_literal(span, &canonical);
     }
 
-    /// A comment (`span`, `<!--` to `-->`): kept in an XML literal.
-    fn comment(&mut self, span: Span) {
+    /// Comments (each `<!--` to `-->`): kept in an XML literal. Out of the
+    /// way of the loop over events: few documents have comments.
+    #[cold]
+    #[inline(never)]
+    fn comments(&mut self, spans: &[Span]) {
         let text = self.text;
-        self.write_literal(span, &text[span.start as usize..span.end as usize]);
+        for s in spans {
+            self.write_literal(*s, &text[s.start as usize..s.end as usize]);
+        }
     }
 
     /// `text` written to the open XML literal, its line ends normalized

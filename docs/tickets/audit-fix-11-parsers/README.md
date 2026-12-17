@@ -456,31 +456,26 @@ of `check` is a follow-up, not part of A2-14.
    `jsonld-undefined-prefix` warning and its fix. Both branches edit
    `Expander::context_error` in `src/jsonld/expand.rs`, so the second to
    merge has a small conflict there.
-6. **`check` on an RDF/XML file is 3% to 5% slower than on `main`: a
-   regression, not fixed here.** Shipped profile, nothing else of this
-   work running (load average 2 to 4), 20 to 30 rounds of `main`, branch
-   and control in rotated order:
+6. **`check` on an RDF/XML file was 3% to 5% slower than on `main`;
+   fixed.** The cause: the rare paths tickets 13 and 14 added (the
+   refusal of `rdf:RDF`'s attributes, the triple term too deep, the
+   comments written to an XML literal) were compiled into the hot
+   `Grammar::start`, `prop_elt` and the event loop of `read`. A profile of
+   an unstripped build of the shipped profile (line tables) gave
+   `Grammar::start` twice its self time on `main`, for 0.8% more
+   instructions; the extra cycles were the larger hot code, not work. They
+   are now `#[cold]` functions, and the event loop only compares a count
+   of comments. Shipped profile, `check --no-shacl`, rotated rounds, load
+   average 4 to 8, cycles median against `main` (instructions):
 
-   | File | Wall clock, median (branch / `main`; control) | Cycles, median | Instructions, median |
+   | File | Before the fix | After the fix | Control (`main` again) |
    |---|---|---|---|
-   | PATO (20.9 MB) | 100.3 / 95.3 ms, 1.052; control 0.997 | 1.054; control 1.001 | 1.008; control 1.000 |
-   | The `big-rdfxml` generator at 60,000 classes (23.7 MB) | 155.1 / 150.2 ms, 1.033; control 0.991 | 1.041; control 1.000 | 1.008; control 1.000 |
+   | PATO (20.9 MB), 24 rounds | 1.055 (1.008) | 0.999 (1.005) | 0.997 (1.000) |
+   | The `big-rdfxml` generator at 60,000 classes (23.7 MB), 24 rounds | 1.041 (1.008) | 1.006 (1.006) | 1.001 (1.000) |
+   | The same, 30 rounds | | 1.004 (1.006) | 1.003 (1.000) |
 
-   Where it is, by builds of the branch with parts of `main` (cycles of
-   the generated file, 12 rounds): with `src/rdfxml` of `main`, 1.001 (so
-   the cost is in `src/rdfxml`); with `main`'s `rdfxml` but this
-   branch's scanner (`xml.rs`, and `rename.rs` to compile), 0.999 of the
-   cycles and 1.002 of the instructions (so the scanner is not it); the
-   branch without the loop over new comments after each event in
-   `rdfxml::grammar::read`, 1.047 (so that loop is not it either, though
-   it is a third of the extra instructions). What is left is ticket 13's
-   and 14's changes to `rdfxml/grammar.rs` and their review fixes; the
-   function was not found, because the shipped binary has no symbols and
-   a profile of another profile may not show an LTO effect. The server's
-   keystroke row of `big-rdfxml` (3 MB) shows no gap (13.8 ms median for
-   both, 12 rounds), so the cost may sit in a cold, single parse. Next:
-   bisect `grammar.rs` by hunk group, or profile an unstripped build of
-   the shipped profile.
+   Wall clock medians: 90 ms for `main`, the fix and the control on PATO
+   (100 ms before the fix); 140 ms on the generated file.
 7. **The browser engine is close to its size budget.** On this Mac,
    `node web/build.mjs` gives 3,888,884 bytes gzipped on this branch and
    3,878,454 on `main` (10.4 KB more), against the budget of 3,900,000:
