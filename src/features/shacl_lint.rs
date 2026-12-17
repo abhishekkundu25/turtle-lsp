@@ -18,7 +18,7 @@ use crate::features::hover::short;
 use crate::knowledge::{DocId, Knowledge, namespace_of};
 use crate::rdf::Graph;
 use crate::shacl::{Shape, ShapeKind, Shapes, model, vocab};
-use crate::syntax::{Iri, Node, PrefixMap, Span, Triple, XSD};
+use crate::syntax::{Iri, Node, PrefixMap, Recent, Span, Triple, XSD};
 use crate::vocab::VOCABS;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -131,9 +131,12 @@ fn model_triples(triples: &[Triple]) -> Cow<'_, [Triple]> {
 fn mentions_shacl(triples: &[Triple]) -> bool {
     let rdf_type = vocab::get().rdf_type;
     let shacl = |i: &Iri| i.starts_with(crate::shacl::SH);
-    triples
-        .iter()
-        .any(|t| shacl(&t.p) || matches!(&t.o, Node::Iri(o) if t.p == rdf_type && shacl(o)))
+    // An IRI read already is none: the walk would have stopped at it.
+    let (mut predicates, mut types) = (Recent::default(), Recent::default());
+    triples.iter().any(|t| {
+        (predicates.fresh(t.p) && shacl(&t.p))
+            || matches!(&t.o, Node::Iri(o) if t.p == rdf_type && types.fresh(*o) && shacl(o))
+    })
 }
 
 pub(crate) fn lint(a: &Analysis, k: &Knowledge) -> Vec<Finding> {
