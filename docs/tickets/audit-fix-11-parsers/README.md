@@ -344,6 +344,14 @@ of `check` is a follow-up, not part of A2-14.
 - Ticket 21: CI's chaos run (`CHAOS_ITERS=30000 … -- mutated_`) ran one
   family at a time (`-- mutated_turtle_`, `mutated_jsonld_`, …), so that
   each run stays under 120 s. The seed and the iterations are CI's.
+- The two-size wall-clock tests this PR added are counts of work now,
+  for CI's macOS and Windows runners: `timing_many_terms_with_scoped_contexts_process_in_linear_time`
+  is removed beside its counted twin
+  `many_terms_with_scoped_contexts_allocate_in_proportion`, and the seven
+  others are renamed `…_in_linear_work` (`ofn::tests`, `owx::timing`,
+  `rdfxml`, `sparql::tests`), each asserting at most 2.05 times a count per
+  doubling (bytes allocated, or units that a `#[cfg(test)]` hook counts:
+  bytes hashed, map slots cleared, elements walked, names compared).
 
 ## Follow-ups
 
