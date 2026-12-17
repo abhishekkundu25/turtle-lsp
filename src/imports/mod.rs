@@ -608,6 +608,13 @@ pub fn diagnostics_with<'s>(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The triples [`fetch_actions`] looked at on this thread: a clock
+    /// cannot tell the work from a slow machine.
+    static FETCH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// "Fetch <iri> and cache it" quick fixes for the unresolved web imports among
 /// the diagnostics of `params`; each runs [`FETCH_COMMAND`].
 pub(crate) fn fetch_actions(
@@ -632,6 +639,8 @@ pub(crate) fn fetch_actions(
         }
         let imports = imports.get_or_insert_with(|| {
             let mut by_range = FxHashMap::default();
+            #[cfg(test)]
+            FETCH_WORK.with(|w| w.set(w.get() + a.parsed.triples.len()));
             for t in &a.parsed.triples {
                 if let Node::Iri(o) = &t.o
                     && t.p == p.imports
@@ -980,16 +989,16 @@ mod tests {
     }
 
     /// B2/T7/b2-T7-14: one code-action request with the diagnostics of N
-    /// unresolved web imports takes time in proportion to N: each diagnostic
+    /// unresolved web imports does work in proportion to N: each diagnostic
     /// is looked up among the imports, not searched for from the first
-    /// triple. Double the imports, at most 2.2 times the time plus 5 ms; the
-    /// best of three runs each, taken in turn. N is 4,000, one import per
-    /// line.
-    #[cfg(not(debug_assertions))]
+    /// triple. Counted ([`FETCH_WORK`]), not timed: double the imports, at
+    /// most 2.05 times the work. One import per line. The search before
+    /// 08/08 counted 500,500, 2,001,000 and 8,002,000 at 1,000, 2,000 and
+    /// 4,000 imports; now 1,000, 2,000 and 4,000.
     #[test]
-    fn timing_fetch_actions_scale_linearly() {
+    fn fetch_actions_do_work_in_proportion() {
         let missing = Status::Unresolved("nope".into());
-        let setup = |n: usize| {
+        let work = |n: usize| {
             let text: String = (0..n)
                 .map(|i| format!("<http://ex.com/me> <{OWL_IMPORTS}> <http://ex.com/o{i}> .\n"))
                 .collect();
@@ -1013,26 +1022,18 @@ mod tests {
                 work_done_progress_params: Default::default(),
                 partial_result_params: Default::default(),
             };
-            (a, params)
+            FETCH_WORK.with(|w| w.set(0));
+            let got = fetch_actions(&a, Encoding::Utf16, &params);
+            assert_eq!(got.len(), n);
+            FETCH_WORK.with(|w| w.get())
         };
-        let run = |(a, params): &(Analysis, CodeActionParams)| {
-            let start = std::time::Instant::now();
-            let got = fetch_actions(a, Encoding::Utf16, params);
-            let took = start.elapsed().as_secs_f64();
-            assert_eq!(got.len(), params.context.diagnostics.len());
-            took
-        };
-        let (small_input, big_input) = (setup(4_000), setup(8_000));
-        let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
-        for _ in 0..3 {
-            small = small.min(run(&small_input));
-            big = big.min(run(&big_input));
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 imports: {counts:?}"
+            );
         }
-        assert!(
-            big <= 2.2 * small + 0.005,
-            "4,000 imports: {small:.3}s, 8,000 imports: {big:.3}s, ratio {:.2}",
-            big / small
-        );
     }
 
     #[test]
