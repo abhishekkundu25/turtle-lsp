@@ -483,9 +483,13 @@ impl<'t> Lexed<'t> {
         };
         // What is lexed again: from two old tokens before the edits to two
         // after them and the tokens that touch those (the Turtle and JSON
-        // lexers look only ahead, and not past a space: `@prefix0` is a
-        // language tag and `0`), or the whole of a SPARQL query, whose lexer
-        // reads a `<` by the tokens before it.
+        // lexers look ahead, and not past a space: `@prefix0` is a language
+        // tag and `0`), or the whole of a SPARQL query, whose lexer reads a
+        // `<` by the tokens before it. The Turtle lexer reads a directive
+        // word by the two tokens before it that are no comments (after a
+        // string it is a tag, unless `VERSION` names the string): the window
+        // starts at a `.` (or the text's start), after which a word is read
+        // alone, as the whole text reads it.
         let (w0, w1) = if lex == Lexer::Sparql {
             (0, text.len())
         } else {
@@ -494,7 +498,15 @@ impl<'t> Lexed<'t> {
             while toks.get(end + 1).is_some_and(|n| n.1 == toks[end].2) {
                 end += 1;
             }
-            let w0 = before.checked_sub(2).map_or(0, |i| toks[i].1);
+            let mut start = before.checked_sub(2);
+            if let Some(i) = &mut start
+                && matches!(lex, Lexer::Turtle | Lexer::TriG)
+            {
+                while *i > 0 && toks[*i].0 != Kind::Dot as u8 {
+                    *i -= 1;
+                }
+            }
+            let w0 = start.map_or(0, |i| toks[i].1);
             (w0, toks.get(end).map_or(text.len(), |t| t.2))
         };
         // The window's new text; offsets below are into it.
@@ -6379,6 +6391,22 @@ fn spliced(text: &str, lex: Lexer, old: &str, at: usize, new: &str) -> Result<St
     let s = text.find(old).expect("old is in the text") + at;
     let e = if at > 0 { s } else { s + old.len() };
     Lexed::new(text, lex).splice(vec![(s, e, new)], true)
+}
+
+/// CI chaos (seed 1592590355, turtle iterations 17727, 10576 and 29945 at
+/// CHAOS_ITERS=30000): an edit near an `@prefix` that a `VERSION` string,
+/// or a string and a comment, come before is checked with those in the
+/// window, as the lexer reads the word by them.
+#[test]
+fn the_window_holds_what_a_directive_word_reads_by() {
+    let text = "# header\nVERSION \"1.2\"@prefix ex: <http://e/> .\nex:a ex:b ex:c .\n";
+    assert!(spliced(text, Lexer::Turtle, "ex:", 1, "1").is_ok());
+    let text = "VERSION \"1.2\" # note\n@prefix ex: <http://e/> .\n";
+    assert!(spliced(text, Lexer::Turtle, "ex:", 1, "1").is_ok());
+    // The word after a string and a comment is a tag; a line removed after
+    // it leaves it one.
+    let text = "@prefix o: <http://e/o \"1.2\"#> .\n@prefix r: <http://e/r> .\n@prefix s: <http://e/s> .\n@prefix t: <http://e/t> .\n";
+    assert!(spliced(text, Lexer::Turtle, "@prefix s: <http://e/s> .\n", 0, "").is_ok());
 }
 
 #[test]

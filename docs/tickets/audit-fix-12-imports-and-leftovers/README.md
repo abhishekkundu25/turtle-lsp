@@ -215,6 +215,15 @@ released and PR 04 has moved it, or it is closed.
   comment's broken line). A regression of ticket 08: a string that is
   not closed takes no tag (`syntax::lexer::tag_follows`). Reduced input in
   `a_directive_word_after_a_string_is_a_language_tag`.
+- **CI-size chaos, seed 1592590355** (`mutated_turtle_never_panics`,
+  iterations 17727, 10576 and 29945 at `CHAOS_ITERS=30000`): the chaos
+  check of an edit's tokens lexed a window from two tokens before the
+  edit, on the rule that the Turtle lexer looks only ahead. Since ticket
+  08 it reads `@base`, `@prefix` and `@version` by the two tokens before
+  them (`VERSION "1.2"@prefix` is a directive; `"x" # c` then `@prefix` a
+  tag). The window now starts at a `.` before the edit, after which a word
+  is read as the whole text reads it. Reduced inputs in
+  `the_window_holds_what_a_directive_word_reads_by`. No product change.
 - The request sweep (`every_request_is_answered_on_mutated_documents_*`)
   and the companion edits of the oracle found nothing in a run of
   `CHAOS_ITERS=200000` with the new seed 777017 (20,000 sessions of every
