@@ -107,6 +107,13 @@ pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>
     Some((uri, Arc::from(text)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The edits [`Changes::push`] compared on this thread: a clock cannot
+    /// tell the work from a slow machine.
+    static PUSH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Collects text edits by document URI, each range once.
 #[derive(Default)]
 pub(crate) struct Changes {
@@ -126,7 +133,11 @@ impl Changes {
         let list = self.by_uri.entry(super::edited_uri(uri)?).or_default();
         let mut at: HashMap<lsp_types::Range, usize> =
             list.iter().enumerate().map(|(i, e)| (e.range, i)).collect();
+        #[cfg(test)]
+        PUSH_WORK.with(|w| w.set(w.get() + list.len()));
         for (range, new_text) in edits {
+            #[cfg(test)]
+            PUSH_WORK.with(|w| w.set(w.get() + 1));
             match at.get(&range) {
                 Some(&i) if list[i].new_text == new_text => {}
                 Some(&i) => {
@@ -551,15 +562,15 @@ mod tests {
     }
 
     /// A1/A2/A2-15 (and A1/S3/S3-08): renaming a term with N uses in one
-    /// file takes time in proportion to N: each edit's range is looked up
-    /// in a set, not among all the edits before it. Double the uses, at
-    /// most 2.2 times the time plus 5 ms; the best of three runs each,
-    /// taken in turn. N is 10,000, one use per line (a 0.5 MB text).
-    #[cfg(not(debug_assertions))]
+    /// file does work in proportion to N: each edit's range is looked up in
+    /// a set, not among all the edits before it. Counted ([`PUSH_WORK`]),
+    /// not timed: double the uses, at most 2.05 times the work. One use per
+    /// line. The scan before 08/07 counted 500,500, 2,001,000 and 8,002,000
+    /// at 1,000, 2,000 and 4,000 uses; now 1,001, 2,001 and 4,001.
     #[test]
-    fn timing_a_rename_with_many_uses_in_one_file_is_linear() {
+    fn a_rename_with_many_uses_in_one_file_does_work_in_proportion() {
         use crate::features::navigation::{PrefixScope, RdfXml, rename};
-        let run = |n: usize| {
+        let work = |n: usize| {
             let uses: String = (0..n)
                 .map(|i| format!(",\n{{\"@id\": \"http://ex.org/{i}\", \"name\": \"n\"}}"))
                 .collect();
@@ -579,22 +590,18 @@ mod tests {
                 file_of: &mut |_| None,
             };
             let k = Knowledge::default();
-            let start = std::time::Instant::now();
+            PUSH_WORK.with(|w| w.set(0));
             let edit = rename(&a, &k, Encoding::Utf16, pos, "label", scope, RdfXml::Edit).unwrap();
-            let took = start.elapsed().as_secs_f64();
             let edits: usize = edit.changes.unwrap().values().map(Vec::len).sum();
             assert_eq!(edits, n + 1);
-            took
+            PUSH_WORK.with(|w| w.get())
         };
-        let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
-        for _ in 0..3 {
-            small = small.min(run(10_000));
-            big = big.min(run(20_000));
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 uses: {counts:?}"
+            );
         }
-        assert!(
-            big <= 2.2 * small + 0.005,
-            "10,000 uses: {small:.3}s, 20,000 uses: {big:.3}s, ratio {:.2}",
-            big / small
-        );
     }
 }
