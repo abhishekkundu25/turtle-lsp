@@ -31,7 +31,7 @@ Integration branch: `fix/audit-11-parsers`, built in PR wave D beside 10
 | 18 | [Issue #217: measure the JSON-LD keystroke on x86, and name what limits it](18-jsonld-keystroke-measure.md) | — (issue #217) | done | 01 | **`src/jsonld/mod.rs`** (tests), this README |
 | 19 | [Issue #217: the JSON reader borrows its strings from the text](19-jsonld-borrowed-strings.md) | — (issue #217) | closed, not needed (gate of 18) | 18, 03-07 (lock) | `src/jsonld/json.rs`, **`src/jsonld/context.rs`**, **`src/jsonld/expand.rs`**, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `src/jsonld/rename.rs`, **`src/jsonld/mod.rs`**, `src/jsonld/format.rs`, `tests/format.rs` |
 | 20 | [Issue #217: re-read one `@graph` item on a keystroke](20-jsonld-graph-splice.md) | — (issue #217) | todo (gated by D8(a); 18's gate: over 10 ms; its own PR if built) | 19 | if built: `src/analysis.rs`, `src/oracle.rs`, `src/syntax/splice.rs`, `src/jsonld/mod.rs`, `src/jsonld/expand.rs`, `src/jsonld/to_rdf.rs`, `src/jsonld/source.rs`, `tests/chaos.rs`, `tests/jsonld_budget.rs` |
-| 21 | [Close-out, PR 11](21-close-out.md) | — | todo | 01-19; the gate of 20 recorded | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/jsonld.md`, the spec, this README |
+| 21 | [Close-out, PR 11](21-close-out.md) | — | done | 01-19; the gate of 20 recorded | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/jsonld.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): S: 01 (moves only), 02
 (net deletion), 04, 05, 06, 07, 09 (plus the patch records), 11, 17. M:
@@ -331,6 +331,12 @@ of `check` is a follow-up, not part of A2-14.
   (`SELECT ?s (CONCAT(?o) AS ?n) … GROUP BY ?s`) leaves `?o` unbound, which
   the parser reports as `unexpected 'CONCAT'`. The oracle names it as an
   allowance for exactly that edit.
+- Ticket 21: `bench/perf.mjs` has no `sparql` scenario. SPARQL is measured
+  in `editing` (the workspace query) and `typed-completion` (a SPARQL
+  word), and both ran.
+- Ticket 21: CI's chaos run (`CHAOS_ITERS=30000 … -- mutated_`) ran one
+  family at a time (`-- mutated_turtle_`, `mutated_jsonld_`, …), so that
+  each run stays under 120 s. The seed and the iterations are CI's.
 
 ## Follow-ups
 
@@ -387,6 +393,168 @@ of `check` is a follow-up, not part of A2-14.
   only when the whole nest of triple terms closes (`Grammar::too_deep`); an
   empty `parseType="Triple"` later in the same outer triple term is not
   reported. A per-term flag would report it (review 11, re-check).
+- Lane follow-ups not listed above:
+  - Ticket 02: `expand.rs` `index_map` records an index map key that
+    names a property with the form `Iri`, where the source index says
+    `Compact`. The class test allows it.
+  - Ticket 03: a context array whose later item fails whole (a half-typed
+    remote URL) still drops the whole context: the last trigger of
+    S3-K2. A term that names a term in error can get a second error of
+    its own.
+  - Ticket 07: a node object with only `@id` and `@index` that stands
+    alone is dropped by expansion before the conflicting-indexes check.
+    The W3C flatten suite is not vendored; a table in
+    `tests/w3c_jsonld.rs` stands in for `flatten#te001`.
+  - Lane 11b: OWL Functional completion after `SubClassOf :A :B)` offers
+    no axiom keyword (the paren stack of `ofn/expected.rs`, PR 06's
+    area).
+- `check` on an RDF/XML file executes about 0.7% more instructions than
+  `main` (PATO, 20.9 MB: 2,330 against 2,313 million; with its 9,074
+  comments taken out, the same gap). The wall clock does not show it
+  (see "Validation"). About a third of it is the loop over new comments
+  after each event in `rdfxml::grammar::read` (ticket 13): a build
+  without that loop is 0.5% over `main`. The rest is spread over the new
+  checks per element and attribute; it was not located further.
+
+## Open points for the maintainer
+
+1. **Ticket 06's memory line is not met.** The audit's input takes
+   29.9 MB in `check`, against the line of 27.0 MB (64 bytes per input
+   byte plus 16 MiB). The same ids under a 20-byte namespace take
+   28.0 MB, so the excess is `check`'s cost of about 2 KB per node
+   reference, not the IRIs, which ticket 06 bounds (see "A2-14"). Accept
+   the measured figure, or open the per-reference cost as its own item.
+2. **Issue #217 stays open.** The x86 keystroke is 15.6 ms (CI, 10 runs,
+   10.4 to 19.4) against 10 ms. Ticket 19 closed unbuilt by ticket 18's
+   gate. Ticket 20 (re-read one `@graph` item) is its own PR after PR 12
+   (decision D8(a)); the second cost is the JSON of the diagnostics
+   (17%). The 10 ms budget in `docs/specs/jsonld.md` and `README.md` is
+   unchanged, with the measurement beside it (open choice 11-G). The
+   comment for #217, with the table of ticket 18 and this decision, is
+   for the maintainer to post: this PR posts nothing.
+3. **S2-9 (ticket 10, step 2) stays open.** Step 1 closes S2-3. The
+   completion oracle names one allowance for it: an item that is no
+   aggregate in place of the projection's `COUNT` under `GROUP BY`
+   (`SELECT ?s (CONCAT(?o) AS ?n) … GROUP BY ?s`), which the parser
+   reports as `unexpected 'CONCAT'` (see Departures). Remove the
+   allowance when step 2 lands.
+4. **The follow-ups above** are not in this PR.
+5. **PR 08 and JSON-LD context errors.** PR 08's README (on
+   `fix/audit-08-safe-fixes`, not yet on `main`) says that any JSON-LD
+   context error hides every `jsonld-undefined-prefix` warning, and asks
+   to revisit this when PR 11 merges. PR 08 sets
+   `SourceIndex::context_failed` in `Expander::context_error`. After
+   ticket 03, a term definition in error in a context the document writes
+   does not reach `context_error`: `Processor::process` succeeds, and the
+   error comes from `Processor::take_errors` in `jsonld::parse`. So with
+   both PRs merged, the flag is expected to be set only where a context is
+   dropped whole (a remote context that does not load or has an error, a
+   scoped context, a spent limit), which is what PR 08's note asks for,
+   with no change to PR 08's code. This is read from the code, not tested
+   with both branches. The merge needs a test: a context with one bad term
+   definition and a use of an undefined prefix still gets the
+   `jsonld-undefined-prefix` warning and its fix. Both branches edit
+   `Expander::context_error` in `src/jsonld/expand.rs`, so the second to
+   merge has a small conflict there.
+6. **The browser engine is close to its size budget.** On this Mac,
+   `node web/build.mjs` gives 3,888,884 bytes gzipped on this branch and
+   3,878,454 on `main` (10.4 KB more), against the budget of 3,900,000:
+   11.1 KB are left. CI prints the size of the Linux build to one decimal
+   only (3.9 MB on `main`), so the margin there is not known until the
+   first CI run of this PR.
+
+## Validation (17 December 2026)
+
+The checks ran on `78eb318e` (this branch with `origin/main` af795de8
+merged in; the close-out changes documents only), one at a time, each
+test run under `timeout 120`. The test builds were release builds
+without LTO, as in CI's test jobs. Load average 6 to 36 on 12 cores from
+other agents' work.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| Library unit tests (`--skip timing_`) | 1,939 passed |
+| `timing_` tests, each alone (`--exact`, one thread) | 94 passed, 25 s in all; none failed, so none was run again |
+| Public interface (`--doc`) | 1 passed |
+| The 24 files of `tests/` but `chaos`, one at a time | 100 passed, 1 failed: `vocabulary` `three_corpus_files_get_only_the_listed_unknown_terms` (see below). The longest run took 16 s (`corpus_edits`) |
+| `tests/chaos.rs` without `mutated_` (default iterations) | 47 passed |
+| CI's chaos run, `CHAOS_ITERS=30000 -- mutated_`, default seed, one family at a time | 24 passed: turtle, jsonld, sparql, rdfxml, functional and owlxml, 4 shards each; the longest family (rdfxml) took 31 s |
+| `test/*.test.mjs` but `latency`, one file at a time, with the pending reporter (70 files) | 1,042 tests: 1,038 passed, 1 pending (`invalid-literal:xml-literal`, still failing), 3 skipped (a Windows-only test, the private fixtures, and the release tag check without `RELEASE_TAG`) |
+| `npm run test:latency` | 13 passed |
+| `node web/build.mjs`, then `web/test/engine.test.mjs` | Passed: engine 3,888,884 bytes gzipped (budget 3,900,000; `main` 3,878,454); 46 passed |
+| VS Code: `npm run build` and the 18 Node test files | 194 passed |
+| `tools/check-vendor.sh` | Passed: spargebra 0.4.7 with its 7 patches (`blank-node-scopes`, `group-alias` among them), spareval 0.2.7 with its 2 |
+| Coverage: `python3 -I docs/audits/2026-12-15/coverage.py`, and the wave D script (`coverage.py <tree> 11`) | Both passed: 31 bugs (2 high, 20 medium, 9 low) and 5 duplicates, each in one ticket. Each ID but `A1/S2/S2-9` (open) is under Unreleased in `CHANGELOG.md` once |
+
+`three_corpus_files_get_only_the_listed_unknown_terms` fails as PR 07's
+close-out recorded it on `main`: the local copy of `brick.ttl` is newer
+than the test's list (`rdf:Class` 4 times, `unit:CentiM_H20_4DEG_C` 12
+times, `unit:Kilo-FT3` twice). This branch changes no file the test reads.
+
+Suite counts the documents give: W3C SPARQL syntax 429/430 (the four
+DAWG `syn-blabel-cross-*` tests of ticket 09 added), SPARQL 1.1
+evaluation 176/183, SPARQL 1.2 evaluation 42/65 (ticket 12), JSON-LD
+toRdf 443, expand 365 (2 known failures), remote-doc 6, the JSON-LD
+corpus 339 of 364 isomorphic to oxjsonld (25 known), W3C Turtle family
+1137/1137.
+
+### Benchmark against `main`
+
+`origin/main` (af795de8) and this branch were built with the shipped
+profile (`cargo build --release --locked`, fat LTO), each in its own
+target folder; a copy of the `main` binary was the A/A control. `node
+bench/perf.mjs --only
+editing,jsonld,jsonld-contexts,big-functional,big-owlxml,big-rdfxml,check-cli,typed-completion,xml-completion,big-file-peak`
+ran 12 rounds, with the order of `main`, branch and control rotated each
+round. Each cell is the minimum and the median over the 12 runs of the
+row's p50 (ms), or of its memory figure. Load average 3 to 8.
+
+| Row | main min / median | branch min / median | control min / median | Verdict |
+|---|---|---|---|---|
+| editing: didOpen -> diagnostics (30,005 lines) | 6.2 / 6.4 | 6.2 / 6.4 | 6.3 / 6.5 | same |
+| editing: keystroke -> diagnostics | 1.5 / 1.6 | 1.5 / 1.6 | 1.5 / 1.6 | same |
+| editing: completion of an object | 0.4 / 0.5 | 0.5 / 0.5 | 0.4 / 0.5 | same |
+| editing: format (30,005 lines) | 4.5 / 4.7 | 4.6 / 4.6 | 4.6 / 4.6 | same |
+| editing: run query (SPARQL join over the workspace) | 16.8 / 17.1 | 16.9 / 16.9 | 16.8 / 17.0 | same |
+| jsonld: didOpen -> diagnostics (30010 lines, 634 KB) | 6.5 / 6.6 | 6.6 / 6.7 | 6.6 / 6.7 | same |
+| jsonld: keystroke -> diagnostics | 4.7 / 4.8 | 4.7 / 4.8 | 4.7 / 4.7 | same |
+| jsonld: completion in a key | 0.5 / 0.5 | 0.5 / 0.6 | 0.5 / 0.6 | same |
+| jsonld-contexts: Turtle keystroke beside 200 JSON-LD context users | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | same |
+| OWL Functional: didOpen -> diagnostics (3182 classes, 1.2 MB) | 13.0 / 13.2 | 13.0 / 13.3 | 12.9 / 13.4 | same |
+| OWL Functional: keystroke -> diagnostics (3182 classes, 1.2 MB) | 10.2 / 10.4 | 10.0 / 10.2 | 10.2 / 10.4 | same |
+| OWL/XML: didOpen -> diagnostics (955 classes, 1.1 MB) | 7.5 / 7.6 | 7.4 / 7.5 | 7.5 / 7.6 | same |
+| OWL/XML: keystroke -> diagnostics (955 classes, 1.1 MB) | 5.2 / 5.2 | 5.2 / 5.2 | 5.2 / 5.3 | same |
+| RDF/XML: didOpen -> diagnostics (8000 classes, 3.0 MB) | 19.6 / 20.1 | 19.4 / 20.1 | 19.6 / 20.2 | same |
+| RDF/XML: keystroke -> diagnostics (8000 classes, 3.0 MB) | 13.6 / 13.8 | 13.6 / 13.8 | 13.6 / 13.9 | same |
+| typed completion: SPARQL word as object of ex:partOf | 2.1 / 2.2 | 2.1 / 2.2 | 2.1 / 2.2 | same |
+| typed completion: JSON-LD key ex: over the ex: namespace | 3.2 / 3.5 | 3.2 / 3.3 | 3.2 / 3.2 | same |
+| OWL/XML: IRI value completion at the end (2182 classes, 2.5 MB) | 5.7 / 5.8 | 5.8 / 5.8 | 5.7 / 5.8 | same |
+| RDF/XML: element name completion at the end (8000 classes, 3.0 MB) | 5.5 / 5.6 | 5.5 / 5.6 | 5.5 / 5.7 | same |
+| check-cli: 202 files, 180,000 triples, 1 shape | 51.6 / 52.1 | 51.4 / 51.9 | 51.3 / 52.1 | same |
+| big-file-peak: format --check, committed bytes per input byte | 54.4 / 54.4 | 54.4 / 54.4 | 54.4 / 54.4 | same |
+| big-file-peak: check --no-shacl, committed bytes per input byte | 41.6 / 41.7 | 41.7 / 41.7 | 41.6 / 41.7 | same |
+
+Every row of the 50 the scenarios print is within the control's spread;
+the table keeps the rows of the paths this PR changes. `jsonld:
+completion in a key` is 0.5 ms at its minimum for all three binaries;
+its medians differ by one step of the 0.1 ms rounding, in the control
+too.
+
+Instructions retired by `turtle-lsp check --no-shacl --root <folder>
+<file>` (macOS `/usr/bin/time -l`), one file in its folder, 5 rounds of
+`main`, branch and control in rotated order. Peak is the peak memory
+footprint.
+
+| File | main: instructions (min / median), peak | branch | control | Verdict |
+|---|---|---|---|---|
+| `people.jsonld` (6.6 MB, 300,000 lines, `bench/jsonld-gen.mjs`) | 1,294 / 1,302 M, 186.6 MB | 1,298 / 1,299 M, 186.5 MB | 1,298 / 1,300 M, 186.5 MB | same |
+| `onto.ofn` (12.4 MB, 30,000 classes, the generator of `big-functional`) | 2,408 / 2,418 M, 227.1 MB | 2,350 / 2,355 M, 217.4 MB | 2,412 / 2,415 M, 227.1 MB | 2.6% fewer instructions, 9.7 MB less (ticket 16) |
+| `pato.rdf` (20.9 MB, the corpus's PATO) | 2,304 / 2,313 M, 174.9 MB | 2,327 / 2,331 M, 174.8 MB | 2,307 / 2,309 M, 174.9 MB | 0.76% more instructions (control 0.18% less); no wall-clock change |
+
+The RDF/XML gap was measured again alone, 10 rounds on PATO and 10 on
+PATO with its comments taken out: branch 1.008 and 1.008 times `main`,
+control 1.002 and 1.000; wall clock 0.110 s for both. See "Follow-ups".
 
 ## Coverage
 

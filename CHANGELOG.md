@@ -212,6 +212,67 @@
   `turtle/query` over thousands of files, which is now accepted at once,
   so that a cancel can run.
   <!-- B2/T3/b2-T3-11, A1/A3/A3-10, A1/A5/A5-8, B2/T2/T2-15, B2/T4/b2-T4-5, A1/A1/A1-15, B2/T6/b2-T6-15 -->
+- **A JSON-LD default language that is no language tag is a warning**
+  (`invalid-language-tag`) at the tag, in a context or a term definition.
+  Every string the language applied to left the graph without a word. The
+  strings are still dropped, as JSON-LD 1.1 requires.
+  <!-- A1/A2/A2-16 -->
+- **Two different `@index` values for one JSON-LD node are an error**:
+  `jsonld-context`, "conflicting indexes", at the second value, as JSON-LD
+  1.1 says. They were accepted.
+  <!-- A1/A2/A2-17 -->
+- **The IRIs a JSON-LD parse makes have a budget**: 16 bytes per byte of
+  text plus 1 MiB, as in RDF/XML and OWL. Past it, a value that needs a
+  new IRI gives no triple, and the first one is a `jsonld-context` error.
+  `check` on 160 KB of text (8,000 ids under an 8,000-byte namespace) held
+  158 MB of memory; it holds 30 MB. An index or language map no longer
+  copies an IRI for each item: 2,000 items under an 8 KiB namespace
+  allocated 87 MB, and now allocate 5 MB.
+  <!-- A1/A2/A2-14 -->
+- **RDF/XML refuses what the specification refuses as an attribute.**
+  `rdf:Description`, `rdf:RDF`, `rdf:li` and the withdrawn terms are errors
+  as attributes; they made a triple. On `rdf:RDF`, every `rdf:` attribute
+  but `rdf:version`, and every property attribute, is an error. An error
+  in a file blocks a rename there.
+  <!-- A1/S4/S4-3, A1/S4/S4-4, A1/A2/A2-10 -->
+- **An RDF/XML XML literal keeps its comments**, in their place, and
+  writes a processing instruction in canonical form. Comments were
+  dropped, so the literal's value changes.
+  <!-- B1/S4/S4b-2 -->
+- **RDF/XML text takes the `its:dir` in scope**, from the element or an
+  ancestor, and `its:dir=""` takes it away, as RDF/XML 1.2 says. Only the
+  element's own `its:dir` counted. oxrdfxml does not do this; the
+  difference is listed in `src/rdfxml/grammar.rs`.
+  <!-- A1/S4/S4-2 -->
+- **RDF/XML reads elements nested up to 16,384 deep**, so a list of nested
+  `rdf:rest` elements with more than 126 items is read whole. Elements past
+  256 levels were skipped with an error. `rdf:parseType="Triple"` nests at
+  most 128 levels; one deeper is an error. OWL/XML keeps the limit of 256.
+  <!-- B1/S4/S4b-1 -->
+- **An RDF/XML value with an entity reference left as written gives no
+  IRI.** An undeclared, external or refused reference (`&ex;`) made an IRI
+  with `&ex;` in it, as a subject or an object. The value now gives no
+  triple, and the reference's error is the report. An external entity is
+  reported where it is used ("the external entity &e; is not read"), so
+  one that is declared and not used is no longer an error. An `xml:base`
+  or `xmlns` with such a reference is not applied. The first declaration
+  of an entity binds, external or not.
+  <!-- A1/S4/S4-5 -->
+- **An empty SPARQL query is refused as empty** by `query` and Run query:
+  "there is no query to run". A text with nothing, a comment or only a
+  prologue was refused as "SPARQL UPDATE is not supported".
+  <!-- A1/S2/S2-6 -->
+- **A project prefix whose namespace SPARQL refuses** (from `prefixes.ttl`
+  or the `prefixes` setting) is a syntax error at each use, in the editor
+  and in `check`, with the message `query` gives. `check` accepted such a
+  query, and Run query refused it with the parser's raw message. One set-up
+  of the parser serves the diagnostics, the formatter and `query`.
+  <!-- A1/S2/S2-8 -->
+- **OWL `rdf:langString` keeps its language.** In OWL/XML, with an
+  `xml:lang` in scope, it is a string with that language. With none
+  (always so in Functional syntax) it is an error at the string, and the
+  axiom gives nothing. It became a string with no language.
+  <!-- B1/S6/S6-N2, B1/S5/S5b-4 -->
 
 ### Fixed
 
@@ -923,6 +984,82 @@
 - **OWL Functional documents (`.ofn`) have the graph entries** in the
   editor title and the Explorer of VS Code.
   <!-- B2/T8/b2-T8-18 -->
+- **One bad term definition no longer undoes a JSON-LD context.** A
+  half-typed member of one definition, or one bad term, made every term of
+  the context undefined. The bad definition is now reported and left out,
+  and the others stay. This holds for a context written in the document; a
+  remote or scoped context with an error still fails whole. A cycle of
+  term definitions is one error, and none of its terms is defined.
+  <!-- A1/S3/S3-11, B1/S3/S3-K2 -->
+- **Many JSON-LD terms with scoped contexts are processed in linear
+  time.** 4,000 such terms took 796 ms and now take 2.2 ms; their
+  allocations went from 997 MB to 7.9 MB.
+  <!-- A1/S3/S3-07 -->
+- **A dropped JSON-LD value gives the right reason.** A type or an `@id`
+  mapped to null was reported as "looks like a keyword", and the key of a
+  type map was dropped with no report. An invalid IRI is named as
+  expansion made it (the term's IRI, or the compact or relative IRI in
+  full), with that IRI's error, not that of the text at the span.
+  <!-- A1/S3/S3-12, A1/S3/S3-13 -->
+- **A JSON-LD value mapped to null gives no triple** under `"@type":
+  "@vocab"` coercion. `"p": "urn:gone"` with `"urn:gone": null` gave the
+  object `<urn:gone>`.
+- **A JSON-LD term rename to `_` is no longer refused** because the
+  document holds a blank node such as `_:b`.
+- **An RDF/XML entity of 5 KB used 50 times is read.** The expansion
+  budget has a floor of 1 MiB, as the IRI and literal budgets have.
+  <!-- B1/S4/S4b-6 -->
+- **SPARQL accepts `GROUP BY (?v AS ?alias)`**, which binds `?alias` and
+  groups by it. It was a syntax error.
+  <!-- A1/S2/S2-5 -->
+- **SPARQL blank node labels:** a label in a query no longer turns every
+  later syntax error into "expected <unreported>", and one label on both
+  sides of `FILTER EXISTS { … }` in one pattern is accepted, as the grammar
+  allows.
+  <!-- B1/S2/S2b-1, B1/S2/S2b-2 -->
+- **A SPARQL syntax error is marked where the query stops making sense.**
+  A missing operand was reported one token late, as "expected
+  ENCODE_FOR_URI".
+  <!-- A1/S2/S2-3 -->
+- **A bad `PREFIX` or `BASE` IRI after the `;` of an update is a syntax
+  error**, as one at the start is ("IRI parsing failed", at the IRI).
+  <!-- A1/A1/A1-03 -->
+- **SPARQL completion offers each solution modifier once and in its
+  order.** After `GROUP BY ?s` it offered `GROUP BY` again, and after
+  `ORDER BY DESC(?n)` it offered `GROUP BY`.
+- **SPARQL completion offers an expression item only where it fits the
+  token after it**: before a `(` only a function name, before an operand
+  only the first word of `NOT EXISTS`. It offered `AS(?n)`, `true(?n)` and
+  `CONCAT?o`.
+- **An OWL Functional typing mistake costs one error and one axiom.** A
+  keyword typed without its `(` closed the ontology, so every axiom after
+  it was lost. An axiom written before `Ontology(` hid the ontology; it is
+  now an error, and the ontology is read.
+  <!-- A1/S5/S5-1, B1/S5/S5b-1 -->
+- **The OWL Functional ontology header:** a bad name in it is reported
+  once, not three times, and a malformed version IRI (`owl:bad.`) breaks
+  the header, so the broken header and its imports no longer reach the
+  graph.
+  <!-- A1/S5/S5-3, A1/A3/A3-9 -->
+- **OWL Functional checks a name again when its prefix is bound to
+  another IRI.** After a second `Prefix(owl:=<…>)`, an invalid IRI written
+  with `owl:` was accepted.
+  <!-- A1/A3/A3-8, A1/S5/S5-6 -->
+- **The OWL mapper charges the IRI budget in the order of the text.** The
+  declarations spent the budget of the first axiom, which was cut.
+  <!-- A1/A3/A3-5 -->
+- **OWL mapping takes linear time** for an annotated pairwise axiom
+  (`SameIndividual` of many individuals), for the items after one huge
+  item, and for many literals under one long `xml:lang`. Doubling the
+  input took 4.5, 2.4 and 3.1 times as long; it now takes 2.0 times.
+  <!-- A1/A3/A3-7 -->
+- **OWL errors past the cap of 10,000 end with a notice** that says
+  there are more, from the mapping too, as warnings already did.
+  <!-- A1/A3/A3-6 -->
+- **An OWL/XML `xml:lang` in error no longer breaks a literal that does
+  not use it**, such as an `xsd:integer`. Only a literal with no datatype,
+  `rdf:PlainLiteral` or `rdf:langString` uses the language.
+  <!-- B1/S6/S6-N1 -->
 
 ## 0.26.0 — 2026-12-13
 

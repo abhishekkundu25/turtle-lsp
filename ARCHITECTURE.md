@@ -12,8 +12,8 @@ say the rest.
 
 | Module | Owns | Called by |
 |---|---|---|
-| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
-| `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
+| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends; the IRI budget of the frontends that build IRIs from parts (`IRI_BYTES_PER_BYTE`, `MIN_IRI_BYTES`) | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
+| `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features`; `sparql::spargebra_input`, the one set-up of the SPARQL parser (`parser_with`: the project's prefixes, and those the parser refuses) that the diagnostics, the formatter and `query` read | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
 | `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
 | `ofn` | OWL 2 Functional-Style Syntax: a lexer, the grammar of the OWL 2 specification into a flat tree with the exact span of every construct, read on past each error to the next axiom, the signature table of the constructs' operands, and the W3C mapping of the tree to RDF, which asks a source for each term, into the same parse as Turtle with the exact span of every IRI | `analysis`, `features`, `imports`, `owx` |
@@ -355,6 +355,22 @@ too; of them at most 100 from the XML scanner), then one more error that
 says so, and apart from them at most 10,000 warnings (`ofn::MAX_WARNINGS`),
 then one more warning, for the editor and `check` alike; the editor's cap
 applies within them.
+
+The readers have limits, so that no input can exhaust the stack or make
+the server hold far more memory than its text takes. The budgets grow
+with the text:
+
+| Limit | Value | Where |
+|---|---|---|
+| IRIs a parse makes (RDF/XML, OWL Functional, OWL/XML, JSON-LD) | 16 bytes per byte of text, plus 1 MiB | `syntax::IRI_BYTES_PER_BYTE`, `syntax::MIN_IRI_BYTES` |
+| XML entity expansion | 16 steps per byte of text, plus 1 MiB | `rdfxml::xml::EXPANSION_PER_BYTE`, `rdfxml::xml::MIN_EXPANSION` |
+| XML entity declarations | 256, whose expansions total 64 KiB | `rdfxml::xml::MAX_ENTITIES`, `rdfxml::xml::MAX_ENTITY_BYTES` |
+| XML element depth | 256 by default (OWL/XML, completion, navigation); 16,384 in the RDF/XML grammar, which keeps a stack and does not recurse | `rdfxml::xml::MAX_DEPTH`, `rdfxml::grammar::MAX_ELEMENT_DEPTH` |
+| RDF/XML triple terms (`rdf:parseType="Triple"`) | 128 deep | `rdfxml::grammar::MAX_TRIPLE_DEPTH` |
+| JSON nesting | 256 deep | `jsonld::json::MAX_DEPTH` |
+
+Past a limit a reader reports an error and reads on; what the limit
+stops gives no triple.
 
 Every `Workspace` method that changes what the workspace holds (a document
 opened, edited, saved or closed, files changed on disk, the settings'
