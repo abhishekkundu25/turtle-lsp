@@ -425,8 +425,8 @@ scenario("editing", "typing, completion, navigation, formatting and queries in a
 // Saving validates in the background; typing must stay as fast as without a shape.
 // `uri` is open in `s` with `doc`; `edit(text, k)` returns `text` with one more name
 // that breaks the shape, so each save changes the results. Once no name is left
-// (`edit` returns `text` as it was), an untimed save of `doc` clears the results and
-// the names are broken again: a timed save always waits for one new violation.
+// (`edit` returns `text` as it was), the text goes back to `doc`, which drops the
+// results, and the names are broken again: a timed save always waits for one new violation.
 async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRounds = 5, keystrokes = 4 }) {
   const isShacl = (d) => d.code === "shacl-violation"
   const saved = []
@@ -446,12 +446,14 @@ async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRou
   const saveAndBreak = async (typed) => {
     let next = edit(text, broken)
     if (next === text) {
+      // Replacing the whole text drops the stored SHACL results, so no save is
+      // needed: an untimed one would still be validating when the timed one
+      // starts, and the timed one would wait for it.
       text = doc
       broken = 0
       s.change(uri, text)
-      await s.diagnosticsFor(uri, WAIT)
-      save()
-      await settled(performance.now())
+      violations = (await s.diagnosticsFor(uri, WAIT)).filter(isShacl).length
+      if (violations !== 0) throw new Error(`${id}: ${violations} SHACL violations left after the reset`)
       next = edit(text, broken)
     }
     text = next
