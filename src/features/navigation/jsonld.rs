@@ -539,9 +539,13 @@ mod tests {
         };
         assert_eq!(texts(&changes), ["label", "x"]);
         let refused = changes.push(uri, edit(1, 5, "title")).unwrap_err();
+        // The file as the platform shows it: a URI with no drive on Windows.
+        let file = crate::features::navigation::shown(uri);
+        #[cfg(unix)]
+        assert_eq!(file, "/w/a.jsonld");
         assert_eq!(
             refused,
-            "can't rename in /w/a.jsonld: one place would get two texts, 'label' and 'title'"
+            format!("can't rename in {file}: one place would get two texts, 'label' and 'title'")
         );
         assert_eq!(texts(&changes), ["label", "x"]);
     }
