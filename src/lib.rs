@@ -50,7 +50,6 @@
 //! use turtle_lsp::batch::analyse as _; // tests, web/engine
 //! use turtle_lsp::batch::fix_all as _; // tests, web/engine
 //! use turtle_lsp::batch::query as _; // web/engine
-//! use turtle_lsp::cli::USAGE as _; // main
 //! use turtle_lsp::cli::run as _; // main
 //! use turtle_lsp::clock::Instant as _; // web/engine
 //! use turtle_lsp::clock::elapsed as _; // examples, tests

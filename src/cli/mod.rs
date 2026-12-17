@@ -13,7 +13,7 @@ mod query;
 use args::Parsed;
 use std::io::Write;
 
-pub const USAGE: &str = "\
+const USAGE: &str = "\
 Usage:
   turtle-lsp                      run the language server (stdio)
   turtle-lsp check [PATHS...]     report problems in RDF and SPARQL files
