@@ -16,8 +16,8 @@ import path from "node:path"
 import zlib from "node:zlib"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-/** The most the engine may weigh gzipped, in bytes. It weighs about 3.8 MB with TurbOWL, queries over inferred triples, RDF/XML rename, and completion in OWL Functional syntax, OWL/XML and RDF/XML (3.61 MB before rename and these completions), and 3.83 MB on Linux with TurbOWL 0.2.4's removal repair, which the editor does not run but can reach; the budget leaves about 2%. */
-export const WASM_GZIP_BUDGET = 3_900_000
+/** The most the engine may weigh gzipped, in bytes. It weighs about 3.8 MB with TurbOWL, queries over inferred triples, RDF/XML rename, and completion in OWL Functional syntax, OWL/XML and RDF/XML (3.61 MB before rename and these completions), 3.83 MB on Linux with TurbOWL 0.2.4's removal repair, which the editor does not run but can reach, and 3.95 MB on Linux with the safe rename of the audit fixes (the read-back check, the token proof, rename in every syntax; PRs 10 and 11 add about 0.01 MB more); the budget leaves about 1%. */
+export const WASM_GZIP_BUDGET = 4_000_000
 
 /** Monaco's language services the editor never starts: it opens Turtle, TriG, N-Triples, N-Quads, SPARQL and JSON-LD (JSON). Each with the prefix of its chunk files. */
 const UNUSED_LANGUAGES = { typescript: "ts", css: "css", html: "html" }
