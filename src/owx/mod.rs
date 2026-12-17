@@ -1,7 +1,7 @@
 //! The OWL 2 XML Serialization (OWL/XML, W3C Recommendation 11 December
 //! 2012): the frontend of [`Syntax::OwlXml`], a notational variant of OWL
 //! Functional syntax that every feature treats as it treats Functional
-//! syntax, read-only but for completion.
+//! syntax: read, and written only by completion and rename.
 //!
 //! A `.owx` name leads here, and so does a `.owl` or `.rdf` text that
 //! sniffs as OWL/XML ([`Syntax::of`]), and an import in OWL/XML. The stages:
@@ -87,8 +87,8 @@ pub(crate) fn parse(text: &str, base: Option<&str>) -> Parsed {
 }
 
 /// What the editor features see of an OWL/XML document: its errors, its
-/// prefixes and its completion, and nothing to format, colour, splice or
-/// rename, as in OWL Functional syntax.
+/// prefixes, its completion and rename, and nothing to format, colour or
+/// splice, as in OWL Functional syntax.
 #[cfg(test)]
 mod gates {
     use super::*;
@@ -128,7 +128,7 @@ mod gates {
     }
 
     #[test]
-    fn owl_xml_is_read_and_never_written() {
+    fn owl_xml_is_read_and_written_only_by_completion_and_rename() {
         use crate::analysis::{Analysis, Encoding};
         use crate::features::navigation::{PrefixScope, RdfXml, rename};
         use crate::features::{completion, diagnostics, format, semantic, symbols};
