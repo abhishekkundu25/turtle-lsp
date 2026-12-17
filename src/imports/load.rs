@@ -27,8 +27,10 @@ use super::ntriples::stopped_at;
 use super::ntriples::{functional_to_ntriples, owl_xml_to_ntriples, rdf_xml_to_ntriples};
 use super::worker::{Kept, Memo, Ontology, RETRY_FETCH_AFTER};
 use super::*;
+use crate::jsonld::ContextLoader;
 use crate::jsonld::loader::is_web;
-use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::jsonld::{LoadError, RemoteDocument};
 use crate::syntax::Syntax;
 use crate::syntax::sniff::SNIFF_BYTES;
 pub(crate) use crate::syntax::sniff::Sniffed;
