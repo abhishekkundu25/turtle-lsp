@@ -141,11 +141,16 @@ impl<'w> Session<'w> {
     /// [`Session::doc`] with the URI the workspace keys it by.
     fn find(&mut self, uri: &str) -> Option<(String, Doc)> {
         let u = normalize_uri(uri);
-        let doc = match (self.ws.sparql(&u), self.ws.analysis(&u)) {
+        let doc = self.find_key(&u)?;
+        Some((u, doc))
+    }
+
+    /// The document the workspace keys by `key` (a [`normalize_uri`]).
+    fn find_key(&mut self, key: &str) -> Option<Doc> {
+        Some(match (self.ws.sparql(key), self.ws.analysis(key)) {
             (Some(q), _) => Doc::Sparql(q),
             (None, Some(a)) => Doc::Rdf(a),
-            (None, None) => Doc::Sparql(self.ws.closed_query(&u)?),
-        };
-        Some((u, doc))
+            (None, None) => Doc::Sparql(self.ws.closed_query(key)?),
+        })
     }
 }

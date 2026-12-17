@@ -28,12 +28,13 @@
 //! is refused. Strings are compared as JSON reads them, escapes decoded,
 //! and written with [`json::escape`].
 
-use super::context::{ActiveContext, ContextCache, Processor, TermDefinition, expand_iri};
+use super::context::{ActiveContext, TermDefinition, expand_iri};
 use super::json::{self, Json, Value};
-use super::source::{ContextString, DefId, Definition, Origin, SourceIndex, Use, UseKind, UseRole};
-use super::{NoNetwork, expand};
+use super::source::{
+    ContextRole, ContextString, DefId, Definition, Origin, SourceIndex, Use, UseKind, UseRole,
+};
 use crate::syntax::Span;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::sync::Arc;
@@ -103,9 +104,9 @@ pub(crate) fn iri_edits(
 ) -> Result<Vec<Edit>, String> {
     let tree = Tree::new(text);
     let mut edits = Vec::new();
-    // Each definition once, with the first use that goes through it.
-    let mut through: Vec<(DefId, Span)> = Vec::new();
-    let mut seen = rustc_hash::FxHashSet::default();
+    // Each definition a use goes through, once.
+    let mut through: Vec<DefId> = Vec::new();
+    let mut seen = FxHashSet::default();
     for u in &ix.uses {
         // A datatype a term coerces its values to is written in the
         // term's definition, not at a use.
@@ -124,8 +125,8 @@ pub(crate) fn iri_edits(
         }
         match u.kind {
             UseKind::Term { definition } => {
-                if !through.iter().any(|(d, _)| *d == definition) {
-                    through.push((definition, u.span));
+                if !through.contains(&definition) {
+                    through.push(definition);
                 }
             }
             UseKind::Compact { .. }
@@ -143,8 +144,69 @@ pub(crate) fn iri_edits(
             UseKind::Keyword | UseKind::Alias { .. } | UseKind::BlankNode => {}
         }
     }
-    for (id, at) in through {
-        definition_edits(&tree, ix, id, at, new, context_text, &mut edits)?;
+    // A definition of the document that no use goes through has the IRI
+    // too, when it is in force somewhere. Not a prefix of compact IRIs, or
+    // one that can be (other documents may write them with it): its IRI
+    // is their namespace, which stays.
+    let unused = (ix.definitions.iter().enumerate())
+        .filter(|(_, d)| d.origin == Origin::Document && d.iri_span.is_some())
+        .filter(|(_, d)| d.iri.as_deref() == Some(old))
+        .filter(|(_, d)| in_force(ix, d).is_some_and(|(_, t)| !t.prefix))
+        .map(|(i, _)| DefId(i as u32))
+        .filter(|id| !through.contains(id) && !is_namespace(ix, *id))
+        .collect::<Vec<_>>();
+    for id in through.into_iter().chain(unused) {
+        definition_edits(&tree, ix, id, new, context_text, &mut edits)?;
+    }
+    // An `@index` value gives the property of each node of a map, with no
+    // text at the map: it is renamed where it is written.
+    let index_edit = |ctx: &ActiveContext, written: &str, origin: Origin, span: Span| {
+        let gives = |c: &str| expand_iri(ctx, c, false, true).as_deref() == Some(new);
+        let iri = pick(ctx, new, definition_forms(ctx, written, new), gives)
+            .ok_or_else(|| format!("<{new}> can't be written as an @index here"))?;
+        let text = json::escape(&iri);
+        Ok::<_, String>(Edit { origin, span, text })
+    };
+    for (span, ctx) in unused_index_values(text, ix, old) {
+        edits.push(index_edit(
+            ctx,
+            &value_at(text, span),
+            Origin::Document,
+            span,
+        )?);
+    }
+    for (id, ctx) in index_definitions(ix, old) {
+        let d = ix.definition(id);
+        let (Origin::File(url) | Origin::Remote(url)) = &d.origin else {
+            continue;
+        };
+        let refused = |why: &str| format!("<{old}> is the @index of '{}' in {url}: {why}", d.term);
+        if matches!(d.origin, Origin::Remote(_)) {
+            return Err(refused("that context is not in the workspace"));
+        }
+        // A map in another context may read it as another property.
+        let one_way = (ix.index_maps.iter()).all(|(i, iri)| *i != id || **iri == *old);
+        let Some(ctx) = ctx.filter(|_| one_way) else {
+            return Err(refused("the document's maps read it in more than one way"));
+        };
+        let source = context_text(url).ok_or_else(|| refused("it can't be read"))?;
+        let tree = Tree::new(&source);
+        let index = tree
+            .root()
+            .and_then(|r| definition_body(r, d.key)?.as_object()?.get("@index"));
+        let mut at = index
+            .filter(|m| m.value.as_str().is_some())
+            .map(|m| m.value.inner);
+        // A value that is a term follows the term: its IRI is renamed.
+        if let Some(t) = at.and_then(|s| ctx.term(&value_at(&source, s))) {
+            at = t.iri_span.filter(|_| t.source.as_deref() == Some(&**url));
+        }
+        let written = at.map(|s| value_at(&source, s));
+        let gives_old = |w: &str| expand_iri(ctx, w, false, true).as_deref() == Some(old);
+        let (Some(span), Some(written)) = (at, written.filter(|w| gives_old(w))) else {
+            return Err(refused("it is not written there as it was read"));
+        };
+        edits.push(index_edit(ctx, &written, d.origin.clone(), span)?);
     }
     let here: Vec<(Span, &str)> = edits
         .iter()
@@ -155,6 +217,48 @@ pub(crate) fn iri_edits(
         check_duplicate_keys(root, &here)?;
     }
     Ok(edits)
+}
+
+/// The `@index` values of the definitions of `ix`'s text that give the
+/// property `old` and that no map of the text uses (a map records its use
+/// there): those of a context file read as its own document. Each with the
+/// context it is read in. A value that is a term is not one: it follows
+/// the term's definition.
+pub(crate) fn unused_index_values<'i>(
+    text: &str,
+    ix: &'i SourceIndex,
+    old: &str,
+) -> Vec<(Span, &'i ActiveContext)> {
+    let index = |c: &&ContextString| c.role == ContextRole::Index && c.term.is_none();
+    (ix.context_strings.iter().filter(index))
+        .filter(|c| ix.use_at(c.span.start).is_none())
+        .filter_map(|c| Some((c.span, ix.context_at(c.span.start)?)))
+        .filter(|(s, ctx)| {
+            expand_iri(ctx, &value_at(text, *s), false, true).as_deref() == Some(old)
+        })
+        .collect()
+}
+
+/// The definitions of other texts whose `@index` gives the property `old`
+/// to the nodes of a map of `ix`'s document (with no text there), each
+/// with the context it is read in, when one is known.
+pub(crate) fn index_definitions<'i>(
+    ix: &'i SourceIndex,
+    old: &str,
+) -> Vec<(DefId, Option<&'i ActiveContext>)> {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + ix.index_maps.len()));
+    (ix.index_maps.iter())
+        .filter(|(_, iri)| **iri == *old)
+        .map(|&(id, _)| (id, in_force(ix, ix.definition(id)).map(|(ctx, _)| ctx)))
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Index maps and scopes this thread's `@index` lookups have read: a
+    /// cost without a clock.
+    static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `Err` when `edits` (each the inside of a JSON string, escaped) would
@@ -320,15 +424,28 @@ fn relative_forms(base: Option<&str>, new: &str, written: &str) -> Vec<String> {
     out
 }
 
-/// The edits for the uses of `old` through term definition `id` (first
-/// used at `at`): its IRI, rewritten where it is written. A definition
-/// whose key is its IRI is renamed too, at its key and its uses. `Err` when
-/// that cannot be done.
+/// Whether definition `id` is the prefix of a compact IRI of the document,
+/// in its data or in its contexts.
+fn is_namespace(ix: &SourceIndex, id: DefId) -> bool {
+    let compact = |u: &Use| matches!(u.kind, UseKind::Compact { .. });
+    ix.uses_of(id).any(compact) || ix.context_strings.iter().any(|c| c.prefix == Some(id))
+}
+
+/// Whether `s` is a compact IRI with the prefix `name`.
+fn prefixed(s: &str, name: &str) -> bool {
+    s.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .is_some_and(|rest| !rest.starts_with("//"))
+}
+
+/// The edits for the uses of `old` through term definition `id`: its IRI,
+/// rewritten where it is written, in the context where the definition is
+/// in force ([`definition_context`]). A definition whose key is its IRI is
+/// renamed too, at its key and its uses. `Err` when that cannot be done.
 fn definition_edits(
     tree: &Tree,
     ix: &SourceIndex,
     id: DefId,
-    at: Span,
     new: &str,
     context_text: &mut dyn FnMut(&str) -> Option<Arc<str>>,
     edits: &mut Vec<Edit>,
@@ -344,7 +461,7 @@ fn definition_edits(
     let Some(old) = d.iri.as_deref() else {
         return Ok(());
     };
-    let Some(ctx) = ix.context_at(at.start) else {
+    let Some(ctx) = definition_context(ix, d) else {
         return fail("its context is not known");
     };
     match &d.origin {
@@ -360,11 +477,23 @@ fn definition_edits(
         }
         _ => {}
     }
-    // A prefix keeps its IRI: changing it would change its compact IRIs'.
-    if ix
-        .uses_of(id)
-        .any(|u| matches!(u.kind, UseKind::Compact { .. }))
-    {
+    // The text the definition is written in.
+    let source: Arc<str> = match &d.origin {
+        Origin::File(url) => match context_text(url) {
+            Some(t) => t,
+            None => return fail(&format!("{url} can't be read")),
+        },
+        _ => Arc::from(text),
+    };
+    // A prefix keeps its IRI: changing it would change its compact IRIs',
+    // in the document or in the terms its context file writes with it.
+    let file_writes_with_it = |(t, x): (&str, &TermDefinition)| {
+        matches!(&d.origin, Origin::File(u) if x.source.as_deref() == Some(&**u))
+            && (prefixed(t, term)
+                || x.iri_span
+                    .is_some_and(|s| prefixed(&value_at(&source, s), term)))
+    };
+    if is_namespace(ix, id) || ctx.terms().any(file_writes_with_it) {
         return fail("it is also the prefix of compact IRIs");
     }
     // A definition's IRI is expanded relative to `@vocab`, not the base.
@@ -399,13 +528,6 @@ fn definition_edits(
         }
     }
     if let Some(span) = d.iri_span {
-        let source: Arc<str> = match &d.origin {
-            Origin::File(url) => match context_text(url) {
-                Some(t) => t,
-                None => return fail(&format!("{url} can't be read")),
-            },
-            _ => Arc::from(text),
-        };
         // As written, it still gives the old IRI (a context file may have
         // changed since the document was read).
         let written = value_at(&source, span);
@@ -428,23 +550,26 @@ fn definition_edits(
     Ok(())
 }
 
+/// The value of the member of `v` (at any depth) whose key is at `key`:
+/// the body of the term definition with that key.
+fn definition_body(v: &Json, key: Span) -> Option<&Json> {
+    match &v.value {
+        Value::Object(o) => o.members.iter().find_map(|m| {
+            if m.key_inner == key {
+                Some(&m.value)
+            } else {
+                definition_body(&m.value, key)
+            }
+        }),
+        Value::Array(a) => a.items.iter().find_map(|i| definition_body(i, key)),
+        _ => None,
+    }
+}
+
 /// The `@id` of the term definition whose key is at `key`, when it spells
 /// the key.
 fn own_id(text: &str, root: &Json, key: Span) -> Option<Span> {
-    fn find(v: &Json, key: Span) -> Option<&Json> {
-        match &v.value {
-            Value::Object(o) => o.members.iter().find_map(|m| {
-                if m.key_inner == key {
-                    Some(&m.value)
-                } else {
-                    find(&m.value, key)
-                }
-            }),
-            Value::Array(a) => a.items.iter().find_map(|i| find(i, key)),
-            _ => None,
-        }
-    }
-    let id = find(root, key)?.as_object()?.get("@id")?;
+    let id = definition_body(root, key)?.as_object()?.get("@id")?;
     let term = text.get(key.start as usize..key.end as usize)?;
     (id.value.as_str()? == term).then_some(id.value.inner)
 }
@@ -518,41 +643,70 @@ pub(crate) fn term_definition<'i>(
     ix: &'i SourceIndex,
     d: &Definition,
 ) -> Option<&'i TermDefinition> {
+    in_force(ix, d).map(|(_, t)| t)
+}
+
+/// The active context of the first object of the document, outer before
+/// inner, in which definition `d` is in force: the context it was read in
+/// with what its own context defines, and nothing an object inside adds.
+fn definition_context<'i>(ix: &'i SourceIndex, d: &Definition) -> Option<&'i ActiveContext> {
+    in_force(ix, d).map(|(ctx, _)| ctx)
+}
+
+fn in_force<'i>(
+    ix: &'i SourceIndex,
+    d: &Definition,
+) -> Option<(&'i ActiveContext, &'i TermDefinition)> {
     ix.scopes().iter().find_map(|s| {
-        let t = ix.context(s).term(&d.term)?;
+        #[cfg(test)]
+        WALKED.with(|w| w.set(w.get() + 1));
+        let ctx = ix.context(s);
+        let t = ctx.term(&d.term)?;
         let same_origin = match &d.origin {
             Origin::Document => t.source.is_none(),
             Origin::File(u) | Origin::Remote(u) => t.source.as_deref() == Some(&**u),
         };
-        (same_origin && t.span == Some(d.key)).then_some(t)
+        (same_origin && t.span == Some(d.key)).then_some((ctx, t))
     })
+}
+
+/// Where the keys of the contexts of `ix`'s document start that are
+/// compact IRIs with the prefix `id`: each defines a term written with the
+/// prefix, and a use of that term is written with it too.
+pub(crate) fn keys_with_prefix(ix: &SourceIndex, id: DefId) -> FxHashSet<u32> {
+    (ix.context_strings.iter())
+        .filter(|c| !c.role.names_a_term() && c.prefix == Some(id))
+        .map(|c| c.span.start)
+        .collect()
 }
 
 /// The edits renaming `r` in one text: the definition's key at `key` (when
 /// the text holds it), the uses of definition `id` of the text's index
-/// `ix` (and, for a prefix, of the compact-IRI terms written with it where
-/// it is written: `same_origin`), and what the text's contexts write with
-/// the term. `Err` when the
-/// rename would change the meaning of the text: the new name is already a
-/// term or used, or the contexts write the term where another definition of
-/// it may be meant.
+/// `ix`, and what the text's contexts write with the term. For a prefix,
+/// also the uses of the terms whose key is a compact IRI written with it:
+/// a key of this text's contexts ([`keys_with_prefix`]), or a definition
+/// of another text that `elsewhere` says is one. A same-named prefix of
+/// another context is another prefix. `Err` when the rename would change
+/// the meaning of the text: the new name is already a term or used, or the
+/// contexts write the term where another definition of it may be meant.
 pub(crate) fn term_edits(
     r: &TermRename,
     text: &str,
-    ix: Option<&SourceIndex>,
+    ix: &SourceIndex,
     id: Option<DefId>,
-    same_origin: &dyn Fn(&Origin) -> bool,
+    elsewhere: &dyn Fn(&Definition) -> bool,
     key: Option<Span>,
 ) -> Result<Vec<(Span, String)>, String> {
     let tree = Tree::new(text);
     let mut edits: Vec<(Span, String)> = Vec::new();
     let changed = |what: &str| format!("'{}' is written differently {what}", r.term);
     let new = r.new.to_string();
-    let prefixed = |s: &str, name: &str| {
-        s.strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .is_some_and(|rest| !rest.starts_with("//"))
-    };
+    if r.new == "_" && (r.prefix || id.is_some_and(|id| is_namespace(ix, id))) {
+        return Err(format!(
+            "'_' can't name the prefix '{}': `_:` starts a blank node identifier",
+            r.term
+        ));
+    }
     let prefix_part = |span: Span| Span::new(span.start, span.start + r.term.len() as u32);
     if let Some(key) = key {
         if raw(text, key) != Some(r.term) {
@@ -560,76 +714,65 @@ pub(crate) fn term_edits(
         }
         edits.push((key, new.clone()));
     }
-    if let Some(ix) = ix {
-        // The new name is not a term or a use already.
-        let taken = |s: &str| s == r.new || prefixed(s, r.new);
-        if ix.definitions.iter().any(|d| &*d.term == r.new)
-            || ix
-                .scopes()
-                .iter()
-                .any(|s| ix.context(s).term(r.new).is_some())
-        {
-            return Err(format!("'{}' is already a term here", r.new));
-        }
-        if ix.uses.iter().any(|u| taken(&value_at(text, u.span))) {
-            return Err(format!("'{}' is already used in this document", r.new));
-        }
-        for u in &ix.uses {
-            let written = raw(text, u.span);
-            match u.kind {
-                UseKind::Term { definition } | UseKind::Alias { definition }
-                    if Some(definition) == id =>
-                {
-                    if written != Some(r.term) {
-                        return Err(changed("in a use"));
-                    }
-                    edits.push((u.span, new.clone()));
+    // The new name is not a term or a use already.
+    let taken = |s: &str| s == r.new || prefixed(s, r.new);
+    if ix.definitions.iter().any(|d| &*d.term == r.new)
+        || ix
+            .scopes()
+            .iter()
+            .any(|s| ix.context(s).term(r.new).is_some())
+    {
+        return Err(format!("'{}' is already a term here", r.new));
+    }
+    if ix.uses.iter().any(|u| taken(&value_at(text, u.span))) {
+        return Err(format!("'{}' is already used in this document", r.new));
+    }
+    // The terms of this text written with the prefix, by their keys.
+    let keys = match id {
+        Some(id) if r.prefix => keys_with_prefix(ix, id),
+        _ => FxHashSet::default(),
+    };
+    let with_prefix = |d: &Definition| {
+        r.prefix && (d.origin == Origin::Document && keys.contains(&d.key.start) || elsewhere(d))
+    };
+    for u in &ix.uses {
+        let written = raw(text, u.span);
+        match u.kind {
+            UseKind::Term { definition } | UseKind::Alias { definition }
+                if Some(definition) == id =>
+            {
+                if written != Some(r.term) {
+                    return Err(changed("in a use"));
                 }
-                UseKind::Compact { prefix, .. } if Some(prefix) == id => {
-                    if !written.is_some_and(|w| prefixed(w, r.term)) {
-                        return Err(changed("in a compact IRI"));
-                    }
-                    edits.push((prefix_part(u.span), new.clone()));
-                }
-                // A use of a compact-IRI term (`"ex:knows"` defined as
-                // a key) written with this prefix, in the same context.
-                UseKind::Term { definition } | UseKind::Alias { definition }
-                    if r.prefix
-                        && prefixed(&ix.definition(definition).term, r.term)
-                        && same_origin(&ix.definition(definition).origin) =>
-                {
-                    if !written.is_some_and(|w| prefixed(w, r.term)) {
-                        return Err(changed("in a use"));
-                    }
-                    edits.push((prefix_part(u.span), new.clone()));
-                }
-                _ => {}
+                edits.push((u.span, new.clone()));
             }
+            UseKind::Compact { prefix, .. } if Some(prefix) == id => {
+                if !written.is_some_and(|w| prefixed(w, r.term)) {
+                    return Err(changed("in a compact IRI"));
+                }
+                edits.push((prefix_part(u.span), new.clone()));
+            }
+            // A use of a compact-IRI term (`"ex:knows"` defined as a
+            // key) whose key is written with this prefix.
+            UseKind::Term { definition } | UseKind::Alias { definition }
+                if with_prefix(ix.definition(definition)) =>
+            {
+                if !written.is_some_and(|w| prefixed(w, r.term)) {
+                    return Err(changed("in a use"));
+                }
+                edits.push((prefix_part(u.span), new.clone()));
+            }
+            _ => {}
         }
     }
     // What the contexts write with the term, in the scopes that name this
-    // definition. A text without an index (a workspace context file) is
-    // expanded for one.
-    let built: Option<SourceIndex> = match ix {
-        Some(_) => None,
-        None => tree.root().map(|root| {
-            let (loader, cache) = (NoNetwork::default(), ContextCache::new());
-            let mut processor = Processor::with_cache(&loader, &cache);
-            expand::expand(tree.text, root, None, &mut processor).index
-        }),
-    };
-    let contexts = ix.or(built.as_ref());
-    let id = id.or_else(|| {
-        let (key, ix) = (key?, built.as_ref()?);
-        ix.definitions
-            .iter()
-            .position(|d| d.origin == Origin::Document && d.key == key)
-            .map(|i| DefId(i as u32))
-    });
-    if let Some(contexts) = contexts {
-        for span in context_refs(r, text, &contexts.context_strings, id)? {
-            edits.push((span, new.clone()));
-        }
+    // definition.
+    for span in context_refs(r, text, &ix.context_strings, id)? {
+        edits.push((span, new.clone()));
+    }
+    if let (Some(key), Some(root)) = (key, tree.root()) {
+        let copies = copies(text, root, key, &edits);
+        edits.extend(copies);
     }
     edits.sort_by_key(|(s, _)| (s.start, s.end));
     edits.dedup_by_key(|(s, _)| *s);
@@ -638,6 +781,55 @@ pub(crate) fn term_edits(
         check_duplicate_keys(root, &renames)?;
     }
     Ok(edits)
+}
+
+/// `edits`, as the identical copies of a term definition need them. In an
+/// array of contexts, a protected term may be defined again only by an
+/// equal definition; a rename inside one (of a term of its scoped context,
+/// whose key is at `key`) must then be made in each. A copy is a member of
+/// another context of the array with the same key and the same text; an
+/// edit inside the definition is repeated at the same place in the copy.
+fn copies(text: &str, root: &Json, key: Span, edits: &[(Span, String)]) -> Vec<(Span, String)> {
+    let inside = |outer: Span, s: Span| outer.start <= s.start && s.end <= outer.end;
+    let at = |s: Span| text.get(s.start as usize..s.end as usize);
+    let mut out = Vec::new();
+    // Down from the root to the key; `contexts`: the value of `@context`.
+    let (mut v, mut contexts) = (root, false);
+    loop {
+        match &v.value {
+            Value::Object(o) => {
+                let Some(m) = o.members.iter().find(|m| inside(m.value.span, key)) else {
+                    break;
+                };
+                (v, contexts) = (&m.value, &*m.key == "@context");
+            }
+            Value::Array(a) => {
+                let Some(item) = a.items.iter().find(|i| inside(i.span, key)) else {
+                    break;
+                };
+                let definition = (item.as_object().filter(|_| contexts))
+                    .and_then(|c| c.members.iter().find(|m| inside(m.value.span, key)));
+                if let Some(m) = definition {
+                    let others = a.items.iter().filter(|i| i.span != item.span);
+                    for copy in others
+                        .filter_map(|i| i.as_object())
+                        .flat_map(|c| &c.members)
+                        .filter(|c| c.key == m.key && at(c.value.span) == at(m.value.span))
+                    {
+                        let moved = |s: Span| {
+                            let to = |o: u32| o - m.value.span.start + copy.value.span.start;
+                            Span::new(to(s.start), to(s.end))
+                        };
+                        let here = edits.iter().filter(|(s, _)| inside(m.value.span, *s));
+                        out.extend(here.map(|(s, t)| (moved(*s), t.clone())));
+                    }
+                }
+                (v, contexts) = (item, false);
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 /// The places the contexts of a text write the term `r`, among the
@@ -853,8 +1045,7 @@ mod tests {
             new,
             prefix: term_definition(&ix, d).is_some_and(|t| t.prefix),
         };
-        let document = |o: &Origin| *o == Origin::Document;
-        let edits = term_edits(&r, text, Some(&ix), Some(id), &document, Some(d.key))?;
+        let edits = term_edits(&r, text, &ix, Some(id), &|_| false, Some(d.key))?;
         let after = apply(text, edits);
         same_graph(text, &after, BASE, (&loader, &loader), None).unwrap_or_else(|e| panic!("{e}"));
         Ok(after)
@@ -1082,6 +1273,53 @@ mod tests {
         assert!(rename_term(text, "p", "q").is_err());
     }
 
+    /// The `@index` definitions of a document are found without a scan of
+    /// its scopes for each imported term: with terms of a scoped context in
+    /// force only in the last object, and no index map, nothing is read for
+    /// them (counted, not timed; the scan read every scope per term).
+    #[test]
+    fn index_definitions_need_no_scan_per_imported_term() {
+        fn steps(n: usize) -> usize {
+            let url = "file:///ws/big.context.jsonld";
+            let terms: Vec<String> = (0..n)
+                .map(|i| format!(r#""t{i}": "http://example.org/t{i}""#))
+                .collect();
+            let ctx = format!(
+                r#"{{"@context": {{"@version": 1.1, "wrap": {{"@id": "http://example.org/wrap", "@context": {{{}}}}}}}}}"#,
+                terms.join(", ")
+            );
+            let plain: Vec<String> = (0..n)
+                .map(|i| format!(r#"{{"@id": "http://example.org/s{i}"}}"#))
+                .collect();
+            let uses: Vec<String> = (0..n).map(|i| format!(r#""t{i}": 1"#)).collect();
+            let text = format!(
+                r#"{{"@context": "{url}", "@graph": [{}, {{"@id": "http://example.org/w", "wrap": {{{}}}}}]}}"#,
+                plain.join(", "),
+                uses.join(", ")
+            );
+            let loader = NoNetwork::default().with(url, ctx.as_str());
+            let ix = parse_document(&text, Some(BASE), &loader).index;
+            WALKED.with(|w| w.set(0));
+            assert!(index_definitions(&ix, "http://example.org/none").is_empty());
+            WALKED.with(|w| w.get())
+        }
+        let (small, large) = (steps(1000), steps(2000));
+        eprintln!("@index definitions: 1000 terms took {small} steps, 2000 took {large}");
+        assert_eq!((small, large), (0, 0), "index maps and scopes read");
+    }
+
+    /// `_:x` is a blank node identifier: a prefix renamed to `_` would
+    /// turn every compact IRI written with it into one.
+    #[test]
+    fn underscore_is_no_prefix_name() {
+        let text = r#"{"@context": {"ex": "http://a/", "name": "http://a/name"}, "@id": "ex:s", "ex:p": 1, "name": 2}"#;
+        let e = rename_term(text, "ex", "_").unwrap_err();
+        assert!(e.contains("'_'"), "{e}");
+        // A term that is no prefix may have the name.
+        let after = rename_term(text, "name", "_").unwrap();
+        assert_eq!(after, text.replace("\"name\"", "\"_\""));
+    }
+
     #[test]
     fn a_term_defined_again_in_an_inner_scope_keeps_its_inner_references() {
         // The inner `ex` is another definition: what its context writes with
@@ -1155,8 +1393,7 @@ mod tests {
             new: "alias",
             prefix: false,
         };
-        let in_file = |o: &Origin| matches!(o, Origin::File(_));
-        let edits = term_edits(&r, text, Some(&ix), Some(id), &in_file, None).unwrap();
+        let edits = term_edits(&r, text, &ix, Some(id), &|_| false, None).unwrap();
         // The first `"nickname"` only; the nested context has its own.
         let first = text.find("\"nickname\"").unwrap() as u32 + 1;
         assert_eq!(edits, [(Span::new(first, first + 8), "alias".to_string())]);
@@ -1164,7 +1401,7 @@ mod tests {
 
     #[test]
     fn a_context_file_is_renamed_through_its_own_scopes() {
-        // `term_edits` on the text of a workspace context file (no index).
+        // `term_edits` on the text of a workspace context file.
         let file = r#"{"@context": {"ex": "https://ex.example/", "p": "ex:p", "t": {"@id": "ex:t", "@context": {"ex": "https://in.example/", "q": "ex:q"}}}}"#;
         let ix = parse_document(file, Some(CTX_URL), &NoNetwork::default()).index;
         let key = Span::new(
@@ -1176,7 +1413,8 @@ mod tests {
             new: "e",
             prefix: true,
         };
-        let edits = term_edits(&r, file, None, None, &|_| false, Some(key)).unwrap();
+        let id = ix.definition_at(key.start);
+        let edits = term_edits(&r, file, &ix, id, &|_| false, Some(key)).unwrap();
         let after = apply(file, edits);
         assert_eq!(
             after,
@@ -1201,20 +1439,21 @@ mod tests {
             new: "f",
             prefix: true,
         };
-        let document = |o: &Origin| *o == Origin::Document;
         let (edits, parses) =
-            during(|| term_edits(&r, DOC, Some(&ix), Some(id), &document, Some(d.key)));
+            during(|| term_edits(&r, DOC, &ix, Some(id), &|_| false, Some(d.key)));
         assert!(edits.unwrap().len() > 3);
         assert_eq!(parses, 1);
-        // A workspace context file: the index comes from the same tree.
+        // A workspace context file, with its own index.
         let file = r#"{"@context": {"ex": "https://ex.example/", "p": "ex:p"}}"#;
         let key = Span::new(15, 17);
+        let ix = parse_document(file, Some(CTX_URL), &loader).index;
+        let id = ix.definition_at(key.start);
         let r = TermRename {
             term: "ex",
             new: "e",
             prefix: true,
         };
-        let (edits, parses) = during(|| term_edits(&r, file, None, None, &|_| false, Some(key)));
+        let (edits, parses) = during(|| term_edits(&r, file, &ix, id, &|_| false, Some(key)));
         assert_eq!(edits.unwrap().len(), 2);
         assert_eq!(parses, 1);
         // An IRI whose uses go through a term whose key is its IRI (the
@@ -1244,7 +1483,8 @@ mod tests {
     fn try_rename_iri(text: &str, old: &str, new: &str) -> Result<Vec<Edit>, String> {
         let loader = NoNetwork::default().with(CTX_URL, CTX).with(
             "https://remote.example/ctx",
-            r#"{"@context": {"far": "https://far.example/far", "xsd": "http://www.w3.org/2001/XMLSchema#"}}"#,
+            r#"{"@context": {"@version": 1.1, "far": "https://far.example/far", "xsd": "http://www.w3.org/2001/XMLSchema#",
+  "by": {"@id": "https://far.example/by", "@container": "@index", "@index": "https://far.example/role"}}}"#,
         );
         let ix = parse_document(text, Some(BASE), &loader).index;
         iri_edits(text, &ix, old, new, &mut |_| None)
@@ -1257,6 +1497,20 @@ mod tests {
         let e = try_rename_iri(text, "https://far.example/far", "https://far.example/near")
             .unwrap_err();
         assert!(e.contains("https://remote.example/ctx"), "{e}");
+        // The property of the nodes of a map, the `@index` of a remote
+        // term: the map has no text for it.
+        let text = r#"{"@context": "https://remote.example/ctx", "@id": "https://ex.example/a", "by": {"chair": {"@id": "https://ex.example/b"}}}"#;
+        let e = try_rename_iri(text, "https://far.example/role", "https://far.example/part")
+            .unwrap_err();
+        assert!(
+            e.contains("@index") && e.contains("not in the workspace"),
+            "{e}"
+        );
+        // A remote `@index` term the document uses as no map: the IRI is
+        // written in full here, and renamed.
+        let text = r#"{"@context": "https://remote.example/ctx", "@id": "https://ex.example/a", "by": "https://ex.example/b", "https://far.example/role": 1}"#;
+        let edits = try_rename_iri(text, "https://far.example/role", "https://far.example/part");
+        assert_eq!(edits.map(|e| e.len()), Ok(1));
         // The datatype of a term.
         let text = r#"{"@context": {"ex": "https://ex.example/", "d": {"@id": "ex:d", "@type": "ex:T"}},
   "@id": "ex:a", "d": "x", "ex:T": 1}"#;
@@ -1527,8 +1781,7 @@ mod tests {
                     new: "zzRenamed",
                     prefix: term_definition(ix, d).is_some_and(|t| t.prefix),
                 };
-                let document = |o: &Origin| *o == Origin::Document;
-                match term_edits(&r, &text, Some(ix), Some(id), &document, Some(d.key)) {
+                match term_edits(&r, &text, ix, Some(id), &|_| false, Some(d.key)) {
                     Err(_) => refused += 1,
                     Ok(edits) => {
                         terms += 1;

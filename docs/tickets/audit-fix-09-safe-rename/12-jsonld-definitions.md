@@ -27,7 +27,7 @@ own context". Findings: `A1/S3/S3-01`, `A1/A2/A2-02` (with its duplicate
   planner renames the same key in every definition `same_as` held equal
   before; the rename then passes the check.
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: **`src/jsonld/rename.rs`** (~:97-160, ~:539-650 and tests; ticket 14 edits ~:327-430 and ~:480-510), **`src/features/navigation/jsonld.rs`** (the two `Origin` arms of `term_rename`, ~:254-273; ticket 13 edits ~:58-100; ticket 14 edits ~:215-229; PR 08 edits ~:108-170), **`test/jsonld.test.mjs`**.
 

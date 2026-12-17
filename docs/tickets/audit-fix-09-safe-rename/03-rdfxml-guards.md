@@ -20,7 +20,7 @@ Findings: `A1/A2/A2-13`, `B2/T1/b2-T1-10`.
   `predefined` (~:277) are deleted.
 
 **Blocked by:** 02 (same file), 01a (the oracle harness), and 01b for the
-lines of `plan` both touch. **Status:** todo. **Size:** M (net
+lines of `plan` both touch. **Status:** done. **Size:** M (net
 deletion).
 
 Files: **`src/rdfxml/rename.rs`** (~:115-182, ~:239-290 and tests), **`src/rdfxml/xml.rs`** (~:243-256 `Prolog`, ~:1360-1375; PR 06 adds one function beside `Scanner`), `test/resolve-rename.test.mjs`.

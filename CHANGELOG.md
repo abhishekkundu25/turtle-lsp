@@ -164,6 +164,26 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **A rename is checked before it is returned.** The server applies the
+  rename to a copy of each document it edits, and of each document that
+  reads a prefix or a JSON-LD context through one it edits, and reads the
+  copies again. When one of them would say something other than before,
+  with the new name in place of the old, or would get a new syntax error,
+  the whole rename is refused with the file, the line and the reason, and
+  no file changes. Before, a JSON-LD rename could turn another node's
+  literal into a resource, make an ordinary term a prefix, or change an
+  unrelated property, with no message.
+  <!-- B2/T1/b2-T1-8, B2/T1/b2-T1-9, B2/T1/b2-T1-2 -->
+- **A rename of an IRI that a document says with no text is refused**, and
+  the message names that document. Such an IRI is RDF's or XSD's: `a` for
+  `rdf:type`, the datatype of a plain or numeric literal, `rdf:first`,
+  `rdf:rest` and `rdf:nil` of a collection, `rdf:reifies` of a reified
+  triple, JSON-LD's `@type` and native values. A rename edited the
+  written uses and left these. In a query the rule reads tokens, so a
+  rename of `xsd:integer` is refused while any query of the workspace
+  holds a number (`LIMIT 10` too), and a rename of `rdf:first` while any
+  query holds a parenthesis.
+  <!-- B1/S8/B7 -->
 - **A term's kind comes from the meta-classes of its types, not from how a
   type's name ends.** An instance of `ex:BusinessClass` or of
   `ex:RentalProperty` was shown as a class or a property in the outline,
@@ -1006,6 +1026,147 @@
   then `VERSION "1.2"`). The fix put the line there, where it declares
   nothing. `check --fix` added such lines and removed them as unused,
   round after round, and left two of them.
+- **A new name `prefix:local` whose prefix this file does not declare is
+  refused** when the prefix is a well-known one or another file of the
+  workspace declares it; the message names the prefix. The rename wrote
+  `<foaf:name>` in every file. A name whose scheme no one binds
+  (`urn:x:a`) is still an absolute IRI.
+  <!-- A1/S8/S8-2 -->
+- **A new name with a `.` or `..` segment is refused.** Such an IRI reads
+  as another IRI where it is written.
+  <!-- A1/A4/A4-07 -->
+- **The name that prepareRename offers, sent back unchanged, changes
+  nothing**, also for a relative JSON-LD `@id` and for a shared prefix
+  that a query uses. For a relative JSON-LD name the rename doubled its
+  directory in every file.
+  <!-- B2/T1/b2-T1-14 -->
+- **A relative IRI stays relative after a rename.** `<#a>` and
+  `<other.ttl#b>` in Turtle and SPARQL, and `IRI="#A"` in an OWL/XML file
+  with no `xml:base`, became the `file:` URL of the file on this machine.
+  A relative use is now written relative to the base in force where it is
+  written: the `@base` or `BASE` before it, an `xml:base`, else the
+  document's URL. When the new IRI is not under that base, a Turtle or
+  SPARQL rename is refused ("write it in full first"), and OWL/XML writes
+  the IRI in full.
+  <!-- B1/S8/B1, A1/S6/S6-5 -->
+- **A renamed name keeps the prefix it was written with** when that prefix
+  covers the new IRI, in Turtle, TriG and SPARQL. It took the shortest
+  prefix of the namespace.
+  <!-- B1/S8/B8 -->
+- **A rename reaches the uses in a statement that error recovery
+  skipped.** It left them, and the file was half renamed.
+  <!-- B1/S8/B2 -->
+- **A rename reaches the SPARQL queries of SHACL shapes** (`sh:select`,
+  `sh:ask`, `sh:construct`, `sh:update`) in Turtle and TriG files, open or
+  closed, and references list those uses. A renamed property switched the
+  constraint off.
+  <!-- B1/S8/B3 -->
+- **A datatype that a JSON-LD term gives its literals** (`"@type"` in the
+  term definition) no longer keeps its old IRI after a rename: the rename
+  reaches the document or is refused, naming it.
+  <!-- B2/T1/b2-T1-1 -->
+- **A shared prefix of `prefixes.ttl` is not renamed to a name that a file
+  it serves already uses**: the rename is refused and names the file. The
+  IRIs of that file changed though the rename did not edit it.
+  <!-- A1/A4/A4-06 -->
+- **References and highlights of a prefix follow its binding**: for a
+  prefix the file declares, its uses in this file; for one from
+  `prefixes.ttl`, its uses in every file it serves, queries included. They
+  collected every use of the same spelling.
+  <!-- B2/T1/b2-T1-5 -->
+- **A rename of an undeclared SPARQL prefix renames the uses where it is
+  undeclared.** It renamed only a later operation that declares the name.
+  With two `PREFIX ex:` lines in one update, a rename edits the one that
+  binds the use at the cursor and its uses.
+  <!-- A1/A1/A1-05 -->
+- **prepareRename refuses a SPARQL prefix that comes from outside the
+  query**, as rename does, and names where to rename it: `prefixes.ttl`,
+  or the `turtle.prefixes` setting.
+  <!-- B2/T1/b2-T1-6 -->
+- **Renaming a SPARQL variable leaves a variable of the same name that is
+  private to a `SELECT *` subquery** (one used only in its `MINUS`,
+  `FILTER` or `EXISTS`).
+  <!-- A1/A1/A1-04 -->
+- **SPARQL rename and references keep apart the IRIs that a query keeps
+  apart**: `<http://e/a/../b>` and `<http://e/b>` are two IRIs.
+  <!-- A1/A1/A1-12 -->
+- **An `<!ATTLIST` example in an XML comment no longer blocks a rename of
+  an RDF/XML file.** Only an ATTLIST declaration of the DOCTYPE that gives
+  a default value does.
+  <!-- A1/A2/A2-13 -->
+- **A broken RDF/XML file that builds a name with an entity refuses a
+  rename of that name.** The file was left half renamed.
+  <!-- B2/T1/b2-T1-10 -->
+- **A use in a broken OWL/XML axiom refuses the rename**, also under a
+  relative `<Prefix IRI="…">`. The rename skipped it.
+  <!-- A1/A3/A3-2, A1/A3/A3-14 -->
+- **A syntax error in an OWL Functional file blocks only renames of the
+  names it may write.** A keyword, or a word of a comment or a string,
+  equal to the local name refused the rename of a Turtle term.
+  <!-- B1/S5/S5b-3 -->
+- **Renaming an alias of `@none` renames the map keys written with it**,
+  in language, index, id, type and graph maps. It left them, and a
+  language map entry got a language tag.
+  <!-- A1/S3/S3-06, A1/A2/A2-05, B1/S3/S3-K3 -->
+- **An IRI rename reaches the property of an `@index` map** at its
+  definition (`"@index": "ex:slot"`), in the document or in a context
+  file, or is refused. A key of the map is no longer read as a use of
+  that property by hover, references and rename.
+  <!-- A1/A2/A2-06, B1/S3/S3-K1 -->
+- **documentHighlight gives each range once** for a key of a `@type` map
+  that holds several nodes.
+  <!-- B1/S3/S3-N3 -->
+- **A prefix or a term of a JSON-LD context file whose own `@context`
+  names another context** is renamed everywhere. Only its key was renamed.
+  <!-- A1/S3/S3-01 -->
+- **A JSON-LD prefix rename leaves the terms of another context** that are
+  written with a prefix of the same name. It changed that context's
+  property and object type. A prefix rename started in a context file
+  reaches the compact keys of the documents that use the file.
+  <!-- A1/A2/A2-02, A1/S3/S3-05 -->
+- **An IRI rename also renames a JSON-LD term definition that no use goes
+  through.** It kept the old IRI. A definition that can serve as a prefix
+  (`"ex": "http://example.org/"`) is left as it is.
+  <!-- A1/S3/S3-03 -->
+- **A term of a protected scoped context that a second, identical context
+  defines again** is renamed in both copies. The rename edited one copy,
+  and the document then failed with "protected term redefinition".
+  <!-- B1/S3/S3-N1 -->
+- **An IRI rename through a JSON-LD term writes a form that the
+  definition's own context reads.** It checked the form in the context of
+  the first use: it wrote a prefix of a nested context into the outer one,
+  or refused for a wrong reason.
+  <!-- A1/A2/A2-03, A1/S3/S3-04 -->
+- **Renaming a namespace IRI leaves the JSON-LD terms that only share its
+  text.**
+  <!-- A1/A2/A2-04 -->
+- **No JSON-LD prefix is renamed to `_`**, used or not. A compact IRI
+  `_:x` is a blank node, so every triple of the prefix was lost.
+  <!-- A1/A2/A2-01 -->
+- **prepareRename refuses a JSON-LD term that no new name can rename**,
+  with the reason. It opened, and then every name failed.
+  <!-- B2/T1/b2-T1-4 -->
+- **References on a JSON-LD term definition list its uses in SPARQL
+  files**, as references on a use of the term do.
+  <!-- B2/T1/b2-T1-3 -->
+- **Definition and references find a context key written with a JSON
+  escape.** They dropped it.
+  <!-- B2/T1/b2-T1-13 -->
+- **References and highlights of a JSON-LD prefix list its uses inside
+  `@context`**, which rename edits.
+  <!-- B1/S3/S3-N2 -->
+- **References of an IRI list the JSON-LD context definitions of it**,
+  which an IRI rename edits.
+- **A rename in a workspace with a broken RDF/XML file takes linear
+  time.** The check of a broken file scanned the whole text once for each
+  quoted IRI that starts the old one. With 40,000 such quotes (5 MB) a
+  rename took 22.6 s, and every other request waited for it; it now takes
+  about 10 ms.
+  <!-- A1/S4/S4-1 -->
+- **A refused RDF/XML rename counts lines once.** It counted from the
+  start of the text for each use. With 40,000 refused uses the refusal
+  took 3.4 s and now takes 21 ms.
+  <!-- A1/A2/A2-18 -->
 
 ## 0.26.0 — 2026-12-13
 

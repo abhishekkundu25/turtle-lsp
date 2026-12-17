@@ -63,7 +63,7 @@ at a document that is not edited.
 `ensure_indexed` at the top of the rename and prepare-rename arms of
 `Server::request`, waits for prefix reparses and calls
 `Workspace::settle_contexts`), so the stored parses are current when the
-check reads them. **Status:** todo. **Size:** part a tests only (about
+check reads them. **Status:** done. **Size:** part a tests only (about
 200 lines); part b M (about 180 source lines, of which about 60 move from
 the two planners).
 

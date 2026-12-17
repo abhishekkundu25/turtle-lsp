@@ -66,7 +66,7 @@
 
 pub(crate) mod expected;
 mod grammar;
-mod lexer;
+pub(crate) mod lexer;
 pub(crate) mod rdf;
 #[cfg(test)]
 mod rdf_tests;
