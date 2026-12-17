@@ -8,7 +8,7 @@ use super::counts::{ByIri, Counts, Ided, counted, summed};
 use super::{Index, Keyed, Slot};
 use crate::analysis::Analysis;
 use crate::shacl::{SH, vocab};
-use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, RDF, Role, Span, Syntax};
+use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, RDF, Recent, Role, Span, Syntax};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
@@ -634,15 +634,12 @@ impl DocFacts {
             }
             Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => &[],
         };
-        // The names whose use was read last, by the low bits of their
-        // handle: a later use of one of them adds nothing.
-        let mut read = [0u32; 16];
+        // A use of a name read already adds nothing.
+        let mut recent = Recent::default();
         for u in uses {
-            let id = u.name.id();
-            if !u.resolved || read[id as usize % read.len()] == id {
+            if !u.resolved || !recent.fresh(u.name) {
                 continue;
             }
-            read[id as usize % read.len()] = id;
             if !declared.contains(&u.name)
                 && used.insert(u.name)
                 && let Some(ns) = a.external.get(u.name.as_str())

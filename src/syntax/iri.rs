@@ -133,6 +133,19 @@ impl Iri {
     }
 }
 
+/// The handles met last, one in each slot by the low bits of its number: a
+/// pass over many uses of a few names reads each name about once.
+#[derive(Default)]
+pub(crate) struct Recent([u32; 16]);
+
+impl Recent {
+    /// Whether `iri` is not the handle in its slot; it is now.
+    pub(crate) fn fresh(&mut self, iri: Iri) -> bool {
+        let id = iri.id();
+        std::mem::replace(&mut self.0[id as usize % self.0.len()], id) != id
+    }
+}
+
 impl Deref for Iri {
     type Target = str;
     fn deref(&self) -> &str {
@@ -330,6 +343,21 @@ mod tests {
         assert_eq!(slot_of(3071), (1, 2047));
         assert_eq!(slot_of(3072), (2, 0));
         assert_eq!(slot_of(u32::MAX).0, SEGMENTS - 1);
+    }
+
+    #[test]
+    fn a_recent_handle_is_fresh_again_once_its_slot_holds_another() {
+        let mut recent = Recent::default();
+        let a = Iri::intern("http://e/recent-a");
+        // Another handle in the same slot.
+        let b = (0..)
+            .map(|i| Iri::intern(&format!("http://e/recent-{i}")))
+            .find(|b| b.id() % 16 == a.id() % 16 && *b != a)
+            .unwrap();
+        assert!(recent.fresh(a));
+        assert!(!recent.fresh(a));
+        assert!(recent.fresh(b));
+        assert!(recent.fresh(a));
     }
 
     #[test]
