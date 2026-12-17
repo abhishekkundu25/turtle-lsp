@@ -956,7 +956,7 @@ fn a_fallback_syntax_error_is_placed_in_the_written_text() {
     let doc = Document::parse(text, &ex_prefixes(), None);
     let (parser, refused) =
         crate::sparql::spargebra_input::parser_with(None, [("ex", EX), ("rel", "rel/")]);
-    assert_eq!(refused, ["rel"]);
+    assert_eq!(refused, [("rel", "rel/")]);
     let QueryError::Syntax {
         line,
         column,
