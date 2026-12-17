@@ -128,39 +128,81 @@ struct Lexer<'a> {
     b: &'a [u8],
     i: usize,
     out: Vec<Token>,
-    /// The tokens before `src`, when it is a piece of a text.
-    before: &'a [Token],
+    /// What comes before `src`, when it is a piece of a text.
+    before: After,
 }
 
 #[cfg(test)]
 thread_local! {
     /// Bytes this thread has lexed: an edit's cost without a clock.
     pub(crate) static LEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tokens this thread has looked back at for what a directive word
+    /// reads as.
+    pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn looked(n: usize) {
+    LOOKED.with(|c| c.set(c.get() + n));
 }
 
 pub fn tokenize(src: &str) -> Vec<Token> {
-    tokenize_after(src, &[])
+    tokenize_after(src, After::default())
 }
 
-/// Whether `@base`, `@prefix` and `@version` after `toks` are language
-/// tags: the last token that is not a comment is a string that ends with
-/// its quotes (one the line or the text cuts takes no tag), and no
-/// directive follows a string, except the one a `VERSION` directive (with
-/// no dot) names.
-pub(crate) fn tag_follows<'t>(toks: impl DoubleEndedIterator<Item = &'t Token>) -> bool {
-    let cut = [
-        Fault::UnterminatedString as u8,
-        Fault::UnterminatedLongString as u8,
-    ];
-    let mut back = toks.rev().filter(|t| t.kind != Kind::Comment);
-    back.next()
-        .is_some_and(|t| t.kind == Kind::String && !cut.contains(&t.error))
-        && back.next().is_none_or(|t| t.kind != Kind::SparqlVersion)
+/// Whether `@base`, `@prefix` and `@version` after some tokens are
+/// language tags, by the last two that are not comments: the last is a
+/// string that ends with its quotes (one the line or the text cuts takes no
+/// tag), and no directive follows a string, except the one a `VERSION`
+/// directive (with no dot) names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct After {
+    /// The last is a `VERSION`.
+    version: bool,
+    pub(crate) tag: bool,
 }
 
-/// [`tokenize`] a piece of a text that `before` (its tokens, or the last of
-/// them) comes before.
-pub(crate) fn tokenize_after(src: &str, before: &[Token]) -> Vec<Token> {
+impl After {
+    /// After one more token.
+    pub(crate) fn then(self, t: &Token) -> After {
+        let cut = [
+            Fault::UnterminatedString as u8,
+            Fault::UnterminatedLongString as u8,
+        ];
+        match t.kind {
+            Kind::Comment => self,
+            Kind::String => After {
+                version: false,
+                tag: !cut.contains(&t.error) && !self.version,
+            },
+            k => After {
+                version: k == Kind::SparqlVersion,
+                tag: false,
+            },
+        }
+    }
+
+    /// After `toks` too, looking back from their end.
+    pub(crate) fn after<'t>(self, toks: impl DoubleEndedIterator<Item = &'t Token>) -> After {
+        let mut back = toks
+            .rev()
+            .inspect(|_| {
+                #[cfg(test)]
+                looked(1)
+            })
+            .filter(|t| t.kind != Kind::Comment);
+        match back.next() {
+            None => self,
+            Some(t) => back
+                .next()
+                .map_or(self, |p| After::default().then(p))
+                .then(t),
+        }
+    }
+}
+
+/// [`tokenize`] a piece of a text, read as [`After`] `before`.
+pub(crate) fn tokenize_after(src: &str, before: After) -> Vec<Token> {
     #[cfg(test)]
     LEXED.with(|n| n.set(n.get() + src.len()));
     let mut lx = Lexer {
@@ -347,12 +389,12 @@ impl<'a> Lexer<'a> {
             .unwrap_or(rest.len());
         let word = &rest[..word_end];
         let kind = match word {
-            _ if tag_follows(self.before.iter().chain(&self.out)) => None,
             b"prefix" => Some(Kind::PrefixDirective),
             b"base" => Some(Kind::BaseDirective),
             b"version" => Some(Kind::VersionDirective),
             _ => None,
-        };
+        }
+        .filter(|_| !self.before.after(self.out.iter()).tag);
         if let Some(k) = kind {
             return self.push(k, self.i + 1 + word_end, None);
         }

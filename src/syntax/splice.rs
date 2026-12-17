@@ -26,7 +26,7 @@
 //!
 //! The fallbacks ([`Fallback`]) are strict: a fallback costs only speed.
 
-use super::lexer::{Kind, Token, tokenize_after};
+use super::lexer::{After, Kind, Token, tokenize_after};
 use super::parser::{
     self, Ended, Halt, MAX_NESTING, Restriction, Start, Top, lexer_error, restriction_of,
     statement_restriction, token_restriction,
@@ -853,20 +853,10 @@ fn relex(
     let mut out: Vec<Token> = Vec::new();
     let mut pos = from as usize;
     let mut piece_len = 256;
-    // The last tokens before a piece that are not comments: what a
-    // directive word reads as depends on them (see `tag_follows`).
-    let before = |out: &[Token]| -> Vec<Token> {
-        let mut last: Vec<Token> = old[..k0]
-            .iter()
-            .chain(out)
-            .rev()
-            .filter(|t| t.kind != Kind::Comment)
-            .take(2)
-            .copied()
-            .collect();
-        last.reverse();
-        last
-    };
+    // What a directive word reads as, after the new tokens and after the
+    // old ones up to `seen`: a token whose two agree reads the same.
+    let mut state = After::default().after(old[..k0].iter());
+    let (mut old_state, mut seen) = (state, k0);
     loop {
         if pos - from as usize > limit {
             return Err(Fallback::WindowTooLarge);
@@ -876,7 +866,7 @@ fn relex(
             end += 1;
         }
         let piece = &text[pos..end];
-        let toks = tokenize_after(piece, &before(&out));
+        let toks = tokenize_after(piece, state);
         let settled = if end == text.len() {
             toks.len()
         } else {
@@ -895,16 +885,20 @@ fn relex(
             if syntax != Syntax::TriG && t.kind == Kind::Graph {
                 t = t.into_unexpected_word();
             }
-            // An old token of the same kind, not a comment: what follows a
-            // comment reads by what comes before it (see `tag_follows`).
-            if t.start >= new_end && t.kind != Kind::Comment {
+            // An old token of the same kind, read the same.
+            if t.start >= new_end {
                 let at = moved(t.start, -delta);
                 if let Ok(j) = old[k0..].binary_search_by_key(&at, |o| o.start)
                     && old[k0 + j].kind == t.kind
                 {
-                    return Ok((out, k0 + j));
+                    old_state = old_state.after(old[seen..k0 + j].iter());
+                    seen = k0 + j;
+                    if old_state == state {
+                        return Ok((out, k0 + j));
+                    }
                 }
             }
+            state = state.then(&t);
             out.push(t);
         }
         if end == text.len() {
@@ -1162,6 +1156,19 @@ mod tests {
     /// Replace `del` bytes at `at` with `ins`: the splice's parse of the new
     /// text, compared with a full parse of it, or why the splice fell back.
     fn edit(text: &str, syntax: Syntax, at: usize, del: usize, ins: &str) -> Result<(), Fallback> {
+        edit_work(text, syntax, at, del, ins).0
+    }
+
+    /// [`edit`], with the splice's work: the bytes it lexed and the tokens
+    /// it looked back at.
+    fn edit_work(
+        text: &str,
+        syntax: Syntax,
+        at: usize,
+        del: usize,
+        ins: &str,
+    ) -> (Result<(), Fallback>, usize) {
+        use super::super::lexer::{LEXED, LOOKED};
         let mut new_text = text.to_string();
         new_text.replace_range(at..at + del, ins);
         let change = Change {
@@ -1175,14 +1182,21 @@ mod tests {
         };
         let ext = external();
         let old = full(text, syntax);
-        let (spliced, window) = splice(old.clone(), change, &ext, &ext, Some(BASE))?;
+        let work = || LEXED.with(|n| n.get()) + LOOKED.with(|n| n.get());
+        let before = work();
+        let spliced = splice(old.clone(), change, &ext, &ext, Some(BASE));
+        let cost = work() - before;
+        let (spliced, window) = match spliced {
+            Ok(s) => s,
+            Err(f) => return (Err(f), cost),
+        };
         let want = full(&new_text, syntax);
         assert_eq!(
             spliced, want,
             "splice differs from a full parse of {new_text:?}"
         );
         outside_the_window_as_it_was(&old, &spliced, window);
-        Ok(())
+        (Ok(()), cost)
     }
 
     /// The statements before `window` are the old ones; those after it are
@@ -1657,6 +1671,33 @@ mod tests {
         );
     }
 
+    /// Edits before a block of comments, in texts whose block is 4 times
+    /// as long: comments carry no state but what a directive word after
+    /// them reads as.
+    #[test]
+    fn an_edit_before_a_long_comment_block_costs_no_more_than_the_block() {
+        let text = |n: usize| {
+            let mut t = turtle("ex:a ex:p 1\n");
+            t.push_str(&"# c\n".repeat(n));
+            t.push_str(".\n");
+            t.push_str(&statements(n / 2)[HEAD.len()..]);
+            t
+        };
+        let cost = |n: usize, ins: &str| {
+            let t = text(n);
+            let (r, cost) = edit_work(&t, Syntax::Turtle, t.find(" 1\n").unwrap() + 1, 1, ins);
+            assert_eq!(r, Ok(()), "{ins}");
+            cost
+        };
+        // The same reading after the edit: the first comment resyncs.
+        let (small, big) = (cost(4_000, "2"), cost(16_000, "2"));
+        assert!(big < small + 500, "{small} then {big}");
+        // A string now: a directive word after the block reads otherwise,
+        // so the lexer reads the block, once.
+        let (small, big) = (cost(4_000, "\"1\""), cost(16_000, "\"1\""));
+        assert!(big < 5 * small, "{small} then {big}");
+    }
+
     /// The fixtures the chaos tests read, with their syntax, and two
     /// generated texts past the smallest window.
     fn fixtures() -> Vec<(String, Syntax)> {
@@ -1733,7 +1774,7 @@ mod tests {
             out.push((tags.to_string(), syntax));
         }
         out.push((
-            "VERSION \"1.2\"\n@base <http://e/> .\nVERSION '1.2' # c\n@prefix p: <http://e/> .\np:a p:b \"x\" @version .\n".into(),
+            "VERSION \"1.2\"\n@base <http://e/> .\nVERSION '1.2' # c\n@prefix p: <http://e/> .\np:a p:b \"x\" @version .\np:c p:d \"y\" # c\n# d\n @base .\n".into(),
             Syntax::Turtle,
         ));
         out.push((
