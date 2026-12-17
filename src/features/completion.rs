@@ -53,6 +53,8 @@ thread_local! {
     /// Labels this thread has built for workspace terms: a cut list builds
     /// those it keeps, a full one all that match.
     static LABELLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tokens this thread's statement walks ([`place_at`]) have read.
+    static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts a label built for a workspace term (see [`LABELLED`]).
@@ -1196,6 +1198,9 @@ fn place_at(a: &Analysis, offset: u32) -> Option<Place> {
         _ => false,
     });
     let mut walk = boundary.map_or(0, |i| i + 1)..end;
+    // The search back for the boundary and the walk forward read these.
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + 2 * (end - walk.start)));
     // A directive's operands: SPARQL's forms end with no `.`.
     if let Some(i) = boundary.filter(|&i| is_directive(toks[i].kind)) {
         let operands = match toks[i].kind {
@@ -2049,11 +2054,12 @@ pub(crate) mod tests {
     }
 
     /// The slot is read from the statement that holds the cursor: twice
-    /// the objects in it cost about twice the time, not more.
+    /// the objects in it cost about twice the work, not more. Counted, not
+    /// timed: one walk takes well under a millisecond, which a shared CI
+    /// runner cannot time apart from its own pauses.
     #[test]
-    fn timing_completion_at_the_end_of_a_long_statement_scales_linearly() {
-        const ROUNDS: usize = 9;
-        let time = |n: usize| {
+    fn completion_at_the_end_of_a_long_statement_reads_it_in_linear_work() {
+        let work = |n: usize| {
             let objects: Vec<String> = (0..n).map(|i| format!("ex:o{i}")).collect();
             let text = format!(
                 "@prefix ex: <http://example.org/> .\nex:s ex:p {}, ",
@@ -2068,25 +2074,18 @@ pub(crate) mod tests {
             let mut k = Knowledge::default();
             k.set("file:///w/doc.ttl", Source::Open, a.clone());
             let pos = a.position(Encoding::Utf16, text.len() as u32);
-            let mut times: Vec<f64> = (0..ROUNDS)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    let got = complete(&a, &k, Encoding::Utf16, pos);
-                    let took = t.elapsed().as_secs_f64();
-                    let CompletionResponse::List(l) = got else {
-                        panic!("a list")
-                    };
-                    assert!(l.items.iter().any(|i| i.label == "true"));
-                    took
-                })
-                .collect();
-            times.sort_by(f64::total_cmp);
-            times[ROUNDS / 2]
+            WALKED.with(|w| w.set(0));
+            let CompletionResponse::List(l) = complete(&a, &k, Encoding::Utf16, pos) else {
+                panic!("a list")
+            };
+            assert!(l.items.iter().any(|i| i.label == "true"));
+            WALKED.with(|w| w.get())
         };
-        let (one, two) = (time(20_000), time(40_000));
+        let (one, two) = (work(20_000), work(40_000));
+        assert!(one > 0, "the walk is counted");
         assert!(
-            two <= 2.2 * one,
-            "20,000 objects: {one:.6}s, 40,000: {two:.6}s"
+            two as f64 <= 2.05 * one as f64,
+            "20,000 objects: {one} tokens read, 40,000: {two}"
         );
     }
 
