@@ -25,6 +25,12 @@ use std::borrow::Cow;
 
 mod sparql;
 
+#[cfg(test)]
+thread_local! {
+    /// Triples read to find the subjects with `sh:path` of a document.
+    static PATH_TRIPLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Codes that depend on the whole workspace (see [`super::diagnostics::needs_index`]).
 pub(crate) const NEEDS_INDEX: &[&str] = &[
     // An IRI shape's sh:path may live in a file the index has not read yet.
@@ -72,6 +78,8 @@ impl Ctx<'_> {
         let path = vocab::get().path;
         self.k.descriptions(&iri).iter().any(|d| {
             let subjects = self.with_path.entry(d.doc).or_insert_with(|| {
+                #[cfg(test)]
+                PATH_TRIPLES_READ.with(|c| c.set(c.get() + d.analysis.parsed.triples.len()));
                 let with_path = d.analysis.parsed.triples.iter().filter(|t| t.p == path);
                 with_path
                     .filter_map(|t| match &t.s {
@@ -405,11 +413,11 @@ mod tests {
     /// b2-T5-7: for each property shape without a path, every triple of
     /// each file that describes it was read, this file too: N shapes read
     /// N times N triples (8,000, 16,000 and 32,000 shapes: 41, 141 and
-    /// 531 ms). Each file is read once: twice the shapes take at most 2.2
-    /// times the time plus 5 ms, the best of three runs each.
+    /// 531 ms). Each file is read once: twice the shapes, at most 2.05
+    /// times the triples read.
     #[test]
-    fn timing_the_shape_lint_reads_a_file_once_for_its_shapes() {
-        let run = |n: usize| {
+    fn the_shape_lint_reads_a_file_once_for_its_shapes() {
+        let read = |n: usize| {
             let mut text = String::from(
                 "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n",
             );
@@ -424,21 +432,15 @@ mod tests {
             ));
             let mut k = Knowledge::default();
             k.set("file:///w/shapes.ttl", Source::Open, a.clone());
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let start = std::time::Instant::now();
-                let found = lint(&a, &k);
-                best = best.min(start.elapsed().as_secs_f64());
-                assert_eq!(found.len(), n);
-                assert!(found.iter().all(|f| f.code == "shacl-missing-path"));
-            }
-            best
+            PATH_TRIPLES_READ.with(|c| c.set(0));
+            let found = lint(&a, &k);
+            assert_eq!(found.len(), n);
+            assert!(found.iter().all(|f| f.code == "shacl-missing-path"));
+            PATH_TRIPLES_READ.with(|c| c.get())
         };
-        let (small, large) = (run(8_000), run(16_000));
-        assert!(
-            large <= 2.2 * small + 0.005,
-            "8,000 shapes {small:.4} s, 16,000 shapes {large:.4} s"
-        );
+        let (small, large) = (read(8_000), read(16_000));
+        assert!(small >= 8_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
     }
 
     /// The class of S7-7, the lint and the validator agree: the statements

@@ -1966,24 +1966,6 @@ fn disjoint_siblings(n: usize) -> String {
     body
 }
 
-/// The median times of `small` and `large`: one run of each to warm up,
-/// then seven rounds that alternate them, so that the one run first in
-/// the process gets no head start on a loaded machine, and one fast or
-/// slow round does not decide.
-pub(crate) fn median_alternating(small: &mut dyn FnMut(), large: &mut dyn FnMut()) -> (f64, f64) {
-    let time = |f: &mut dyn FnMut()| {
-        let start = Instant::now();
-        f();
-        start.elapsed().as_secs_f64()
-    };
-    time(small);
-    time(large);
-    let (mut s, mut l): (Vec<f64>, Vec<f64>) = (0..7).map(|_| (time(small), time(large))).unzip();
-    s.sort_by(f64::total_cmp);
-    l.sort_by(f64::total_cmp);
-    (s[3], l[3])
-}
-
 /// A4-12: the siblings were found again for each child, with a scan of a
 /// growing list: cubic in the children (base, best of three with the
 /// parse: 0.137 s for 1,600 children, 0.851 s for 3,200). The sibling
@@ -2577,39 +2559,30 @@ fn an_exhausted_root_stops_only_itself() {
 }
 
 /// Shape checks grow with the focus nodes, not faster: 45 property shapes
-/// on N = 64,000 and 2N instances, `t(2N) <= 2.2 t(N)` with 5 ms for noise,
-/// the median of seven alternating rounds of the validation (base: linear
-/// too, but cut at 40 million checks for the whole validation, about
-/// 870,000 instances).
+/// on N = 2,000 and 2N instances, twice the instances at most 2.05 times
+/// the checks (the work, not the time, which a shared machine makes
+/// noisy), with no cut under a budget of 100,000 steps (base: each check
+/// was a step, so the 184,000 checks of 2N were cut).
 #[test]
-fn timing_shape_checks_over_many_focus_nodes_are_linear() {
-    let graph = |n: usize| {
-        let p = parse(
-            &format!("{HEAD}{}", many_valid(n)),
-            &PrefixMap::default(),
-            Syntax::Turtle,
+fn shape_checks_grow_with_the_focus_nodes() {
+    let budget = Budget {
+        steps: 100_000,
+        ..Budget::default()
+    };
+    let checks = |n: usize| {
+        SHAPE_CHECKS.with(|c| c.set(0));
+        let r = bounded(&many_valid(n), budget, || false).unwrap();
+        assert_eq!(
+            (r.results.len(), r.failures.len()),
+            (1, 0),
+            "{:?}",
+            r.failures
         );
-        assert!(p.errors.is_empty(), "{:?}", p.errors);
-        p
+        SHAPE_CHECKS.with(|c| c.get())
     };
-    let (small, large) = (graph(64_000), graph(128_000));
-    let (small, large) = (Graph::new(&[&small.triples]), Graph::new(&[&large.triples]));
-    let validate = |g: &Graph| {
-        let r = report_over(
-            g,
-            Arc::new(|| false),
-            None,
-            MIN_BATCH,
-            Budget::default(),
-            |_| true,
-            now,
-        )
-        .unwrap();
-        assert_eq!((r.results.len(), r.failures.len()), (1, 0));
-    };
-    let (n, two_n) = median_alternating(&mut || validate(&small), &mut || validate(&large));
-    assert!(n >= 0.02, "{n}");
-    assert!(two_n <= 2.2 * n + 0.005, "{n} {two_n}");
+    let (n, two_n) = (checks(2_000), checks(4_000));
+    assert!(n >= 2_000 * 46, "{n}");
+    assert!(two_n as f64 <= 2.05 * n as f64, "{n} {two_n}");
 }
 
 /// A shape that checks itself through sh:node asks for its SPARQL check

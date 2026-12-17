@@ -30,6 +30,9 @@ thread_local! {
     static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Subject indexes this thread has built for a document's queries.
     static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Triples read to build those indexes and to read a subject's triples
+    /// through them.
+    static TRIPLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -93,6 +96,8 @@ impl<'a> Index<'a> {
     pub(crate) fn new(triples: &'a [Triple]) -> Self {
         #[cfg(test)]
         count(&INDEXED);
+        #[cfg(test)]
+        TRIPLES_READ.with(|c| c.set(c.get() + triples.len()));
         let mut by_subject: FxHashMap<&Node, Vec<u32>> = FxHashMap::default();
         for (i, t) in triples.iter().enumerate() {
             by_subject.entry(&t.s).or_default().push(i as u32);
@@ -109,6 +114,10 @@ impl<'a> Index<'a> {
             .into_iter()
             .flatten()
             .map(|&i| &self.triples[i as usize])
+            .inspect(|_| {
+                #[cfg(test)]
+                TRIPLES_READ.with(|c| c.set(c.get() + 1));
+            })
             .filter(move |t| t.p == p)
             .map(|t| &t.o)
     }
@@ -721,20 +730,14 @@ mod tests {
 
     /// B2/T4/b2-T4-6: the declarations of N queries, each with a
     /// `sh:prefixes` node of its own, are read through the index, not by a
-    /// scan of every triple per node: double N, at most 2.2 times the time
-    /// (the base took 3.9 times, 0.4 s for one call at 2,000). Also with the
-    /// declarations in another document. N is 1,000, the audit's: from
-    /// about 4,000 queries on, building the by-subject index alone grows
-    /// faster than the triples on a loaded machine. A call takes well under
-    /// 20 ms, so the bound is on the fastest of 300 warm calls of each size,
-    /// alternated: a longer sample is preempted more often on a loaded
-    /// machine, which favours the smaller size.
-    #[cfg(not(debug_assertions))]
+    /// scan of every triple per node: double N, at most 2.05 times the
+    /// triples read (the base took 3.9 times the time, 0.4 s for one call
+    /// at 2,000). Also with the declarations in another document.
     #[test]
-    fn timing_semantic_tokens_of_queries_with_their_own_prefix_nodes_scale_linearly() {
+    fn semantic_tokens_of_queries_with_their_own_prefix_nodes_read_linearly() {
         let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
-        // The queries' document and the workspace for `n` queries.
-        let fixture = |n: usize, elsewhere: bool| {
+        // The triples one call reads for `n` queries.
+        let read = |n: usize, elsewhere: bool| {
             let (mut queries, mut decls) = (head.to_string(), head.to_string());
             for i in 0..n {
                 queries.push_str(&format!(
@@ -757,29 +760,18 @@ mod tests {
                 ));
                 k.set("file:///w/decls.ttl", Source::Disk, d);
             }
+            TRIPLES_READ.with(|c| c.set(0));
             let mut out = Vec::new();
             semantic_tokens(&a, &k, 0, u32::MAX, &mut out);
-            (a, k)
-        };
-        // One warm call.
-        let sample = |(a, k): &(Arc<Analysis>, Knowledge)| {
-            let mut out = Vec::new();
-            let t = std::time::Instant::now();
-            semantic_tokens(a, k, 0, u32::MAX, &mut out);
-            t.elapsed().as_secs_f64()
+            assert!(out.len() >= n, "{}", out.len());
+            TRIPLES_READ.with(|c| c.get())
         };
         for elsewhere in [false, true] {
-            let (one, two) = (fixture(1_000, elsewhere), fixture(2_000, elsewhere));
-            // Alternated, so that a change of load hits both sizes.
-            let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
-            for _ in 0..300 {
-                small = small.min(sample(&one));
-                big = big.min(sample(&two));
-            }
+            let (small, big) = (read(1_000, elsewhere), read(2_000, elsewhere));
+            assert!(small >= 1_000, "{small}");
             assert!(
-                big <= 2.2 * small,
-                "elsewhere {elsewhere}: 1,000 queries {small:.4}s, 2,000 {big:.4}s, ratio {:.2}",
-                big / small
+                big as f64 <= 2.05 * small as f64,
+                "elsewhere {elsewhere}: 1,000 queries {small}, 2,000 {big}"
             );
         }
     }

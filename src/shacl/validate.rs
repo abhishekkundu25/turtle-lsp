@@ -666,6 +666,8 @@ impl Compiler<'_, '_> {
 
     /// The constraints of model shape `s`.
     fn build(&mut self, s: &model::Shape) -> Shape {
+        #[cfg(test)]
+        SHAPES_BUILT.with(|c| c.set(c.get() + 1));
         let g = self.g;
         let model = self.model;
         let v = vocab::get();
@@ -1090,6 +1092,9 @@ thread_local! {
     static SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Sibling shapes read to make the sibling lists of qualified shapes.
     static SIBLINGS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Shape checks made, and shapes compiled.
+    pub(crate) static SHAPE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SHAPES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {
@@ -1472,6 +1477,8 @@ impl Run<'_, '_, '_> {
             return Verdict::Unknown;
         }
         self.spend_check();
+        #[cfg(test)]
+        SHAPE_CHECKS.with(|c| c.set(c.get() + 1));
         if self.halted() {
             return Verdict::Unknown;
         }
@@ -2699,4 +2706,4 @@ mod meter;
 mod scope;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

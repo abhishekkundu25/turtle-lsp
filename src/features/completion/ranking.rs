@@ -44,6 +44,8 @@ const MAX_TOKENS_SCANNED: usize = 20_000;
 thread_local! {
     /// The `sh:in` literals this thread has checked for a repeat.
     static LITERAL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The path steps of property shapes read to rank predicates.
+    static PATH_STEPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) struct Hit {
@@ -155,6 +157,8 @@ pub(crate) fn predicates_for(k: &Knowledge, subjects: &[Subject], prefixes: &Pre
         for &c in &classes {
             for (doc, shape) in k.shapes_targeting(&c) {
                 for pc in &shape.properties {
+                    #[cfg(test)]
+                    PATH_STEPS_READ.with(|c| c.set(c.get() + pc.path.len()));
                     let Some((&last, head)) = pc.path.split_last() else {
                         continue;
                     };
@@ -951,10 +955,10 @@ mod tests {
     /// T2-13: the path of each property shape was looked for in the whole
     /// statement at each request, so one shape with N sequence paths cost
     /// N times N (N = 1,000, 2,000, 4,000: 19, 74 and 316 ms). The paths are
-    /// read once, when the document is indexed: twice the shapes take at
-    /// most 2.2 times the time plus 5 ms, the best of three runs each.
+    /// read once, when the document is indexed: twice the shapes, at most
+    /// 2.05 times the path steps read by a request.
     #[test]
-    fn timing_sequence_paths_rank_in_linear_time() {
+    fn sequence_paths_rank_in_linear_work() {
         let ex = |l: &str| Iri::intern(&format!("http://example.org/{l}"));
         let rank = |n: usize| {
             let mut shapes = format!(
@@ -978,20 +982,17 @@ mod tests {
                     path: vec![ex("p")],
                 },
             ];
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let start = std::time::Instant::now();
-                let r = predicates_for(&k, &subjects, &Prefixes::default());
-                best = best.min(start.elapsed().as_secs_f64());
-                assert_eq!(r.iris.len(), n);
-                assert_eq!(r.iris[&ex("q7")].detail.as_deref(), Some("required by S"));
-            }
-            best
+            PATH_STEPS_READ.with(|c| c.set(0));
+            let r = predicates_for(&k, &subjects, &Prefixes::default());
+            assert_eq!(r.iris.len(), n);
+            assert_eq!(r.iris[&ex("q7")].detail.as_deref(), Some("required by S"));
+            PATH_STEPS_READ.with(|c| c.get())
         };
         let (small, large) = (rank(1_000), rank(2_000));
+        assert!(small >= 1_000, "{small}");
         assert!(
-            large <= 2.2 * small + 0.005,
-            "1,000 paths {small:.4} s, 2,000 paths {large:.4} s"
+            large as f64 <= 2.05 * small as f64,
+            "1,000 paths {small}, 2,000 paths {large}"
         );
     }
 }

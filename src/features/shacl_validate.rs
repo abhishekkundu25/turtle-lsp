@@ -244,6 +244,8 @@ fn crashed(job: &Job, panic: &(dyn std::any::Any + Send)) -> ByUri {
 
 /// Whether `d` is a workspace document that declares shapes.
 fn shaped(d: &&(Source, Arc<Analysis>)) -> bool {
+    #[cfg(test)]
+    SHAPED_ASKS.with(|c| c.set(c.get() + 1));
     d.0 != Source::External && has_shapes(&d.1)
 }
 
@@ -688,6 +690,10 @@ const PLACED_PER_POLL: usize = 256;
 thread_local! {
     /// Triples of a row read to place results on it.
     static ROW_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Documents asked whether they declare shapes.
+    static SHAPED_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Triples that state a literal read to place a result on it.
+    static LITERAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The workspace triples of one row of the graph: a node's triples with one
@@ -968,7 +974,12 @@ impl Placer<'_, '_, '_> {
                 let cell = |t: &(u32, &crate::rdf::graph::GTriple)| {
                     t.1.p.strip_prefix(RDF) == Some("first")
                 };
-                let stated = || self.g.incoming(node).filter(ws).filter(data);
+                let stated = || {
+                    let read = self.g.incoming(node);
+                    #[cfg(test)]
+                    let read = read.inspect(|_| LITERAL_READS.with(|c| c.set(c.get() + 1)));
+                    read.filter(ws).filter(data)
+                };
                 let (t, _) = stated()
                     .find(|t| !cell(t))
                     .or_else(|| stated().find(cell))?;
@@ -1579,13 +1590,12 @@ mod tests {
         assert_eq!(covered(&out, "file:///w/data.ttl", &data), ["\"BAD1\""]);
     }
 
-    /// Neon re-check of review fix 5: a result on a literal looks at the
-    /// triples that state it until the first data triple, not at all of
-    /// them. N shapes each fail on "x", which N triples state: twice of
-    /// both take at most 2.2 times the time plus 5 ms (median of seven
-    /// alternating rounds); reading all of them is N times N.
+    /// Neon re-check of review fix 5: a result on a literal reads the
+    /// triples that state it up to the first data triple, not all of them.
+    /// N shapes each fail on "x", which N triples state: twice of both, at
+    /// most 2.05 times the triples read; reading all of them is N times N.
     #[test]
-    fn timing_a_literal_result_reads_the_first_triple_that_states_it() {
+    fn a_literal_result_reads_the_first_triple_that_states_it() {
         let docs = |n: usize| {
             let mut shapes = HEAD.to_string();
             for k in 0..n {
@@ -1601,16 +1611,15 @@ mod tests {
                 analysis("file:///w/data.ttl", &data),
             ]
         };
-        let (small, large) = (docs(2_000), docs(4_000));
-        let shown = |docs: &[(Source, Arc<Analysis>)]| {
-            let out = run(&job(docs.to_vec(), 100_000_000), &|| false).unwrap();
+        let read = |n: usize| {
+            LITERAL_READS.with(|c| c.set(0));
+            let out = run(&job(docs(n), 100_000_000), &|| false).unwrap();
             assert!(!out.contains_key("file:///w/shapes.ttl"));
+            LITERAL_READS.with(|c| c.get())
         };
-        let (small, large) =
-            crate::shacl::validate::tests::median_alternating(&mut || shown(&small), &mut || {
-                shown(&large)
-            });
-        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+        let (small, large) = (read(2_000), read(4_000));
+        assert!(small >= 2_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
     }
 
     /// The class of S7-13, over the fixture workspaces: with a shape that
@@ -2535,25 +2544,23 @@ mod tests {
         assert!(walked <= 4 * 2_001 + 200 * 10, "{walked}");
     }
 
-    /// The best of three runs over `docs`, in seconds.
-    fn best_run(docs: &[(Source, Arc<Analysis>)]) -> f64 {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                run(&job(docs.to_vec(), 100_000_000), &|| false).unwrap();
-                start.elapsed().as_secs_f64()
-            })
-            .fold(f64::MAX, f64::min)
+    /// The value of test counter `counter` over a run of `docs`.
+    fn counted(
+        counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>,
+        docs: Vec<(Source, Arc<Analysis>)>,
+    ) -> usize {
+        counter.with(|c| c.set(0));
+        run(&job(docs, 100_000_000), &|| false).unwrap();
+        counter.with(|c| c.get())
     }
 
     /// S7-12: each dataset compiled every shared shape again: N datasets
     /// and N node shapes under one root cost N times N shape compiles (a
-    /// compile per dataset: 25 ms for 200, 143 ms for 400). Twice of both
-    /// take at most 2.2 times
-    /// the time plus 5 ms. The shapes hang under one root: each dataset
-    /// still visits every root (a follow-up), so N roots stay N times N.
+    /// compile per dataset: 25 ms for 200, 143 ms for 400). Twice of both,
+    /// at most 2.05 times the shapes compiled. The shapes hang under one
+    /// root: each dataset still visits every root (a follow-up).
     #[test]
-    fn timing_datasets_do_not_recompile_the_shared_shapes() {
+    fn datasets_do_not_recompile_the_shared_shapes() {
         let docs = |n: usize| {
             let mut shapes = format!("{HEAD}ex:R sh:targetClass ex:C .\n");
             for k in 0..n {
@@ -2570,16 +2577,21 @@ mod tests {
             }
             docs
         };
-        let (small, large) = (best_run(&docs(200)), best_run(&docs(400)));
-        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+        use crate::shacl::validate::SHAPES_BUILT;
+        let (small, large) = (
+            counted(&SHAPES_BUILT, docs(200)),
+            counted(&SHAPES_BUILT, docs(400)),
+        );
+        assert!(small >= 200, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
     }
 
     /// S7-11: each dataset asked every shared document whether it has
     /// shapes, and the only one that has sorts last: N documents and N
     /// datasets cost N times N lookups (base: 64 ms for 2,000, 458 ms for
-    /// 4,000). Twice of both take at most 2.2 times the time plus 5 ms.
+    /// 4,000). Twice of both, at most 2.05 times the documents asked.
     #[test]
-    fn timing_datasets_do_not_ask_every_shared_document_for_shapes() {
+    fn datasets_do_not_ask_every_shared_document_for_shapes() {
         let docs = |n: usize| {
             let mut docs = vec![analysis(
                 "file:///w/z-shapes.ttl",
@@ -2599,8 +2611,12 @@ mod tests {
             }
             docs
         };
-        let (small, large) = (best_run(&docs(2_000)), best_run(&docs(4_000)));
-        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+        let (small, large) = (
+            counted(&SHAPED_ASKS, docs(2_000)),
+            counted(&SHAPED_ASKS, docs(4_000)),
+        );
+        assert!(small >= 2_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
     }
 
     /// The input of the cost oracle at `n`: 20 persons under a recursive
@@ -2657,11 +2673,10 @@ mod tests {
     /// The cost oracle (tickets 04 to 07): the whole run over N documents
     /// and N datasets, with a recursive shape, a custom component and N
     /// nested shapes, grows with N: twice the documents, datasets and shapes
-    /// take at most 2.2 times the time plus 5 ms, the median of seven
-    /// alternating rounds. Each dataset has one result of its own, and the
-    /// shared documents none.
+    /// make at most 2.05 times the shape checks and compiles. Each dataset
+    /// has one result of its own, and the shared documents none.
     #[test]
-    fn timing_a_run_grows_with_the_documents_and_datasets() {
+    fn a_run_grows_with_the_documents_and_datasets() {
         let out = run(&job(cost_input(10), 100_000_000), &|| false).unwrap();
         let shown: Vec<(&String, usize)> = out
             .iter()
@@ -2675,18 +2690,14 @@ mod tests {
                 .all(|(uri, n)| uri.ends_with(".trig") && *n == 1),
             "{out:#?}"
         );
-        // The median of alternating rounds: wall time on a loaded machine
-        // preempts the longer run more (CPU time grows 2x per doubling).
-        let (small, large) = (cost_input(200), cost_input(400));
-        let (small, large) = crate::shacl::validate::tests::median_alternating(
-            &mut || {
-                run(&job(small.clone(), 100_000_000), &|| false).unwrap();
-            },
-            &mut || {
-                run(&job(large.clone(), 100_000_000), &|| false).unwrap();
-            },
-        );
-        assert!(large <= 2.2 * small + 0.005, "{small} {large}");
+        use crate::shacl::validate::{SHAPE_CHECKS, SHAPES_BUILT};
+        let work = |n: usize| {
+            SHAPES_BUILT.with(|c| c.set(0));
+            counted(&SHAPE_CHECKS, cost_input(n)) + SHAPES_BUILT.with(|c| c.get())
+        };
+        let (small, large) = (work(200), work(400));
+        assert!(small >= 400, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
     }
 
     /// A dataset's focus nodes are found among the nodes it mentions, not by

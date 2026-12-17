@@ -345,10 +345,8 @@ Each has a recommendation the ticket is written for.
   shapes, each heavy to compile, grow linearly. Each oracle fails with
   its ticket's fix reverted: ticket 05's settle call (order, `rec1` at
   seed 8), ticket 11's context filter (settings), ticket 15's writer in
-  `term_name` (message), ticket 07's reuse (cost, 3.3x to 3.9x). The cost
-  test and the timing tests of 04 and 06 time the median of alternating
-  rounds; at load 50 they fail some runs, and a run on a quiet machine
-  is needed before merge.
+  `term_name` (message), ticket 07's reuse (cost). The cost test counts
+  shape checks and shapes compiled, not the time (see below).
 
 ## Follow-ups
 
@@ -410,16 +408,20 @@ Each has a recommendation the ticket is written for.
   on the base (ticket 23: `check .` at N = 200, base 7.80e9 and head
   7.75e9 instructions). Each dataset also still visits every root shape.
   Both are in Follow-ups.
-- **Two timing tests need one run on a quiet machine before merge:**
-  `timing_shape_checks_over_many_focus_nodes_are_linear` (ticket 06) and
-  `features::shacl_validate::tests::timing_a_run_grows_with_the_documents_and_datasets`
-  (ticket 23). They time the median of alternating rounds and failed some
-  runs at load 40 to 50. In the close-out each passed alone at load 11 to
-  22, and 3 runs of 3 at load 3.5 to 5. The scaling test of ticket 04
-  failed 2 runs of 19 at load 3.5 to 5 (once 2.4 times against 2.2 times
-  plus 5 ms), with instructions that grow linearly: it now counts the
-  sibling shapes read, not the time
-  (`disjoint_qualified_siblings_are_read_in_linear_work`).
+- **The scaling tests count work, not time.** The two-size tests this PR
+  added compared wall times, and shared CI runners (macOS, Windows) fail
+  such tests of a few milliseconds. Each now counts, with a test-only
+  counter, the work its fix made linear, and allows at most 2.05 times
+  per doubling: shape checks (06), sibling shapes read (04), shapes
+  compiled and shared documents asked (07), shape checks and compiles
+  together (23), triples read to place a literal result (the re-check of
+  08), triples read for paths stated elsewhere (10), triples read for
+  query prefix declarations (20) and path steps read per completion
+  request (09). Each fails with its old form put back by hand (the
+  commits no longer reverse cleanly): the counts grow 3.4 to 4 times per
+  doubling, and the test of 06 is cut by its 100,000-step budget. The
+  test of 06 used to time a linear run; it now also asserts that no step
+  budget cuts the checks, which the old form did.
 
 ## Validation (17 December 2026)
 
