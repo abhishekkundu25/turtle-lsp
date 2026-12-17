@@ -963,6 +963,8 @@ pub struct ParserState {
     custom_aggregate_functions: HashSet<NamedNode>,
     used_bnodes: HashSet<BlankNode>,
     currently_used_bnodes: HashSet<BlankNode>,
+    /// The labels of the patterns around the open `EXISTS` groups, innermost last.
+    exists_outer_bnodes: Vec<HashSet<BlankNode>>,
     aggregates: Vec<Vec<(Variable, AggregateExpression)>>,
     fuel: usize,
     visits: usize,
@@ -980,6 +982,7 @@ impl ParserState {
             custom_aggregate_functions,
             used_bnodes: HashSet::new(),
             currently_used_bnodes: HashSet::new(),
+            exists_outer_bnodes: Vec::new(),
             aggregates: Vec::new(),
             fuel: 0,
             visits: 0,
@@ -1096,8 +1099,14 @@ fn variable() -> Variable {
 parser! {
     //See https://www.w3.org/TR/turtle/#sec-grammar
     grammar parser(state: &mut ParserState) for str {
-        // peg parses a second time to report an error: each pass gets the whole fuel.
-        rule refuel() = { state.visits = 0; }
+        // peg parses a second time to report an error: each pass gets the whole fuel
+        // and starts with no blank node label used.
+        rule refuel() = {
+            state.visits = 0;
+            state.used_bnodes.clear();
+            state.currently_used_bnodes.clear();
+            state.exists_outer_bnodes.clear();
+        }
         rule fuel() = {? state.burn() }
 
         pub rule QueryUnit() -> Query = refuel() q:Query() { q }
@@ -1254,10 +1263,9 @@ parser! {
 
         rule GroupClause() -> (Vec<Variable>, Vec<(Expression,Variable)>) = i("GROUP") _ i("BY") _ c:GroupCondition_item()+ {
             let mut projections: Vec<(Expression,Variable)> = Vec::new();
-            let clauses = c.into_iter().map(|(e, vo)| {
-                if let Expression::Variable(v) = e {
-                    v
-                } else {
+            let clauses = c.into_iter().map(|(e, vo)| match (e, vo) {
+                (Expression::Variable(v), None) => v,
+                (e, vo) => {
                     let v = vo.unwrap_or_else(variable);
                     projections.push((e, v.clone()));
                     v
@@ -2380,9 +2388,21 @@ parser! {
         rule StrReplaceExpression() -> Expression =
             i("REPLACE") _ "(" _ a:Expression() _ "," _ b:Expression() _ "," _ c:Expression() _ d:("," _ d:Expression() _ { d })? ")" { Expression::FunctionCall(Function::Replace, [a, b, c].into_iter().chain(d).collect()) }
 
-        rule ExistsFunc() -> Expression = i("EXISTS") _ p:GroupGraphPattern() { Expression::Exists(Box::new(p)) }
+        rule ExistsFunc() -> Expression = i("EXISTS") _ Exists_open() p:GroupGraphPattern() Exists_close() { Expression::Exists(Box::new(p)) }
 
-        rule NotExistsFunc() -> Expression = i("NOT") _ i("EXISTS") _ p:GroupGraphPattern() { Expression::Not(Box::new(Expression::Exists(Box::new(p)))) }
+        rule NotExistsFunc() -> Expression = i("NOT") _ i("EXISTS") _ Exists_open() p:GroupGraphPattern() Exists_close() { Expression::Not(Box::new(Expression::Exists(Box::new(p)))) }
+        // The group of an EXISTS does not end the basic graph pattern around it: the labels
+        // that pattern used before the group are set aside (still refused inside the group)
+        // and given back after it, each a move of the set.
+        rule Exists_open() = {
+            let outer = take(&mut state.currently_used_bnodes);
+            state.exists_outer_bnodes.push(outer);
+        }
+        rule Exists_close() = {
+            if let Some(outer) = state.exists_outer_bnodes.pop() {
+                state.currently_used_bnodes = outer;
+            }
+        }
 
         rule Aggregate() -> AggregateExpression =
             i("COUNT") _ "(" _ distinct:Distinct() "*" _ ")" { AggregateExpression::CountSolutions { distinct } } /
@@ -2468,7 +2488,7 @@ parser! {
 
         rule BlankNode() -> BlankNode = id:BLANK_NODE_LABEL() {?
             let node = BlankNode::new_unchecked(id);
-            if state.used_bnodes.contains(&node) {
+            if state.used_bnodes.contains(&node) || state.exists_outer_bnodes.iter().any(|o| o.contains(&node)) {
                 Err("Already used blank node id")
             } else {
                 state.currently_used_bnodes.insert(node.clone());

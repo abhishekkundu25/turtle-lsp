@@ -1549,6 +1549,38 @@ mod tests {
         );
     }
 
+    /// One bad term definition is left out on its own (PR 11, ticket 03):
+    /// the context is still applied, so a prefix it does not define is
+    /// reported and fixed, once. A word whose own definition is in error is
+    /// not: that error is the report, and a member for it would be a second
+    /// key the context already has.
+    #[test]
+    fn a_bad_term_definition_leaves_the_undefined_prefix_and_its_fix() {
+        let prefix = |text: &str| -> Vec<String> {
+            report(&[file("a.jsonld", text)], &Options::default()).files[0]
+                .problems
+                .iter()
+                .filter(|p| code(p) == Some(crate::jsonld::lint::UNDEFINED_PREFIX))
+                .map(|p| p.diagnostic.message.clone())
+                .collect()
+        };
+        let text = r#"{"@context": {"age": 5}, "@id": "http://example.org/a", "foaf:name": "x"}"#;
+        assert_eq!(prefix(text).len(), 1, "{:?}", prefix(text));
+        let once = fix_all(&[file("a.jsonld", text)], &Settings::default(), true);
+        let twice = fix_all(&once.files, &Settings::default(), true);
+        assert_eq!((once.applied, twice.applied), (1, 0));
+        assert!(
+            once.files[0].text.contains("http://xmlns.com/foaf/0.1/"),
+            "{}",
+            once.files[0].text
+        );
+        assert_eq!(prefix(&once.files[0].text), [""; 0]);
+        let own = r#"{"@context": {"foaf": 5}, "@id": "http://example.org/a", "foaf:name": "x"}"#;
+        assert_eq!(prefix(own), [""; 0]);
+        let once = fix_all(&[file("a.jsonld", own)], &Settings::default(), true);
+        assert_eq!((once.applied, once.files[0].text.as_str()), (0, own));
+    }
+
     /// Fix twice equals fix once where the parser's recovery makes a
     /// finding equal to one fixed appear: the declaration inside the broken
     /// IRI counts as a duplicate once the line after it is gone (chaos,

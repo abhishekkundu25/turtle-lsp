@@ -41,6 +41,8 @@ pub(crate) struct BaseDecl {
     pub(crate) iri: String,
     pub(crate) span: Span,
     pub(crate) iri_span: Span,
+    /// The IRI resolves (against the base in effect) to an absolute IRI.
+    pub(crate) valid: bool,
 }
 
 /// `VERSION "1.2"`.
@@ -712,15 +714,16 @@ impl<'a> B<'a> {
                         let t = self.bump().unwrap();
                         let text = self.text(t);
                         let raw = &text[1..text.len() - 1];
-                        if let Some(r) = self.resolve(raw)
-                            && let Ok(i) = oxiri::Iri::parse(r)
-                        {
-                            self.base = Some(i);
+                        let resolved = self.resolve(raw).and_then(|r| oxiri::Iri::parse(r).ok());
+                        let valid = resolved.is_some();
+                        if resolved.is_some() {
+                            self.base = resolved;
                         }
                         self.s.bases.push(BaseDecl {
                             iri: raw.to_owned(),
                             span: Span::new(kw.start, t.span.end),
                             iri_span: t.span,
+                            valid,
                         });
                     }
                 }

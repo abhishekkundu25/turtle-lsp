@@ -1,0 +1,68 @@
+# W3C SPARQL 1.2 query evaluation tests through query::run (tests/w3c_sparql_eval.rs).
+# test IRI	status (pass, known-fail, out-of-scope)	reason
+# Rewrite from the actual results: SPARQL_W3C_WRITE=1 cargo test --release --test w3c_sparql_eval
+https://w3c.github.io/rdf-tests/sparql/sparql12/codepoint-escapes/manifest#codepoint-esc-05	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/codepoint-escapes/manifest#codepoint-esc-06	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/codepoint-escapes/manifest#codepoint-esc-07	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/codepoint-escapes/manifest#codepoint-esc-08	known-fail	the harness: it reads no N-Triples result (.nt)
+https://w3c.github.io/rdf-tests/sparql/sparql12/codepoint-escapes/manifest#codepoint-esc-09	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#results-tripleterms-1j	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#results-tripleterms-1x	known-fail	the harness: its .srx reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#results-reifiedtriples-1j	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#results-reifiedtriples-1x	known-fail	the harness: its .srx reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-3	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-4	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-5	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-6	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-7	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-8	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#basic-9	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-1	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-3	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-3-nomatch	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-4	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-5	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-6	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-7	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-8	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-8-nomatch	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-9	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-10	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#pattern-11	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#construct-1	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#construct-2	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#construct-3	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#construct-4	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#construct-5	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#graphs-1	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#graphs-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#expr-1	known-fail	query::run: GRAPH ?g over the named graphs of a TriG data file matches nothing (0 triples, expected 8)
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#expr-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#op-1	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#op-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#order-1	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/eval-triple-terms/manifest#order-2	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#not-not	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#triple-on-literals	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#triple-on-str-literals	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#triple-on-triple-terms	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/expression/manifest#triple-on-undefs	known-fail	the harness: its .srj reader reads no triple term in a result
+https://w3c.github.io/rdf-tests/sparql/sparql12/grouping/manifest#group01	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/grouping/manifest#select-variable-reuse	known-fail	spargebra 0.4 rejects a projected variable used in a later SELECT expression (proposed for SPARQL 1.2; also allowed in tests/w3c_sparql.rs)
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#haslang	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#haslangdir	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#lang	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#langdir	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#langdir-literal	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#strlang	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#strlangdir	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#datatype	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#concat	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#contains	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#lang-case-match	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/lang-basedir/manifest#lang-case-strlang	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/rdf11/manifest#langstring-datatype	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/rdf11/manifest#plain-string-datatype	pass	
+https://w3c.github.io/rdf-tests/sparql/sparql12/rdf11/manifest#plain-string-same	pass	

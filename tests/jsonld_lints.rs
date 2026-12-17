@@ -435,3 +435,75 @@ fn the_corpus_gets_only_the_listed_lints() {
         "unexpected lints: {unexpected:#?}\nexpected, not found: {missing:#?}"
     );
 }
+
+/// The JSON-LD lints of `text`, as (what the diagnostic covers, message).
+fn lints_of(text: &str) -> Vec<(String, String)> {
+    let base = "file:///x/a.jsonld".to_string();
+    let a = Arc::new(Analysis::with_loader(
+        base.clone(),
+        text,
+        Arc::new(PrefixMap::default()),
+        false,
+        Syntax::JsonLd,
+        &NoNetwork::default(),
+    ));
+    let mut k = Knowledge::default();
+    k.set(&base, Source::Disk, a.clone());
+    diagnostics(&a, &k, Encoding::Utf8)
+        .into_iter()
+        .filter(|d| {
+            matches!(&d.code, Some(lsp_types::NumberOrString::String(c)) if CODES.contains(&c.as_str()))
+        })
+        .map(|d| {
+            let start = a.offset(Encoding::Utf8, d.range.start).unwrap() as usize;
+            let end = a.offset(Encoding::Utf8, d.range.end).unwrap() as usize;
+            (text[start..end].to_string(), d.message)
+        })
+        .collect()
+}
+
+/// Everywhere a string is expanded with the terms of the context (a key, a
+/// type, a `@vocab`-coerced value, the key of a type map), a term mapped
+/// to `null` is dropped on purpose and gets no lint, and a word that only
+/// looks like a keyword gets the keyword lint. An `@id` is not expanded
+/// with the terms: there, only the keyword-like word is dropped.
+#[test]
+fn a_null_term_is_no_lint_and_a_keyword_like_word_is_one_wherever_it_is_expanded() {
+    const CONTEXT: &str = r#""@context": {"@vocab": "http://example.org/", "gone": null, "v": {"@type": "@vocab"}, "i": {"@type": "@id"}, "byType": {"@container": "@type"}}"#;
+    // (the place, the node with WORD there, whether the place reads terms)
+    let places = [
+        ("a key", r#""@id": "urn:a", "WORD": 1, "p": 2"#, true),
+        ("a type", r#""@id": "urn:a", "@type": "WORD", "p": 2"#, true),
+        (
+            "a @vocab-coerced value",
+            r#""@id": "urn:a", "v": "WORD""#,
+            true,
+        ),
+        (
+            "the key of a type map",
+            r#""@id": "urn:a", "byType": {"WORD": {"p": 2}}"#,
+            true,
+        ),
+        ("an @id", r#""@id": "WORD", "p": 2"#, false),
+        (
+            "an @id-coerced value",
+            r#""@id": "urn:a", "i": "WORD""#,
+            false,
+        ),
+    ];
+    for (place, node, with_terms) in places {
+        if with_terms {
+            let text = format!("{{{CONTEXT}, {}}}", node.replace("WORD", "gone"));
+            assert_eq!(lints_of(&text), [], "{place}: {text}");
+        }
+        let text = format!("{{{CONTEXT}, {}}}", node.replace("WORD", "@gone"));
+        assert_eq!(
+            lints_of(&text),
+            [(
+                "@gone".to_string(),
+                "'@gone' looks like a keyword but is not one, so JSON-LD ignores it".to_string()
+            )],
+            "{place}: {text}"
+        );
+    }
+}

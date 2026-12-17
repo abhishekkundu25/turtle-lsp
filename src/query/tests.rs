@@ -111,6 +111,45 @@ fn select_with_aggregates() {
     assert_eq!(shown(&s), [["ex:carol", "2"], ["ex:alice", "1"]]);
 }
 
+/// A1/S2/S2-5: `GROUP BY (?v AS ?alias)` groups by the alias, bound to `?v`.
+#[test]
+fn group_by_a_variable_as_an_alias_binds_the_alias() {
+    let d = people();
+    let s = select(
+        &[&d],
+        "SELECT ?g WHERE { ?g0 ex:age ?a } GROUP BY (?g0 AS ?g) ORDER BY ?g",
+    );
+    assert_eq!(s.variables, ["g"]);
+    assert_eq!(shown(&s), [["ex:alice"], ["ex:bob"], ["ex:carol"]]);
+}
+
+/// Every form of a group condition parses, and its alias, when it has one,
+/// is bound in the projection.
+#[test]
+fn every_group_condition_binds_its_alias() {
+    let d = people();
+    for (condition, rows) in [
+        ("?p", 3),
+        ("(?p AS ?g)", 3),
+        ("(?a + 0 AS ?g)", 3),
+        ("(STR(?p))", 3),
+        ("(STR(?p) AS ?g)", 3),
+        ("STR(?p)", 3),
+        ("<http://www.w3.org/2001/XMLSchema#string>(?p)", 3),
+        ("(<http://www.w3.org/2001/XMLSchema#string>(?p) AS ?g)", 3),
+    ] {
+        let projected = if condition.contains("?g") {
+            "?g"
+        } else {
+            "(COUNT(*) AS ?n)"
+        };
+        let q = format!("SELECT {projected} WHERE {{ ?p ex:age ?a }} GROUP BY {condition}");
+        let s = select(&[&d], &q);
+        assert_eq!(s.rows.len(), rows, "{q}");
+        assert!(s.rows.iter().all(|r| r[0].is_some()), "{q}");
+    }
+}
+
 #[test]
 fn ask_true_and_false() {
     let d = people();
@@ -306,6 +345,19 @@ fn update_is_unsupported() {
     assert!(matches!(r, Err(QueryError::Unsupported(m)) if m.contains("UPDATE")));
     let r = run_on(&[&d], "PREFIX x: <http://x/>\nDELETE WHERE { ?s ?p ?o }");
     assert!(matches!(r, Err(QueryError::Unsupported(_))));
+}
+
+/// A1/S2/S2-6: a text with no operation is no UPDATE.
+#[test]
+fn a_text_with_no_query_is_refused_as_empty() {
+    let d = people();
+    for q in ["", "# just a comment", "PREFIX x: <http://x/>"] {
+        let r = run_on(&[&d], q);
+        assert!(
+            matches!(&r, Err(QueryError::Unsupported(m)) if !m.contains("UPDATE")),
+            "{q:?}: {r:?}"
+        );
+    }
 }
 
 /// The line of a syntax error is the one `check` reports: a line ends at
@@ -902,11 +954,22 @@ fn turtle_writes_rdf_type_as_a() {
 fn a_fallback_syntax_error_is_placed_in_the_written_text() {
     let text = "SELECT * WHERE { ?s ex:a.b.c ?o . ?s ?p }";
     let doc = Document::parse(text, &ex_prefixes(), None);
-    let parser = SparqlParser::new().with_prefix("ex", EX).unwrap();
-    let QueryError::Syntax { line, column, .. } = located(text, doc.tokens(), parser) else {
+    let (parser, refused) =
+        crate::sparql::spargebra_input::parser_with(None, [("ex", EX), ("rel", "rel/")]);
+    assert_eq!(refused, ["rel"]);
+    let QueryError::Syntax {
+        line,
+        column,
+        message,
+        ..
+    } = located(text, doc.tokens(), parser)
+    else {
         unreachable!()
     };
     assert_eq!((line, column), (1, text.rfind('}').unwrap() as u32 + 1));
+    // In words, as the diagnostics say it: not the parser's list.
+    assert!(message.starts_with("SPARQL syntax error: "), "{message}");
+    assert!(!message.contains("['"), "{message}");
     let QueryError::Syntax { offset, column, .. } = syntax_error("\"é\"", String::new(), 2) else {
         unreachable!()
     };

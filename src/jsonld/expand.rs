@@ -45,12 +45,13 @@
 
 use super::context::{
     ActiveContext, Container, ContextError, Direction, Options, Processor, ScopedContext,
-    expand_iri, has_keyword_form, is_absolute_iri, is_blank_node, is_keyword, resolve_iri,
+    TermDefinition, compact_split, expand_iri, has_keyword_form, is_absolute_iri, is_blank_node,
+    is_keyword, resolve_iri,
 };
 use super::json::{self, Json, Member, Object, Value};
 use super::source::{Builder, SourceIndex, Use, UseKind, UseRole};
 use super::{DropReason, Dropped, UsedTerm};
-use crate::syntax::{Form, Severity, Span, SyntaxError};
+use crate::syntax::{Form, IRI_BYTES_PER_BYTE, MIN_IRI_BYTES, Severity, Span, SyntaxError};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -128,6 +129,9 @@ pub(crate) struct NodeObject<'a> {
     /// Written as an object with entries besides `@id` (and `@index`): it
     /// describes the node, rather than only referring to it.
     pub(crate) described: bool,
+    /// Its `@index`, or its key in an index container, and where that is
+    /// written (without quotes). It gives no triple; one node has one.
+    pub(crate) index: Option<(&'a str, Span)>,
 }
 
 impl NodeObject<'_> {
@@ -211,6 +215,11 @@ pub(crate) fn expand<'a>(
         dropped: Vec::new(),
         used_terms: Vec::new(),
         iris: FxHashMap::default(),
+        resolved: FxHashMap::default(),
+        index_iris: FxHashMap::default(),
+        iri_bytes: 0,
+        iri_budget: text.len().saturating_mul(IRI_BYTES_PER_BYTE) + MIN_IRI_BYTES,
+        over_budget: false,
         index: Builder::default(),
     };
     let initial = ActiveContext::new(base);
@@ -299,6 +308,7 @@ struct Map<'a> {
     included: Vec<Item<'a>>,
     /// The `@value` JSON (`null` included).
     value: Option<&'a Json>,
+    index: Option<(&'a str, Span)>,
     language: Option<(&'a str, Span)>,
     direction: Option<Direction>,
     list: Vec<Item<'a>>,
@@ -319,16 +329,43 @@ struct Expander<'a, 'p, 'l, 'b> {
     /// (prefix lengths in bytes of the value), by (context content,
     /// `@vocab`, value): keys and types repeat across node objects.
     iris: FxHashMap<(u64, bool, &'a str), (Decoded, Option<UseKind>)>,
+    /// Values resolved against a base IRI, with that base.
+    resolved: FxHashMap<&'a str, (Arc<str>, Arc<str>)>,
+    /// [`Self::index_iri`] of an index key that is no term, by context.
+    index_iris: FxHashMap<(u64, Arc<str>), Option<Arc<str>>>,
+    /// The bytes of the IRIs made so far (each expansion and resolution
+    /// that is new), and what they may total: [`IRI_BYTES_PER_BYTE`] per
+    /// byte of text plus [`MIN_IRI_BYTES`], as in RDF/XML and OWL. One long
+    /// namespace or base with many short names would otherwise make a
+    /// string per name, here and in the interner, which keeps it for good.
+    /// Past the budget, `iri_bytes` is over it for the rest of the document.
+    iri_bytes: usize,
+    iri_budget: usize,
+    /// The budget's error is reported.
+    over_budget: bool,
     index: Builder,
 }
 
-/// An IRI expansion (`None`: `null`) and the form the value is written in.
-type Expansion = Option<(Arc<str>, Form)>;
+/// What IRI expansion gives for a string, with `F`, how it is written.
+#[derive(Clone, Debug)]
+enum IriOr<F> {
+    /// An IRI, a blank node identifier or a keyword.
+    Iri(Arc<str>, F),
+    /// The algorithm's `null`: a word that looks like a keyword, or a term
+    /// mapped to `null`.
+    Null,
+    /// Nothing: the IRI would be new, and the document's IRIs are over
+    /// their budget. What it is in is dropped.
+    Refused,
+}
 
-/// An IRI expansion (`None`: `null`) and, for a prefixed name, where its
-/// colon is in the value ([`pname_colon`]); [`Expander::form_at`] makes it
-/// the form in the source.
-type Decoded = Option<(Arc<str>, Option<u32>)>;
+/// An IRI expansion and the form the value is written in.
+type Expansion = IriOr<Form>;
+
+/// An IRI expansion and, for a prefixed name, where its colon is in the
+/// value ([`pname_colon`]); [`Expander::form_at`] makes it the form in the
+/// source.
+type Decoded = IriOr<Option<u32>>;
 
 /// Where the colon of a compact IRI is written in its string, from the
 /// string's start.
@@ -357,30 +394,31 @@ fn items_of(v: &Json) -> &[Json] {
 }
 
 /// Whether `key` IRI-expands (with `@vocab`) to the keyword `kw`: it is the
-/// keyword, or an alias of it. [`Expander::is_alias`] caches it.
+/// keyword, or an alias of it (a term may start with `@` when it has no
+/// keyword form, as `@1`). [`Expander::is_alias`] caches it.
 fn is_alias_with(ctx: &ActiveContext, key: &str, kw: &str) -> bool {
-    if key.starts_with('@') {
+    if has_keyword_form(key) {
         return key == kw;
     }
     ctx.term(key).and_then(|d| d.iri.as_deref()) == Some(kw)
 }
 
+/// Why IRI expansion gave nothing for `s` (a key, a type, an `@id`): it
+/// only looks like a keyword, or it is a term the context maps to `null`.
+fn null_reason(s: &str) -> DropReason {
+    if has_keyword_form(s) {
+        DropReason::KeywordLike
+    } else {
+        DropReason::NullTerm
+    }
+}
+
 /// Where the colon of `s` is, in bytes of `s`, when `s` is a prefixed name:
 /// a compact IRI whose prefix is a defined prefix term.
 fn pname_colon(ctx: &ActiveContext, s: &str) -> Option<u32> {
-    if let Some(colon) = s.find(':').filter(|&i| i > 0) {
-        let (prefix, suffix) = (&s[..colon], &s[colon + 1..]);
-        if prefix != "_"
-            && !suffix.starts_with("//")
-            && ctx.term(s).is_none()
-            && ctx
-                .term(prefix)
-                .is_some_and(|d| d.prefix && d.iri.is_some())
-        {
-            return Some(colon as u32);
-        }
-    }
-    None
+    let (prefix, _) = compact_split(s)?;
+    let defined = |d: &TermDefinition| d.prefix && d.iri.is_some();
+    (ctx.term(s).is_none() && ctx.term(prefix).is_some_and(defined)).then_some(prefix.len() as u32)
 }
 
 impl<'a> Expander<'a, '_, '_, '_> {
@@ -392,8 +430,22 @@ impl<'a> Expander<'a, '_, '_, '_> {
         document_relative: bool,
         vocab: bool,
     ) -> Option<Arc<str>> {
-        let (hit, _) = self.expand_kind(ctx, s, document_relative, vocab);
-        hit.map(|(x, _)| x)
+        match self.expand_kind(ctx, s, document_relative, vocab).0 {
+            IriOr::Iri(x, _) => Some(x),
+            IriOr::Null | IriOr::Refused => None,
+        }
+    }
+
+    /// Charge the `bytes` of a new IRI to the document's budget: false
+    /// when they do not fit, and then nothing fits any more.
+    fn charge(&mut self, bytes: usize) -> bool {
+        let fits = self.iri_bytes.saturating_add(bytes) <= self.iri_budget;
+        self.iri_bytes = if fits {
+            self.iri_bytes + bytes
+        } else {
+            self.iri_budget + 1
+        };
+        fits
     }
 
     /// [`Self::expand_iri`], and how `s` is written: its colon as a prefixed
@@ -409,22 +461,46 @@ impl<'a> Expander<'a, '_, '_, '_> {
         let (hit, kind) = match self.iris.get(&key) {
             Some(hit) => hit.clone(),
             None => {
-                let hit =
-                    expand_iri(ctx, s, false, vocab).map(|x| (Arc::from(x), pname_colon(ctx, s)));
                 let kind = self.index.classify(ctx, s, vocab);
+                // A keyword, an alias of one and `null` are no new IRI.
+                let free = matches!(kind, None | Some(UseKind::Keyword | UseKind::Alias { .. }));
+                let hit = if !free && self.iri_bytes > self.iri_budget {
+                    IriOr::Refused
+                } else {
+                    match expand_iri(ctx, s, false, vocab) {
+                        None => IriOr::Null,
+                        Some(x) if free || self.charge(x.len()) => {
+                            IriOr::Iri(Arc::from(x), pname_colon(ctx, s))
+                        }
+                        Some(_) => IriOr::Refused,
+                    }
+                };
                 self.iris.insert(key, (hit.clone(), kind));
                 (hit, kind)
             }
         };
         // Only a value nothing else expands is resolved against the base.
-        let hit = match (hit, ctx.base()) {
-            (Some((x, colon)), Some(base))
+        let hit = match (hit, ctx.shared_base()) {
+            (IriOr::Iri(x, colon), Some(base))
                 if document_relative
                     && !is_keyword(&x)
                     && !is_absolute_iri(&x)
                     && !is_blank_node(&x) =>
             {
-                Some((Arc::from(resolve_iri(base, s)), colon))
+                match self.resolved.get(s) {
+                    Some((of, iri)) if Arc::ptr_eq(of, base) => IriOr::Iri(iri.clone(), colon),
+                    _ if self.iri_bytes > self.iri_budget => IriOr::Refused,
+                    _ => {
+                        let iri = resolve_iri(base, s);
+                        if self.charge(iri.len()) {
+                            let iri: Arc<str> = Arc::from(iri);
+                            self.resolved.insert(s, (base.clone(), iri.clone()));
+                            IriOr::Iri(iri, colon)
+                        } else {
+                            IriOr::Refused
+                        }
+                    }
+                }
             }
             (hit, _) => hit,
         };
@@ -466,14 +542,39 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 },
                 kind => kind,
             };
+            let iri = match &hit {
+                IriOr::Iri(x, _) => Some(x.clone()),
+                IriOr::Null | IriOr::Refused => None,
+            };
             self.index.push_use(Use {
                 span,
                 role,
-                iri: hit.as_ref().map(|(x, _)| x.clone()),
+                iri,
                 kind,
             });
         }
-        hit.map(|(x, colon)| (x, self.form_at(span, colon)))
+        match hit {
+            IriOr::Iri(x, colon) => IriOr::Iri(x, self.form_at(span, colon)),
+            IriOr::Null => IriOr::Null,
+            IriOr::Refused => {
+                self.refused(span);
+                IriOr::Refused
+            }
+        }
+    }
+
+    /// A new IRI at `span` is refused: the budget's error, once.
+    fn refused(&mut self, span: Span) {
+        if !std::mem::replace(&mut self.over_budget, true) {
+            self.errors.push(SyntaxError::new(
+                span,
+                format!(
+                    "the IRIs are over {IRI_BYTES_PER_BYTE} bytes per byte of text: what needs a new IRI from here on is dropped"
+                ),
+                Severity::Error,
+                super::context::DIAGNOSTIC_CODE,
+            ));
+        }
     }
 
     /// Where the colon `colon` bytes into the value of the string whose
@@ -734,16 +835,14 @@ impl<'a> Expander<'a, '_, '_, '_> {
             }
             // 13.2, 13.3
             self.term_use(ctx, key, kspan);
-            let Some((expanded, form)) =
-                self.expand_use(ctx, key, kspan, UseRole::Key, false, true)
-            else {
-                let reason = if has_keyword_form(key) {
-                    DropReason::KeywordLike
-                } else {
-                    DropReason::NullTerm
-                };
-                self.drop(kspan, reason);
-                continue;
+            let (expanded, form) = match self.expand_use(ctx, key, kspan, UseRole::Key, false, true)
+            {
+                IriOr::Iri(expanded, form) => (expanded, form),
+                IriOr::Null => {
+                    self.drop(kspan, null_reason(key));
+                    continue;
+                }
+                IriOr::Refused => continue,
             };
             if is_keyword(&expanded) {
                 // 13.4
@@ -862,11 +961,12 @@ impl<'a> Expander<'a, '_, '_, '_> {
                     let span = t.inner;
                     self.term_use(type_scoped, s, span);
                     match self.expand_use(type_scoped, s, span, UseRole::Type, true, true) {
-                        Some((iri, form)) => r.types.push(TypeUse {
+                        IriOr::Iri(iri, form) => r.types.push(TypeUse {
                             iri: IriUse { iri, span, form },
                             key: kspan,
                         }),
-                        None => self.drop(span, DropReason::KeywordLike),
+                        IriOr::Null => self.drop(span, null_reason(s)),
+                        IriOr::Refused => {}
                     }
                 }
                 r.keys |= bit;
@@ -937,13 +1037,14 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 r.keys |= bit;
             }
             "@index" => {
-                if v.as_str().is_none() {
+                let Some(index) = v.as_str() else {
                     return Err(self.error(
                         "invalid @index value",
                         v.span,
                         "@index must be a string",
                     ));
-                }
+                };
+                r.index = Some((index, v.inner));
                 r.keys |= bit;
             }
             "@list" => {
@@ -1045,8 +1146,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             for lm in map_entries(map) {
                 let lang: &'a str = &lm.key;
                 // A key that is `@none` through a term is a use of the alias.
-                let alias = lang != "@none"
-                    && expand_iri(ctx, lang, false, true).as_deref() == Some("@none");
+                let alias = lang != "@none" && is_alias_with(ctx, lang, "@none");
                 if alias {
                     self.expand_use(ctx, lang, lm.key_inner, UseRole::Key, false, true);
                 }
@@ -1131,6 +1231,33 @@ impl<'a> Expander<'a, '_, '_, '_> {
         Ok(())
     }
 
+    /// The IRI of a property-valued index's property: a term's is the
+    /// context's; any other is a new IRI, made once per context and charged
+    /// to the budget.
+    fn index_iri(&mut self, ctx: &ActiveContext, key: &Arc<str>, at: Span) -> Option<Arc<str>> {
+        if let Some(d) = ctx.term(key) {
+            return d.iri.clone();
+        }
+        let id = (ctx.content_id(), key.clone());
+        if let Some(hit) = self.index_iris.get(&id) {
+            return hit.clone();
+        }
+        let iri = match self.iri_bytes <= self.iri_budget {
+            true => expand_iri(ctx, key, false, true),
+            false => None,
+        };
+        let iri = match iri {
+            Some(x) if self.charge(x.len()) => Some(Arc::from(x)),
+            None if self.iri_bytes <= self.iri_budget => None,
+            _ => {
+                self.refused(at);
+                return None;
+            }
+        };
+        self.index_iris.insert(id, iri.clone());
+        iri
+    }
+
     /// Step 13.8: an index, `@id` or `@type` map.
     fn index_map(
         &mut self,
@@ -1151,7 +1278,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
             .then(|| {
                 // The key of the term's definition, when it is written here.
                 let key = def.filter(|d| d.source.is_none()).and_then(|d| d.span);
-                self.index_property(ctx, key, &index_key)
+                self.index_property(ctx, key, &index_key, p.span)
             });
         if let (Some(d), Some(Some((iri, ..)))) =
             (def.filter(|d| d.source.is_some()), &index_property)
@@ -1173,10 +1300,15 @@ impl<'a> Expander<'a, '_, '_, '_> {
             {
                 map_ctx = self.scoped(&map_ctx, &sc, ispan, false);
             }
-            let expanded_index = expand_iri(ctx, index, false, true);
-            let none = expanded_index.as_deref() == Some("@none");
+            let none = is_alias_with(ctx, index, "@none");
+            // The type a `@type` map's key gives its items.
+            let mut typed = None;
             if container.contains(Container::TYPE) {
-                self.expand_use(ctx, index, ispan, UseRole::Type, false, true);
+                match self.expand_use(ctx, index, ispan, UseRole::Type, false, true) {
+                    IriOr::Iri(iri, form) => typed = Some((iri, form)),
+                    IriOr::Null => self.drop(ispan, null_reason(index)),
+                    IriOr::Refused => {}
+                }
             } else if none && index != "@none" {
                 // A key that is `@none` through a term is a use of the alias.
                 let role = match container.contains(Container::ID) {
@@ -1228,7 +1360,10 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         }
                     }
                 } else if container.contains(Container::INDEX) {
-                    // 13.8.3.7.3: @index is not RDF.
+                    // 13.8.3.7.3: @index is not RDF, but one node has one.
+                    if let Item::Node(n) = &mut item {
+                        n.index.get_or_insert((index, ispan));
+                    }
                 } else if container.contains(Container::ID) {
                     // 13.8.3.7.4
                     if let Item::Node(n) = &mut item
@@ -1236,8 +1371,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                     {
                         n.id = Some(self.id(ctx, index, ispan, false));
                     }
-                } else if container.contains(Container::TYPE)
-                    && let Some(iri) = &expanded_index
+                } else if let Some((iri, form)) = &typed
                     && let Item::Node(n) = &mut item
                 {
                     // 13.8.3.7.5
@@ -1245,9 +1379,9 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         0,
                         TypeUse {
                             iri: IriUse {
-                                iri: Arc::from(iri.as_str()),
+                                iri: iri.clone(),
                                 span: ispan,
-                                form: self.form_at(ispan, pname_colon(ctx, index)),
+                                form: *form,
                             },
                             key: p.span,
                         },
@@ -1269,16 +1403,19 @@ impl<'a> Expander<'a, '_, '_, '_> {
         &mut self,
         ctx: &ActiveContext,
         key: Option<Span>,
-        index_key: &str,
+        index_key: &Arc<str>,
+        at: Span,
     ) -> Option<(Arc<str>, Option<Span>, Form)> {
-        let iri: Arc<str> = Arc::from(expand_iri(ctx, index_key, false, true)?);
+        let iri = self.index_iri(ctx, index_key, at)?;
         let Some(span) = key.and_then(|k| self.index.index_value(k)) else {
             return Some((iri, None, Form::Iri));
         };
-        let hit = Some((iri, pname_colon(ctx, index_key)));
+        let hit = IriOr::Iri(iri, pname_colon(ctx, index_key));
         let kind = self.index.classify(ctx, index_key, true);
-        let (iri, form) = self.used(span, UseRole::Key, hit, kind)?;
-        Some((iri, Some(span), form))
+        match self.used(span, UseRole::Key, hit, kind) {
+            IriOr::Iri(iri, form) => Some((iri, Some(span), form)),
+            IriOr::Null | IriOr::Refused => None,
+        }
     }
 
     /// Steps 15 to 20: the result map as an item.
@@ -1406,11 +1543,13 @@ impl<'a> Expander<'a, '_, '_, '_> {
             graph: (r.keys & K_GRAPH != 0).then_some(r.graph),
             included: r.included,
             described,
+            index: r.index,
         })))
     }
 
     /// An `@id` (document-relative; with `@vocab` for a `@vocab`-coerced
-    /// value). One that looks like a keyword expands to `null`: it keeps
+    /// value). One that looks like a keyword, or is a term mapped to
+    /// `null`, expands to `null`: it keeps
     /// what is written (which no IRI starts with: `@`), so the node converts
     /// to nothing.
     fn id(&mut self, ctx: &ActiveContext, s: &'a str, span: Span, vocab: bool) -> IriUse {
@@ -1418,15 +1557,16 @@ impl<'a> Expander<'a, '_, '_, '_> {
             self.term_use(ctx, s, span);
         }
         match self.expand_use(ctx, s, span, UseRole::Id, true, vocab) {
-            Some((iri, form)) => IriUse { iri, span, form },
-            None => {
-                self.drop(span, DropReason::KeywordLike);
-                IriUse {
-                    iri: Arc::from(s),
-                    span,
-                    form: Form::Iri,
-                }
-            }
+            IriOr::Iri(iri, form) => return IriUse { iri, span, form },
+            IriOr::Null => self.drop(span, null_reason(s)),
+            IriOr::Refused => {}
+        }
+        // What is written may be an IRI: the node gets a keyword, which
+        // converts to nothing, as a keyword-like `@id` does.
+        IriUse {
+            iri: Arc::from("@null"),
+            span,
+            form: Form::Iri,
         }
     }
 

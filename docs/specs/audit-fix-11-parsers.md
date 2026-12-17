@@ -1,6 +1,13 @@
 # Audit fix 11: the readers (JSON-LD, RDF/XML, OWL, SPARQL)
 
-Status: planned. Tickets:
+Status: tickets 01-18 and the close-out (21) done on
+`fix/audit-11-parsers`; ticket 19 closed unbuilt by ticket 18's gate;
+ticket 20 is not built and is its own PR after PR 12 (decision D8(a)).
+The 31 findings are closed. The duplicate row `A1/S2/S2-9` (ticket 10,
+step 2) stays open, and so does issue #217: the x86 keystroke is 15.6 ms
+against 10 ms.
+The departures from this plan, the follow-ups, the open points, the
+checks and the benchmark against `main` are in the tickets README:
 [../tickets/audit-fix-11-parsers/](../tickets/audit-fix-11-parsers/README.md).
 PR 11 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation

@@ -579,19 +579,11 @@ fn fixes_object(attr: &xml::Attr<'_>) -> bool {
         return false;
     }
     if n.ns() == Some(RDF) {
+        let local = n.local();
         return !matches!(
-            n.local(),
-            "ID" | "about"
-                | "parseType"
-                | "version"
-                | "annotation"
-                | "annotationNodeID"
-                | "aboutEach"
-                | "aboutEachPrefix"
-                | "bagID"
-                | "li"
-                | "RDF"
-        );
+            local,
+            "ID" | "about" | "parseType" | "version" | "annotation" | "annotationNodeID"
+        ) && !super::grammar::NOT_ATTRIBUTES.contains(&local);
     }
     true
 }

@@ -74,10 +74,11 @@ pub(crate) enum DropReason {
     /// A key the active context does not define: not a term, a compact IRI,
     /// an absolute IRI or a keyword, and no `@vocab` to map it.
     UndefinedTerm,
-    /// A key whose term the context maps to `null`, on purpose.
+    /// A key, a type or a `@vocab`-coerced value that is a term the context
+    /// maps to `null`, on purpose.
     NullTerm,
-    /// A key, `@id` or `@type` value of the form `@word` that is not a
-    /// keyword (reserved, so ignored).
+    /// A key, `@id` or type of the form `@word` that is not a keyword
+    /// (reserved, so ignored).
     KeywordLike,
     /// An IRI (an `@id`, a type, a datatype, a key or a graph name) that is
     /// not a well-formed absolute IRI: the triples it is in are dropped.
@@ -160,10 +161,15 @@ pub(crate) fn parse_document_with(
         let mut processor = context::Processor::with_cache(loader, cache);
         let expanded = expand::expand(text, root, base, &mut processor);
         parsed.errors.extend(expanded.errors);
+        let left_out = processor.take_errors();
+        parsed
+            .errors
+            .extend(left_out.iter().map(context::ContextError::to_syntax_error));
         parsed.errors.extend(processor.take_warnings());
         dropped = expanded.dropped;
         used_terms = expanded.used_terms;
         index = expanded.index;
+        index.left_out = left_out.iter().map(|e| e.span).collect();
         to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped);
     }
     // The same scoped context can fail at each use: report each error once.
@@ -656,6 +662,340 @@ mod tests {
         assert_eq!(got.len(), 12, "{got:?}");
     }
 
+    /// Node Map Generation, 6.9: one node (an `@id` in one graph) with two
+    /// different `@index` values is the error "conflicting indexes", at the
+    /// second value. `@index` gives no triple, so the triples stay.
+    #[test]
+    fn conflicting_indexes_for_one_node_are_an_error() {
+        const INDEXED: &str =
+            r#""@context": {"c": {"@id": "urn:c", "@container": "@index"}}, "@id": "urn:x""#;
+        let conflicts = |text: &str| -> Vec<String> {
+            let p = parse(text, None, &NoNetwork::default());
+            for e in &p.errors {
+                assert_eq!((e.code, e.severity), ("jsonld-context", Error), "{text}");
+                assert!(e.message().starts_with("conflicting indexes: "), "{e:?}");
+            }
+            assert!(!p.triples.is_empty(), "{text}");
+            p.errors
+                .iter()
+                .map(|e| at(text, e.span).to_string())
+                .collect()
+        };
+        for (text, want) in [
+            // The audit's document: two descriptions of one node.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2}]"#.to_string(),
+                vec!["b"],
+            ),
+            // The same index again, written another way; two nodes.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"\u0061","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:t","@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            // Each later value that differs from the first.
+            (
+                r#"[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2},{"@id":"urn:s","@index":"a","urn:p":3},{"@id":"urn:s","@index":"c","urn:p":4}]"#.to_string(),
+                vec!["b", "c"],
+            ),
+            // A blank node with a label is one node; without, two.
+            (
+                r#"[{"@id":"_:n","@index":"a","urn:p":1},{"@id":"_:n","@index":"b","urn:p":2}]"#.to_string(),
+                vec!["b"],
+            ),
+            (
+                r#"[{"@index":"a","urn:p":1},{"@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            // The same `@id` in two graphs is two nodes of the node map.
+            (
+                r#"[{"@id":"urn:g","@graph":[{"@id":"urn:s","@index":"a","urn:p":1}]},{"@id":"urn:s","@index":"b","urn:p":2}]"#.to_string(),
+                vec![],
+            ),
+            (
+                r#"[{"@id":"urn:g","@graph":[{"@id":"urn:s","@index":"a","urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2}]}]"#.to_string(),
+                vec!["b"],
+            ),
+            // An index container gives each item its key, unless the item
+            // has an `@index` (the W3C flatten test e001 is the first).
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": {{"@id": "urn:s"}}, "B": {{"@id": "urn:s"}}}}}}"#),
+                vec!["B"],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": {{"@id": "urn:s"}}, "B": {{"@id": "urn:s", "@index": "A"}}}}}}"#),
+                vec![],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "c": {{"A": [{{"@id": "urn:s"}}, {{"@id": "urn:s"}}], "B": {{"@id": "urn:t"}}}}}}"#),
+                vec![],
+            ),
+            (
+                format!(r#"{{{INDEXED}, "@index": "x", "c": {{"x": {{"@id": "urn:x"}}, "y": {{"@id": "urn:x"}}}}}}"#),
+                vec!["y"],
+            ),
+        ] {
+            assert_eq!(conflicts(&text), want, "{text}");
+        }
+        // The errors of a document stay in the order of the text.
+        let text = r#"[{"@id":"urn:s","@index":"a","@context":{"t":5},"urn:p":1},{"@id":"urn:s","@index":"b","urn:p":2},{"@context":{"u":5}}]"#;
+        let p = parse(text, None, &NoNetwork::default());
+        let got: Vec<_> = p.errors.iter().map(|e| at(text, e.span)).collect();
+        assert_eq!(got, ["t", "b", "u"]);
+    }
+
+    /// A document of `ids` node references, each a compact IRI of its own
+    /// under one namespace of 8 KiB that no other test names (`tag`), and
+    /// the IRI of each.
+    fn long_namespace(ids: usize, tag: &str) -> (String, Vec<String>) {
+        let unique = format!(
+            "{tag}{:x}{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let ns = format!("http://example.org/{unique}/{}/", "n".repeat(8 * 1024));
+        let refs: Vec<String> = (0..ids)
+            .map(|i| format!(r#"{{"@id":"ex:{i:05}"}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"@context":{{"ex":"{ns}"}},"@id":"urn:s","urn:p":[{}]}}"#,
+            refs.join(",")
+        );
+        (text, (0..ids).map(|i| format!("{ns}{i:05}")).collect())
+    }
+
+    /// The IRIs one parse makes are bounded by its text, as in RDF/XML and
+    /// OWL: a long namespace with many short compact IRIs does not make
+    /// the parse (or the interner, for good) keep a copy of the namespace
+    /// per IRI past [`crate::syntax::IRI_BYTES_PER_BYTE`]. The audit's
+    /// document, larger: 20,000 ids under 8 KiB.
+    #[test]
+    fn expanded_iris_a_parse_makes_are_bounded() {
+        use crate::syntax::{IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES};
+        let (text, iris) = long_namespace(20_000, "bounded");
+        let d = parse_document(&text, None, &NoNetwork::default());
+        let kept: Vec<&String> = iris.iter().filter(|i| Iri::get(i).is_some()).collect();
+        let kept_bytes: usize = kept.iter().map(|i| i.len()).sum();
+        let unbounded: usize = iris.iter().map(String::len).sum();
+        let budget = text.len() * IRI_BYTES_PER_BYTE + MIN_IRI_BYTES;
+        eprintln!(
+            "text {} bytes; {} of {} IRIs kept, {kept_bytes} bytes (budget {budget}, unbounded {unbounded})",
+            text.len(),
+            kept.len(),
+            iris.len()
+        );
+        assert!(kept_bytes <= budget, "{kept_bytes} > {budget}");
+        assert!(!kept.is_empty() && kept.len() < iris.len());
+        // One error, at the first IRI that is refused; what is refused
+        // gives no triple and is no "term mapped to null".
+        let p = &d.parsed;
+        assert_eq!(p.triples.len(), kept.len());
+        assert_eq!(
+            p.errors.len(),
+            1,
+            "{:?}",
+            &p.errors[..p.errors.len().min(3)]
+        );
+        assert_eq!(p.errors[0].code, "jsonld-context");
+        assert!(p.errors[0].message().contains("bytes per byte of text"));
+        assert_eq!(at(&text, p.errors[0].span), format!("ex:{:05}", kept.len()));
+        let findings = lint::dropped(&text, &d.dropped, &d.index);
+        assert_eq!(findings, []);
+        // A second parse makes no more.
+        let again = parse(&text, None, &NoNetwork::default());
+        assert_eq!(&again, p);
+
+        // The same under a long base: each relative `@id` resolved against
+        // it is a string of the base's length.
+        let (text, iris) = long_namespace(20_000, "base");
+        let text = text
+            .replacen(r#"{"ex":""#, r#"{"@base":""#, 1)
+            .replace(r#""@id":"ex:"#, r#""@id":""#);
+        let p = parse(&text, None, &NoNetwork::default());
+        let kept = iris.iter().filter(|i| Iri::get(i).is_some()).count();
+        assert!(kept > 0 && kept * iris[0].len() <= budget, "{kept}");
+        assert_eq!((p.triples.len(), p.errors.len()), (kept, 1));
+        // One relative IRI used 20,000 times is resolved once: it is one
+        // IRI, far under the budget, however long the base.
+        let base = format!("http://example.org/{}/", "b".repeat(300));
+        let text = format!(
+            r#"{{"@context":{{"@base":"{base}"}},"@id":"s","urn:p":[{}]}}"#,
+            vec![r#"{"@id":"o"}"#; 20_000].join(",")
+        );
+        let p = parse(&text, None, &NoNetwork::default());
+        assert_eq!((p.triples.len(), p.errors.len()), (20_000, 0));
+    }
+
+    /// What such a parse allocates is in proportion to its text: twice the
+    /// ids, at most 2.2 times the bytes. And a document with short
+    /// namespaces (the bench's people) is far under the budget: no error,
+    /// every triple.
+    #[test]
+    fn the_iris_of_a_parse_are_made_in_proportion_to_its_text() {
+        use crate::owx::timing::work::{counted, doubles};
+        doubles("ids under a long namespace", 10_000, |n| {
+            let (text, _) = long_namespace(n, &format!("linear{n}"));
+            let (p, work) = counted(|| parse(&text, None, &NoNetwork::default()));
+            assert_eq!(p.errors.len(), 1);
+            work
+        });
+        let people = people_jsonld(30_000, "");
+        let p = parse(&people, Some(BASE), &NoNetwork::default());
+        assert!(p.errors.is_empty(), "{:?}", &p.errors[..1]);
+        assert_eq!(p.triples.len(), 23_984);
+    }
+
+    /// An `@id` that expands to nothing gives no node, and its one drop:
+    /// a term mapped to `null` (also one written as an absolute IRI, or
+    /// one that is no IRI at all), and an IRI over the parse's budget.
+    #[test]
+    fn an_id_that_expands_to_nothing_is_no_node() {
+        use DropReason::*;
+        for (text, want) in [
+            (
+                r#"{"@context": {"urn:gone": null, "p": {"@id": "urn:p", "@type": "@vocab"}}, "@id": "urn:s", "p": "urn:gone"}"#,
+                [("urn:gone", NullTerm)],
+            ),
+            (
+                r#"{"@context": {"urn:go ne": null, "p": {"@id": "urn:p", "@type": "@vocab"}}, "@id": "urn:s", "p": "urn:go ne"}"#,
+                [("urn:go ne", NullTerm)],
+            ),
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            let got: Vec<_> = d
+                .dropped
+                .iter()
+                .map(|x| (at(text, x.span), x.reason))
+                .collect();
+            assert_eq!(got, want, "{text}");
+            assert_eq!(d.parsed.triples.len(), 0, "{text}");
+        }
+        // Past the budget, the refused ids are one error, and no drop.
+        let (text, _) = long_namespace(2_000, "refused-id");
+        let d = parse_document(&text, None, &NoNetwork::default());
+        assert_eq!(d.parsed.errors.len(), 1);
+        assert_eq!(d.dropped, []);
+    }
+
+    /// A property-valued index and the keys of index and language maps
+    /// make no copy of an IRI per item or per key: the bytes a parse
+    /// allocates do not grow with the length of the namespace, whether one
+    /// map has many items or many maps have one. Past the IRI budget, a
+    /// new index property is refused like any new IRI.
+    #[test]
+    fn index_and_language_maps_copy_no_iri_per_item() {
+        use crate::owx::timing::work::counted;
+        let n = 2_000;
+        let context = |ns: &str, index: &str| {
+            format!(
+                r#""@context": {{"ex": "{ns}", "by": "ex:by", "p": {{"@id": "ex:p", "@container": "@index", "@index": "{index}"}}, "l": {{"@id": "ex:l", "@container": "@language"}}}}"#
+            )
+        };
+        let one_map = |ns: &str| {
+            let items: Vec<_> = (0..n)
+                .map(|i| format!(r#""ex:k{i}": {{"@id": "urn:o{i}"}}"#))
+                .collect();
+            format!(
+                r#"{{{}, "@id": "urn:s", "p": {{{}}}}}"#,
+                context(ns, "ex:by"),
+                items.join(",")
+            )
+        };
+        let many_maps = |ns: &str| {
+            let nodes: Vec<_> = (0..n)
+                .map(|i| {
+                    format!(r#"{{"@id": "urn:s{i}", "p": {{"ex:k{i}": {{"@id": "urn:o{i}"}}}}}}"#)
+                })
+                .collect();
+            format!(
+                r#"{{{}, "@graph": [{}]}}"#,
+                context(ns, "by"),
+                nodes.join(",")
+            )
+        };
+        let languages = |ns: &str| {
+            let keys: Vec<_> = (0..n).map(|i| format!(r#""ex:k{i}": "x""#)).collect();
+            format!(
+                r#"{{{}, "@id": "urn:s", "l": {{{}}}}}"#,
+                context(ns, "by"),
+                keys.join(",")
+            )
+        };
+        let short = "http://example.org/".to_string();
+        let long = format!("http://example.org/{}/", "n".repeat(8 * 1024));
+        let bytes = |text: &str| {
+            // A first parse interns the IRIs.
+            drop(parse(text, None, &NoNetwork::default()));
+            counted(|| parse(text, None, &NoNetwork::default())).1.bytes
+        };
+        for (what, doc) in [
+            ("one index map", &one_map as &dyn Fn(&str) -> String),
+            ("many index maps", &many_maps),
+            ("a language map", &languages),
+        ] {
+            let (a, b) = (bytes(&doc(&short)), bytes(&doc(&long)));
+            assert!(
+                b < a + 32 * long.len() as u64,
+                "{what}: {b} bytes under the long namespace, {a} under the short"
+            );
+        }
+        // Many maps whose index property is no term: its IRI is made once
+        // per context, as a term's is, so no more bytes than with a term.
+        let terms = many_maps(&long);
+        let text = terms.replacen(r#""@index": "by""#, r#""@index": "ex:by""#, 1);
+        let p = parse(&text, None, &NoNetwork::default());
+        assert!(p.errors.is_empty(), "{:?}", p.errors.first());
+        let (a, b) = (bytes(&terms), bytes(&text));
+        assert!(b < a + 32 * long.len() as u64, "{b} bytes, {a} with a term");
+    }
+
+    /// A term that starts with `@` but has no keyword form (`@1`) can
+    /// alias `@none` in a language or index map. And a map with no key
+    /// that needs the index property does not expand it: empty maps under
+    /// a long namespace spend none of the IRI budget.
+    #[test]
+    fn index_and_language_maps_read_none_as_written() {
+        let triples = |text: &str| -> Vec<String> {
+            let p = parse(text, None, &NoNetwork::default());
+            assert!(
+                p.errors.is_empty(),
+                "{}: {:?}",
+                &text[..text.len().min(200)],
+                p.errors
+            );
+            p.triples
+                .iter()
+                .map(|t| format!("{:?} {} {:?}", t.s, t.p, t.o))
+                .collect()
+        };
+        let text = r#"{"@context": {"@1": "@none", "l": {"@id": "http://example.org/l", "@container": "@language"}}, "@id": "urn:s", "l": {"@1": "hello"}}"#;
+        let got = triples(text);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("\"hello\"") && got[0].contains("lang: None"),
+            "{got:?}"
+        );
+        let text = r#"{"@context": {"@1": "@none", "p": {"@id": "http://example.org/p", "@container": "@index", "@index": "http://example.org/by"}}, "@id": "urn:s", "p": {"@1": {"@id": "urn:o"}}}"#;
+        let got = triples(text);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("http://example.org/p"), "{got:?}");
+        let long = format!("http://example.org/{}/", "n".repeat(8 * 1024));
+        let nodes: Vec<_> = (0..2_000)
+            .map(|i| format!(r#"{{"@id": "urn:s{i}", "p": {{}}}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"@context": {{"ex": "{long}", "p": {{"@id": "urn:p", "@container": "@index", "@index": "ex:by"}}}}, "@graph": [{}]}}"#,
+            nodes.join(",")
+        );
+        assert_eq!(triples(&text), [""; 0]);
+    }
+
     #[test]
     fn what_json_ld_drops_is_recorded() {
         let text = r#"{
@@ -788,6 +1128,210 @@ mod tests {
         assert_eq!(errors(text, &p), [("jsonld-context", "T")]);
     }
 
+    /// The keys of `d` dropped as undefined, as written.
+    fn undefined<'t>(text: &'t str, d: &Document) -> Vec<&'t str> {
+        d.dropped
+            .iter()
+            .filter(|d| d.reason == DropReason::UndefinedTerm)
+            .map(|d| at(text, d.span))
+            .collect()
+    }
+
+    #[test]
+    fn a_half_typed_member_of_a_term_definition_is_only_a_json_error() {
+        for half in [r#""@ty""#, r#""@ty":"#, r#""@type""#, r#""x""#] {
+            let text = format!(
+                r#"{{"@context": {{"ex": "http://example.org/", "name": {{"@id": "ex:name", {half}}}}}, "@id": "ex:a", "name": "A"}}"#
+            );
+            let d = parse_document(&text, None, &NoNetwork::default());
+            let codes: Vec<_> = d.parsed.errors.iter().map(|e| e.code).collect();
+            assert_eq!(codes, ["json-syntax"], "{text}: {:?}", d.parsed.errors);
+            assert_eq!(undefined(&text, &d), [""; 0], "{text}");
+            assert_eq!(d.parsed.triples.len(), 1, "{text}");
+        }
+        // The same in the one definition `@type` may have.
+        let text = r#"{"@context": {"@type": {"@container": "@set", "@pro"}}, "@id": "urn:a", "@type": "urn:T"}"#;
+        let d = parse_document(text, None, &NoNetwork::default());
+        let codes: Vec<_> = d.parsed.errors.iter().map(|e| e.code).collect();
+        assert_eq!(codes, ["json-syntax"], "{:?}", d.parsed.errors);
+    }
+
+    /// A context with one wrong term definition, `new`, among right ones,
+    /// and a node that uses the right ones.
+    fn with_definition(new: &str) -> String {
+        format!(
+            r#"{{"@context": {{"ex": "http://example.org/", "name": "ex:name", "knows": {{"@id": "ex:knows", "@type": "@id"}}, {new}}}, "@id": "ex:a", "name": "A", "knows": "ex:b"}}"#
+        )
+    }
+
+    /// A cycle of term definitions is one error, at the term it returns
+    /// to: every term on it is left out, as if not written, and a term
+    /// defined by an earlier context keeps that definition.
+    #[test]
+    fn a_cycle_of_terms_is_one_error_and_defines_none_of_them() {
+        let predicates = |p: &Parsed| -> Vec<String> {
+            let mut t: Vec<String> = p.triples.iter().map(|t| t.p.to_string()).collect();
+            t.sort();
+            t
+        };
+        for (text, want) in [
+            (
+                r#"{"@context": {"a": "b", "b": "a", "c": "http://example.org/c"}, "@id": "urn:s", "a": 1, "b": 2, "c": 3}"#,
+                vec!["http://example.org/c"],
+            ),
+            (
+                r#"{"@context": {"a": "b", "b": "c", "c": "a", "d": "http://example.org/d"}, "@id": "urn:s", "a": 1, "d": 4}"#,
+                vec!["http://example.org/d"],
+            ),
+            (
+                r#"{"@context": {"@vocab": "http://example.org/", "a": "b", "b": "a"}, "@id": "urn:s", "a": 1, "b": 2}"#,
+                vec!["http://example.org/a", "http://example.org/b"],
+            ),
+            (
+                r#"{"@context": [{"a": "http://example.org/"}, {"a": "a:x"}], "@id": "urn:s", "a:y": 1}"#,
+                vec!["http://example.org/y"],
+            ),
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            let got = errors(text, &d.parsed);
+            assert_eq!(got.len(), 1, "{text}: {:?}", d.parsed.errors);
+            assert_eq!(got[0].1, "a", "{text}");
+            assert_eq!(predicates(&d.parsed), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_bad_term_definition_leaves_the_others_defined() {
+        let good = parse(
+            &with_definition(r#""age": "ex:age""#),
+            None,
+            &NoNetwork::default(),
+        );
+        assert!(good.errors.is_empty(), "{:?}", good.errors);
+        let triples = |p: &Parsed| -> Vec<String> {
+            let mut t: Vec<String> = p
+                .triples
+                .iter()
+                .map(|t| format!("{:?} {:?} {:?}", t.s, t.p, t.o))
+                .collect();
+            t.sort();
+            t
+        };
+        for (new, at_key) in [
+            (r#""age": """#, "age"),
+            (r#""age": "e""#, "age"),
+            (r#""age": {}"#, "age"),
+            (r#""age": {"@id": ""}"#, "age"),
+            (r#""age": {"@id": "ex:age", "@container": "@l"}"#, "age"),
+            // A scoped context is wrong as a whole, at its term in error.
+            (r#""age": {"@id": "ex:age", "@context": {"x": 5}}"#, "x"),
+            (r#""age": 5"#, "age"),
+            (r#""": "ex:x""#, ""),
+            (r#""@id": "ex:x""#, "@id"),
+        ] {
+            let text = with_definition(new);
+            let d = parse_document(&text, None, &NoNetwork::default());
+            assert_eq!(
+                errors(&text, &d.parsed),
+                [("jsonld-context", at_key)],
+                "{text}: {:?}",
+                d.parsed.errors
+            );
+            assert_eq!(undefined(&text, &d), [""; 0], "{text}");
+            assert_eq!(triples(&d.parsed), triples(&good), "{text}");
+        }
+        // A term in error before and after one that names it: one error,
+        // at the term in error, and the other terms are defined.
+        for text in [
+            r#"{"@context": {"ex": 5, "name": "ex:name", "label": "http://example.org/label"}, "@id": "urn:a", "name": "A", "label": "L"}"#,
+            r#"{"@context": {"label": "http://example.org/label", "name": "ex:name", "ex": 5}, "@id": "urn:a", "name": "A", "label": "L"}"#,
+        ] {
+            let d = parse_document(text, None, &NoNetwork::default());
+            assert_eq!(
+                errors(text, &d.parsed),
+                [("jsonld-context", "ex")],
+                "{text}"
+            );
+            assert_eq!(undefined(text, &d), [""; 0], "{text}");
+            assert_eq!(d.parsed.triples.len(), 2, "{text}");
+        }
+        // A context of another document still fails as a whole.
+        let loader = NoNetwork::default().with(
+            "http://example.com/ctx",
+            r#"{"@context": {"name": "http://example.org/name", "age": 5}}"#,
+        );
+        let text = r#"{"@context": "http://example.com/ctx", "@id": "urn:a", "name": "A"}"#;
+        let d = parse_document(text, None, &loader);
+        assert_eq!(
+            errors(text, &d.parsed),
+            [("jsonld-context", "http://example.com/ctx")]
+        );
+        assert_eq!(undefined(text, &d), ["name"]);
+    }
+
+    /// A context typed one character at a time, after the node that uses
+    /// its terms: at every cut, a term whose definition is already
+    /// complete is defined (its key is not dropped as undefined), and the
+    /// only context error is at the definition being typed.
+    #[test]
+    fn typing_a_context_never_undefines_a_finished_term() {
+        let node = r#"{"@id": "http://example.org/a", "name": "A", "knows": "ex:b", "age": 4, "label": "L", "nick": "N", "member": {"@id": "http://example.org/m"}, "@context": {"#;
+        let terms = [
+            ("ex", r#""ex": "http://example.org/""#),
+            ("name", r#""name": "ex:name""#),
+            ("knows", r#""knows": {"@id": "ex:knows", "@type": "@id"}"#),
+            (
+                "age",
+                r#""age": {"@id": "ex:age", "@type": "http://www.w3.org/2001/XMLSchema#integer"}"#,
+            ),
+            (
+                "label",
+                r#""label": {"@id": "ex:label", "@language": "en", "@container": "@set"}"#,
+            ),
+            (
+                "nick",
+                r#""nick": {"@id": "ex:nick", "@context": {"x": "ex:x"}}"#,
+            ),
+            (
+                "member",
+                r#""member": {"@reverse": "ex:member", "@protected": true}"#,
+            ),
+        ];
+        let mut text = node.to_string();
+        // Where each term's definition ends.
+        let mut ends = Vec::new();
+        for (term, definition) in terms {
+            ends.push((term, text.len(), text.len() + definition.len()));
+            text.push_str(definition);
+            text.push_str(", ");
+        }
+        text.truncate(text.len() - 2);
+        text.push_str("}}");
+        let whole = parse_document(&text, None, &NoNetwork::default());
+        assert!(whole.parsed.errors.is_empty(), "{:?}", whole.parsed.errors);
+        assert_eq!(whole.parsed.triples.len(), 6);
+        for cut in node.len()..text.len() {
+            let typed = &text[..cut];
+            let d = parse_document(typed, None, &NoNetwork::default());
+            let undefined = undefined(typed, &d);
+            for (term, _, end) in &ends {
+                assert!(
+                    *end > cut || !undefined.contains(term),
+                    "{term} is undefined in {typed}"
+                );
+            }
+            // Where the definition being typed starts.
+            let typing = ends.iter().find(|(_, _, end)| *end > cut);
+            let typing = typing.map_or(usize::MAX, |(_, start, _)| *start);
+            for e in &d.parsed.errors {
+                assert!(
+                    e.code == "json-syntax" || e.span.start as usize >= typing,
+                    "{e:?} in {typed}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn expansion_errors_carry_the_w3c_code() {
         let text = r#"{"@id": 5, "http://ex.org/p": {"@value": "x", "@language": "en", "@type": "http://t/"}}"#;
@@ -832,6 +1376,13 @@ mod tests {
             got,
             [
                 ("jsonld-context", Error, "a", "invalid term definition"),
+                // Processing went on after `"a": 5`.
+                (
+                    "jsonld-context",
+                    Warning,
+                    "@b",
+                    "\"@b\" looks like a keyword, so it is ignored as a term"
+                ),
                 (
                     "jsonld-context",
                     Error,
@@ -840,16 +1391,7 @@ mod tests {
                 ),
             ]
         );
-        assert!(p.errors[1].message().contains("imports.network"));
-        // Processing stopped at `"a": 5` before `"@b"`; alone, `"@b"` is a
-        // warning.
-        let text = r#"{"@context": {"@b": "http://x/"}}"#;
-        let p = parse(text, None, &NoNetwork::default());
-        assert_eq!(p.errors.len(), 1);
-        assert_eq!(
-            (p.errors[0].severity, p.errors[0].span),
-            (Warning, Span::new(15, 17))
-        );
+        assert!(p.errors[2].message().contains("imports.network"));
     }
 
     #[test]
@@ -950,6 +1492,195 @@ mod tests {
         // 2.4x on a quiet machine. CI runs this alone (the `timing_` step),
         // so other tests do not load it.
         assert!(jt <= tt * 4, "JSON-LD {jt:?} vs Turtle {tt:?}");
+    }
+
+    /// Issue #217, the measuring device: what each stage of the JSON-LD
+    /// parse of the 30,000-line bench document allocates, and then what a
+    /// keystroke in it does besides the parse. The allocation counts are
+    /// the same on every machine (the lib tests' counter,
+    /// `owx::timing::work`); the times are this machine's, the best of
+    /// seven, and are printed only. The stages are those of
+    /// [`parse_document_with`], one after another, and they sum to the
+    /// whole: that is all this asserts. Expansion builds the source index
+    /// in the same walk, so the two are one stage. The last line is the
+    /// most a JSON reader that borrowed its strings could save: every key,
+    /// string and number of the tree allocated and freed once.
+    ///
+    /// Read it with `cargo test --release --lib the_stages_of -- --nocapture`.
+    #[test]
+    fn the_stages_of_a_30000_line_parse_are_counted() {
+        use crate::analysis::{Analysis, Encoding};
+        use crate::features::diagnostics::diagnostics;
+        use crate::knowledge::{Knowledge, Source};
+        use crate::owx::timing::work::{Work, counted};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let text = people_jsonld(30_000, "");
+        let (loader, cache) = (NoNetwork::default(), context::ContextCache::new());
+        // A first parse interns the IRIs: the counts then do not depend on
+        // what other tests interned.
+        drop(parse_document_with(&text, Some(BASE), &loader, &cache));
+        let best = |f: &mut dyn FnMut()| {
+            (0..7)
+                .map(|_| {
+                    let start = Instant::now();
+                    f();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let mut rows: Vec<(&str, Work, Duration)> = Vec::new();
+
+        // The stages of `parse_document_with`, as it runs them.
+        let (doc, work) = counted(|| json::parse(&text));
+        rows.push(("JSON reader", work, best(&mut || drop(json::parse(&text)))));
+        let root = doc.root.as_ref().expect("a root");
+        let expand = || {
+            let mut parsed = Parsed {
+                syntax: Syntax::JsonLd,
+                document_base: Some(BASE.to_string()),
+                ..Parsed::default()
+            };
+            let mut processor = context::Processor::with_cache(&loader, &cache);
+            let mut expanded = expand::expand(&text, root, Some(BASE), &mut processor);
+            parsed.errors.append(&mut expanded.errors);
+            let left_out = processor.take_errors();
+            parsed
+                .errors
+                .extend(left_out.iter().map(context::ContextError::to_syntax_error));
+            parsed.errors.extend(processor.take_warnings());
+            (parsed, expanded)
+        };
+        let ((mut parsed, mut expanded), work) = counted(expand);
+        rows.push((
+            "expansion and source index",
+            work,
+            best(&mut || drop(expand())),
+        ));
+        let mut dropped = std::mem::take(&mut expanded.dropped);
+        let ((), work) = counted(|| to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped));
+        let time = best(&mut || {
+            let (mut parsed, mut dropped) = (Parsed::default(), Vec::new());
+            to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped);
+        });
+        rows.push(("RDF conversion", work, time));
+        let mut used_terms = std::mem::take(&mut expanded.used_terms);
+        let ((), work) = counted(|| {
+            let mut seen = rustc_hash::FxHashSet::default();
+            parsed
+                .errors
+                .retain(|e| seen.insert((e.span, e.message().to_string())));
+            parsed.errors.sort_by_key(|e| (e.span.start, e.span.end));
+            dropped.sort_unstable_by_key(|d| (d.span.start, d.span.end, d.reason));
+            dropped.dedup();
+            used_terms.sort_unstable_by_key(|u| (u.span.start, u.span.end));
+            used_terms.dedup();
+        });
+        rows.push(("sorting what is recorded", work, Duration::ZERO));
+        let (whole, whole_work) =
+            counted(|| parse_document_with(&text, Some(BASE), &loader, &cache));
+        let whole_time =
+            best(&mut || drop(parse_document_with(&text, Some(BASE), &loader, &cache)));
+        assert_eq!(whole.parsed.triples.len(), parsed.triples.len());
+        let sum = |f: fn(&Work) -> u64| rows.iter().map(|(_, w, _)| f(w)).sum::<u64>();
+        assert_eq!(
+            (sum(|w| w.allocations), sum(|w| w.bytes)),
+            (whole_work.allocations, whole_work.bytes),
+            "{rows:?}"
+        );
+        rows.push((
+            "the parse (jsonld::parse_document_with)",
+            whole_work,
+            whole_time,
+        ));
+
+        // A keystroke: the analysis (the parse, the lines, the facts), the
+        // workspace's knowledge, the diagnostics; over the analysis of the
+        // text before the edit, as the server holds it.
+        let uri = "file:///bench/stages.jsonld";
+        let analyse = |text: &str| {
+            Arc::new(Analysis::with_loader(
+                uri.to_string(),
+                text,
+                Arc::new(crate::syntax::PrefixMap::default()),
+                true,
+                Syntax::JsonLd,
+                &loader,
+            ))
+        };
+        let mut k = Knowledge::default();
+        let before = analyse(&text);
+        k.set(uri, Source::Open, before.clone());
+        drop(diagnostics(&before, &k, Encoding::Utf16));
+        let edited = text.replacen("\"Person 7\"", "\"Person 7x\"", 1);
+        assert_ne!(edited, text);
+        let (a, work) = counted(|| analyse(&edited));
+        rows.push((
+            "keystroke: analysis",
+            work,
+            best(&mut || drop(analyse(&edited))),
+        ));
+        let ((), work) = counted(|| k.set(uri, Source::Open, a.clone()));
+        // Timed as half of a set back to the text before and a set to the
+        // edit, which do as much.
+        let time = best(&mut || {
+            k.set(uri, Source::Open, before.clone());
+            k.set(uri, Source::Open, a.clone());
+        });
+        rows.push(("keystroke: Knowledge::set", work, time / 2));
+        // The bench document's terms are described nowhere in this
+        // workspace: one information each, as in the bench.
+        let (found, work) = counted(|| diagnostics(&a, &k, Encoding::Utf16));
+        eprintln!("keystroke: {} diagnostics", found.len());
+        let time = best(&mut || drop(diagnostics(&a, &k, Encoding::Utf16)));
+        rows.push(("keystroke: diagnostics", work, time));
+
+        // What borrowed strings could save, at most.
+        fn strings<'j>(v: &'j json::Json, out: &mut Vec<&'j str>) {
+            match &v.value {
+                json::Value::String(s) | json::Value::Number(s) => out.push(s),
+                json::Value::Array(a) => a.items.iter().for_each(|i| strings(i, out)),
+                json::Value::Object(o) => o.members.iter().for_each(|m| {
+                    out.push(&m.key);
+                    strings(&m.value, out);
+                }),
+                _ => {}
+            }
+        }
+        let mut written = Vec::new();
+        strings(root, &mut written);
+        let copy = || {
+            written
+                .iter()
+                .map(|s| Box::from(*s))
+                .collect::<Vec<Box<str>>>()
+        };
+        let (copies, work) = counted(copy);
+        assert_eq!(work.allocations, copies.len() as u64 + 1);
+        rows.push((
+            "every key, string and number, copied once",
+            work,
+            best(&mut || drop(copy())),
+        ));
+
+        eprintln!(
+            "{} lines, {} bytes, {} triples",
+            text.lines().count(),
+            text.len(),
+            parsed.triples.len()
+        );
+        for (stage, work, time) in &rows {
+            let time = match time.is_zero() {
+                true => "not timed".to_string(),
+                false => format!("{time:?}"),
+            };
+            eprintln!(
+                "{stage}: {} allocations, {} bytes, {time}",
+                work.allocations, work.bytes
+            );
+        }
     }
 
     #[test]

@@ -67,7 +67,6 @@ use crate::layout::{
 };
 use crate::syntax::PrefixMap;
 use rustc_hash::{FxHashMap, FxHashSet};
-use spargebra::SparqlParser;
 
 /// The formatted text, or why it was not formatted.
 pub(super) fn format(
@@ -156,20 +155,12 @@ const PLACEHOLDER: &str = "urn:x-turtle-lsp:undeclared:0:";
 /// (`spargebra` takes a prologue only at the start).
 fn algebra(doc: &Document, prefixes: &PrefixMap, base: Option<&str>) -> Result<String, String> {
     let st = doc.structure();
-    let mut parser = SparqlParser::new();
-    if let Some(b) = base
-        && let Ok(p) = parser.clone().with_base_iri(b)
-    {
-        parser = p;
-    }
-    for (name, ns) in prefixes {
-        parser = match parser.clone().with_prefix(name, ns) {
-            Ok(p) => p,
-            Err(_) => parser
-                .with_prefix(name, PLACEHOLDER)
-                .map_err(|e| e.to_string())?,
-        };
-    }
+    // A refused prefix is used nowhere: a use is an error, and a document
+    // with errors is not formatted.
+    let (mut parser, _refused) = super::spargebra_input::parser_with(
+        base,
+        prefixes.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
     let mut text = doc.text().to_owned();
     if st.is_update
         && let Some(first) = st.operations.first()

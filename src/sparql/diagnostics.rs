@@ -6,15 +6,18 @@
 //! Every undeclared prefix is reported, on its prefixed name, and never as a
 //! syntax error: for the `spargebra` run each undeclared prefix name is bound
 //! to a placeholder namespace, so the parser does not stop at the first one
-//! and finds the syntax errors after them.
+//! and finds the syntax errors after them. A project prefix whose namespace
+//! the parser refuses is bound the same way and is an error at each use, as
+//! `query` refuses it: both set the parser up with
+//! [`parser_with`](super::spargebra_input::parser_with).
 
 use super::lexer::{Token, TokenKind, too_complex};
+use super::spargebra_input::parser_with;
 use super::structure::{GroupKind, PrefixSource, Select, Structure, reaches};
 use super::validate::{self, ErrorAt, ErrorKind};
 use super::{Diagnostic, Level};
 use crate::syntax::{PrefixMap, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
-use spargebra::SparqlParser;
 
 /// The namespace the `n`th undeclared prefix is bound to for the
 /// `spargebra` run (not built from the name, which need not be IRI text).
@@ -53,24 +56,39 @@ pub(super) fn diagnostics(
         }
     }
 
-    // Syntax, with the undeclared prefixes bound to placeholders.
-    let mut parser = SparqlParser::new();
+    // A project prefix whose namespace `spargebra` refuses is an error at
+    // each use, as the run refuses it.
+    let (mut parser, refused) =
+        parser_with(base, prefixes.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let mut refused_uses = Vec::new();
+    if !refused.is_empty() {
+        for r in &st.refs {
+            if r.prefix == Some(PrefixSource::External)
+                && let Some(p) = r.prefix_span()
+                && let name = &text[p.start as usize..p.end as usize - 1]
+                && refused.contains(&name)
+            {
+                refused_uses.push(syntax(
+                    r.span,
+                    format!(
+                        "SPARQL syntax error: the project prefix '{}' has the namespace <{}>, which is not a valid absolute IRI",
+                        shown(name),
+                        prefixes[name]
+                    ),
+                ));
+            }
+        }
+    }
+    // Syntax, with the refused and the undeclared prefixes bound to
+    // placeholders, so that the parser goes past them.
     #[cfg(test)]
     if let Some(k) = FUEL_PER_BYTE.get() {
         parser = parser.with_fuel_per_byte(k);
     }
-    if let Some(b) = base
-        && let Ok(p) = parser.clone().with_base_iri(b)
-    {
-        parser = p;
-    }
-    for (name, ns) in prefixes {
-        parser = match parser.clone().with_prefix(name, ns) {
-            Ok(p) => p,
-            Err(_) => parser
-                .with_prefix(name, placeholder(0))
-                .expect("placeholder namespace is an IRI"),
-        };
+    for name in refused {
+        parser = parser
+            .with_prefix(name, placeholder(0))
+            .expect("placeholder namespace is an IRI");
     }
     for (n, name) in undeclared.iter().enumerate() {
         parser = parser
@@ -83,22 +101,22 @@ pub(super) fn diagnostics(
     // given to it instead. One inside an operation, or after one with no `;`
     // between, stays for `spargebra` to report.
     let mut blanked: Option<(String, Vec<Token>)> = None;
-    if st.is_update {
-        // The operation last started before `s` (they are in text order)
-        // must have ended before it, by the `;` right after its span.
-        let ops = &st.operations;
-        let between = |s: &Span| {
-            let i = ops.partition_point(|o| o.keyword.start < s.start);
-            let Some(op) = i.checked_sub(1).map(|i| &ops[i]) else {
-                return false;
-            };
-            let after = tokens.partition_point(|t| t.span.start < op.span.end);
-            op.span.end <= s.start
-                && tokens[after..]
-                    .iter()
-                    .find(|t| t.kind != TokenKind::Comment)
-                    .is_some_and(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+    // The operation last started before `s` (they are in text order) must
+    // have ended before it, by the `;` right after its span.
+    let ops = &st.operations;
+    let between = |s: &Span| {
+        let i = ops.partition_point(|o| o.keyword.start < s.start);
+        let Some(op) = i.checked_sub(1).map(|i| &ops[i]) else {
+            return false;
         };
+        let after = tokens.partition_point(|t| t.span.start < op.span.end);
+        op.span.end <= s.start
+            && tokens[after..]
+                .iter()
+                .find(|t| t.kind != TokenKind::Comment)
+                .is_some_and(|t| t.kind == TokenKind::Punct && t.text(text) == ";")
+    };
+    if st.is_update {
         let declared: Vec<_> = st.prefixes.iter().filter(|p| between(&p.span)).collect();
         let spans: Vec<Span> = (declared.iter().map(|p| p.span))
             .chain(st.bases.iter().map(|b| b.span).filter(between))
@@ -130,10 +148,25 @@ pub(super) fn diagnostics(
         Some((t, toks)) => (t.as_str(), toks.as_slice()),
         None => (text, tokens),
     };
-    let structural: Vec<Diagnostic> = st
-        .errors
-        .iter()
+    // An IRI of a prologue that does not resolve is an error at the IRI, the
+    // first prologue's as a later one's (`spargebra` marks the token after
+    // it in the first, and is not given a later one).
+    let first_op = ops.first().map_or(u32::MAX, |o| o.keyword.start);
+    let prologue = |s: &Span| s.start < first_op || (st.is_update && between(s));
+    let unresolved = (st.prefixes.iter())
+        .filter(|p| p.resolved.is_none())
+        .map(|p| (p.span, p.iri_span))
+        .chain(
+            st.bases
+                .iter()
+                .filter(|b| !b.valid)
+                .map(|b| (b.span, b.iri_span)),
+        )
+        .filter(|(s, _)| prologue(s))
+        .map(|(_, iri)| syntax(iri, "SPARQL syntax error: IRI parsing failed".into()));
+    let structural: Vec<Diagnostic> = (st.errors.iter())
         .map(|(span, msg)| syntax(*span, msg.clone()))
+        .chain(unresolved)
         .collect();
     if let Some((span, message)) = too_complex(text, checked_tokens) {
         out.push(syntax(span, message));
@@ -156,15 +189,11 @@ pub(super) fn diagnostics(
                 }
             }
             ErrorKind::Syntax => {
-                let span = match e.at {
-                    ErrorAt::Token(s) => s,
-                    ErrorAt::End => end_span(text, tokens),
-                    ErrorAt::Unknown => unknown_span(text, tokens, &e.message),
-                };
+                let (span, message) = placed(text, tokens, &e);
                 // What the structure found first explains the error better
                 // (`spargebra` reports some checks at the end of a construct).
                 if !structural.iter().any(|d| d.span.start <= span.start) {
-                    out.push(syntax(span, syntax_message(text, span, &e)));
+                    out.push(syntax(span, message));
                 }
             }
         }
@@ -181,6 +210,7 @@ pub(super) fn diagnostics(
         ));
     }
     out.extend(structural);
+    out.extend(refused_uses);
 
     prefix_lints(st, &mut out);
     unbound_projections(text, st, &mut out);
@@ -200,6 +230,17 @@ fn syntax(span: Span, message: String) -> Diagnostic {
 // The fuel `spargebra` is given per byte in place of its own, for tests.
 #[cfg(test)]
 thread_local!(pub(super) static FUEL_PER_BYTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+
+/// Where the syntax error `e` of `text` (tokenized as `tokens`) is, and
+/// what it says in words.
+pub(crate) fn placed(text: &str, tokens: &[Token], e: &validate::SyntaxError) -> (Span, String) {
+    let span = match e.at {
+        ErrorAt::Token(s) => s,
+        ErrorAt::End => end_span(text, tokens),
+        ErrorAt::Unknown => unknown_span(text, tokens, &e.message),
+    };
+    (span, syntax_message(text, span, e))
+}
 
 fn syntax_message(text: &str, span: Span, e: &validate::SyntaxError) -> String {
     // `spargebra` ran out of fuel (vendor/spargebra/parse-fuel.patch).

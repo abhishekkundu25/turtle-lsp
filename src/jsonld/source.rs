@@ -22,7 +22,8 @@
 //! ([`Definition::origin`]).
 
 use super::context::{
-    ActiveContext, TermDefinition, has_keyword_form, is_absolute_iri, is_keyword,
+    ActiveContext, TermDefinition, compact_split, has_keyword_form, is_absolute_iri, is_blank_node,
+    is_keyword,
 };
 use super::json::{Json, Member, Object, Value};
 use crate::syntax::Span;
@@ -226,6 +227,9 @@ pub(crate) struct SourceIndex {
     /// A context of the document is not applied (it did not load, or it is
     /// invalid): any word may be defined there.
     pub(crate) context_failed: bool,
+    /// The keys of the term definitions left out in error, in a context
+    /// that is applied: the error is their report.
+    pub(crate) left_out: Vec<Span>,
 }
 
 impl SourceIndex {
@@ -396,23 +400,22 @@ impl Builder {
                 });
             }
         }
-        if let Some(colon) = s.find(':').filter(|&i| i > 0) {
-            let (prefix, suffix) = (&s[..colon], &s[colon + 1..]);
-            if prefix == "_" {
-                return Some(UseKind::BlankNode);
+        match compact_split(s) {
+            Some((prefix, _)) => {
+                if let Some(d) = ctx.term(prefix).filter(|d| d.prefix && d.iri.is_some()) {
+                    return Some(UseKind::Compact {
+                        prefix_len: prefix.len() as u32,
+                        prefix: self.define(prefix, d),
+                    });
+                }
+                if is_absolute_iri(s) {
+                    return Some(UseKind::Absolute);
+                }
             }
-            if suffix.starts_with("//") {
-                return Some(UseKind::Absolute);
-            }
-            if let Some(d) = ctx.term(prefix).filter(|d| d.prefix && d.iri.is_some()) {
-                return Some(UseKind::Compact {
-                    prefix_len: colon as u32,
-                    prefix: self.define(prefix, d),
-                });
-            }
-            if is_absolute_iri(s) {
-                return Some(UseKind::Absolute);
-            }
+            None if is_blank_node(s) => return Some(UseKind::BlankNode),
+            // `scheme://…`.
+            None if s.find(':').is_some_and(|i| i > 0) => return Some(UseKind::Absolute),
+            None => {}
         }
         if vocab && ctx.vocab().is_some() {
             return Some(UseKind::VocabRelative);
@@ -721,11 +724,9 @@ impl<'b, 'j> Walk<'b, 'j> {
     /// The definition of the prefix of `s` (`ex` for `ex:name`) when it has
     /// one that is not a scheme-like `//` or a blank node label.
     fn prefix(&mut self, s: &str) -> Target {
-        match s.find(':') {
-            Some(i) if i > 0 && &s[..i] != "_" && !s[i + 1..].starts_with("//") => {
-                self.resolve(&s[..i])
-            }
-            _ => Target::None,
+        match compact_split(s) {
+            Some((prefix, _)) => self.resolve(prefix),
+            None => Target::None,
         }
     }
 

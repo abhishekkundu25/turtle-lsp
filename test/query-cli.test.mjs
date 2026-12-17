@@ -168,6 +168,33 @@ test("query: a syntax error prints file:line:col and exits 2", (t) => {
   assert.match(inline.err, /^-e:1:25: /)
 })
 
+// A1/S2/S2-8: `check` and `query` set the parser up alike, so a setting
+// prefix the parser refuses is the same one error in both.
+test("query: a prefixes setting with a relative namespace is one readable error in check and in query", (t) => {
+  const ws = workspace(t, {
+    ".git/HEAD": "",
+    "turtle-lsp.json": '{"prefixes":{"rel":"rel/"}}\n',
+    "q.rq": "SELECT * WHERE { ?s rel:p ?o }\n",
+  })
+  const check = spawnSync(serverPath, ["check", "q.rq"], {
+    cwd: ws,
+    encoding: "utf8",
+    timeout: 60000,
+    env: { ...process.env, TURTLE_LSP_CACHE_DIR: path.join(ws, ".cache"), NO_COLOR: "1" },
+  })
+  assert.equal(check.status, 1, check.stdout + check.stderr)
+  const errors = check.stdout.split("\n").filter((l) => l.includes(": error["))
+  assert.equal(errors.length, 1, check.stdout)
+  assert.match(errors[0], /^q\.rq:1:21: error\[syntax\] /)
+  const r = query(ws, ["q.rq"])
+  assert.equal(r.code, 2)
+  assert.equal(r.out, "")
+  assert.match(r.err, /^q\.rq:1:21: /)
+  assert.doesNotMatch(r.err, /\['%'\]/)
+  const message = errors[0].replace(/^q\.rq:1:21: error\[syntax\] /, "")
+  assert.ok(message.startsWith(r.err.replace(/^q\.rq:1:21: /, "").trimEnd()), `${message}\n${r.err}`)
+})
+
 test("query: an UPDATE is not run", (t) => {
   const r = query(workspace(t), ["-e", "INSERT DATA { ex:a ex:b ex:c }"])
   assert.equal(r.code, 2)

@@ -12,9 +12,9 @@
 //! `rdf:li`, `xml:base`, `xml:lang`, and the RDF 1.2 terms `rdf:version`,
 //! `rdf:annotation`, `rdf:annotationNodeID` and `its:dir`:
 //! - `its:dir` is read only under `rdf:version="1.2"` or `"1.2-basic"`, as
-//!   RDF 1.2 XML Syntax 5.1.2 says and `oxrdfxml` does: on a property
-//!   element it gives its text that direction; on any element it gives the
-//!   direction of the property attributes below it;
+//!   RDF 1.2 XML Syntax 5.1.2 says and `oxrdfxml` does: on any element it
+//!   gives the text and the property attributes below it that direction,
+//!   and `its:dir=""` takes it away (decision D7(a));
 //! - `rdf:annotation`, `rdf:annotationNodeID` and `rdf:parseType="Triple"`
 //!   give triple terms under any version, or none. Their productions
 //!   (6.2.15 to 6.2.22) do not depend on it, and RDF 1.2 Concepts (1.10,
@@ -32,6 +32,7 @@
 //! - `xml:lang=""` means no language (RDF/XML 2.17); a relative `xml:base`
 //!   resolves against the base in scope (XML Base);
 //! - an empty `rdf:parseType="Literal"` is the empty XML literal;
+//! - `its:dir=""` takes the direction in scope away;
 //! - text split by a comment or a CDATA section is one literal;
 //! - an entity whose replacement text refers to an entity declared after
 //!   it, or holds markup (XML 1.0, 4.4.2 and 4.5; markup in content is
@@ -44,6 +45,11 @@
 //!   element;
 //! - whitespace, then a CDATA section or a comment, then text: the literal
 //!   is all of it; `oxrdfxml` drops the leading whitespace;
+//! - a comment in an XML literal is kept and a processing instruction is
+//!   written in canonical form (canonical XML with comments); `oxrdfxml`
+//!   drops the comment;
+//! - text takes the `its:dir` of an element around its property element
+//!   (RDF/XML 1.2, 5.1.2); `oxrdfxml` gives it no direction;
 //! - an entity declared twice: the first declaration binds (XML 1.0, 4.2);
 //!   `oxrdfxml` takes the last;
 //! - a parameter entity (`<!ENTITY % e ...>`) is no general entity, so
@@ -64,7 +70,9 @@
 //!
 //! On these, `oxrdfxml` reads the text without error and this parser
 //! reports one (pinned by `oxrdfxml_reads_what_this_parser_reports`):
-//! `rdf:bagID`; `rdf:annotation` with `rdf:annotationNodeID`, or either on
+//! `rdf:bagID`; `rdf:Description` as an attribute; an attribute on
+//! `rdf:RDF` other than `xml:`, `its:` and `rdf:version` (an error,
+//! decision 11-B); `rdf:annotation` with `rdf:annotationNodeID`, or either on
 //! `parseType="Collection"`; `rdf:datatype` with `rdf:resource`,
 //! `rdf:nodeID`, `rdf:type`, a property attribute or a node element
 //! (7.2.16); `rdf:resource`, `rdf:datatype`, `rdf:parseType`,
@@ -134,21 +142,14 @@
 
 use super::xml::{self, Attr, End, Event, Name, Ns, Refs, Scanner, Tag};
 use crate::syntax::{
-    BlankId, Direction, Form, Iri, Node, Parsed, Part, PrefixUse, RDF, Ref, Role, Severity, Span,
-    Statement, Syntax, SyntaxError, Triple, XSD, has_scheme,
+    BlankId, Direction, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, Part,
+    PrefixUse, RDF, Ref, Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD,
+    has_scheme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
 const ITS: &str = "http://www.w3.org/2005/11/its";
-
-/// The IRIs a parse makes (a namespace and a local name, a reference
-/// resolved against the base) total at most this many bytes per byte of
-/// text, plus [`MIN_IRI_BYTES`]: the interner keeps every IRI for good, and
-/// a long namespace or base used by many short names would otherwise make
-/// it keep far more than the text.
-const IRI_BYTES_PER_BYTE: usize = 16;
-const MIN_IRI_BYTES: usize = 1 << 20;
 
 /// The XML literals of a parse (`rdf:parseType="Literal"`, written as
 /// exclusive canonical XML) total at most this many bytes per byte of
@@ -218,9 +219,17 @@ pub(super) fn uses(text: &str, base: Option<&str>, want: Want) -> (Parsed, Vec<U
 fn read(text: &str, base: Option<&str>, rec: Option<Recorder>) -> (Parsed, Vec<Use>) {
     let mut g = Grammar::new(text, base, rec);
     let prolog = xml::Prolog::read(text);
-    let mut scanner = Scanner::new(text, &prolog);
+    let mut scanner = Scanner::new(text, &prolog).with_depth(MAX_ELEMENT_DEPTH);
+    let mut comments = scanner.comments().len();
     loop {
-        match scanner.next() {
+        let event = scanner.next();
+        // The comments read before this event belong to an open XML
+        // literal (canonical XML with comments).
+        if scanner.comments().len() > comments {
+            g.comments(&scanner.comments()[comments..]);
+            comments = scanner.comments().len();
+        }
+        match event {
             Event::Eof => break,
             Event::Start(tag) => {
                 g.open_scope(&tag);
@@ -417,8 +426,6 @@ enum State {
         prop: Prop,
         object: Object,
         datatype: Option<Iri>,
-        /// `its:dir` on this element (text takes no inherited direction).
-        dir: Option<Direction>,
     },
     Collection {
         env: Env,
@@ -521,6 +528,9 @@ struct Grammar<'a> {
     statement: u32,
     /// How many `parseType="Triple"` elements are open.
     in_triple: u32,
+    /// A triple term past [`MAX_TRIPLE_DEPTH`] was not read (reported): the
+    /// ones around it, left empty, say nothing more.
+    too_deep: bool,
     /// Interned vocabulary.
     v: Vocab,
     /// The uses [`uses`] records; `None` for [`parse`].
@@ -571,6 +581,15 @@ impl Vocab {
     }
 }
 
+/// Elements nest at most this deep in RDF/XML: the grammar keeps a stack,
+/// not a recursion, so a long list of nested `rdf:rest` elements (two per
+/// item) is read; the other XML readers keep [`xml::MAX_DEPTH`].
+pub(crate) const MAX_ELEMENT_DEPTH: usize = 1 << 14;
+
+/// `rdf:parseType="Triple"` nests at most this deep: a triple term holds
+/// the one inside it.
+pub(crate) const MAX_TRIPLE_DEPTH: u32 = 128;
+
 /// `rdf:` names that cannot name a node element; a property element cannot
 /// be `rdf:Description` either, and can be `rdf:li` ([`names_element`]).
 const RESERVED_ELEMENTS: [&str; 11] = [
@@ -585,6 +604,18 @@ const RESERVED_ELEMENTS: [&str; 11] = [
     "parseType",
     "RDF",
     "resource",
+];
+
+/// `rdf:` names that are no attribute (RDF 1.1 XML Syntax 7.2.2 to 7.2.4:
+/// the node element name, `rdf:li` and the withdrawn `oldTerms`): an error
+/// where written as one, and no property attribute.
+pub(crate) const NOT_ATTRIBUTES: [&str; 6] = [
+    "aboutEach",
+    "aboutEachPrefix",
+    "bagID",
+    "Description",
+    "li",
+    "RDF",
 ];
 
 /// Whether `rdf:{local}` may name a node element (`node`) or a property
@@ -639,6 +670,7 @@ impl<'a> Grammar<'a> {
                 .saturating_add(MIN_LITERAL_BYTES),
             statement: 0,
             in_triple: 0,
+            too_deep: false,
             v,
             rec,
             names: Vec::new(),
@@ -738,6 +770,30 @@ impl<'a> Grammar<'a> {
                 Severity::Error,
                 "rdfxml-syntax",
             ));
+        }
+    }
+
+    /// RDF/XML 7.2.9: `rdf:RDF` takes `xml:lang`, `xml:base`, `its:` and
+    /// `rdf:version` only; every other attribute is reported.
+    #[cold]
+    #[inline(never)]
+    fn refuse_on_rdf(&mut self, a: &Attrs<'_, '_>) {
+        self.refuse(
+            "rdf:RDF",
+            [
+                (a.id, "rdf:ID"),
+                (a.node_id, "rdf:nodeID"),
+                (a.about, "rdf:about"),
+                (a.resource, "rdf:resource"),
+                (a.datatype, "rdf:datatype"),
+                (a.parse_type, "rdf:parseType"),
+                (a.annotation, "rdf:annotation"),
+                (a.annotation_node, "rdf:annotationNodeID"),
+                (a.type_, "rdf:type"),
+            ],
+        );
+        for (_, attr) in &a.props {
+            self.error(attr.name.span, "a property attribute cannot be on rdf:RDF");
         }
     }
 
@@ -891,6 +947,10 @@ impl<'a> Grammar<'a> {
     fn iri_value(&mut self, base: &Base, attr: &Attr<'_>, role: Role) -> Iri {
         let v = &attr.value;
         let raw: &str = &v.text;
+        // A reference left as written (reported) is no part of an IRI.
+        if v.refs == Refs::Unexpanded {
+            return self.v.none;
+        }
         let iri = match base {
             Some(b) if resolves(base, raw) => match resolve(b, raw) {
                 Ok(r) => self.intern(r.as_str(), v.span),
@@ -1022,8 +1082,7 @@ impl<'a> Grammar<'a> {
                     "annotation" => Some(&mut a.annotation),
                     "annotationNodeID" => Some(&mut a.annotation_node),
                     "type" => Some(&mut a.type_),
-                    // `oldTerms` (6.2.4) are withdrawn: no attribute.
-                    "aboutEach" | "aboutEachPrefix" | "bagID" | "li" | "RDF" => {
+                    l if NOT_ATTRIBUTES.contains(&l) => {
                         self.error(
                             n.span,
                             format!("rdf:{} is not an RDF/XML attribute", n.local()),
@@ -1049,7 +1108,9 @@ impl<'a> Grammar<'a> {
     /// The environment of an element with these attributes.
     fn env_of(&mut self, a: &Attrs<'_, '_>) -> Env {
         let mut env = self.env().clone();
-        if let Some(attr) = a.base {
+        // A reference left as written (reported) is no part of a base: the
+        // one around stays.
+        if let Some(attr) = a.base.filter(|a| a.value.refs != Refs::Unexpanded) {
             let raw: &str = &attr.value.text;
             let resolved = match &env.base {
                 Some(b) => resolve(b, raw).map_err(|e| e.to_string()),
@@ -1093,15 +1154,20 @@ impl<'a> Grammar<'a> {
         env
     }
 
-    /// `its:dir` on this element, when the version in scope reads it.
-    fn own_dir(&mut self, a: &Attrs<'_, '_>, env: &Env) -> Option<Direction> {
-        let attr = a.dir?;
-        if env.version == Version::V11 {
+    /// The direction in scope on this element: its own `its:dir`, when
+    /// the version in scope reads it (`""` takes the direction away), else
+    /// the one around it (RDF/XML 1.2, 5.1.2).
+    fn dir_of(&mut self, a: &Attrs<'_, '_>, env: &Env) -> Option<Direction> {
+        let Some(attr) = a.dir.filter(|_| env.version != Version::V11) else {
+            return env.dir;
+        };
+        if attr.value.text.is_empty() {
             return None;
         }
         let d = Direction::parse(&attr.value.text);
         if d.is_none() {
-            self.error(attr.value.span, "its:dir must be ltr or rtl");
+            self.error(attr.value.span, "its:dir must be ltr, rtl or empty");
+            return env.dir;
         }
         d
     }
@@ -1133,6 +1199,9 @@ impl<'a> Grammar<'a> {
     /// `rdf:ID`: the base with the value as fragment, used once.
     fn id(&mut self, attr: &Attr<'_>, base: &Base) -> Iri {
         let v = &attr.value;
+        if v.refs == Refs::Unexpanded {
+            return self.v.none;
+        }
         if !xml::is_nc_name(&v.text) {
             self.error(v.span, "rdf:ID must be an XML NCName");
         }
@@ -1200,9 +1269,9 @@ impl<'a> Grammar<'a> {
         let refs_before = self.out.refs.len();
         match self.stack.last() {
             None if tag.name.is(RDF, "RDF") => {
-                let dir = self.own_dir(&a, &env);
+                self.refuse_on_rdf(&a);
                 let env = Env {
-                    dir: dir.or(env.dir),
+                    dir: self.dir_of(&a, &env),
                     ..env
                 };
                 self.stack.push(State::Rdf { env });
@@ -1251,9 +1320,8 @@ impl<'a> Grammar<'a> {
     }
 
     fn node_elt(&mut self, tag: &Tag<'a>, a: &Attrs<'_, 'a>, env: Env, top: bool) {
-        let dir = self.own_dir(a, &env);
         let env = Env {
-            dir: dir.or(env.dir),
+            dir: self.dir_of(a, &env),
             ..env
         };
         let name = &tag.name;
@@ -1351,9 +1419,8 @@ impl<'a> Grammar<'a> {
     }
 
     fn prop_elt(&mut self, tag: &Tag<'a>, a: &Attrs<'_, 'a>, env: Env) {
-        let dir = self.own_dir(a, &env);
         let env = Env {
-            dir: dir.or(env.dir),
+            dir: self.dir_of(a, &env),
             ..env
         };
         let name = &tag.name;
@@ -1479,7 +1546,6 @@ impl<'a> Grammar<'a> {
                         prop,
                         object: Object::Node(object, span),
                         datatype,
-                        dir,
                     }
                 } else {
                     State::Prop {
@@ -1487,7 +1553,6 @@ impl<'a> Grammar<'a> {
                         prop,
                         object: Object::None,
                         datatype,
-                        dir,
                     }
                 }
             }
@@ -1518,6 +1583,9 @@ impl<'a> Grammar<'a> {
                 prop,
                 items: Vec::new(),
             },
+            ParseType::Triple if self.in_triple >= MAX_TRIPLE_DEPTH => {
+                self.too_deep_term(tag.name.span, env, prop)
+            }
             ParseType::Triple => {
                 self.in_triple += 1;
                 State::TripleProp {
@@ -1528,6 +1596,25 @@ impl<'a> Grammar<'a> {
             }
         };
         self.stack.push(state);
+    }
+
+    /// A triple term past [`MAX_TRIPLE_DEPTH`]: reported, and its content
+    /// read as text, giving nothing.
+    #[cold]
+    #[inline(never)]
+    fn too_deep_term(&mut self, at: Span, env: Env, prop: Prop) -> State {
+        self.too_deep = true;
+        self.error(
+            at,
+            format!("triple terms nest deeper than {MAX_TRIPLE_DEPTH}: this one is not read"),
+        );
+        State::Literal {
+            env,
+            prop: Prop { p: None, ..prop },
+            out: String::new(),
+            names: Vec::new(),
+            written: Written::default(),
+        }
     }
 
     /// The triple of a property element, with its reification and
@@ -1642,21 +1729,14 @@ impl<'a> Grammar<'a> {
                 prop,
                 object,
                 datatype,
-                dir,
             } => {
                 if end.implied {
                     return;
                 }
                 let (o, span) = match object {
                     Object::Node(n, span) => (n, span),
-                    Object::Text(t) => (
-                        self.text_literal(&t, datatype, &env, dir),
-                        content(prop.tag),
-                    ),
-                    Object::None => (
-                        self.text_literal("", datatype, &env, dir),
-                        content(prop.tag),
-                    ),
+                    Object::Text(t) => (self.text_literal(&t, datatype, &env), content(prop.tag)),
+                    Object::None => (self.text_literal("", datatype, &env), content(prop.tag)),
                 };
                 self.prop_triple(&prop, o, span);
             }
@@ -1687,14 +1767,22 @@ impl<'a> Grammar<'a> {
             }
             State::TripleProp { prop, triples, .. } => {
                 self.in_triple -= 1;
+                // Out of the triple terms around the one too deep, the
+                // next empty one is an error again.
+                let too_deep = self.too_deep;
+                if self.in_triple == 0 {
+                    self.too_deep = false;
+                }
                 if end.implied {
                     return;
                 }
                 if triples.len() != 1 {
-                    self.error(
-                        content(prop.tag),
-                        "rdf:parseType=\"Triple\" holds exactly one triple",
-                    );
+                    if !(too_deep && triples.is_empty()) {
+                        self.error(
+                            content(prop.tag),
+                            "rdf:parseType=\"Triple\" holds exactly one triple",
+                        );
+                    }
                     return;
                 }
                 let (s, p, o) = triples.into_iter().next().expect("one triple");
@@ -1703,13 +1791,7 @@ impl<'a> Grammar<'a> {
         }
     }
 
-    fn text_literal(
-        &self,
-        text: &str,
-        datatype: Option<Iri>,
-        env: &Env,
-        dir: Option<Direction>,
-    ) -> Node {
+    fn text_literal(&self, text: &str, datatype: Option<Iri>, env: &Env) -> Node {
         match datatype {
             Some(d) => Node::Literal {
                 value: text.into(),
@@ -1717,7 +1799,7 @@ impl<'a> Grammar<'a> {
                 lang: None,
                 dir: None,
             },
-            None => self.literal(text, env.lang, dir),
+            None => self.literal(text, env.lang, env.dir),
         }
     }
 
@@ -1754,13 +1836,41 @@ impl<'a> Grammar<'a> {
         }
     }
 
+    /// A processing instruction: in an XML literal, in canonical form, its
+    /// target and, when it has data, one space and the data.
     fn pi(&mut self, span: Span, text: &str) {
+        let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+        let inner = text.trim_start_matches("<?").trim_end_matches("?>");
+        let (target, data) = inner
+            .split_once(space)
+            .map_or((inner, ""), |(t, d)| (t, d.trim_start_matches(space)));
+        let canonical = if data.is_empty() {
+            format!("<?{target}?>")
+        } else {
+            format!("<?{target} {data}?>")
+        };
+        self.write_literal(span, &canonical);
+    }
+
+    /// Comments (each `<!--` to `-->`): kept in an XML literal. Out of the
+    /// way of the loop over events: few documents have comments.
+    #[cold]
+    #[inline(never)]
+    fn comments(&mut self, spans: &[Span]) {
+        let text = self.text;
+        for s in spans {
+            self.write_literal(*s, &text[s.start as usize..s.end as usize]);
+        }
+    }
+
+    /// `text` written to the open XML literal, its line ends normalized
+    /// (XML 1.0, 2.11), and charged to the literal budget.
+    fn write_literal(&mut self, span: Span, text: &str) {
         let spent = self.literal_spent();
         if let Some(State::Literal { out, .. }) = self.stack.last_mut()
             && !spent
         {
             let before = out.len();
-            // Line ends normalized (XML 1.0, 2.11).
             out.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
             let n = out.len() - before;
             self.charge_literal(n, span);

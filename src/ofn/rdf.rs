@@ -126,19 +126,14 @@
 //!   `ofn-syntax` or `owx-syntax`).
 
 use super::tree::{Document, Keyword as K, NodeKind};
-use super::{CODE, MAX_ERRORS, MAX_WARNINGS, STANDARD, more_warnings};
+use super::{CODE, MAX_ERRORS, MAX_WARNINGS, STANDARD, more_errors, more_warnings};
 use crate::syntax::{
-    BlankId, Form, Iri, Node, Parsed, PrefixDecl, RDF, Ref, Role, Severity, Span, Statement,
-    Syntax, SyntaxError, Triple, XSD,
+    BlankId, Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, Node, Parsed, PrefixDecl, RDF, Ref,
+    Role, Severity, Span, Statement, Syntax, SyntaxError, Triple, XSD,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::sync::OnceLock;
-
-/// The IRIs a parse makes total at most this many bytes per byte of text,
-/// plus [`MIN_IRI_BYTES`]: the interner keeps every IRI for good.
-pub(crate) const IRI_BYTES_PER_BYTE: usize = 16;
-pub(crate) const MIN_IRI_BYTES: usize = 1 << 20;
 
 /// The triples of a parse number at most this many per byte of text, plus
 /// [`MIN_TRIPLES`].
@@ -375,7 +370,15 @@ pub(crate) fn map_with<'a, S: Source<'a>>(source: &S, doc: Document, base: Optio
         .iter()
         .filter(|e| e.severity == Severity::Error)
         .count();
-    invalid.truncate(MAX_ERRORS.saturating_sub(doc_errors));
+    let room = MAX_ERRORS.saturating_sub(doc_errors);
+    if invalid.len() > room {
+        let span = invalid[room].span;
+        invalid.truncate(room);
+        // Unless the source's own errors said so.
+        if doc_errors <= MAX_ERRORS {
+            invalid.push(more_errors(span, S::CODE));
+        }
+    }
     let doc_warnings = doc.errors.len() - doc_errors;
     let room = MAX_WARNINGS.saturating_sub(doc_warnings);
     if warnings.len() > room {
@@ -624,6 +627,9 @@ struct Mapper<'d, 'a, S> {
     v: &'static Vocab,
     /// Each IRI made, by its key.
     memo: FxHashMap<Key<'a>, Iri>,
+    /// The IRI of each tree node made so far: a node mapped again (the
+    /// annotations of a pairwise axiom, once per pair) is not keyed again.
+    by_node: Vec<Option<Iri>>,
     buf: String,
     /// The IRIs this parse made, and their bytes.
     made: FxHashSet<Iri>,
@@ -645,8 +651,11 @@ struct Mapper<'d, 'a, S> {
     refs: Vec<Ref>,
     statements: Vec<Statement>,
     /// The roles of the IRI nodes of the item being mapped that are not
-    /// objects.
+    /// objects ([`Mapper::reset_roles`]).
     roles: FxHashMap<u32, Role>,
+    /// The last language tag of a source literal and its interned
+    /// lowercase form: an inherited `xml:lang` is one slice of the text.
+    last_lang: Option<(&'a str, Iri)>,
     /// The IRIs some mapped `Declaration` names.
     declared: FxHashSet<Iri>,
     /// The IRIs defined so far that no `Declaration` names.
@@ -663,6 +672,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             doc,
             v: vocab(),
             memo: FxHashMap::default(),
+            by_node: vec![None; doc.nodes.len()],
             buf: String::new(),
             made: FxHashSet::default(),
             iri_bytes: 0,
@@ -678,6 +688,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             refs: Vec::new(),
             statements: Vec::new(),
             roles: FxHashMap::default(),
+            last_lang: None,
             declared: FxHashSet::default(),
             defined: FxHashSet::default(),
             variables: FxHashSet::default(),
@@ -715,8 +726,15 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
 
     /// The IRI of node `i`, made from its value once per key.
     fn iri(&mut self, i: usize) -> M<Iri> {
+        if let Some(iri) = self.by_node[i] {
+            return Ok(iri);
+        }
         let key = self.source.key(self.doc, i);
+        // The bytes the lookup hashes.
+        #[cfg(test)]
+        crate::owx::timing::work::unit(key.written.len());
         if let Some(&iri) = self.memo.get(&key) {
+            self.by_node[i] = Some(iri);
             return Ok(iri);
         }
         let span = self.span(i);
@@ -749,6 +767,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             }
         };
         self.memo.insert(key, iri);
+        self.by_node[i] = Some(iri);
         Ok(iri)
     }
 
@@ -820,6 +839,27 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
         }
     }
 
+    /// [`lang_literal`] with the tag of a source literal, which is
+    /// lowercased and interned once for a run of literals that share it.
+    fn lang_literal(&mut self, value: Box<str>, tag: &'a str) -> Node {
+        let same = |(last, _): &(&str, Iri)| std::ptr::eq(*last, tag);
+        let lang = match self.last_lang.filter(same) {
+            Some((_, lang)) => lang,
+            None if tag.is_empty() => return lang_literal(self.v, value, tag),
+            None => {
+                let lang = Iri::intern(&tag.to_ascii_lowercase());
+                self.last_lang = Some((tag, lang));
+                lang
+            }
+        };
+        Node::Literal {
+            value,
+            datatype: self.v.lang_string,
+            lang: Some(lang),
+            dir: None,
+        }
+    }
+
     /// `"…"`, `"…"@tag` or `"…"^^datatype` (Table 1: a plain literal is
     /// `"abc"` or `"abc"@tag`, any other its own literal).
     fn literal(&mut self, i: usize) -> M<Node> {
@@ -829,7 +869,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
         if let Some(d) = self.datatype_of(i) {
             let datatype = self.iri(d)?;
             self.roles.insert(d as u32, Role::Datatype);
-            if datatype == v.plain_literal {
+            // `rdf:langString` with no language is an error of the item
+            // ([`Mapper::plain_literals`]).
+            if datatype == v.plain_literal || datatype == v.lang_string && lang.is_some() {
                 // With a language, the text whole; else split at its last
                 // `@`, its tag checked before the item was mapped
                 // ([`Mapper::plain_literals`]); with no `@`, a plain
@@ -838,7 +880,10 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                     Some(tag) => (&*value, tag),
                     None => value.rsplit_once('@').unwrap_or((&value, "")),
                 };
-                return Ok(lang_literal(v, lexical.into(), tag));
+                return Ok(match lang {
+                    Some(tag) => self.lang_literal(lexical.into(), tag),
+                    None => lang_literal(v, lexical.into(), tag),
+                });
             }
             return Ok(Node::Literal {
                 value,
@@ -848,7 +893,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             });
         }
         match lang {
-            Some(tag) => Ok(lang_literal(v, value, tag)),
+            Some(tag) => Ok(self.lang_literal(value, tag)),
             None => Ok(Node::Literal {
                 value,
                 datatype: v.string,
@@ -874,7 +919,8 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             let Some(d) = self.datatype_of(j) else {
                 continue;
             };
-            if self.iri(d)? != self.v.plain_literal {
+            let datatype = self.iri(d)?;
+            if datatype != self.v.plain_literal && datatype != self.v.lang_string {
                 continue;
             }
             let Literal {
@@ -884,6 +930,15 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             } = self.source.literal(self.doc, j);
             if lang.is_some() {
                 continue;
+            }
+            if datatype == self.v.lang_string {
+                let message = "An rdf:langString has a language: write it \"text\"@tag";
+                return Ok(Err(SyntaxError::new(
+                    string,
+                    message,
+                    Severity::Error,
+                    S::CODE,
+                )));
             }
             let message = match lexical.rsplit_once('@') {
                 None => {
@@ -1230,6 +1285,20 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
     }
 
     /// The first pass: the IRIs that mapped `Declaration`s name.
+    /// Empty [`Mapper::roles`] for the next item. Clearing a map costs its
+    /// capacity: after one huge item, a new map, so that the items after
+    /// it do not each pay for it.
+    fn reset_roles(&mut self) {
+        if self.roles.capacity() > 4 * self.roles.len().max(16) {
+            self.roles = FxHashMap::default();
+        } else {
+            // Clearing writes every slot of the capacity.
+            #[cfg(test)]
+            crate::owx::timing::work::unit(self.roles.capacity());
+            self.roles.clear();
+        }
+    }
+
     fn declarations(&mut self) {
         for i in self.items() {
             if self.keyword_of(i) != Some(K::Declaration) {
@@ -1250,8 +1319,15 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                 Err(Over) => break,
             }
         }
-        // The pass may have met a limit the mapping meets again.
+        // The mapping charges its IRIs in source order, from nothing: the
+        // pass may have met a limit the mapping meets elsewhere. The IRIs
+        // the pass interned stay interned, so a parse may intern up to two
+        // times the budget, still in proportion to the text.
         self.limit = None;
+        self.iri_bytes = 0;
+        self.made.clear();
+        self.memo.clear();
+        self.by_node.fill(None);
     }
 
     fn document(&mut self) {
@@ -1295,7 +1371,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                 subject: None,
                 graph: None,
             });
-            self.roles.clear();
+            self.reset_roles();
             let r = match k {
                 Some(K::Import) => {
                     let s = subject.clone().unwrap();
@@ -1360,7 +1436,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             subject: None,
             graph: None,
         });
-        self.roles.clear();
+        self.reset_roles();
         let s = match self.doc.ontology_iri {
             Some(i) => {
                 let iri = self.iri(i)?;
@@ -1395,7 +1471,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             if !matches!(n.kind, NodeKind::Iri { .. }) {
                 continue;
             }
-            let Some(&iri) = self.memo.get(&self.source.key(self.doc, j)) else {
+            let Some(iri) = self.by_node[j] else {
                 continue;
             };
             let role = self.roles.get(&(j as u32)).copied().unwrap_or(Role::Object);
@@ -1675,7 +1751,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             other => unreachable!("{other:?} is no axiom"),
         }
         Ok(subject.map(|n| {
-            let iri = self.memo[&self.source.key(self.doc, n)];
+            let iri = self.by_node[n].expect("the subject was mapped");
             (n, iri, declaration)
         }))
     }

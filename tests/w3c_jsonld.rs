@@ -13,6 +13,10 @@
 //!   document read by the expanded-form oracle. Expansion that changes the
 //!   RDF fails; differences RDF cannot carry (`@index`, free-floating values)
 //!   are not checked;
+//! - the flatten suite is not vendored (the engine has no flattened
+//!   output); the one error of node map generation, which only its
+//!   negative test `te001` covers, is checked by
+//!   `node_map_errors_carry_the_w3c_code`;
 //! - negative tests: an error whose message starts with the test's
 //!   `expectErrorCode` (the engine's `jsonld-context` messages begin with
 //!   the W3C error code). A test that fails with another error, or with
@@ -935,4 +939,44 @@ fn a_negative_test_needs_its_error_code() {
     );
     // A test with no code only needs an error.
     assert_eq!(negative(&reported, None), Ok(()));
+}
+
+/// Node Map Generation has one error, "conflicting indexes", and its W3C
+/// test is in the flatten suite (`flatten#te001`), which is not vendored:
+/// the engine has no flattened output, and the expand and toRdf suites
+/// have no test of it. Inputs of that test's shape (an index container
+/// with one node under two keys) and the shapes beside it are checked here
+/// as the negative tests are, by the error code only.
+#[test]
+fn node_map_errors_carry_the_w3c_code() {
+    const CODE: &str = "conflicting indexes";
+    const CONTAINER: &str = r#""@context": {"@vocab": "http://example.com/", "container": {"@container": "@index"}}, "@id": "http://example.com/1""#;
+    let node = r#"{"@id": "http://example.org/doc#1"}"#;
+    let cases = [
+        // flatten#te001.
+        (format!(r#"{{{CONTAINER}, "container": {{"A": {node}, "B": {node}}}}}"#), true),
+        (format!(r#"{{{CONTAINER}, "container": {{"A": {node}, "B": {{"@id": "http://example.org/doc#2"}}}}}}"#), false),
+        (format!(r#"{{{CONTAINER}, "container": {{"A": [{node}, {node}]}}}}"#), false),
+        // `@index` written on the node objects.
+        (r#"[{"@id": "http://example.org/a", "@index": "A", "http://example.org/p": 1}, {"@id": "http://example.org/a", "@index": "B", "http://example.org/p": 2}]"#.to_string(), true),
+        (r#"[{"@id": "http://example.org/a", "@index": "A", "http://example.org/p": 1}, {"@id": "http://example.org/a", "@index": "A", "http://example.org/p": 2}]"#.to_string(), false),
+        // One `@id` in two graphs is two nodes.
+        (r#"[{"@id": "http://example.org/a", "@index": "A", "http://example.org/p": 1}, {"@id": "http://example.org/g", "@graph": {"@id": "http://example.org/a", "@index": "B", "http://example.org/p": 2}}]"#.to_string(), false),
+        // Values and lists are no nodes.
+        (format!(r#"{{{CONTAINER}, "container": {{"A": "v", "B": "v"}}}}"#), false),
+    ];
+    for (input, conflict) in cases {
+        let parsed = jsonld::parse(&input, Some(BASE), &SuiteLoader { redirect: None });
+        let errors: Vec<&str> = parsed
+            .errors
+            .iter()
+            .filter(|e| e.severity == Severity::Error)
+            .map(|e| e.message())
+            .collect();
+        if conflict {
+            assert_eq!(negative(&errors, Some(CODE)), Ok(()), "{input}");
+        } else {
+            assert_eq!(errors, [""; 0], "{input}");
+        }
+    }
 }
