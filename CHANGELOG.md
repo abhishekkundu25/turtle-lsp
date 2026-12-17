@@ -227,13 +227,14 @@
   `check` on 160 KB of text (8,000 ids under an 8,000-byte namespace) held
   158 MB of memory; it holds 30 MB. An index or language map no longer
   copies an IRI for each item: 2,000 items under an 8 KiB namespace
-  allocated 87 MB, and now allocate 5 MB.
+  allocated 87 MB, against 5 MB under a short namespace.
   <!-- A1/A2/A2-14 -->
-- **RDF/XML refuses what the specification refuses as an attribute.**
-  `rdf:Description`, `rdf:RDF`, `rdf:li` and the withdrawn terms are errors
-  as attributes; they made a triple. On `rdf:RDF`, every `rdf:` attribute
-  but `rdf:version`, and every property attribute, is an error. An error
-  in a file blocks a rename there.
+- **RDF/XML refuses `rdf:Description` as an attribute, and attributes on
+  `rdf:RDF`.** `rdf:Description="…"` made a triple, with an `unknown-term`
+  warning; it is now an error, as `rdf:li`, `rdf:RDF` and the withdrawn
+  terms already were. On `rdf:RDF`, every `rdf:` attribute but
+  `rdf:version`, and every property attribute, is now an error; they were
+  accepted without a word. An error in a file blocks a rename there.
   <!-- A1/S4/S4-3, A1/S4/S4-4, A1/A2/A2-10 -->
 - **An RDF/XML XML literal keeps its comments**, in their place, and
   writes a processing instruction in canonical form. Comments were

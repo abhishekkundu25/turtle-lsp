@@ -331,6 +331,13 @@ of `check` is a follow-up, not part of A2-14.
   (`SELECT ?s (CONCAT(?o) AS ?n) … GROUP BY ?s`) leaves `?o` unbound, which
   the parser reports as `unexpected 'CONCAT'`. The oracle names it as an
   allowance for exactly that edit.
+- Ticket 13: two pinned values changed. `xml_literals_are_exclusive_canonical_xml`
+  now expects the comment in the XML literal (`<!-- c -->`), and
+  `rdf_12_terms_read_as_oxrdfxml_reads_them` no longer has text under an
+  inherited `its:dir` (`<ex:r>u</ex:r>`): oxrdfxml gives that text no
+  direction, so the case is a row of `oxrdfxml_departures`.
+- Ticket 03: `top_level_context_errors_are_diagnostics` pinned the stop at
+  the first bad term; it now expects the warning of the term after it.
 - Ticket 21: `bench/perf.mjs` has no `sparql` scenario. SPARQL is measured
   in `editing` (the workspace query) and `typed-completion` (a SPARQL
   word), and both ran.
@@ -408,13 +415,6 @@ of `check` is a follow-up, not part of A2-14.
   - Lane 11b: OWL Functional completion after `SubClassOf :A :B)` offers
     no axiom keyword (the paren stack of `ofn/expected.rs`, PR 06's
     area).
-- `check` on an RDF/XML file executes about 0.7% more instructions than
-  `main` (PATO, 20.9 MB: 2,330 against 2,313 million; with its 9,074
-  comments taken out, the same gap). The wall clock does not show it
-  (see "Validation"). About a third of it is the loop over new comments
-  after each event in `rdfxml::grammar::read` (ticket 13): a build
-  without that loop is 0.5% over `main`. The rest is spread over the new
-  checks per element and attribute; it was not located further.
 
 ## Open points for the maintainer
 
@@ -456,7 +456,32 @@ of `check` is a follow-up, not part of A2-14.
    `jsonld-undefined-prefix` warning and its fix. Both branches edit
    `Expander::context_error` in `src/jsonld/expand.rs`, so the second to
    merge has a small conflict there.
-6. **The browser engine is close to its size budget.** On this Mac,
+6. **`check` on an RDF/XML file is 3% to 5% slower than on `main`: a
+   regression, not fixed here.** Shipped profile, nothing else of this
+   work running (load average 2 to 4), 20 to 30 rounds of `main`, branch
+   and control in rotated order:
+
+   | File | Wall clock, median (branch / `main`; control) | Cycles, median | Instructions, median |
+   |---|---|---|---|
+   | PATO (20.9 MB) | 100.3 / 95.3 ms, 1.052; control 0.997 | 1.054; control 1.001 | 1.008; control 1.000 |
+   | The `big-rdfxml` generator at 60,000 classes (23.7 MB) | 155.1 / 150.2 ms, 1.033; control 0.991 | 1.041; control 1.000 | 1.008; control 1.000 |
+
+   Where it is, by builds of the branch with parts of `main` (cycles of
+   the generated file, 12 rounds): with `src/rdfxml` of `main`, 1.001 (so
+   the cost is in `src/rdfxml`); with `main`'s `rdfxml` but this
+   branch's scanner (`xml.rs`, and `rename.rs` to compile), 0.999 of the
+   cycles and 1.002 of the instructions (so the scanner is not it); the
+   branch without the loop over new comments after each event in
+   `rdfxml::grammar::read`, 1.047 (so that loop is not it either, though
+   it is a third of the extra instructions). What is left is ticket 13's
+   and 14's changes to `rdfxml/grammar.rs` and their review fixes; the
+   function was not found, because the shipped binary has no symbols and
+   a profile of another profile may not show an LTO effect. The server's
+   keystroke row of `big-rdfxml` (3 MB) shows no gap (13.8 ms median for
+   both, 12 rounds), so the cost may sit in a cold, single parse. Next:
+   bisect `grammar.rs` by hunk group, or profile an unstripped build of
+   the shipped profile.
+7. **The browser engine is close to its size budget.** On this Mac,
    `node web/build.mjs` gives 3,888,884 bytes gzipped on this branch and
    3,878,454 on `main` (10.4 KB more), against the budget of 3,900,000:
    11.1 KB are left. CI prints the size of the Linux build to one decimal
@@ -536,7 +561,9 @@ row's p50 (ms), or of its memory figure. Load average 3 to 8.
 | big-file-peak: check --no-shacl, committed bytes per input byte | 41.6 / 41.7 | 41.7 / 41.7 | 41.6 / 41.7 | same |
 
 Every row of the 50 the scenarios print is within the control's spread;
-the table keeps the rows of the paths this PR changes. `jsonld:
+the table keeps the rows of the paths this PR changes. The bench has no
+row for `check` on one large RDF/XML file, where open point 6 finds a
+regression. `jsonld:
 completion in a key` is 0.5 ms at its minimum for all three binaries;
 its medians differ by one step of the 0.1 ms rounding, in the control
 too.
@@ -550,11 +577,12 @@ footprint.
 |---|---|---|---|---|
 | `people.jsonld` (6.6 MB, 300,000 lines, `bench/jsonld-gen.mjs`) | 1,294 / 1,302 M, 186.6 MB | 1,298 / 1,299 M, 186.5 MB | 1,298 / 1,300 M, 186.5 MB | same |
 | `onto.ofn` (12.4 MB, 30,000 classes, the generator of `big-functional`) | 2,408 / 2,418 M, 227.1 MB | 2,350 / 2,355 M, 217.4 MB | 2,412 / 2,415 M, 227.1 MB | 2.6% fewer instructions, 9.7 MB less (ticket 16) |
-| `pato.rdf` (20.9 MB, the corpus's PATO) | 2,304 / 2,313 M, 174.9 MB | 2,327 / 2,331 M, 174.8 MB | 2,307 / 2,309 M, 174.9 MB | 0.76% more instructions (control 0.18% less); no wall-clock change |
+| `pato.rdf` (20.9 MB, the corpus's PATO) | 2,304 / 2,313 M, 174.9 MB | 2,327 / 2,331 M, 174.8 MB | 2,307 / 2,309 M, 174.9 MB | regression: 0.76% more instructions (control 0.18% less), and 5% more cycles and wall clock (open point 6) |
 
 The RDF/XML gap was measured again alone, 10 rounds on PATO and 10 on
-PATO with its comments taken out: branch 1.008 and 1.008 times `main`,
-control 1.002 and 1.000; wall clock 0.110 s for both. See "Follow-ups".
+PATO with its 9,074 comments taken out: instructions 1.008 times `main`
+on both, control 1.002 and 1.000, so the comments are not the cause. The
+cycles and the wall clock are in open point 6.
 
 ## Coverage
 

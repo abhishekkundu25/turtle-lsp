@@ -672,8 +672,9 @@ completion edit them.
   most 128 deep; `its:dir` only under `1.2` or `1.2-basic`, and text takes
   the `its:dir` in scope. The withdrawn `rdf:bagID`, `rdf:aboutEach` and
   `rdf:aboutEachPrefix` are errors, and so are `rdf:Description`,
-  `rdf:RDF` and `rdf:li` as attributes and any attribute on `rdf:RDF` but
-  `rdf:version`. An XML literal keeps its comments.
+  `rdf:RDF` and `rdf:li` as attributes. On `rdf:RDF`, every `rdf:`
+  attribute but `rdf:version`, and every property attribute, is an error.
+  An XML literal keeps its comments.
 
 The parser is turtle-lsp's own, so it can place every term and go on after
 an error. It passes the W3C RDF/XML suite (166/166) and reads the same graph
