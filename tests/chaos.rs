@@ -941,8 +941,8 @@ fn xml_completions_keep_the_parse(
 }
 
 /// `written`, an attribute-name item's `attr=""`, with a value the
-/// attribute takes: an IRI, a name, a `parseType`, a language tag, or a
-/// literal.
+/// attribute takes: an IRI, a name, `Literal` for a `parseType`, a language
+/// tag, or a literal.
 fn with_value(written: &str) -> String {
     let empty = |q: &'static str| written.strip_suffix(q).map(|n| (n, &q[..1]));
     let Some((name, quote)) = empty("\"\"").or_else(|| empty("''")) else {
@@ -954,7 +954,9 @@ fn with_value(written: &str) -> String {
         | "versionIRI" | "base" | "facet" => "http://example.org/x",
         "abbreviatedIRI" => "owl:Thing",
         "ID" | "nodeID" | "name" => "zz",
-        "parseType" => "Resource",
+        // The one value that holds any content: the item is offered on a
+        // property element with text or a node element in it.
+        "parseType" => "Literal",
         "lang" => "en",
         "cardinality" => "1",
         _ => "x",
@@ -993,6 +995,24 @@ fn edited_end(main: (usize, usize, usize), added: &[(usize, usize, usize)]) -> u
         .map(|&(s, t, n)| n as isize - (t - s) as isize)
         .sum();
     (start as isize + moved) as usize + written
+}
+
+/// CI chaos (seed 1592590355, rdfxml iterations 1369 and 29968):
+/// `rdf:parseType` is offered on a property element with text or a node
+/// element in it (audit A1/A2/A2-07), where only some values hold that
+/// content; the check writes `Literal`, which holds any, as the user would.
+#[test]
+fn a_parse_type_on_a_property_element_with_content_is_checked_with_literal() {
+    for body in [
+        "<ex:name xml:lang=\"ar\" |>\u{646}\u{635}</ex:name>",
+        "<ex:says |>\n      <rdf:Description rdf:about=\"http://example.org/a\"/>\n    </ex:says>",
+    ] {
+        xml_check(
+            Syntax::RdfXml,
+            &rdf_xml(&format!("    {body}")),
+            "rdf:parseType",
+        );
+    }
 }
 
 #[test]
