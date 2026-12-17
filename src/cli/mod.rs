@@ -7,7 +7,7 @@ mod codes;
 mod diff;
 mod files;
 mod format;
-pub(crate) mod output;
+mod output;
 mod query;
 
 use args::Parsed;

@@ -72,7 +72,7 @@ mod format;
 pub mod lexer;
 pub mod spargebra_input;
 pub(crate) mod structure;
-pub mod validate;
+pub(crate) mod validate;
 
 pub(crate) use structure::{
     Form, GroupId, GroupKind, Operation, OperationKind, PrefixDecl, PrefixSource, Structure,

@@ -264,7 +264,7 @@ pub(crate) fn has_shapes(a: &Analysis) -> bool {
 /// never merged with another dataset, which would turn two versions of a node
 /// into one node with two values. A dataset shows only the results its data
 /// changes: one the shared graph has on its own is shown there, once.
-pub fn run<C>(job: &Job, cancelled: &C) -> Option<ByUri>
+pub fn run<C>(job: &Job, cancelled: &C) -> Option<FxHashMap<String, Vec<Diagnostic>>>
 where
     C: Fn() -> bool + Send + Sync + Clone + 'static,
 {
