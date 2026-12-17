@@ -514,10 +514,11 @@ impl Workspace {
     fn read(&self, name: &str) -> Analysis {
         let path = self.root.join(name);
         let text = self.text(name);
+        let files = Files(uri(&self.root));
         let uri = uri(&path);
         let syntax = Syntax::of(None, &uri, &text);
         let external = Arc::new(self.prefixes_for(&path));
-        Analysis::with_loader(uri, &text, external, false, syntax, &Files(&self.root))
+        Analysis::with_loader(uri, &text, external, false, syntax, &files)
     }
 
     /// The prefixes the nearest `prefixes.ttl` at or above `path`'s folder
@@ -589,23 +590,32 @@ fn language_id(name: &str) -> &'static str {
     }
 }
 
-/// The contexts of the JSON-LD files: a `file:` URL below the root is the
-/// file's text; nothing else loads.
-struct Files<'a>(&'a Path);
+/// The contexts of the JSON-LD files: a `file:` URL below the root (by
+/// its URL) is the file's text; nothing else loads.
+struct Files(String);
 
-impl ContextLoader for Files<'_> {
+impl ContextLoader for Files {
     fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
-        let path = url::Url::parse(url)
-            .ok()
-            .and_then(|u| u.to_file_path().ok())
-            .filter(|p| p.starts_with(self.0))
-            .ok_or(LoadError::NotFound)?;
+        let path = below(&self.0, url).ok_or(LoadError::NotFound)?;
         let text = std::fs::read_to_string(path).map_err(|_| LoadError::NotFound)?;
         Ok(RemoteDocument {
             url: url.to_string(),
             text: text.into(),
         })
     }
+}
+
+/// The path of `url` when it names a file below the folder whose URL is
+/// `root`. URLs are compared, not paths: on Windows the root is canonical
+/// (`\\?\C:\...`) and a path read from a URL is not (`C:\...`); both
+/// have the URL `file:///C:/...`.
+pub fn below(root: &str, url: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(url).ok()?;
+    let rest = url.as_str().strip_prefix(root)?.strip_prefix('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    url.to_file_path().ok()
 }
 
 /// The text edits of a rename's answer by document URL, from either shape

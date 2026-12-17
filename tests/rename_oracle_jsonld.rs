@@ -8,7 +8,7 @@
 #[path = "support/rename.rs"]
 mod rename;
 
-use rename::{Outcome, Workspace};
+use rename::{Outcome, Workspace, below};
 use serde_json::{Value, json};
 
 const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
@@ -766,4 +766,18 @@ fn an_index_property_read_in_an_inner_context_is_renamed_or_refused() {
             );
         }
     }
+}
+
+/// The harness finds a context below the workspace by its URL, in the form
+/// Windows gives (`file:///C:/...`): its canonical root path there is
+/// `\\?\C:\...`, which no path read from a URL starts with.
+#[test]
+fn the_harness_finds_a_context_below_the_root_by_its_url() {
+    let root = "file:///C:/Users/runner/AppData/Local/Temp/turtle-lsp-rename-x";
+    assert!(below(root, &format!("{root}/ctx.jsonld")).is_some());
+    assert!(below(root, &format!("{root}/sub/ctx.jsonld")).is_some());
+    assert!(below(root, root).is_none());
+    assert!(below(root, &format!("{root}-2/ctx.jsonld")).is_none());
+    assert!(below(root, &format!("{root}/../other/ctx.jsonld")).is_none());
+    assert!(below(root, "https://example.org/ctx.jsonld").is_none());
 }
