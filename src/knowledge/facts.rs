@@ -634,9 +634,16 @@ impl DocFacts {
             }
             Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => &[],
         };
+        // The names whose use was read last, by the low bits of their
+        // handle: a later use of one of them adds nothing.
+        let mut read = [0u32; 16];
         for u in uses {
-            if u.resolved
-                && !declared.contains(&u.name)
+            let id = u.name.id();
+            if !u.resolved || read[id as usize % read.len()] == id {
+                continue;
+            }
+            read[id as usize % read.len()] = id;
+            if !declared.contains(&u.name)
                 && used.insert(u.name)
                 && let Some(ns) = a.external.get(u.name.as_str())
             {
