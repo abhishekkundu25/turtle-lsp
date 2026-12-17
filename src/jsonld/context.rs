@@ -41,8 +41,15 @@
 //!   span of the offending JSON in the document, and a message.
 //!   [`ContextError::to_syntax_error`] makes the `jsonld-context`
 //!   diagnostic, whose message starts with the W3C code. Warnings (a term
-//!   or `@id` that looks like a keyword, ignored per the spec) accumulate on
-//!   the processor: [`Processor::take_warnings`].
+//!   or `@id` that looks like a keyword, ignored per the spec; a default
+//!   language that is no language tag) accumulate on the processor:
+//!   [`Processor::take_warnings`].
+//! - A departure from the algorithm, which stops at the first error: in a
+//!   context written in the document being checked, a term definition in
+//!   error is left out and the others are made ([`Processor::process`],
+//!   [`Processor::take_errors`]), so one half-typed definition does not
+//!   make every term of the document undefined. A scoped context, and a
+//!   context of another document, still fail as a whole.
 //!
 //! # Spans and remote documents
 //!
@@ -288,6 +295,16 @@ pub(crate) fn is_absolute_iri(s: &str) -> bool {
         && scheme
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// The prefix and the suffix of `s` when it has the form of a compact IRI
+/// (IRI Expansion, 6.1 and 6.2): a colon after the first character, a
+/// prefix that is not `_` (a blank node identifier) and a suffix that does
+/// not start with `//` (`scheme://…`). Whether the prefix is a term is the
+/// caller's question.
+pub(crate) fn compact_split(s: &str) -> Option<(&str, &str)> {
+    let (prefix, suffix) = s.split_once(':')?;
+    (!prefix.is_empty() && prefix != "_" && !suffix.starts_with("//")).then_some((prefix, suffix))
 }
 
 pub(crate) fn is_blank_node(s: &str) -> bool {
@@ -655,9 +672,28 @@ impl Terms {
         overlay.chain(base)
     }
 
-    /// Fold the overlay into the base once it is a sizeable part of it.
+    /// Fold the overlay into the base where that costs no more than the
+    /// overlay does: the base is not shared (only the overlay moves), or
+    /// the overlay is a sizeable part of it (a copy of the base is paid
+    /// for). So the clone of a context that grows term by term starts with
+    /// a small overlay, and copies that alone when it changes a term.
     fn compact(&mut self) {
-        if self.overlay.is_empty() || self.overlay.len() * 4 <= self.base.len() {
+        self.fold_past(self.overlay.len() * 4);
+    }
+
+    /// [`Self::compact`] for a context that grows by one term between
+    /// calls, each followed by a copy of the overlay: those copies cost
+    /// the square of the overlay, so a shared base is copied once they
+    /// would cost more than it.
+    fn compact_growing(&mut self) {
+        self.fold_past(self.overlay.len().saturating_mul(self.overlay.len()));
+    }
+
+    /// Fold unless the base is shared and the overlay's `cost` is at most
+    /// the size of the base.
+    fn fold_past(&mut self, cost: usize) {
+        let shared = Arc::get_mut(&mut self.base).is_none();
+        if self.overlay.is_empty() || shared && cost <= self.base.len() {
             return;
         }
         let overlay = std::mem::take(&mut self.overlay);
@@ -754,6 +790,11 @@ impl ActiveContext {
         self.base.as_deref()
     }
 
+    /// [`Self::base`], as the context shares it.
+    pub(crate) fn shared_base(&self) -> Option<&Arc<str>> {
+        self.base.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn original_base(&self) -> Option<&str> {
         self.original_base.as_deref()
@@ -830,20 +871,21 @@ fn expand_from_step_4(
     {
         return d.iri.as_deref().map(str::to_string);
     }
-    if let Some(colon) = value.find(':').filter(|&i| i > 0) {
-        let (prefix, suffix) = (&value[..colon], &value[colon + 1..]);
-        if prefix == "_" || suffix.starts_with("//") {
-            return Some(value.to_string());
+    match compact_split(value) {
+        Some((prefix, suffix)) => {
+            if let Some(d) = active.terms.get(prefix)
+                && d.prefix
+                && let Some(iri) = &d.iri
+            {
+                return Some(format!("{iri}{suffix}"));
+            }
+            if is_absolute_iri(value) {
+                return Some(value.to_string());
+            }
         }
-        if let Some(d) = active.terms.get(prefix)
-            && d.prefix
-            && let Some(iri) = &d.iri
-        {
-            return Some(format!("{iri}{suffix}"));
-        }
-        if is_absolute_iri(value) {
-            return Some(value.to_string());
-        }
+        // 6.2: a blank node identifier, or `scheme://…`, as it is.
+        None if value.find(':').is_some_and(|i| i > 0) => return Some(value.to_string()),
+        None => {}
     }
     if vocab && let Some(v) = &active.vocab {
         return Some(format!("{v}{value}"));
@@ -1094,10 +1136,18 @@ pub(crate) struct Processor<'l> {
     loader: &'l dyn ContextLoader,
     cache: &'l ContextCache,
     warnings: Vec<SyntaxError>,
+    /// The term definitions in error that were left out ([`Self::isolate`]).
+    errors: Vec<ContextError>,
     /// Set while reading JSON from another document.
     site: Option<Site>,
     /// No warnings (while applying scoped contexts already validated).
     quiet: bool,
+    /// A term definition in error is recorded and left out, and the rest of
+    /// its context is used: in a context written in the document being
+    /// checked ([`Self::process`]). Off inside a scoped context, which is
+    /// right or wrong as a whole, as is a context of another document
+    /// (`site`), which is cached whole.
+    isolate: bool,
     used_base: bool,
     loads: FxHashMap<Arc<str>, Result<Loaded, LoadError>>,
     /// Every load, in order, for the dependencies of cached results.
@@ -1190,10 +1240,15 @@ struct Frame<'f> {
 
 type Defined<'f> = FxHashMap<&'f str, bool>;
 
+/// A member whose value is unreadable (already a `json-syntax` error): a
+/// key half typed, or with no value yet.
+fn unread(m: &super::json::Member) -> bool {
+    matches!(m.value.value, Value::Invalid)
+}
+
 /// A member of an expanded term definition, ignoring unreadable values.
 fn member<'a>(o: Option<&'a Object>, key: &str) -> Option<&'a super::json::Member> {
-    o?.get(key)
-        .filter(|m| !matches!(m.value.value, Value::Invalid))
+    o?.get(key).filter(|m| !unread(m))
 }
 
 impl<'l> Processor<'l> {
@@ -1207,8 +1262,10 @@ impl<'l> Processor<'l> {
             loader,
             cache,
             warnings: Vec::new(),
+            errors: Vec::new(),
             site: None,
             quiet: false,
+            isolate: false,
             used_base: false,
             loads: FxHashMap::default(),
             log: Vec::new(),
@@ -1234,14 +1291,25 @@ impl<'l> Processor<'l> {
         self.site.as_ref().map(|s| s.doc.clone())
     }
 
-    /// The warnings so far (`jsonld-context`, severity warning).
+    /// The warnings so far (`jsonld-context`, or `invalid-language-tag`
+    /// for a default language that is no language tag; severity warning).
     pub(crate) fn take_warnings(&mut self) -> Vec<SyntaxError> {
         std::mem::take(&mut self.warnings)
     }
 
+    /// The errors so far of the term definitions [`Self::process`] left out
+    /// of the contexts it gave.
+    pub(crate) fn take_errors(&mut self) -> Vec<ContextError> {
+        std::mem::take(&mut self.errors)
+    }
+
     /// Context Processing (§4.1.2) of `local`, an `@context` value in the
     /// document, over `active`. `base_url` resolves relative context
-    /// references (the document's URL).
+    /// references (the document's URL). A term definition in error that is
+    /// written in `local` itself does not fail the context: the term is
+    /// left as it was in `active`, and its error is kept for
+    /// [`Self::take_errors`], so the terms an author already finished stay
+    /// defined while another is typed.
     pub(crate) fn process(
         &mut self,
         active: &ActiveContext,
@@ -1250,10 +1318,12 @@ impl<'l> Processor<'l> {
         options: Options,
     ) -> Result<ActiveContext, ContextError> {
         let site = self.site.take();
+        let isolate = std::mem::replace(&mut self.isolate, true);
         self.log.clear();
         self.steps = 0;
         let r = self.process_in(active, local, base_url, &[], options);
         self.site = site;
+        self.isolate = isolate;
         r
     }
 
@@ -1288,6 +1358,7 @@ impl<'l> Processor<'l> {
             }),
         );
         let quiet = std::mem::replace(&mut self.quiet, true);
+        let isolate = std::mem::replace(&mut self.isolate, false);
         self.log.clear();
         self.steps = 0;
         let r = self.process_in(
@@ -1303,6 +1374,7 @@ impl<'l> Processor<'l> {
         );
         self.site = site;
         self.quiet = quiet;
+        self.isolate = isolate;
         if let Ok(ctx) = &r {
             self.scoped.insert(key, (scoped.json.clone(), ctx.clone()));
         }
@@ -1338,6 +1410,27 @@ impl<'l> Processor<'l> {
                 DIAGNOSTIC_CODE,
             ));
         }
+    }
+
+    /// `tag`, a default language (of the context or of a term), when it is
+    /// no language tag: a warning at the tag, since every string that takes
+    /// it gives no literal, and RDF conversion has no place to say so.
+    fn language(&mut self, tag: &Json) -> Option<Arc<str>> {
+        let s = tag.as_str()?;
+        if self.site.is_none()
+            && !self.quiet
+            && let Err(e) = oxilangtag::LanguageTag::parse(s)
+        {
+            self.warnings.push(SyntaxError::new(
+                tag.inner,
+                format!(
+                    "Invalid language tag '{s}': {e}. JSON-LD drops every string that takes it"
+                ),
+                Severity::Warning,
+                super::lint::INVALID_LANGUAGE_TAG,
+            ));
+        }
+        Some(Arc::from(s))
     }
 
     /// Enter an entry's document: an `@import`ed entry reports at the
@@ -1788,7 +1881,7 @@ impl<'l> Processor<'l> {
             let saved = self.enter(&local, e);
             let r = match &e.value.value {
                 Value::Null => Ok(None),
-                Value::String(s) => Ok(Some(Arc::from(&**s))),
+                Value::String(_) => Ok(self.language(e.value)),
                 _ => Err(self.err(
                     ErrorCode::InvalidDefaultLanguage,
                     e.value.span,
@@ -1862,10 +1955,8 @@ impl<'l> Processor<'l> {
         // 6.3, ahead of 4-5: every local entry is defined by the end anyway.
         // Not for what 6.2 returns as is: a blank node identifier, or an IRI
         // whose suffix starts with `//`.
-        if let Some(colon) = value.find(':').filter(|&i| i > 0)
-            && &value[..colon] != "_"
-            && !value[colon + 1..].starts_with("//")
-            && let Some(e) = f.local.get(&value[..colon])
+        if let Some((prefix, _)) = compact_split(value)
+            && let Some(e) = f.local.get(prefix)
             && defined.get(e.key) != Some(&true)
         {
             self.define(result, f, e.key, defined)?;
@@ -1901,12 +1992,35 @@ impl<'l> Processor<'l> {
                 ),
             ));
         }
+        let reentry = defined.get(term) == Some(&false);
         let saved = self.enter(f.local, e);
         let term_at = self.term_at.replace(e.key_inner);
         self.depth += 1;
-        let r = self.define_entry(result, f, e, defined);
+        let mut previous = None;
+        let mut r = self.define_entry(result, f, e, defined, &mut previous);
         self.depth -= 1;
         self.term_at = term_at;
+        // The definition in error is left out, as if it was not written:
+        // the term is what it was, and nothing waits for it. Not past a
+        // limit, which every later definition would pass again. A cycle is
+        // the error of the term it returns to: the terms on the way are left
+        // out with it, and the error stops there.
+        let cycle = matches!(&r, Err(e) if e.code == ErrorCode::CyclicIriMapping);
+        if let Err(error) = &r
+            && self.isolate
+            && self.site.is_none()
+            && error.code != ErrorCode::ContextOverflow
+            && self.steps <= MAX_CONTEXT_STEPS
+            && !(cycle && reentry)
+        {
+            if previous.is_some() {
+                result.terms.set(term, previous);
+            }
+            defined.insert(term, true);
+            if !cycle || error.span == e.key_inner {
+                self.errors.extend(std::mem::replace(&mut r, Ok(())).err());
+            }
+        }
         self.site = saved;
         r
     }
@@ -1917,6 +2031,8 @@ impl<'l> Processor<'l> {
         f: &Frame<'f>,
         e: &Entry<'f>,
         defined: &mut Defined<'f>,
+        // The term's definition before this one, once it is removed.
+        previous: &mut Option<Arc<TermDefinition>>,
     ) -> Result<(), ContextError> {
         use ErrorCode::*;
         let term = e.key;
@@ -1947,11 +2063,14 @@ impl<'l> Processor<'l> {
         if term == "@type" {
             let ok = obj.is_some_and(|o| {
                 !o.members.is_empty()
-                    && o.members.iter().all(|m| match &*m.key {
-                        "@container" => m.value.as_str() == Some("@set"),
-                        "@protected" => true,
-                        _ => false,
-                    })
+                    && o.members
+                        .iter()
+                        .filter(|m| !unread(m))
+                        .all(|m| match &*m.key {
+                            "@container" => m.value.as_str() == Some("@set"),
+                            "@protected" => true,
+                            _ => false,
+                        })
             });
             if !ok {
                 return Err(self.err(
@@ -1974,7 +2093,7 @@ impl<'l> Processor<'l> {
             return Ok(());
         }
         // 6
-        let previous = result.terms.remove(term);
+        *previous = result.terms.remove(term);
         // 7-9
         let simple = match &value.value {
             Value::Null | Value::String(_) => true,
@@ -2215,8 +2334,11 @@ impl<'l> Processor<'l> {
         // 21
         if let Some(m) = member(obj, "@context") {
             // `result` is half built, and keeps changing after this: the
-            // check must not share an id with what it is later.
+            // check must not share an id with what it is later. The check
+            // works on a clone: it must not copy the terms made so far.
             result.id = in_progress_id();
+            result.terms.compact_growing();
+            let isolate = std::mem::replace(&mut self.isolate, false);
             let checked = self.process_items(
                 result,
                 &m.value,
@@ -2228,6 +2350,7 @@ impl<'l> Processor<'l> {
                     validate_scoped_context: false,
                 },
             );
+            self.isolate = isolate;
             if let Err(inner) = checked {
                 return Err(match inner.code {
                     InvalidScopedContext => inner,
@@ -2251,7 +2374,7 @@ impl<'l> Processor<'l> {
         {
             def.language = Some(match &m.value.value {
                 Value::Null => None,
-                Value::String(s) => Some(Arc::from(&**s)),
+                Value::String(_) => self.language(&m.value),
                 _ => {
                     return Err(self.err(
                         InvalidLanguageMapping,
@@ -2313,9 +2436,10 @@ impl<'l> Processor<'l> {
             }
         }
         // 26
-        if let Some(m) =
-            obj.and_then(|o| o.members.iter().find(|m| !TERM_KEYWORDS.contains(&&*m.key)))
-        {
+        if let Some(m) = obj.and_then(|o| {
+            let mut members = o.members.iter().filter(|m| !unread(m));
+            members.find(|m| !TERM_KEYWORDS.contains(&&*m.key))
+        }) {
             return Err(self.err(
                 InvalidTermDefinition,
                 m.key_span,
@@ -2368,20 +2492,20 @@ impl<'l> Processor<'l> {
         f: &Frame<'f>,
         e: &Entry<'f>,
         defined: &mut Defined<'f>,
-        previous: Option<Arc<TermDefinition>>,
+        previous: &Option<Arc<TermDefinition>>,
         def: TermDefinition,
     ) -> Result<(), ContextError> {
         let new = Arc::new(def);
         let def = match previous {
             Some(p) if p.protected && !f.override_protected => {
-                if !new.same_as(&p) {
+                if !new.same_as(p) {
                     return Err(self.err(
                         ErrorCode::ProtectedTermRedefinition,
                         e.key_span,
                         format!("\"{}\" is protected and cannot be redefined", e.key),
                     ));
                 }
-                p
+                p.clone()
             }
             _ => new.clone(),
         };

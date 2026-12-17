@@ -153,6 +153,18 @@ file):
 - keystroke to syntax and lint diagnostics under 10 ms with cached contexts;
 - no network on open.
 
+The keystroke budget is not met on x86 (issue #217, measured in PR 11,
+decision D8(a)). The keystroke row of `bench/perf.mjs` in CI (Linux, 4
+CPUs, the shipped profile) has a median of 15.6 ms over 10 runs, from
+10.4 to 19.4 ms. A keystroke parses the whole document again: the parse
+is 65% of the server's work for it, and the JSON of 1,499 diagnostics is
+17%. The JSON reader's string copies are 5% to 6% of the keystroke, so
+PR 11's ticket 19 (a reader that borrows its strings) was not built.
+PR 11's ticket 20 (re-read only the `@graph` item that changed) is a PR
+of its own. The budget stays at 10 ms until the maintainer changes it
+(open choice 11-G). The numbers are in
+[the PR 11 tickets README](../tickets/audit-fix-11-parsers/README.md#issue-217-the-numbers).
+
 ## Testing Decisions
 
 **A good test** uses only public behaviour:

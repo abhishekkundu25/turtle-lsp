@@ -279,6 +279,38 @@ test("a malformed language tag is invalid-language-tag at the tag", { timeout: 2
   assert.deepEqual(rangesOf(diags, "invalid-language-tag"), [F.LINTS_BAD_LANG], show(diags))
 })
 
+const BAD_LANG = "en_US"
+// The range of the only `needle` in the one-line `text`.
+const rangeIn = (text, needle) => {
+  assert.equal(text.split(needle).length, 2, needle)
+  const at = text.indexOf(needle)
+  return { start: { line: 0, character: at }, end: { line: 0, character: at + needle.length } }
+}
+
+test("an ill-formed default language is reported at the tag", { timeout: 25_000 }, async (t) => {
+  const text = `{"@context":{"@language":"${BAD_LANG}"},"@id":"urn:s","urn:p":"Alice"}`
+  const { diags } = await openScratch(t, text)
+  assert.deepEqual(diags.map((d) => [d.code, d.severity, d.range]), [["invalid-language-tag", 2, rangeIn(text, BAD_LANG)]], show(diags))
+  assert.match(diags[0].message, /en_US/)
+})
+
+test("an ill-formed language tag is one diagnostic at the tag, wherever it is written", { timeout: 25_000 }, async (t) => {
+  for (const text of [
+    `{"@context":{"@language":"${BAD_LANG}"},"@id":"urn:s","urn:p":"Alice","urn:q":"Bob"}`,
+    `{"@context":{"p":{"@id":"urn:p","@language":"${BAD_LANG}"}},"@id":"urn:s","p":["Alice","Bob"]}`,
+    `{"@context":{"p":{"@id":"urn:p","@context":{"@language":"${BAD_LANG}"}}},"@graph":[{"@id":"urn:s","p":{"urn:q":"Alice"}},{"@id":"urn:t","p":{"urn:q":"Bob"}}]}`,
+    `{"@id":"urn:s","urn:p":{"@value":"Alice","@language":"${BAD_LANG}"}}`,
+  ]) {
+    const { diags } = await openScratch(t, text)
+    assert.deepEqual(diags.map((d) => [d.code, d.severity, d.range]), [["invalid-language-tag", 2, rangeIn(text, BAD_LANG)]], `${text}: ${show(diags)}`)
+  }
+  // A well-formed tag, and null, are no diagnostic.
+  for (const lang of [`"en-US"`, "null"]) {
+    const { diags } = await openScratch(t, `{"@context":{"@language":${lang},"p":{"@id":"urn:p","@language":${lang}}},"@id":"urn:s","p":"Alice"}`)
+    assert.deepEqual(diags, [], show(diags))
+  }
+})
+
 test("a misspelled type expanded through a bundled context's @vocab is unknown-term with a fix", { timeout: 25_000 }, async (t) => {
   const { uri, diags } = await openScratch(t, F.SCHEMA_DOC)
   const d = withCode(diags, "unknown-term")

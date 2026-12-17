@@ -110,6 +110,17 @@ pub(crate) fn more_warnings(span: Span, code: &'static str) -> SyntaxError {
     )
 }
 
+/// The error that says the errors past [`MAX_ERRORS`] are not reported,
+/// at the first of them.
+pub(crate) fn more_errors(span: Span, code: &'static str) -> SyntaxError {
+    SyntaxError::new(
+        span,
+        format!("More than {MAX_ERRORS} errors; the rest are not reported"),
+        Severity::Error,
+        code,
+    )
+}
+
 /// Parse an OWL Functional document into the shared parse model: its
 /// axioms as RDF triples ([`rdf`]), with their references, statements and
 /// prefixes, and its errors. `base` is the document's URL (every IRI in
@@ -172,12 +183,7 @@ impl Errors {
         // The lexer runs a token or two ahead of the grammar.
         errors.sort_by_key(|e| e.span.start);
         if let Some(span) = self.dropped {
-            errors.push(SyntaxError::new(
-                span,
-                format!("More than {MAX_ERRORS} errors; the rest are not reported"),
-                Severity::Error,
-                CODE,
-            ));
+            errors.push(more_errors(span, CODE));
         }
         errors
     }

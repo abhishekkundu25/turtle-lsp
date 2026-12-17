@@ -1,5 +1,6 @@
-//! Runs the vendored W3C SPARQL 1.1 query evaluation tests
-//! (tests/w3c/sparql-tests/sparql11, the directories in [`DIRS`]) through
+//! Runs the vendored W3C SPARQL 1.1 and SPARQL 1.2 query evaluation tests
+//! (the directories of [`SPARQL11`] and [`SPARQL12`] under
+//! tests/w3c/sparql-tests) through
 //! [`turtle_lsp::query::run`], the engine behind `turtle-lsp query` and "Run
 //! query", and compares the answers with the expected results.
 //!
@@ -15,17 +16,16 @@
 //!   come in the expected order. ASK compares the boolean; CONSTRUCT compares
 //!   the graph with the expected Turtle, isomorphic.
 //!
-//! Every test has a status in [`STATUS`]: `pass`, `known-fail` or
-//! `out-of-scope`, with a reason. The run fails when a pass regresses, a
+//! Every test has a status in its suite's status file: `pass`, `known-fail`
+//! or `out-of-scope`, with a reason. The run fails when a pass regresses, a
 //! known failure starts passing, or the list and the suites disagree. To
 //! rewrite the list from the actual results (reasons of known failures that
 //! still fail are kept):
 //!
 //!     SPARQL_W3C_WRITE=1 cargo test --release --test w3c_sparql_eval
 //!
-//! The files load under the URL the manifests use
-//! (`http://www.w3.org/2009/sparql/docs/tests/data-sparql11/<dir>/<file>`),
-//! so relative IRIs resolve as the test authors meant.
+//! The files load under the URL the manifests use (a suite's base, then
+//! `<dir>/<file>`), so relative IRIs resolve as the test authors meant.
 
 use oxrdf::dataset::CanonicalizationAlgorithm;
 use oxrdf::vocab::{rdf, xsd};
@@ -43,31 +43,62 @@ use turtle_lsp::analysis::Analysis;
 use turtle_lsp::query::{self, Answer, Limits};
 use turtle_lsp::syntax::PrefixMap;
 
-/// The vendored evaluation suites, under tests/w3c/sparql-tests/sparql11.
-const DIRS: [&str; 9] = [
-    "aggregates",
-    "bind",
-    "construct",
-    "exists",
-    "functions",
-    "grouping",
-    "negation",
-    "property-path",
-    "subquery",
-];
+/// A vendored evaluation suite.
+struct Suite {
+    name: &'static str,
+    /// The folder under tests/w3c/sparql-tests.
+    root: &'static str,
+    /// Where the manifests say the files are.
+    base: &'static str,
+    /// The folders of evaluation tests, under the root.
+    dirs: &'static [&'static str],
+    /// The status list, relative to the crate root.
+    status: &'static str,
+}
 
-/// The status list, relative to the crate root.
-const STATUS: &str = "tests/w3c/sparql-tests/sparql11/eval-status.tsv";
+const SPARQL11: Suite = Suite {
+    name: "SPARQL 1.1",
+    root: "sparql11",
+    base: "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/",
+    dirs: &[
+        "aggregates",
+        "bind",
+        "construct",
+        "exists",
+        "functions",
+        "grouping",
+        "negation",
+        "property-path",
+        "subquery",
+    ],
+    status: "tests/w3c/sparql-tests/sparql11/eval-status.tsv",
+};
 
-/// Where the manifests say the files are.
-const BASE: &str = "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/";
+const SPARQL12: Suite = Suite {
+    name: "SPARQL 1.2",
+    root: "sparql12",
+    base: "https://w3c.github.io/rdf-tests/sparql/sparql12/",
+    dirs: &[
+        "codepoint-escapes",
+        "eval-triple-terms",
+        "expression",
+        "grouping",
+        "lang-basedir",
+        "rdf11",
+    ],
+    status: "tests/w3c/sparql-tests/sparql12/eval-status.tsv",
+};
 
 const MF: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#";
 const QT: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-query#";
 const RS: &str = "http://www.w3.org/2001/sw/DataAccess/tests/result-set#";
 
-fn suites_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/sparql-tests/sparql11")
+impl Suite {
+    fn dir(&self) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/w3c/sparql-tests")
+            .join(self.root)
+    }
 }
 
 fn nn(iri: &str) -> NamedNode {
@@ -76,7 +107,7 @@ fn nn(iri: &str) -> NamedNode {
 
 struct Test {
     iri: String,
-    dir: &'static str,
+    suite: &'static Suite,
     query: String,
     data: Vec<String>,
     graph_data: bool,
@@ -84,16 +115,19 @@ struct Test {
 }
 
 impl Test {
-    /// The local file behind a URL under [`BASE`].
+    /// The local file behind a URL under the suite's base.
     fn local(&self, url: &str) -> PathBuf {
-        suites_dir().join(url.strip_prefix(BASE).expect("a URL under the suite base"))
+        let rel = url.strip_prefix(self.suite.base);
+        self.suite
+            .dir()
+            .join(rel.expect("a URL under the suite base"))
     }
 }
 
 /// The `mf:QueryEvaluationTest`s among the manifest's `mf:entries`, in order.
-fn read_manifest(dir: &'static str) -> Vec<Test> {
-    let url = format!("{BASE}{dir}/manifest.ttl");
-    let src = fs::read(suites_dir().join(dir).join("manifest.ttl")).unwrap();
+fn read_manifest(suite: &'static Suite, dir: &str) -> Vec<Test> {
+    let url = format!("{}{dir}/manifest.ttl", suite.base);
+    let src = fs::read(suite.dir().join(dir).join("manifest.ttl")).unwrap();
     let mut g = Graph::new();
     for t in oxttl::TurtleParser::new()
         .with_base_iri(&url)
@@ -168,7 +202,7 @@ fn read_manifest(dir: &'static str) -> Vec<Test> {
             .map(iri_of);
         tests.push(Test {
             iri: entry.as_str().to_string(),
-            dir,
+            suite,
             query,
             data,
             graph_data,
@@ -829,7 +863,19 @@ fn first_line(s: &str) -> &str {
 
 #[test]
 fn w3c_sparql_eval() {
-    let status_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(STATUS);
+    let found = check(&SPARQL11);
+    assert!(found > 150, "only {found} tests found");
+}
+
+#[test]
+fn w3c_sparql12_eval() {
+    let found = check(&SPARQL12);
+    assert_eq!(found, 65, "SPARQL 1.2 evaluation tests found");
+}
+
+/// Runs `suite` against its status list; the number of tests found.
+fn check(suite: &'static Suite) -> usize {
+    let status_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(suite.status);
     let listed = read_status(&status_path);
     let by_iri: BTreeMap<&str, (&str, &str)> = listed
         .iter()
@@ -839,14 +885,15 @@ fn w3c_sparql_eval() {
     let mut counts: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     let mut problems = Vec::new();
     let mut seen = Vec::new();
-    let mut written = String::from(
-        "# W3C SPARQL 1.1 query evaluation tests through query::run (tests/w3c_sparql_eval.rs).\n\
+    let mut written = format!(
+        "# W3C {} query evaluation tests through query::run (tests/w3c_sparql_eval.rs).\n\
          # test IRI\tstatus (pass, known-fail, out-of-scope)\treason\n\
          # Rewrite from the actual results: SPARQL_W3C_WRITE=1 cargo test --release --test w3c_sparql_eval\n",
+        suite.name
     );
-    for dir in DIRS {
+    for &dir in suite.dirs {
         let c = counts.entry(dir).or_default();
-        for t in read_manifest(dir) {
+        for t in read_manifest(suite, dir) {
             let outcome = run(&t);
             match &outcome {
                 Outcome::Pass => c.0 += 1,
@@ -878,11 +925,11 @@ fn w3c_sparql_eval() {
                 }
                 (None, o) => problems.push(format!("{}: not in the status list ({o:?})", t.iri)),
             }
-            seen.push((t.iri.clone(), t.dir));
+            seen.push(t.iri.clone());
         }
     }
     for (iri, _, _) in &listed {
-        if !seen.iter().any(|(s, _)| s == iri) {
+        if !seen.iter().any(|s| s == iri) {
             problems.push(format!("{iri}: in the status list, not in the suites"));
         }
     }
@@ -891,7 +938,8 @@ fn w3c_sparql_eval() {
     for (dir, (pass, fail, out)) in &counts {
         writeln!(
             report,
-            "W3C SPARQL eval {dir}: {pass}/{} pass, {fail} known failures, {out} out of scope",
+            "W3C {} eval {dir}: {pass}/{} pass, {fail} known failures, {out} out of scope",
+            suite.name,
             pass + fail
         )
         .unwrap();
@@ -899,24 +947,26 @@ fn w3c_sparql_eval() {
     }
     writeln!(
         report,
-        "W3C SPARQL eval total: {p}/{} pass, {f} known failures, {o} out of scope ({} tests)",
+        "W3C {} eval total: {p}/{} pass, {f} known failures, {o} out of scope ({} tests)",
+        suite.name,
         p + f,
         p + f + o
     )
     .unwrap();
     std::io::stderr().write_all(report.as_bytes()).unwrap();
-    assert!(seen.len() > 150, "only {} tests found", seen.len());
     if std::env::var("SPARQL_W3C_WRITE").is_ok_and(|v| v == "1") {
         fs::write(&status_path, written).unwrap();
         eprintln!("wrote {}", status_path.display());
-        return;
+        return seen.len();
     }
     assert!(
         problems.is_empty(),
-        "{} tests disagree with {STATUS}:\n{}",
+        "{} tests disagree with {}:\n{}",
         problems.len(),
+        suite.status,
         problems.join("\n")
     );
+    seen.len()
 }
 
 /// The harness's own checks: the XML results reader, and the comparison

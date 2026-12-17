@@ -18,12 +18,19 @@ fn context_of(doc: &Json) -> &Json {
 fn process_with(text: &str, loader: &dyn ContextLoader) -> Result<ActiveContext, ContextError> {
     let cache = ContextCache::new();
     let doc = root(text);
-    Processor::with_cache(loader, &cache).process(
+    let mut processor = Processor::with_cache(loader, &cache);
+    let r = processor.process(
         &ActiveContext::new(Some(BASE)),
         context_of(&doc),
         Some(BASE),
         Options::default(),
-    )
+    );
+    // A term definition in error is left out and its error kept: the
+    // first of them is this context's error.
+    match processor.take_errors().into_iter().next() {
+        Some(e) => r.and(Err(e)),
+        None => r,
+    }
 }
 
 fn process(text: &str) -> Result<ActiveContext, ContextError> {
@@ -1030,4 +1037,102 @@ fn timing_doubling_nested_contexts_overflow_quickly() {
     // A realistic number of remote contexts stays well below the cap.
     let many = format!(r#"{{"@context": [{}]}}"#, vec![r#""c1""#; 200].join(","));
     run_shared(&cache, &loader, &many).unwrap();
+}
+
+/// A context of `n` terms that each have a scoped context.
+fn scoped_terms(n: usize) -> String {
+    let terms: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#""t{i}": {{"@id": "http://example.org/t{i}", "@context": {{"x": "http://example.org/x"}}}}"#
+            )
+        })
+        .collect();
+    format!(r#"{{"@context": {{{}}}}}"#, terms.join(", "))
+}
+
+/// S3-07: each scoped context is validated over the terms defined so far,
+/// and the validation must not copy them. Counted by what the processing
+/// allocates, which no machine's load changes: twice the terms, at most
+/// 2.05 times the bytes.
+#[test]
+fn many_terms_with_scoped_contexts_allocate_in_proportion() {
+    use crate::owx::timing::work::{counted, doubles_within};
+    doubles_within(
+        "terms with scoped contexts",
+        2_000,
+        2.05,
+        |w| w.bytes,
+        |n| {
+            let text = scoped_terms(n);
+            let doc = root(&text);
+            let (cache, loader) = (ContextCache::new(), NoNetwork::default());
+            let (c, work) = counted(|| {
+                Processor::with_cache(&loader, &cache).process(
+                    &ActiveContext::new(Some(BASE)),
+                    context_of(&doc),
+                    Some(BASE),
+                    Options::default(),
+                )
+            });
+            assert_eq!(c.unwrap().terms().count(), n);
+            work
+        },
+    );
+}
+
+/// The same over a large context that the processed one shares (a
+/// document's context under a nested one): each scoped term does not copy
+/// the terms defined so far.
+#[test]
+fn many_scoped_terms_over_a_shared_context_allocate_in_proportion() {
+    use crate::owx::timing::work::{counted, doubles};
+    const OUTER: usize = 20_000;
+    let terms: Vec<String> = (0..OUTER)
+        .map(|i| format!(r#""o{i}": "http://example.org/o{i}""#))
+        .collect();
+    let outer_doc = root(&format!(r#"{{"@context": {{{}}}}}"#, terms.join(", ")));
+    let (cache, loader) = (ContextCache::new(), NoNetwork::default());
+    let outer = Processor::with_cache(&loader, &cache)
+        .process(
+            &ActiveContext::new(Some(BASE)),
+            context_of(&outer_doc),
+            Some(BASE),
+            Options::default(),
+        )
+        .unwrap();
+    doubles("scoped terms over a shared context", 1_000, |n| {
+        let doc = root(&scoped_terms(n));
+        let (c, work) = counted(|| {
+            Processor::with_cache(&loader, &cache).process(
+                &outer,
+                context_of(&doc),
+                Some(BASE),
+                Options::default(),
+            )
+        });
+        assert_eq!(c.unwrap().terms().count(), OUTER + n);
+        work
+    });
+}
+
+#[test]
+fn a_compact_iri_splits_at_its_first_colon() {
+    for (s, want) in [
+        ("ex:a", Some(("ex", "a"))),
+        ("ex:", Some(("ex", ""))),
+        ("a:b:c", Some(("a", "b:c"))),
+        ("a:/b", Some(("a", "/b"))),
+        ("@type:x", Some(("@type", "x"))),
+        // No prefix, a blank node identifier, `scheme://…`, no colon.
+        (":a", None),
+        ("_:b", None),
+        ("_:", None),
+        ("http://x", None),
+        ("1a://x", None),
+        ("@type", None),
+        ("", None),
+    ] {
+        assert_eq!(compact_split(s), want, "{s:?}");
+    }
 }

@@ -78,7 +78,7 @@ but the shape checks (mistakes in the shapes themselves) do not run on them.
 - **RDF/XML (`.owl`, `.rdf`)**: Protégé's files join the workspace: their terms count everywhere, `check`, `query`, reasoning, SHACL and the graph read them, and inside the file you get hover, definition, references, rename, outline, folding and diagnostics at the exact attribute or name. Completion offers the element names and IRIs that fit at the cursor, and a term of a well-known namespace the file does not declare yet adds its `xmlns:p` to the root element. Rename edits each use in its own form, or refuses the whole rename and says where and why. Rename and completion are the only features that write RDF/XML: no formatting or quick fixes in it. See [RDF/XML and Protégé files](#rdfxml-and-protégé-files-owl-rdf).
 - **OWL Functional syntax (`.ofn`, or a `.owl` that holds it)**: the OBO edit files ROBOT and Protégé write are read as RDF/XML files are: their axioms become RDF triples by the W3C mapping, so their terms count in other files, and hover, definition, references, the outline, `query`, SHACL and reasoning see them. Each error is at its exact span (`ofn-syntax`), in the editors and in `check`. Completion offers the keywords and terms the grammar takes at the cursor, with the prefixes the file declares, the project's (`prefixes.ttl`, the `prefixes` setting) and the well-known ones; a term of a prefix the file does not declare yet adds its `Prefix(…)` line. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes Functional syntax. See [OWL Functional syntax](#owl-functional-syntax-ofn).
 - **OWL/XML (`.owx`, or a `.owl` that holds it)**: read as Functional syntax is, by the same W3C mapping, so the same features see it. Errors are at their exact spans (`xml-syntax`, `owx-syntax`), and an axiom with an error is left out. Completion offers the elements the schema takes at the cursor and the IRIs of the element's kind, and a term of a well-known prefix the file does not declare yet adds its `<Prefix>` element. Rename edits each use in its own form, or refuses the whole rename and says where and why; nothing else writes OWL/XML. See [OWL/XML](#owlxml-owx).
-- **Conformance**: W3C Turtle, TriG, N-Triples and N-Quads test suites, RDF 1.1 and 1.2: 1137/1137 pass (`tests/w3c_conformance.rs`); W3C SPARQL 1.1 and 1.2 syntax suites: 425/426 (`tests/w3c_sparql.rs`); W3C SPARQL 1.1 query evaluation through the query engine: 176 of the 183 tests in scope (`tests/w3c_sparql_eval.rs`); W3C JSON-LD 1.1 toRdf, expand and remote-doc suites: every test in scope but two (`tests/w3c_jsonld.rs`, see [JSON-LD](#json-ld)); W3C RDF/XML suite: 166/166 (`src/rdfxml/grammar.rs`); the Functional-Syntax inputs of the approved W3C OWL 2 test cases: 78/78 parse with no error (`src/ofn/tests.rs`), and the 57 of them with an RDF/XML text of the same ontology give its graph, but for 6 where the two texts differ (`tests/ofn_oracle.rs`).
+- **Conformance**: W3C Turtle, TriG, N-Triples and N-Quads test suites, RDF 1.1 and 1.2: 1137/1137 pass (`tests/w3c_conformance.rs`); W3C SPARQL 1.1 and 1.2 syntax suites, with the SPARQL 1.0 tests of blank node labels across patterns: 429/430 (`tests/w3c_sparql.rs`); W3C SPARQL query evaluation through the query engine: 176 of the 183 SPARQL 1.1 tests in scope and 42 of the 65 SPARQL 1.2 tests (`tests/w3c_sparql_eval.rs`); W3C JSON-LD 1.1 toRdf, expand and remote-doc suites: every test in scope but two (`tests/w3c_jsonld.rs`, see [JSON-LD](#json-ld)); W3C RDF/XML suite: 166/166 (`src/rdfxml/grammar.rs`); the Functional-Syntax inputs of the approved W3C OWL 2 test cases: 78/78 parse with no error (`src/ofn/tests.rs`), and the 57 of them with an RDF/XML text of the same ontology give its graph, but for 6 where the two texts differ (`tests/ofn_oracle.rs`).
 - **SHACL validation**: on save, and about a second after you stop typing, the workspace is validated against its SHACL shapes in the background (Turtle files together; each TriG or N-Triples dataset with them, never merged with another dataset) (SHACL Core and SHACL-SPARQL; W3C suites 98/98 and 23/23, `tests/w3c_shacl.rs`). Results appear on the offending triple, with the shape as related information. Settings `turtle.shacl.enabled`, `turtle.shacl.maxTriples` (default 2,000,000: the most triples one run validates, the shared triples and every dataset together; `0` for no limit) and `turtle.shacl.onType` (validate while typing; on by default). What validation could not check is reported, not passed over: a failed SHACL-SPARQL query, a check cut short, a shape parameter that cannot be read (a count that is no integer, an `sh:in` that is no list, a value of the wrong kind) and a SPARQL target that selects nodes outside the data graph are each a `shacl-failure` warning, and a shape whose `sh:path` cannot be read is a `shacl-invalid-path` error. Each focus node of a shape with a target may take 40 million shape checks; one that takes more stops that shape with a `shacl-failure`, and the next shape is validated. A result's message is the shape's `sh:message`, else the SPARQL constraint's or validator's, else the component's (SHACL 2.1.5). A shape typed with a subclass of `sh:NodeShape` or `sh:PropertyShape` is a shape, and a class has an implicit class target only when it is typed as a shape too.
 - **Reasoning** (on by default, with TurbOWL's default rules; `turtle.reasoning.rules` = `off` turns it off): TurbOWL, an OWL 2 RL reasoner, works out what the workspace and its imports imply, in the background after open, save and a pause in typing. Hover on a resource lists its inferred types under "Inferred", each with its proof: one W3C rule per step, each triple it rests on a link to its line. With `turtle.reasoning.diagnostics` on (off by default, since SHACL shapes often check the same rules), TurbOWL's findings, such as a member of two disjoint classes, are diagnostics on the term at fault, each triple of the proof a link to its line (`turbowl/<rule>`); `turtle-lsp check` reports them too. `default` runs TurbOWL's default rules; `complete` runs every W3C OWL 2 RL rule and is slower. `turtle.reasoning.maxTriples` (default 2,000,000; `0` for no limit) is the most triples a run reads; past it, reasoning is skipped with a note. It also bounds the inferred triples read for hover: past it, hover says the list may be incomplete. An edit stops the run going on, and a run stops after 10 s; either way hover keeps the last result, and a stop at the time limit is reported (once as a message, then in the log) until a run finishes. Edits to SPARQL files do not rerun reasoning.
 
@@ -93,8 +93,9 @@ fails. A file whose SHA-256 differs from the checksum recorded in
 | Check | Result |
 |---|---|
 | W3C Turtle, TriG, N-Triples and N-Quads suites | 1137 / 1137 |
-| W3C SPARQL 1.1 and 1.2 syntax suites (query, update, federation) | 425 / 426 ¹ |
+| W3C SPARQL 1.1 and 1.2 syntax suites (query, update, federation), and the SPARQL 1.0 blank node label tests | 429 / 430 ¹ |
 | W3C SPARQL 1.1 query evaluation (aggregates, BIND, CONSTRUCT, EXISTS, functions, grouping, negation, property paths, subqueries) through the query engine | 176 / 183 in scope (7 known failures in spareval 0.2.7; 21 out of scope: named graphs, RDF/XML data) |
+| W3C SPARQL 1.2 query evaluation (codepoint escapes, triple terms, expressions, grouping, base direction, RDF 1.1 compatibility) through the query engine | 42 / 65 (23 known failures, each with its reason in `tests/w3c/sparql-tests/sparql12/eval-status.tsv`: 21 in the test's result readers, which read no triple term and no `.nt` result, 1 in spargebra, 1 in the query engine) |
 | W3C SHACL Core suite | 98 / 98 |
 | W3C SHACL-SPARQL suite | 23 / 23 |
 | W3C JSON-LD 1.1 suites: toRdf, expand, remote-doc | 443, 365 and 6 pass; 2 known failures; the rest out of scope ³ |
@@ -150,7 +151,9 @@ in an empty workspace:
 The JSON-LD budgets are opening within 3× the Turtle time and a keystroke
 under 10 ms; `npm run bench` reports both. `tests/jsonld_budget.rs` holds
 release builds to the first, and to a keystroke within 2× the Turtle opening
-time, which carries across machines.
+time, which carries across machines. On x86 the keystroke is over its
+budget: in CI (Linux, 4 CPUs) the median of 10 runs is 15.6 ms (10.4 to
+19.4). A keystroke parses the whole document again; issue #217 tracks it.
 
 Memory on large inputs: after 20 `documentSymbol` requests on a
 100,000-triple file (a 5.5 MB answer each), the server holds 113 MB, 1.07
@@ -426,13 +429,17 @@ formats. Plain `.json` files are not read, even with an `@context`.
 
 - **Diagnostics**: JSON syntax errors at the exact position, with recovery
   (`json-syntax`); invalid `@context` definitions, cycles, redefined
-  protected terms and contexts that cannot be loaded (`jsonld-context`); a
-  key the context does not define, which JSON-LD silently drops
-  (`jsonld-undefined-term`, a warning); invalid IRIs and malformed language
-  tags at the value (`invalid-iri`, `invalid-language-tag`). The vocabulary
-  lints apply to IRIs reached through the context: `unknown-term` with "did
-  you mean", `deprecated-term`, and `undescribed-term` for your own
-  namespaces.
+  protected terms, contexts that cannot be loaded, two different `@index`
+  values for one node, and IRIs past the budget of 16 bytes per byte of
+  text plus 1 MiB (`jsonld-context`); a key the context does not define,
+  which JSON-LD silently drops (`jsonld-undefined-term`, a warning);
+  invalid IRIs and malformed language tags at the value, and a default
+  language that is no language tag at the tag (`invalid-iri`,
+  `invalid-language-tag`). A term definition in error in a context the
+  document writes is left out, and the other terms stay defined. The
+  vocabulary lints apply to IRIs reached through the context:
+  `unknown-term` with "did you mean", `deprecated-term`, and
+  `undescribed-term` for your own namespaces.
 - **One workspace**: classes and properties a JSON-LD file describes are
   known in Turtle and SPARQL files (completion, hover, references, no
   `undescribed-term`), and the other way round. `owl:imports` of an ontology
@@ -681,14 +688,21 @@ completion edit them.
   it names a file it does not read and its first bad byte.
 - **XML as the spec reads it**: line ends and attribute values are
   normalized and internal entities expand, nested or holding markup, within
-  limits that refuse entity bombs and external entities. Namespace
-  declarations follow Namespaces in XML: `xml` and `xmlns` keep their own,
-  and an empty prefixed one is an error in XML 1.0.
+  limits that refuse entity bombs (at most 16 steps per byte of text, and
+  1 MiB at least). An external entity is not read: its use is an error,
+  and a value with a reference left as written gives no IRI. Elements nest
+  up to 16,384 deep (256 in OWL/XML). Namespace declarations follow
+  Namespaces in XML: `xml` and `xmlns` keep their own, and an empty
+  prefixed one is an error in XML 1.0.
 - **RDF 1.2**: triple terms (`rdf:parseType="Triple"`, `rdf:annotation`,
   `rdf:annotationNodeID`) are read under any `rdf:version` (their grammar
-  has no version condition; the version is an announcement); `its:dir` only
-  under `1.2` or `1.2-basic`. The withdrawn
-  `rdf:bagID`, `rdf:aboutEach` and `rdf:aboutEachPrefix` are errors.
+  has no version condition; the version is an announcement), nested at
+  most 128 deep; `its:dir` only under `1.2` or `1.2-basic`, and text takes
+  the `its:dir` in scope. The withdrawn `rdf:bagID`, `rdf:aboutEach` and
+  `rdf:aboutEachPrefix` are errors, and so are `rdf:Description`,
+  `rdf:RDF` and `rdf:li` as attributes. On `rdf:RDF`, every `rdf:`
+  attribute but `rdf:version`, and every property attribute, is an error.
+  An XML literal keeps its comments.
 
 The parser is turtle-lsp's own, so it can place every term and go on after
 an error. It passes the W3C RDF/XML suite (166/166) and reads the same graph
@@ -726,7 +740,7 @@ as Functional syntax. Only completion and rename edit it: nothing formats or fix
 - **Errors**: every error has the code `ofn-syntax` and its exact span, in
   the editors and in `check` (same exit codes as any syntax: 1 for an
   error). The parse goes on at the next axiom after an error, so each typo
-  is one error, and an axiom with an error gives no triples (never a part
+  (a keyword without its `(` too) is one error, and an axiom with an error gives no triples (never a part
   of one); the others are read. Besides the grammar of the [OWL 2
   specification](https://www.w3.org/TR/owl2-syntax/), it reports what the
   specification states that a parser can see: a prefix that is not
@@ -741,7 +755,9 @@ as Functional syntax. Only completion and rename edit it: nothing formats or fix
   `rdf:PlainLiteral` with no `@` (`"Bonn"^^rdf:PlainLiteral`) is outside
   the datatype's lexical space, and the W3C mapping has no row for it: it
   is read as OWL API reads it, as the plain string `"Bonn"`
-  (`xsd:string`), with an `ofn-syntax` warning, and its axiom maps.
+  (`xsd:string`), with an `ofn-syntax` warning, and its axiom maps. An
+  `rdf:langString` literal has no language in Functional syntax: it is an
+  error, and its axiom gives nothing.
 - **Imports**: an `owl:imports` of a Functional ontology resolves as any
   other (in the workspace, through a catalog, a `file:` IRI, the cache or
   the web), and a Functional file's own `Import`s are followed, in the
@@ -882,7 +898,9 @@ as it reads OWL Functional syntax: only completion and rename edit it.
   | none | a tag | `"text"@tag` |
   | `rdf:PlainLiteral` | a tag | `"text"@tag`, the content whole |
   | `rdf:PlainLiteral` | none | as in Functional syntax: `text@tag` is `"text"@tag`, `text@` is `"text"`; without an `@`, `"text"` (`xsd:string`), the content whole, as OWL API reads it, with an `owx-syntax` warning |
-  | any other | any | `"text"^^datatype`; the language is not used |
+  | `rdf:langString` | a tag | `"text"@tag` |
+  | `rdf:langString` | none | an `owx-syntax` error; the item gives nothing |
+  | any other | any | `"text"^^datatype`; the language is not used, and an `xml:lang` in error does not break the literal |
 
   Two forms ROBOT does not write read otherwise in OWL API (ROBOT 1.9.11):
   an `xml:lang` on an element above the `Literal` (the root, an axiom)

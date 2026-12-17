@@ -881,6 +881,18 @@ fn a_syntax_error_marks_the_token_where_the_query_stops_making_sense() {
     assert_eq!(diags(text), vec![("syntax", Level::Error, "}".to_owned())]);
 }
 
+/// A1/S2/S2-3: a keyword with `_` (`ENCODE_FOR_URI`) read past a missing
+/// operand does not move the error to the next token.
+#[test]
+fn a_missing_operand_is_marked_where_it_is_missing() {
+    let text = "SELECT * WHERE { ?s ?p ?o FILTER(?o > ) }";
+    let d = doc(text);
+    let e = &d.diagnostics()[0];
+    assert_eq!(d.diagnostics().len(), 1, "{:?}", d.diagnostics());
+    assert_eq!(at(text, e.span), ")", "{}", e.message);
+    assert!(!e.message.contains("ENCODE_FOR_URI"), "{}", e.message);
+}
+
 #[test]
 fn every_undeclared_prefix_is_reported_and_not_as_a_syntax_error() {
     let text = "SELECT * WHERE {\n  ?s foaf:name ?n ;\n    dc:title ?t .\n}\n";
@@ -1046,6 +1058,58 @@ fn declarations_between_many_update_operations() {
     assert_eq!((d[0].0, d[0].2.as_str()), ("syntax", "BASE"));
 }
 
+/// A1/A1/A1-03: a prologue after the `;` that ends an update operation is
+/// checked as the first one is.
+#[test]
+fn an_invalid_namespace_after_an_update_separator_is_an_error() {
+    for (decl, iri) in [
+        (
+            "PREFIX e: <http://example.org/%ZZ>",
+            "<http://example.org/%ZZ>",
+        ),
+        ("BASE <http://example.org/%ZZ>", "<http://example.org/%ZZ>"),
+    ] {
+        let text = format!(
+            "INSERT DATA {{ <urn:a> <urn:p> 1 }} ;\n{decl}\nINSERT DATA {{ <urn:b> <urn:p> 2 }}"
+        );
+        let errors: Vec<_> = (diags(&text).into_iter())
+            .filter(|d| d.1 == Level::Error)
+            .collect();
+        assert_eq!(errors, [("syntax", Level::Error, iri.to_owned())], "{text}");
+    }
+}
+
+/// For each prologue `Q`, the diagnostics of `P ; Q …` from `Q` on are those
+/// of `Q …` alone, moved by the length of `P ;`.
+#[test]
+fn a_later_prologue_is_checked_as_a_first_one() {
+    let first = "INSERT DATA { <urn:a> <urn:p> 1 } ;\n";
+    let base = Some("http://example.org/doc");
+    for q in [
+        "PREFIX e: <http://example.org/>\n",
+        "PREFIX e: <http://example.org/%ZZ>\n",
+        "PREFIX e: <rel/>\n",
+        "PREFIX e: <http://example.org/a\\u0020b>\n",
+        "BASE <http://example.org/>\nPREFIX e: <rel/>\n",
+        "BASE <http://example.org/%ZZ>\nPREFIX e: <http://example.org/>\n",
+        "BASE <rel/>\nPREFIX e: <x/>\n",
+        "PREFIX e: <http://example.org/>\nBASE <http://example.org/%ZZ>\n",
+        "PREFIX e: <http://example.org/%ZZ>\nPREFIX f: <http://example.org/%YY>\n",
+    ] {
+        let alone = format!("{q}INSERT DATA {{ e:s <urn:p> <o> }}");
+        let later = format!("{first}{alone}");
+        let shown = |text: &str, from: usize| -> Vec<_> {
+            Document::parse(text, &PrefixMap::default(), base)
+                .diagnostics()
+                .iter()
+                .filter(|d| d.span.start as usize >= from)
+                .map(|d| (d.code, d.span.start as usize - from, d.message.clone()))
+                .collect()
+        };
+        assert_eq!(shown(&later, first.len()), shown(&alone, 0), "{q}");
+    }
+}
+
 #[test]
 fn errors_the_structure_catches_that_spargebra_does_not() {
     let pfx = "PREFIX : <http://example.com/ns#>\n";
@@ -1081,6 +1145,70 @@ fn a_blank_node_shared_by_two_data_blocks_is_marked() {
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].0, "syntax");
     assert_eq!(d[0].2, "_:b");
+}
+
+/// B1/S2/S2b-1: the parser's second pass, which finds the expected tokens,
+/// starts with no label used, so a label does not change the message.
+#[test]
+fn a_blank_node_label_does_not_hide_the_expected_tokens() {
+    let labelled = diags("ASK { _:b <urn:p> 1 . ?s <urn:q> }");
+    let anonymous = diags("ASK { [] <urn:p> 1 . ?s <urn:q> }");
+    assert_eq!(labelled.len(), 1, "{labelled:?}");
+    assert_eq!(labelled[0].1, anonymous[0].1);
+    assert_eq!(labelled[0].2, anonymous[0].2);
+    let message = |text: &str| doc(text).diagnostics()[0].message.clone();
+    let shown = message("ASK { _:b <urn:p> 1 . ?s <urn:q> }");
+    assert!(!shown.contains("unreported"), "{shown}");
+    assert_eq!(shown, message("ASK { [] <urn:p> 1 . ?s <urn:q> }"));
+}
+
+/// B1/S2/S2b-2: an `EXISTS` group inside a pattern does not end that
+/// pattern, so a label before and after it is one blank node; a label both
+/// inside the group and outside it is still two patterns sharing it.
+#[test]
+fn a_blank_node_label_on_both_sides_of_filter_exists_is_one_pattern() {
+    for text in [
+        "ASK { _:b <urn:p> ?x FILTER EXISTS { ?x <urn:q> 1 } _:b <urn:q> 2 }",
+        "ASK { _:b <urn:p> ?x FILTER NOT EXISTS { ?x <urn:q> 1 } _:b <urn:q> 2 }",
+        "ASK { _:b <urn:p> ?x BIND(EXISTS { ?x <urn:q> 1 } AS ?e) _:b <urn:q> 2 }",
+    ] {
+        assert_eq!(diags(text), [], "{text}");
+    }
+    for text in [
+        "ASK { _:b <urn:p> ?x FILTER EXISTS { _:b <urn:q> 1 } }",
+        "ASK { ?x <urn:p> 1 FILTER EXISTS { _:b <urn:q> 1 } _:b <urn:q> 2 }",
+    ] {
+        let d = diags(text);
+        assert_eq!(d.len(), 1, "{text}: {d:?}");
+        assert_eq!(d[0].0, "syntax", "{text}");
+    }
+}
+
+/// The labels of a pattern are set aside for each `EXISTS` group in it,
+/// not copied: N labels and N `FILTER EXISTS` groups, then twice both,
+/// allocate at most 2.05 times the bytes ([`crate::owx::timing::work`]).
+#[test]
+fn labels_around_many_exists_groups_check_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
+    let make = |n: usize| {
+        let labels: String = (0..n).map(|i| format!("_:b{i} <urn:p> ?x . ")).collect();
+        format!(
+            "ASK {{ {labels}{} }}",
+            "FILTER EXISTS { ?x <urn:q> 1 } ".repeat(n)
+        )
+    };
+    doubles_within(
+        "labels and EXISTS: bytes",
+        500,
+        2.05,
+        |w| w.bytes,
+        |n| {
+            let text = make(n);
+            let (d, work) = counted(|| doc(&text));
+            assert!(d.diagnostics().iter().all(|d| d.level != Level::Error));
+            work
+        },
+    );
 }
 
 #[test]
@@ -1813,6 +1941,87 @@ fn errors_with_fuel(text: &str, fuel: usize) -> Vec<(Span, String)> {
         .collect();
     diagnostics::FUEL_PER_BYTE.set(None);
     found
+}
+
+/// A1/S2/S2-3, B1/S2/S2b-1: every known query cut after each of its tokens.
+/// A cut text that does not parse has one syntax error, at or before the
+/// cut, and its message names no keyword the parser read past
+/// (`ENCODE_FOR_URI`) and is never `<unreported>`.
+#[test]
+fn every_cut_query_has_one_error_at_or_before_the_cut() {
+    let mut bad = Vec::new();
+    for (path, text) in known_queries() {
+        let tokens = lexer::tokenize(&text);
+        for t in tokens.iter().filter(|t| t.kind != TokenKind::Comment) {
+            let end = t.span.end as usize;
+            let cut = &text[..end];
+            let d = doc(cut);
+            let syntax: Vec<_> = (d.diagnostics().iter())
+                .filter(|d| d.code == "syntax")
+                .collect();
+            let wrong = syntax.len() > 1
+                || syntax.iter().any(|d| {
+                    d.span.start as usize > end
+                        || d.message.contains("ENCODE_FOR_URI")
+                        || d.message.contains("<unreported>")
+                });
+            if wrong {
+                bad.push(format!(
+                    "{path} cut at {end} ({:?}): {:?}",
+                    &cut[cut.floor_char_boundary(cut.len().saturating_sub(30))..],
+                    syntax
+                        .iter()
+                        .map(|d| (d.span.start, d.message.as_str()))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}\n{}",
+        bad.len(),
+        bad[..bad.len().min(30)].join("\n")
+    );
+}
+
+/// A1/S2/S2-8: the checks and the run set the parser up alike. Over every
+/// known query, with project prefixes the parser takes and with the same
+/// names bound to relative namespaces it refuses, the diagnostics have an
+/// error exactly when the run refuses the query.
+#[test]
+fn check_and_query_agree_on_every_known_query() {
+    let names = [
+        "", "ex", "foaf", "rdf", "rdfs", "xsd", "owl", "sh", "dc", "skos", "schema",
+    ];
+    let good: PrefixMap = (names.iter())
+        .map(|n| (n.to_string(), format!("http://example.org/{n}#")))
+        .collect();
+    let bad: PrefixMap = (names.iter())
+        .map(|n| (n.to_string(), format!("{n}/")))
+        .collect();
+    let mut refused_and_used = 0;
+    for (path, text) in known_queries() {
+        for (setting, prefixes) in [("good", &good), ("bad", &bad)] {
+            let doc = Document::parse(&text, prefixes, None);
+            if doc.is_update() || doc.structure().operations.is_empty() {
+                continue;
+            }
+            let error = doc.diagnostics().iter().any(|d| d.level == Level::Error);
+            let runs = crate::query::parses(&text, None, prefixes);
+            assert_eq!(error, !runs, "{path} ({setting} prefixes)");
+            if setting == "bad"
+                && doc
+                    .structure()
+                    .refs
+                    .iter()
+                    .any(|r| r.prefix == Some(PrefixSource::External))
+            {
+                refused_and_used += 1;
+            }
+        }
+    }
+    assert!(refused_and_used > 0, "no query uses a refused prefix");
 }
 
 /// The largest rule visits per byte of a known query is under a quarter of

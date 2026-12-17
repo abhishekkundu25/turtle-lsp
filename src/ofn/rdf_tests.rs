@@ -338,6 +338,23 @@ fn literals_typed_tagged_plain_and_escaped() {
 /// tag has no row in Table 1: an error at its quoted string, its item
 /// gives nothing, and the items after it are mapped. The forms Table 1
 /// maps still map (above).
+/// B1/S6/S6-N2 (decision 11-C): `rdf:langString` with no language names
+/// no literal of RDF: an error at its string, and the item gives nothing.
+#[test]
+fn a_lang_string_with_no_language_is_an_error_and_gives_nothing() {
+    let text = in_ontology(
+        "SubClassOf(:A :B)\nAnnotationAssertion(rdfs:label :A \"abc\"^^rdf:langString)",
+    );
+    let p = parse(&text, None);
+    assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+    assert_eq!(at(&text, p.errors[0].span), "\"abc\"");
+    let mapped: Vec<_> = p.statements.iter().map(|s| at(&text, s.span)).collect();
+    assert_eq!(
+        mapped,
+        ["Ontology(<http://example.org/o>", "SubClassOf(:A :B)"]
+    );
+}
+
 #[test]
 fn an_invalid_plain_literal_is_an_error_and_gives_nothing() {
     for (string, message) in [
@@ -788,6 +805,9 @@ fn an_item_with_an_error_gives_nothing() {
         "ex:",
         "<http://example.org/o> ex:",
         "<http://example.org/o> <v>",
+        // A1/A3/A3-9: a malformed prefixed name in a slot of the header.
+        "<http://example.org/o> owl:bad.",
+        "ex:bad.",
         // An IRI not finished: the lexer ends it at the line end.
         "<http://example.org/o\n",
         "<http://example.org/o><http://example.org/v\n",
@@ -799,6 +819,24 @@ fn an_item_with_an_error_gives_nothing() {
         let want = ["Declaration(Class(:A))", "SubClassOf(:A :B)"];
         assert_eq!(mapped(&text), want, "{header}");
     }
+}
+
+/// B1/S5/S5b-1: an axiom before `Ontology(` is an error and gives nothing;
+/// the ontology after it is mapped.
+#[test]
+fn an_axiom_before_the_ontology_does_not_hide_it() {
+    let text = "Prefix(:=<http://example.org/>)\nDeclaration(Class(:Stray))\nOntology(<http://example.org/o>\nDeclaration(Class(:A))\nSubClassOf(:A :B)\n)";
+    let p = parse(text, None);
+    assert_eq!(p.errors.len(), 1);
+    let mapped: Vec<_> = (p.statements.iter()).map(|s| at(text, s.span)).collect();
+    assert_eq!(
+        mapped,
+        [
+            "Ontology(<http://example.org/o>",
+            "Declaration(Class(:A))",
+            "SubClassOf(:A :B)"
+        ]
+    );
 }
 
 /// A `Prefix` declared inside the ontology (an error) binds from there on,
@@ -858,6 +896,8 @@ fn a_prefix_binds_where_it_is_declared_in_both_passes() {
 /// The limits: IRIs of many bytes for few bytes of text, and the triples
 /// of an annotated n-ary axiom, which repeat its annotations per pair.
 /// Past one, one error says so and the items from there on give nothing.
+/// The declarations are mapped once before the items and charged again
+/// with them, so a parse interns at most two times the IRI budget.
 #[test]
 fn the_mapping_stays_in_proportion_to_the_text() {
     let long = "x".repeat(60_000);
@@ -1314,6 +1354,34 @@ fn a_source_s_iris_are_charged_to_the_iri_budget() {
     assert_eq!(mapped, 2 + 17);
     assert_eq!(limit[0].span, class_iris[17]);
     assert!(p.triples.iter().all(|t| (t.statement as usize) < mapped));
+}
+
+/// A1/A3/A3-5: the declarations are read first, for the roles, and what
+/// that pass charged to the IRI budget is given back: the mapping charges
+/// in source order, so an axiom before many declarations is mapped and the
+/// limit falls at a later declaration.
+#[test]
+fn declarations_do_not_spend_an_earlier_axiom_s_budget() {
+    let ns = format!("http://example.org/{}#", "n".repeat(19_985));
+    assert_eq!(ns.len(), 20_005);
+    let declarations: String = (0..80)
+        .map(|k| format!("Declaration(Class(l:C{k}))\n"))
+        .collect();
+    let text = format!(
+        "Prefix(l:=<{ns}>)\nOntology(<http://example.org/o>\nSubClassOf(l:First <urn:Super>)\n{declarations})"
+    );
+    let p = parse(&text, None);
+    let limit: Vec<_> = (p.errors.iter())
+        .filter(|e| e.message().contains("bytes per byte"))
+        .collect();
+    assert_eq!(limit.len(), 1, "{:?}", p.errors);
+    let first = text.find("Declaration").unwrap();
+    assert!(limit[0].span.start as usize > first, "{:?}", limit[0]);
+    let mapped: Vec<_> = p.statements.iter().map(|s| at(&text, s.span)).collect();
+    assert!(
+        mapped.contains(&"SubClassOf(l:First <urn:Super>)"),
+        "{mapped:?}"
+    );
 }
 
 /// A reference resolves in the mapper against the base its source gives:

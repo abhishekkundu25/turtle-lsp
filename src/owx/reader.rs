@@ -41,12 +41,14 @@
 //! from its own; a `nodeID` may be `_:` and an `NCName`.
 
 use super::CODE;
-use crate::ofn::rdf::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES};
 use crate::ofn::signature::{Cat, Entity, Rep, Slot, is_axiom, keyword_in, signature};
 use crate::ofn::tree::{Document, Keyword, Node, NodeKind};
-use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_warnings, shown};
+use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_errors, more_warnings, shown};
 use crate::rdfxml::xml::{self, Attr, End, Event, Ns, Prolog, Refs, Scanner, Tag};
-use crate::syntax::{Form, Iri, PrefixDecl, Severity, Span, SyntaxError, has_scheme};
+use crate::syntax::{
+    Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, PrefixDecl, Severity, Span, SyntaxError,
+    has_scheme,
+};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
@@ -595,12 +597,7 @@ impl<'a> Reader<'a> {
         let cut = all.get(MAX_ERRORS).map(|e| e.span).or(dropped);
         all.truncate(MAX_ERRORS);
         if let Some(span) = cut {
-            all.push(SyntaxError::new(
-                span,
-                format!("More than {MAX_ERRORS} errors; the rest are not reported"),
-                Severity::Error,
-                CODE,
-            ));
+            all.push(more_errors(span, CODE));
         }
         if let Some(span) = dropped_warning {
             warnings.push(more_warnings(span, CODE));
@@ -1134,6 +1131,29 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether the literal datatype `w` (its value `value`) is
+    /// `rdf:PlainLiteral` or `rdf:langString`, which use the language in
+    /// scope. A relative one is resolved only when it ends with one of
+    /// those names.
+    fn uses_lang(&mut self, w: &Written<'a>, value: Value) -> bool {
+        let names = |s: &str| {
+            s.strip_prefix(RDF)
+                .is_some_and(|l| l == "PlainLiteral" || l == "langString")
+        };
+        match value {
+            Value::Based { base, .. }
+                if w.text.ends_with("PlainLiteral") || w.text.ends_with("langString") =>
+            {
+                let Ok(r) = oxiri::IriRef::parse(&*w.text) else {
+                    return false;
+                };
+                let resolved = self.resolved_str(base, &r, w.span);
+                resolved.is_some_and(|s| names(self.terms.str(self.text, s)))
+            }
+            _ => names(&w.text),
+        }
+    }
+
     /// The value of the abbreviated IRI `w`.
     fn abbreviated(&mut self, w: &Written<'a>) -> R<Value> {
         let value: &str = &w.text;
@@ -1535,20 +1555,25 @@ impl<'a> Reader<'a> {
 
     fn literal_body(&mut self, i: usize, tag: &Tag<'a>) -> R {
         // The scope of the element's own start tag, out of scope at its end.
-        let lang = match self.lang() {
-            Lang::None => None,
-            Lang::Tag(s) => Some(s),
-            Lang::Broken => {
-                self.tainted = true;
-                None
-            }
+        let (lang, broken) = match self.lang() {
+            Lang::None => (None, false),
+            Lang::Tag(s) => (Some(s), false),
+            Lang::Broken => (None, true),
         };
         let [datatype] = self.attrs(tag, ["datatypeIRI"])?;
+        // Only a literal that uses the language is broken by one in error:
+        // no datatype, `rdf:PlainLiteral` or `rdf:langString`.
+        let mut uses_lang = true;
         if let Some(a) = datatype {
             let w = self.collapsed(&a.value);
             let value = self.any_uri(&w, self.base())?;
+            // Only an xml:lang in error asks, and a relative one is resolved.
+            uses_lang = broken && self.uses_lang(&w, value);
             self.joins(&w, value, self.joined());
             self.iri_node(&w, value);
+        }
+        if broken && uses_lang {
+            self.tainted = true;
         }
         let mut parts: Vec<(Span, Cow<'a, str>)> = Vec::new();
         loop {

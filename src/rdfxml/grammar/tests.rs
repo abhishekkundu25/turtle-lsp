@@ -490,8 +490,9 @@ fn a_nested_element_that_only_names_an_iri_is_an_object() {
 fn rdf_12_terms_read_as_oxrdfxml_reads_them() {
     let head = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:its="http://www.w3.org/2005/11/its" xmlns:ex="http://example.org/""#;
     for body in [
-        // its:dir: on text, on property attributes, inherited by them.
-        r#" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p><ex:r>u</ex:r><ex:s ex:t="v"/></rdf:Description></rdf:RDF>"#,
+        // its:dir: on text, on property attributes, inherited by them (text
+        // under an inherited one is a departure, below).
+        r#" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p><ex:s ex:t="v"/></rdf:Description></rdf:RDF>"#,
         // Without rdf:version 1.2, its:dir is not read.
         r#"><rdf:Description rdf:about="http://example.org/a" xml:lang="en" its:dir="rtl" ex:q="x"><ex:p its:dir="ltr">t</ex:p></rdf:Description></rdf:RDF>"#,
         r#" rdf:version="1.2-basic"><rdf:Description rdf:about="http://example.org/a" xml:lang="en" its:dir="ltr"><ex:p its:dir="rtl">t</ex:p></rdf:Description></rdf:RDF>"#,
@@ -504,6 +505,51 @@ fn rdf_12_terms_read_as_oxrdfxml_reads_them() {
         let p = agrees(&text, Some(BASE));
         spans_hold(&text, &p);
     }
+}
+
+/// A1/S4/S4-2, decision D7(a): RDF/XML 1.2 (5.1.2) gives text the
+/// direction in scope, inherited or its own, and `its:dir=""` takes the
+/// direction away; it is no error.
+#[test]
+fn inherited_its_dir_reaches_text_and_empty_clears_it() {
+    let text = r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" xmlns:its="http://www.w3.org/2005/11/its" rdf:version="1.2" its:dir="rtl" xml:lang="ar">
+  <rdf:Description rdf:about="http://example.org/s" ex:attr="A">
+    <ex:text>inherited</ex:text>
+    <ex:own its:dir="ltr">own</ex:own>
+    <ex:empty/>
+    <ex:reset its:dir="" ex:attr2="B"/>
+  </rdf:Description>
+</rdf:RDF>"#;
+    let p = parse(text, None);
+    spans_hold(text, &p);
+    assert_eq!(p.errors, []);
+    // `oxrdfxml` rejects `its:dir=""` (see the module doc).
+    assert!(theirs(text, None).is_err());
+    let literals: Vec<(&str, &str, Option<&str>, Option<Direction>)> = (p.triples.iter())
+        .filter_map(|t| match &t.o {
+            Node::Literal {
+                value, lang, dir, ..
+            } => Some((
+                t.p.as_str().rsplit('/').next().unwrap(),
+                &**value,
+                lang.map(|l| l.as_str()),
+                *dir,
+            )),
+            _ => None,
+        })
+        .collect();
+    let (ar, rtl, ltr) = (Some("ar"), Some(Direction::Rtl), Some(Direction::Ltr));
+    assert_eq!(
+        literals,
+        [
+            ("attr", "A", ar, rtl),
+            ("text", "inherited", ar, rtl),
+            ("own", "own", ar, ltr),
+            ("empty", "", ar, rtl),
+            ("attr2", "B", ar, None),
+        ]
+    );
 }
 
 #[test]
@@ -584,10 +630,27 @@ fn xml_literals_are_exclusive_canonical_xml() {
     assert_eq!(
         values,
         [
-            r#"<h:b xmlns:h="http://example.org/h" a="&lt;&quot;" z="1"><i xmlns="http://www.w3.org/1999/xhtml">x &amp; y</i><br xmlns="http://www.w3.org/1999/xhtml"></br></h:b>"#,
+            r#"<h:b xmlns:h="http://example.org/h" a="&lt;&quot;" z="1"><i xmlns="http://www.w3.org/1999/xhtml">x &amp; y</i><!-- c --><br xmlns="http://www.w3.org/1999/xhtml"></br></h:b>"#,
             ""
         ]
     );
+    // B1/S4/S4b-2: canonical XML with comments keeps a comment where it is
+    // and writes a processing instruction with one space after its target.
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">
+<rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal"><b>a</b><!-- kept? --><?pi  two  spaces ?><i/></ex:p></rdf:Description></rdf:RDF>"#;
+    let p = parse(text, None);
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let Node::Literal { value, .. } = &p.triples[0].o else {
+        panic!("{:?}", p.triples)
+    };
+    assert_eq!(&**value, "<b>a</b><!-- kept? --><?pi two  spaces ?><i></i>");
+    // Between two runs of text: in its place.
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal">a<!-- c -->b</ex:p></rdf:Description></rdf:RDF>"#;
+    let p = parse(text, None);
+    let Node::Literal { value, .. } = &p.triples[0].o else {
+        panic!("{:?}", p.triples)
+    };
+    assert_eq!(&**value, "a<!-- c -->b");
 }
 
 /// Texts `oxrdfxml` reads into another graph than this parser, on
@@ -669,6 +732,19 @@ fn oxrdfxml_departures() {
                 r#"{head}<rdf:Description rdf:about="http://example.org/a" rdf:version="1.2-basic"><ex:says rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s"><ex:p rdf:resource="http://example.org/o"/></rdf:Description></ex:says></rdf:Description></rdf:RDF>"#
             ),
         ),
+        (
+            // B1/S4/S4b-2: canonical XML with comments.
+            "a comment in an XML literal",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/a"><ex:p rdf:parseType="Literal"><b>a</b><!-- c --></ex:p></rdf:Description></rdf:RDF>"#
+            ),
+        ),
+        (
+            // A1/S4/S4-2, decision D7(a): RDF/XML 1.2 gives text the
+            // direction in scope.
+            "text under an inherited its:dir",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:its="http://www.w3.org/2005/11/its" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/a" xml:lang="ar" its:dir="rtl"><ex:r>u</ex:r></rdf:Description></rdf:RDF>"#.to_string(),
+        ),
     ];
     for (name, text) in cases {
         let want = theirs(&text, None).unwrap_or_else(|e| panic!("{name}: oxrdfxml: {e}"));
@@ -703,6 +779,23 @@ fn oxrdfxml_reads_what_this_parser_reports() {
                 r#"{head}<rdf:Description rdf:about="http://example.org/s"><ex:p rdf:bagID="b" rdf:resource="http://example.org/o"/></rdf:Description></rdf:RDF>"#
             ),
             vec![("rdfxml-syntax", "rdf:bagID")],
+        ),
+        (
+            "rdf:Description as a property attribute (RDF/XML 7.2.2)",
+            format!(
+                r#"{head}<rdf:Description rdf:about="http://example.org/s" rdf:Description="x"/></rdf:RDF>"#
+            ),
+            vec![("rdfxml-syntax", "rdf:Description")],
+        ),
+        (
+            "a property attribute on rdf:RDF (RDF/XML 7.2.9)",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" ex:p="v"><rdf:Description rdf:about="http://example.org/s"/></rdf:RDF>"#.to_string(),
+            vec![("rdfxml-syntax", "ex:p")],
+        ),
+        (
+            "rdf:about on rdf:RDF (RDF/XML 7.2.9)",
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:about="http://example.org/x"><rdf:Description rdf:about="http://example.org/s" ex:p="v"/></rdf:RDF>"#.to_string(),
+            vec![("rdfxml-syntax", "rdf:about")],
         ),
         (
             "rdf:annotation and rdf:annotationNodeID on one element (RDF 1.2 XML 6.2.22)",
@@ -1127,6 +1220,27 @@ fn survives(what: &str, text: &str, budget: Duration) -> bool {
     let took = started.elapsed();
     assert!(took < budget, "{what}: {took:?}");
     spans_hold(text, &p);
+    // A1/S4/S4-5: a reference left as written is no part of an IRI.
+    let reference = |iri: &str| {
+        iri.match_indices('&').any(|(i, _)| {
+            let rest = &iri[i + 1..];
+            let name = rest
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+                .unwrap_or(rest.len());
+            name > 0 && rest[name..].starts_with(';')
+        })
+    };
+    for t in &p.triples {
+        for n in [&t.s, &t.o] {
+            if let Node::Iri(i) = n {
+                assert!(
+                    !reference(i.as_str()),
+                    "{what}: <{}> holds a reference",
+                    i.as_str()
+                );
+            }
+        }
+    }
     let Ok(want) = theirs(text, Some(BASE)) else {
         return false;
     };
@@ -1192,6 +1306,33 @@ fn mutated_corpus_files_are_survived() {
         };
         fuzz(name, &text, count * 2 / 3, count - count * 2 / 3, seed);
     }
+}
+
+/// Elements may nest 16,384 deep in RDF/XML: an end tag that closes no
+/// open element, at depth d, d times, is found to close none without a
+/// walk of the open elements. Depth d and 2d (each with d stray end tags):
+/// at most 2.05 times the open elements walked ([`crate::owx::timing::work`]).
+#[test]
+fn deep_elements_with_stray_end_tags_scan_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
+    let make = |d: usize| {
+        format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">{}{}{}</rdf:RDF>"#,
+            "<rdf:Description><ex:p>".repeat(d / 2),
+            "</ex:q>".repeat(d),
+            "</ex:p></rdf:Description>".repeat(d / 2)
+        )
+    };
+    doubles_within(
+        "stray end tags: elements walked",
+        4_000,
+        2.05,
+        |w| w.units,
+        |d| {
+            let text = make(d);
+            counted(|| drop(parse(&text, None))).1
+        },
+    );
 }
 
 /// Inputs that would take quadratic time in a careless scanner: a tag
@@ -1394,6 +1535,269 @@ fn entities_nest_and_their_markup_is_read() {
 /// entity is refused, markup that does not close is closed at the end
 /// of its replacement text, and a markup entity in an attribute value
 /// is reported.
+/// B1/S4/S4b-1: a list written with nested `rdf:rest` elements takes two
+/// levels per item; RDF/XML reads it past the 256 levels the other XML
+/// readers keep (the grammar's limit is 16,384).
+#[test]
+fn a_long_list_of_nested_rest_elements_is_read() {
+    for n in [126, 249] {
+        let mut text = String::from(
+            r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+<rdfs:Datatype rdf:about="http://example.org/CountryCode">
+<owl:equivalentClass><rdfs:Datatype><owl:oneOf>
+"#,
+        );
+        for i in 0..n {
+            text += &format!(
+                "<rdf:Description><rdf:type rdf:resource=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#List\"/><rdf:first>C{i}</rdf:first><rdf:rest>\n"
+            );
+        }
+        text += "<rdf:Description rdf:about=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#nil\"/>\n";
+        text += &"</rdf:rest></rdf:Description>\n".repeat(n);
+        text +=
+            "</owl:oneOf></rdfs:Datatype></owl:equivalentClass>\n</rdfs:Datatype>\n</rdf:RDF>\n";
+        let p = parse(&text, None);
+        assert_eq!(p.errors, [], "{n}");
+        let firsts = (p.triples.iter())
+            .filter(|t| t.p.as_str().ends_with("#first"))
+            .count();
+        assert_eq!(firsts, n);
+    }
+}
+
+/// Review 11/5: a value with a reference left as written gives no IRI at
+/// all, so it cannot take the triples of a valid value that spells the
+/// same text (`&amp;x;`), and names no statement.
+#[test]
+fn an_unexpanded_value_takes_no_other_element_s_iri() {
+    let text = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/&x;" ex:p="a"/><rdf:Description rdf:about="http://example.org/&amp;x;" ex:p="b"/><rdf:Description rdf:ID="&y;" ex:p="c"/><rdf:Description rdf:about="http://example.org/base#&amp;y;" ex:p="d"/></rdf:RDF>"#;
+    let p = parse(text, Some("http://example.org/base"));
+    assert_eq!(
+        lines_of(&p),
+        [
+            "<http://example.org/&x;> <http://example.org/p> \"b\"",
+            "<http://example.org/base#&y;> <http://example.org/p> \"d\"",
+        ]
+    );
+    let subjects: Vec<&str> = (p.statements.iter())
+        .filter_map(|s| s.subject.as_ref().map(|(i, _)| i.as_str()))
+        .collect();
+    assert_eq!(
+        subjects,
+        ["http://example.org/&x;", "http://example.org/base#&y;"],
+    );
+}
+
+/// Review 11/6: end tags that close nothing, inside an entity used deep in
+/// the document, find so without a walk of the elements the entity opened,
+/// also when an element of that name is open outside the entity. K opened
+/// and K stray end tags, then 2K: at most 2.05 times the open elements
+/// walked.
+#[test]
+fn stray_end_tags_in_a_deep_entity_scan_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
+    let make = |k: usize| {
+        let entity = format!(
+            "{}{}{}",
+            "<p>".repeat(k),
+            "</q>".repeat(k),
+            "</p>".repeat(k)
+        );
+        format!(
+            r#"<!DOCTYPE rdf:RDF [<!ENTITY e "{entity}">]><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{}<q>{}&e;{}</q>{}</rdf:RDF>"#,
+            "<r>".repeat(280),
+            "<s>".repeat(20),
+            "</s>".repeat(20),
+            "</r>".repeat(280),
+        )
+    };
+    doubles_within(
+        "stray end tags in an entity: elements walked",
+        2_500,
+        2.05,
+        |w| w.units,
+        |k| {
+            let text = make(k);
+            counted(|| drop(parse(&text, None))).1
+        },
+    );
+}
+
+/// Review 11/7: XML 1.0, 4.2: the first declaration of an entity binds,
+/// external or not.
+#[test]
+fn the_first_declaration_of_an_entity_binds_external_or_not() {
+    let rdf = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/s" ex:p="&e;"/></rdf:RDF>"#;
+    let text = format!(r#"<!DOCTYPE rdf:RDF [<!ENTITY e SYSTEM "x.ent"><!ENTITY e "v">]>{rdf}"#);
+    let p = parse(&text, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(e, ["the external entity &e; is not read"]);
+    assert!(
+        !lines_of(&p).iter().any(|l| l.contains("\"v\"")),
+        "{:?}",
+        lines_of(&p)
+    );
+    let text = format!(r#"<!DOCTYPE rdf:RDF [<!ENTITY e "v"><!ENTITY e SYSTEM "x.ent">]>{rdf}"#);
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    assert_eq!(
+        lines_of(&p),
+        ["<http://example.org/s> <http://example.org/p> \"v\""]
+    );
+}
+
+/// Review 11/9: a triple term left empty is an error again once the one
+/// past the depth limit is closed.
+#[test]
+fn an_empty_triple_term_after_one_too_deep_is_an_error() {
+    let open = r#"<ex:p rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s">"#;
+    let close = "</rdf:Description></ex:p>";
+    let text = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/s">{}<ex:p rdf:resource="http://example.org/o"/>{}<ex:q rdf:parseType="Triple"></ex:q></rdf:Description></rdf:RDF>"#,
+        open.repeat(129),
+        close.repeat(129)
+    );
+    let p = parse(&text, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(
+        e,
+        [
+            "triple terms nest deeper than 128: this one is not read",
+            "rdf:parseType=\"Triple\" holds exactly one triple"
+        ]
+    );
+}
+
+/// Review 11/10: a comment inside an element skipped for its depth is not
+/// read, as its text is not: it is no part of an XML literal.
+#[test]
+fn a_comment_in_an_element_too_deep_is_not_in_the_literal() {
+    let n = MAX_ELEMENT_DEPTH + 10;
+    let text = format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/"><rdf:Description rdf:about="http://example.org/s"><ex:p rdf:parseType="Literal">{}<!-- deep -->x{}</ex:p></rdf:Description></rdf:RDF>"#,
+        "<a>".repeat(n),
+        "</a>".repeat(n)
+    );
+    let p = parse(&text, None);
+    for t in &p.triples {
+        if let Node::Literal { value, .. } = &t.o {
+            assert!(
+                !value.contains("deep"),
+                "the skipped comment is in the literal"
+            );
+        }
+    }
+}
+
+/// `rdf:parseType="Triple"` nests at most 128 deep: one error at the
+/// first element past it, and its triple term is not read.
+#[test]
+fn triple_terms_nest_at_most_128_deep() {
+    let open = r#"<ex:p rdf:parseType="Triple"><rdf:Description rdf:about="http://example.org/s">"#;
+    let close = "</rdf:Description></ex:p>";
+    let text = |n: usize| {
+        format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" rdf:version="1.2"><rdf:Description rdf:about="http://example.org/s">{}<ex:p rdf:resource="http://example.org/o"/>{}</rdf:Description></rdf:RDF>"#,
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    assert_eq!(parse(&text(128), None).errors, []);
+    let deep = text(129);
+    let p = parse(&deep, None);
+    let e: Vec<_> = p.errors.iter().map(|e| e.message()).collect();
+    assert_eq!(
+        e,
+        ["triple terms nest deeper than 128: this one is not read"]
+    );
+}
+
+/// B1/S4/S4b-6: the expansion budget has the floor of the other budgets
+/// (1 MiB): a licence text of 5,000 characters in an entity, used 50 times
+/// in a 9 KB file, expands every time.
+#[test]
+fn a_long_entity_used_fifty_times_expands() {
+    let mut text = format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF [<!ENTITY lic \"{}\">]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">\n",
+        "x".repeat(5000)
+    );
+    for i in 0..50 {
+        text += &format!(
+            "<ex:A rdf:about=\"http://example.org/a{i}\"><ex:licence>&lic;</ex:licence></ex:A>\n"
+        );
+    }
+    text += "</rdf:RDF>\n";
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    let licences = (p.triples.iter())
+        .filter(|t| matches!(&t.o, Node::Literal { value, .. } if value.len() == 5000))
+        .count();
+    assert_eq!(licences, 50);
+}
+
+/// A1/S4/S4-5: an external entity is not read; one never used is no
+/// error, and its use is the error.
+#[test]
+fn an_unused_external_entity_is_no_error() {
+    let head = "<!DOCTYPE rdf:RDF [ <!ENTITY e SYSTEM \"x.ent\"> ]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\">";
+    let text =
+        format!("{head}<rdf:Description rdf:about=\"http://example.org/s\" ex:p=\"v\"/></rdf:RDF>");
+    let p = parse(&text, None);
+    assert_eq!(p.errors, []);
+    assert_eq!(p.triples.len(), 1);
+    let text = format!(
+        "{head}<rdf:Description rdf:about=\"http://example.org/s\" ex:p=\"v &e;\"/></rdf:RDF>"
+    );
+    let p = parse(&text, None);
+    assert_eq!(errors_at(&text, &p).len(), 1, "{:?}", p.errors);
+    assert_eq!(errors_at(&text, &p)[0].1, "&e;");
+}
+
+/// A1/S4/S4-5: a reference left unexpanded (here an entity a parameter
+/// entity declares, which is not read) is no part of an IRI: the value
+/// gives no IRI, and no triple.
+#[test]
+fn an_unexpanded_reference_gives_no_iri() {
+    let text = "<!DOCTYPE rdf:RDF [ <!ENTITY % pe \"<!ENTITY x 'http://example.org/'>\"> %pe; ]>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://example.org/\"><rdf:Description rdf:about=\"&x;s\" ex:p=\"v\"/><rdf:Description rdf:ID=\"&x;\" ex:p=\"w\"/><ex:T rdf:about=\"http://example.org/t\" ex:q=\"x\"><ex:r rdf:resource=\"&x;o\"/></ex:T></rdf:RDF>";
+    let p = parse(text, Some("http://example.org/base"));
+    assert!(!p.errors.is_empty());
+    let iris: Vec<&str> = (p.triples.iter())
+        .flat_map(|t| [&t.s, &t.o])
+        .filter_map(|n| match n {
+            Node::Iri(i) => Some(i.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(iris.iter().all(|i| !i.contains('&')), "{iris:?}");
+    assert!(iris.contains(&"http://example.org/t"), "{iris:?}");
+    // Nor of a base or a namespace: the base around stays, and the
+    // namespace is not declared.
+    let head = r#"<!DOCTYPE rdf:RDF [ <!ENTITY e SYSTEM "x.ent"> ]>"#;
+    let rdf = r#"xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#""#;
+    for text in [
+        format!(
+            r#"{head}<rdf:RDF {rdf} xmlns:ex="http://example.org/" xml:base="http://example.org/&e;/"><rdf:Description rdf:about="s" ex:p="v"/></rdf:RDF>"#
+        ),
+        format!(
+            r#"{head}<rdf:RDF {rdf} xmlns:ex="http://example.org/&e;/"><rdf:Description rdf:about="http://example.org/s" ex:p="v"/></rdf:RDF>"#
+        ),
+    ] {
+        let p = parse(&text, Some("http://example.org/base"));
+        assert!(!p.errors.is_empty(), "{text}");
+        assert!(
+            p.triples.iter().all(|t| {
+                !t.p.as_str().contains('&')
+                    && [&t.s, &t.o]
+                        .iter()
+                        .all(|n| !matches!(n, Node::Iri(i) if i.as_str().contains('&')))
+            }),
+            "{text}: {:?}",
+            p.triples
+        );
+    }
+}
+
 #[test]
 fn nested_entities_keep_their_limits() {
     for (body, error) in [
@@ -1459,7 +1863,13 @@ fn nested_entities_keep_their_limits() {
         p.errors
     );
     assert!(p.triples.len() >= 2048, "{}", p.triples.len());
-    assert!(p.triples.len() <= text.len() * xml::EXPANSION_PER_BYTE / 10 + 10_000);
+    // Each triple takes at least ten steps of the expansion budget.
+    let budget = text.len() * xml::EXPANSION_PER_BYTE + xml::MIN_EXPANSION;
+    assert!(
+        p.triples.len() <= budget / 10 + 10_000,
+        "{}",
+        p.triples.len()
+    );
 }
 
 /// The work of expanding entities is bounded, not only the text they
@@ -1520,7 +1930,13 @@ fn timing_entity_expansion_work_is_bounded() {
         "{m:?}"
     );
     assert!(p.triples.len() > 2048, "{}", p.triples.len());
-    assert!(p.triples.len() <= text.len() * xml::EXPANSION_PER_BYTE / 10 + 10_000);
+    // Each triple takes at least ten steps of the expansion budget.
+    let budget = text.len() * xml::EXPANSION_PER_BYTE + xml::MIN_EXPANSION;
+    assert!(
+        p.triples.len() <= budget / 10 + 10_000,
+        "{}",
+        p.triples.len()
+    );
     assert!(lines_of(&p).contains(&"<urn:t> <urn:ex:q> \"after\"".to_string()));
 }
 
@@ -1765,6 +2181,8 @@ fn withdrawn_rdf_attributes_are_errors() {
         ("bagID", "bag1"),
         ("aboutEach", "http://example.org/b"),
         ("aboutEachPrefix", "http://example.org/"),
+        // A1/S4/S4-3: a node element's name is no attribute either.
+        ("Description", "x"),
     ] {
         let text = format!(
             r#"{EX_HEAD}><rdf:Description rdf:about="http://example.org/s" rdf:{attr}="{value}"><ex:p rdf:{attr}="{value}" rdf:resource="http://example.org/o"/></rdf:Description></rdf:RDF>"#
@@ -1783,6 +2201,80 @@ fn withdrawn_rdf_attributes_are_errors() {
             "{attr}"
         );
     }
+}
+
+/// A1/S4/S4-4 (decision 11-B): `rdf:RDF` takes `xml:lang`, `xml:base`,
+/// `its:` and `rdf:version` only (RDF 1.2 XML Syntax 7.2.9); any other
+/// attribute is an error, and gives nothing.
+#[test]
+fn attributes_on_rdf_rdf_are_errors() {
+    let text = format!(
+        r#"{EX_HEAD} rdf:about="http://example.org/x" ex:p="v"><rdf:Description rdf:about="http://example.org/s" ex:q="w"/></rdf:RDF>"#
+    );
+    let p = parse(&text, None);
+    spans_hold(&text, &p);
+    assert_eq!(
+        errors_at(&text, &p),
+        [("rdfxml-syntax", "rdf:about"), ("rdfxml-syntax", "ex:p")]
+    );
+    assert_eq!(
+        lines_of(&p),
+        ["<http://example.org/s> <http://example.org/q> \"w\""]
+    );
+}
+
+/// Each `rdf:` name of RDF/XML (7.2.2 to 7.2.5: the syntax terms, the node
+/// element name, `rdf:li` and the withdrawn terms) where the syntax refuses
+/// it, as a property attribute and on `rdf:RDF`: its error, or the triple
+/// a property attribute gives.
+#[test]
+fn every_rdf_name_is_refused_where_the_syntax_refuses_it() {
+    // (name, errors and triples as a property attribute of a node element,
+    // errors on `rdf:RDF`)
+    let rows: [(&str, usize, usize, usize); 19] = [
+        ("RDF", 1, 0, 1),
+        ("Description", 1, 0, 1),
+        ("li", 1, 0, 1),
+        ("aboutEach", 1, 0, 1),
+        ("aboutEachPrefix", 1, 0, 1),
+        ("bagID", 1, 0, 1),
+        ("ID", 1, 0, 1),
+        // Twice on one element: an XML error.
+        ("about", 1, 0, 1),
+        ("nodeID", 1, 0, 1),
+        ("resource", 1, 0, 1),
+        ("datatype", 1, 0, 1),
+        ("parseType", 1, 0, 1),
+        ("annotation", 1, 0, 1),
+        ("annotationNodeID", 1, 0, 1),
+        ("version", 0, 0, 0),
+        ("type", 0, 1, 1),
+        ("value", 0, 1, 1),
+        ("first", 0, 1, 1),
+        ("_1", 0, 1, 1),
+    ];
+    let mut got = Vec::new();
+    for (name, ..) in rows {
+        let value = if name == "version" {
+            "1.2"
+        } else {
+            "http://example.org/v"
+        };
+        let attr = format!(r#"rdf:{name}="{value}""#);
+        let text = format!(
+            r#"{EX_HEAD}><rdf:Description rdf:about="http://example.org/s" {attr}/></rdf:RDF>"#
+        );
+        let p = parse(&text, None);
+        spans_hold(&text, &p);
+        let on_node = (p.errors.len(), p.triples.len());
+        let text = format!(
+            r#"{EX_HEAD} {attr}><rdf:Description rdf:about="http://example.org/s"/></rdf:RDF>"#
+        );
+        let p = parse(&text, None);
+        spans_hold(&text, &p);
+        got.push((name, on_node.0, on_node.1, p.errors.len()));
+    }
+    assert_eq!(got, rows);
 }
 
 /// RDF 1.2 XML Syntax 6.2.15 to 6.2.22: a property element takes

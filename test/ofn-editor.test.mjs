@@ -84,6 +84,18 @@ describe("an open OWL Functional document", () => {
     assert.ok(!d.some((x) => ["unknown-term", "undescribed-term"].includes(x.code)), JSON.stringify(d))
   })
 
+  // B1/S5/S5b-1: an axiom before `Ontology(` is one error, and the
+  // ontology after it is still read.
+  test("an axiom before the ontology does not hide the ontology", async () => {
+    const text = "Prefix(:=<http://example.org/s#>)\nDeclaration(Class(:Stray))\nOntology(<http://example.org/s>\nDeclaration(Class(:B))\n)\n"
+    const uri = uriOf(path.join(w.dir, "stray.ofn"))
+    s.open(uri, text, "ofn")
+    const d = await s.diagnosticsFor(uri, 10000)
+    assert.deepEqual(shown(d), [[1, 0, "Expected 'Prefix(' or 'Ontology(', found 'Declaration'"]])
+    const symbols = await s.request("textDocument/documentSymbol", { textDocument: { uri } })
+    assert.deepEqual(symbols.map((x) => x.name), ["prefixes", "http://example.org/s", ":B"])
+  })
+
   test("an edit that fixes one error leaves the other", async () => {
     const fixed = ONTO.replace("nope:B", ":B")
     s.change(w.ofn, fixed)

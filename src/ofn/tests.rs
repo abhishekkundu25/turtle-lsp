@@ -657,6 +657,34 @@ fn iris_are_absolute_iris() {
 /// An abbreviated IRI is checked by its local name after its prefix's
 /// context, not as the whole expansion: the verdict and the message are
 /// those of the whole expansion, for a namespace that ends in each part of
+/// A1/A3/A3-8: a standard prefix bound again checks its names again, not
+/// from what they expanded to before.
+#[test]
+fn a_rebound_standard_prefix_checks_its_names_again() {
+    let text = format!(
+        "{HEAD}Ontology(<http://example.org/o>\nDeclaration(Class(owl:X))\nPrefix(owl:=<http://example.org:>)\nDeclaration(Class(owl:X))\n)"
+    );
+    let got = errors(&text);
+    let second = text.rfind("owl:X").unwrap();
+    let d = doc(&text);
+    assert!(
+        d.errors.iter().any(|e| e.span.start as usize == second),
+        "{got:#?}"
+    );
+    let p = parse(&text, None);
+    let iris: Vec<String> = (p.triples.iter())
+        .flat_map(|t| [&t.s, &t.o])
+        .filter_map(|n| match n {
+            crate::syntax::Node::Iri(i) => Some(i.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !iris.iter().any(|i| i.starts_with("http://example.org:")),
+        "{iris:?}"
+    );
+}
+
 /// an IRI and local names with each character that changes the verdict.
 #[test]
 fn abbreviated_iris_are_checked_as_their_expansion() {
@@ -919,7 +947,7 @@ fn what_is_expected_is_named() {
             "Expected a class expression, found 'DataIntersectionOf'",
         ),
         (
-            "SubClassOf :A :B",
+            "SubClassOf :A :B)",
             ":A",
             "Expected '(' after 'SubClassOf', found ':A'",
         ),
@@ -1070,6 +1098,26 @@ fn the_document_has_one_ontology_after_its_prefixes() {
             "junk Ontology()",
             vec![("junk", "Expected 'Prefix(' or 'Ontology(', found 'junk'")],
         ),
+        // B1/S5/S5b-1: an axiom before the ontology is one error, and the
+        // ontology is still read.
+        (
+            "Declaration(Class(<http://example.org/S>))\nOntology(<http://example.org/o>\nSubClassOf(<a> <http://example.org/B>))",
+            vec![
+                (
+                    "Declaration",
+                    "Expected 'Prefix(' or 'Ontology(', found 'Declaration'",
+                ),
+                ("<a>", "<a> is a relative IRI: an IRI in OWL 2 is absolute"),
+            ],
+        ),
+        // A1/S5/S5-3: a prefix name as the ontology IRI is one error.
+        (
+            "Prefix(ex:=<http://example.org/>)\nOntology(ex: Declaration(Class(ex:A)))",
+            vec![(
+                "ex:",
+                "Expected an IRI, found the prefix name 'ex:': an abbreviated IRI has a local name after the ':'",
+            )],
+        ),
         (
             "Prefix(ex=<http://example.org/>)\nOntology()",
             vec![("ex", "Expected a prefix name such as 'ex:', found 'ex'")],
@@ -1170,6 +1218,47 @@ Declaration(Class(:E))";
     assert_eq!(at(&text, d.nodes[second].span), "SubClassOf(:A :B");
 }
 
+/// A1/S5/S5-1: a construct keyword with no `(` is one error; its `)` ends
+/// the item, not the ontology, and the next axiom is read.
+#[test]
+fn a_missing_open_paren_costs_one_error() {
+    for (body, at) in [
+        ("SubClassOf :A :B)", ":A"),
+        ("SubClassOf(:A ObjectSomeValuesFrom :p :B))", ":p"),
+    ] {
+        let text = in_ontology(&format!("{body}\nDeclaration(Class(:C))"));
+        let got = errors(&text);
+        assert_eq!(got.len(), 1, "{got:#?}\n{text}");
+        assert_eq!(got[0].0, at, "{text}");
+        assert!(got[0].1.starts_with("Expected '(' after"), "{got:?}");
+        let p = parse(&text, None);
+        let declared = p
+            .statements
+            .iter()
+            .any(|s| at_span(&text, s.span) == "Declaration(Class(:C))");
+        assert!(declared, "{text}");
+    }
+    // The last axiom written with neither of its parentheses takes the `)`
+    // of `Ontology(`: one more error, at the end, and no axiom lost.
+    let text = in_ontology("Declaration(Class(:C))\nSubClassOf :A :B");
+    let got = errors(&text);
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert_eq!(
+        got[1].1,
+        "Expected ')' to close 'Ontology(', found the end of the document"
+    );
+    let p = parse(&text, None);
+    assert!(
+        p.statements
+            .iter()
+            .any(|s| at_span(&text, s.span) == "Declaration(Class(:C))")
+    );
+}
+
+fn at_span(text: &str, s: Span) -> &str {
+    &text[s.start as usize..s.end as usize]
+}
+
 /// Nesting deeper than [`MAX_NESTING`] is one error, read on a 2 MiB
 /// stack, whatever nests: class expressions, annotations, parentheses.
 #[test]
@@ -1255,6 +1344,21 @@ fn errors_stop_at_the_limit_and_say_so() {
         d.errors
             .windows(2)
             .all(|w| w[0].span.start <= w[1].span.start)
+    );
+}
+
+/// A1/A3/A3-6: the mapping's errors past the limit say so too, as the
+/// grammar's do.
+#[test]
+fn mapped_errors_past_the_limit_say_so() {
+    let body = "Annotation(rdfs:label \"x@!\"^^rdf:PlainLiteral)\n".repeat(MAX_ERRORS + 1);
+    let text = in_ontology(&body);
+    assert!(doc(&text).errors.is_empty());
+    let p = parse(&text, None);
+    assert_eq!(p.errors.len(), MAX_ERRORS + 1);
+    assert_eq!(
+        p.errors[MAX_ERRORS].message(),
+        format!("More than {MAX_ERRORS} errors; the rest are not reported")
     );
 }
 
@@ -1540,6 +1644,158 @@ fn every_tree_the_grammar_builds_fills_its_signatures() {
     );
 }
 
+/// The texts [`every_tree_the_grammar_builds_fills_its_signatures`] reads:
+/// the W3C Functional inputs and [`EVERY_KEYWORD`].
+fn signature_texts() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/owl2/fs");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ofn"))
+        .collect();
+    paths.sort();
+    let mut texts: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    texts.push(format!("{HEAD}{EVERY_KEYWORD}"));
+    texts
+}
+
+/// Recovery builds trees too: each text above with one seeded edit (a `(`,
+/// a `)`, a keyword or another token deleted or doubled) gives a tree whose
+/// whole items fill their signatures, maps without a panic and to valid
+/// IRIs only, and keeps every
+/// axiom of the ontology the edit does not touch. (A doubled `)` closes the
+/// ontology early, so the axioms after it are not the ontology's.)
+#[test]
+fn recovered_trees_fill_their_signatures() {
+    use super::signature::check;
+    let texts = signature_texts();
+    // xorshift64, seeded: the same 2,000 edits every run.
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut failed = Vec::new();
+    for _ in 0..2000 {
+        let text = &texts[next(texts.len())];
+        // The edit: (start, length) of what is deleted or doubled.
+        let kind = next(4);
+        let spots: Vec<(usize, usize)> = match kind {
+            0 => text.match_indices('(').map(|(i, _)| (i, 1)).collect(),
+            1 => text.match_indices(')').map(|(i, _)| (i, 1)).collect(),
+            _ => {
+                // Words and other runs between spaces and parentheses.
+                let mut runs = Vec::new();
+                let mut start = None;
+                for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+                    let sep = c.is_whitespace() || c == '(' || c == ')';
+                    match (start, sep) {
+                        (None, false) => start = Some(i),
+                        (Some(s), true) => {
+                            let word = &text[s..i];
+                            let keyword = word.starts_with(|c: char| c.is_ascii_uppercase())
+                                && word.bytes().all(|b| b.is_ascii_alphanumeric());
+                            // A run with a quote is part of a string, or
+                            // its edit opens one.
+                            let other = !keyword && !word.contains('"');
+                            if kind == 2 && keyword || kind == 3 && other {
+                                runs.push((s, i - s));
+                            }
+                            start = None;
+                        }
+                        _ => {}
+                    }
+                }
+                runs
+            }
+        };
+        if spots.is_empty() {
+            continue;
+        }
+        let (at, len) = spots[next(spots.len())];
+        let double = next(2) == 1;
+        let edited = if double {
+            format!("{} {}", &text[..at + len], &text[at..])
+        } else {
+            format!("{}{}", &text[..at], &text[at + len..])
+        };
+        let what = format!(
+            "{} {:?} at {at}",
+            if double { "doubled" } else { "deleted" },
+            &text[at..at + len]
+        );
+        let d = doc(&edited);
+        if let Err(m) = check(&d) {
+            failed.push(format!("{what}: {m:?}\n{edited}"));
+            continue;
+        }
+        let mapped = std::panic::catch_unwind(|| parse(&edited, None));
+        let Ok(mapped) = mapped else {
+            failed.push(format!("{what}: the mapping panics\n{edited}"));
+            continue;
+        };
+        let iris = (mapped.triples.iter())
+            .flat_map(|t| [&t.s, &t.o])
+            .filter_map(|n| match n {
+                crate::syntax::Node::Iri(i) => Some(i.as_str()),
+                _ => None,
+            });
+        if let Some(bad) = iris.into_iter().find(|i| oxiri::Iri::parse(*i).is_err()) {
+            failed.push(format!("{what}: <{bad}> is mapped\n{edited}"));
+            continue;
+        }
+        // The axioms of the ontology the edit does not touch: their text.
+        let first_item = clean(text)
+            .top()
+            .next()
+            .map(|i| doc(text).nodes[i].span.start);
+        let Some(first_item) = first_item else {
+            continue;
+        };
+        // A deleted `(` between two words joins them into one unknown word
+        // (`DeclarationClass(:A))`): a misspelling, not a missing `(`. One
+        // after no keyword opens a group of `HasKey`, which is written
+        // without its `)` as often as with it: an axiom may be lost.
+        let joins = !double
+            && kind == 0
+            && text[..at].ends_with(|c: char| !c.is_whitespace() && c != ')')
+            && text[at + 1..].starts_with(|c: char| !c.is_whitespace() && c != '(' && c != ')');
+        let group =
+            !double && kind == 0 && !text[..at].ends_with(|c: char| c.is_ascii_alphabetic());
+        if at < first_item as usize || (double && kind == 1) || joins || group {
+            continue;
+        }
+        let original = parse(text, None);
+        let shown = |t: &str, p: &Parsed| -> Vec<String> {
+            p.statements
+                .iter()
+                .map(|s| t[s.span.start as usize..s.span.end as usize].to_string())
+                .collect()
+        };
+        let after = shown(&edited, &mapped);
+        for s in &original.statements {
+            let (start, end) = (s.span.start as usize, s.span.end as usize);
+            let touched = start <= at + len && at <= end;
+            let axiom = &text[start..end];
+            if !touched && start >= first_item as usize && !after.iter().any(|a| a == axiom) {
+                failed.push(format!("{what}: {axiom} is no longer mapped\n{edited}"));
+                break;
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 2000 edits:\n{}",
+        failed.len(),
+        failed[..failed.len().min(5)].join("\n---\n")
+    );
+}
+
 /// The OBO files `tools/corpus/fetch-ofn.sh` downloads into
 /// `test/corpus-ofn/`: with `OFN_REAL=1`, each parses with no error, and
 /// maps to RDF (the parse and the mapping timed apart).
@@ -1634,6 +1890,64 @@ fn timing_abbreviated_iris_with_a_long_namespace_check_in_linear_time() {
             "{bad:?}: {t_big:?} at 4x, {t_small:?} at 1x"
         );
     }
+}
+
+/// Twice the input in at most 2.05 times the work: `make(n)` and
+/// `make(2n)` parsed and mapped, each counted by `measure` on this thread
+/// ([`crate::owx::timing::work`]), which no machine's load changes. A first
+/// parse, not counted, interns the IRIs.
+#[track_caller]
+fn doubles_in_linear_work(
+    what: &str,
+    n: usize,
+    measure: impl Fn(&crate::owx::timing::work::Work) -> u64,
+    make: impl Fn(usize) -> String,
+) {
+    use crate::owx::timing::work::{counted, doubles_within};
+    doubles_within(what, n, 2.05, measure, |n| {
+        let text = make(n);
+        drop(parse(&text, None));
+        counted(|| drop(parse(&text, None))).1
+    });
+}
+
+/// A1/A3/A3-7: a pairwise axiom maps its annotation for each pair; with N
+/// individuals and an annotation IRI 16N characters long, both grown, the
+/// bytes the mapper hashes to find IRIs stay linear in the text (the
+/// annotation's IRI is not keyed again for each pair).
+#[test]
+fn a_long_annotation_iri_on_a_pairwise_axiom_maps_in_linear_work() {
+    doubles_in_linear_work(
+        "pairwise annotation: bytes hashed",
+        4_000,
+        |w| w.units,
+        |n| {
+            let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
+            let iri = format!("http://x/{}", "a".repeat(16 * n));
+            in_ontology(&format!(
+                "SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})"
+            ))
+        },
+    );
+}
+
+/// One item with many annotations does not slow every item after it: M
+/// annotations on one axiom, then N small axioms, both doubled; the map
+/// capacity cleared between items stays linear.
+#[test]
+fn a_huge_item_does_not_slow_the_items_after_it() {
+    doubles_in_linear_work(
+        "a huge item, then small ones: slots cleared",
+        4_000,
+        |w| w.units,
+        |n| {
+            let annotations: String = (0..n)
+                .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
+                .collect();
+            let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
+            in_ontology(&format!("SubClassOf({annotations} :A :B)\n{small}"))
+        },
+    );
 }
 
 /// A generated document the size of `hp-edit.owl` (31 MB), in the shape

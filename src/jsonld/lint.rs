@@ -24,7 +24,7 @@
 //! (`unknown-term`, `deprecated-term`) look: a term of the context is
 //! checked once, at the IRI its definition writes, not at each use.
 
-use super::context::is_absolute_iri;
+use super::context::{compact_split, is_absolute_iri};
 use super::source::{ContextRole, SourceIndex, UseKind};
 use super::{DropReason, Dropped, UsedTerm};
 use crate::syntax::{Form, Iri, Ref, Severity, Span};
@@ -57,8 +57,10 @@ fn at(text: &str, span: Span) -> &str {
         .unwrap_or_default()
 }
 
-/// The lints for what JSON-LD dropped from `text`.
-pub(crate) fn dropped(text: &str, dropped: &[Dropped]) -> Vec<Finding> {
+/// The lints for what JSON-LD dropped from `text`, whose source index is
+/// `index`: an invalid IRI is named as expansion made it (a term's IRI, a
+/// compact or relative IRI in full), not as the text spells it.
+pub(crate) fn dropped(text: &str, dropped: &[Dropped], index: &SourceIndex) -> Vec<Finding> {
     dropped
         .iter()
         .filter_map(|d| {
@@ -79,6 +81,8 @@ pub(crate) fn dropped(text: &str, dropped: &[Dropped]) -> Vec<Finding> {
                     ),
                 ),
                 DropReason::InvalidIri => {
+                    let used = index.use_at(d.span.start).filter(|u| u.span == d.span);
+                    let written = used.and_then(|u| u.iri.as_deref()).unwrap_or(written);
                     let mut m = format!("Invalid IRI '{written}'");
                     if let Err(e) = oxiri::Iri::parse(written) {
                         m.push_str(&format!(": {e}"));
@@ -125,7 +129,8 @@ fn scheme_word(s: &str) -> Option<&str> {
 /// `@type`, `@vocab`, a term key with no IRI of its own), where the
 /// contexts before the string define no `word`. Whether `word` is a known
 /// prefix is the caller's check. None when a context is not applied (it
-/// did not load, or it is invalid): it may define any word.
+/// did not load, or it is invalid): it may define any word. Nor a word
+/// whose term definition is in error.
 pub(crate) fn undefined_prefixes<'t>(text: &'t str, index: &SourceIndex) -> Vec<(Span, &'t str)> {
     if index.context_failed {
         return Vec::new();
@@ -160,6 +165,10 @@ pub(crate) fn undefined_prefixes<'t>(text: &'t str, index: &SourceIndex) -> Vec<
         .into_iter()
         .filter_map(|(span, known)| {
             let word = scheme_word(at(text, span))?;
+            // A term defined in error is reported at its definition.
+            if index.left_out.iter().any(|s| at(text, *s) == word) {
+                return None;
+            }
             let defined = known.unwrap_or_else(|| {
                 index
                     .context_at(span.start)
@@ -223,17 +232,10 @@ pub(crate) fn vocabulary_iris(text: &str, refs: &[Ref], used: &[UsedTerm]) -> Ve
 /// How `written` spells `iri`: a compact IRI when what follows its colon
 /// ends the IRI, else in full.
 fn form_of(written: &str, iri: &str) -> Form {
-    match written.find(':') {
-        Some(i)
-            if i > 0
-                && written != iri
-                && !written[i + 1..].starts_with("//")
-                && iri.ends_with(&written[i + 1..]) =>
-        {
-            Form::PName {
-                prefix_len: i as u32,
-            }
-        }
+    match compact_split(written) {
+        Some((prefix, suffix)) if written != iri && iri.ends_with(suffix) => Form::PName {
+            prefix_len: prefix.len() as u32,
+        },
         _ => Form::Iri,
     }
 }
@@ -247,7 +249,7 @@ mod tests {
 
     fn findings(text: &str) -> Vec<(&'static str, Severity, Span)> {
         let d = parse_document(text, Some(BASE), &NoNetwork::default());
-        dropped(text, &d.dropped)
+        dropped(text, &d.dropped, &d.index)
             .into_iter()
             .map(|f| (f.code, f.severity, f.span))
             .collect()
@@ -266,6 +268,101 @@ mod tests {
         assert_eq!(text.matches(s).count(), 1, "{s}");
         let i = text.find(s).unwrap() as u32;
         Span::new(i, i + s.len() as u32)
+    }
+
+    /// Every string with a colon that expansion reads as a key, a type or
+    /// an `@id` is one thing to the index ([`UseKind`]), to expansion (the
+    /// reference's [`Form`] and IRI) and to the lint ([`form_of`]), and
+    /// that thing is what [`compact_split`] says: over the W3C expand
+    /// inputs, and the shapes that are no compact IRI under a `@vocab`.
+    #[test]
+    fn the_index_expansion_and_the_lint_agree_on_compact_iris() {
+        use crate::jsonld::context::expand_iri;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/jsonld/expand");
+        let mut texts: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with("-in.jsonld"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(texts.len() > 300, "{}", texts.len());
+        texts.push(
+            r#"{"@context": {"@vocab": "http://example.org/v/", "ex": "http://example.org/", "a": "http://example.org/a/", "_": "http://example.org/u/", "t": {"@id": "ex:t", "@type": "@vocab"}},
+  "@id": "_:b", "@type": ["ex:T", "a:b:c", "1a://x", ":a", "_:t"],
+  "ex:p": 1, "a:b:c": 2, "1a://x": 3, ":a": 4, "_:p": 5, "http://example.org/q": 6,
+  "t": ["ex:o", "a:b:c", "1a://x", ":a", "_:o", "http://example.org/o"]}"#
+                .to_string(),
+        );
+        let (mut colons, mut compact) = (0, 0);
+        for text in &texts {
+            let d = parse_document(text, Some(BASE), &NoNetwork::default());
+            for u in &d.index.uses {
+                let written = at(text, u.span);
+                if !written.contains(':') || written.contains('\\') {
+                    continue;
+                }
+                colons += 1;
+                let what = format!("{written:?} ({:?}) in {text}", u.kind);
+                let split = compact_split(written);
+                let prefix_len = match u.kind {
+                    UseKind::Compact { prefix_len, .. } => Some(prefix_len),
+                    _ => None,
+                };
+                compact += usize::from(prefix_len.is_some());
+                // The index: a compact IRI splits where the rule splits.
+                match u.kind {
+                    UseKind::Compact { .. } => {
+                        assert_eq!(split.map(|(p, _)| p.len() as u32), prefix_len, "{what}")
+                    }
+                    UseKind::BlankNode => assert!(split.is_none() && written.starts_with("_:")),
+                    UseKind::Absolute | UseKind::VocabRelative | UseKind::Relative => {
+                        let ctx = d.index.context_at(u.span.start).expect("a context");
+                        let prefix = split
+                            .and_then(|(p, _)| ctx.term(p).filter(|d| d.prefix && d.iri.is_some()));
+                        assert!(prefix.is_none(), "{what}");
+                    }
+                    UseKind::Keyword | UseKind::Alias { .. } | UseKind::Term { .. } => continue,
+                }
+                // Expansion: where the reference at the span is a prefixed
+                // name, it has the index's colon. (The key of an index map
+                // that names a property is written in full for expansion,
+                // whatever its form.)
+                for r in d.parsed.refs.iter().filter(|r| r.span == u.span) {
+                    if let Form::PName { prefix_len: p } = r.form {
+                        assert_eq!(Some(p), prefix_len, "{what}");
+                    }
+                }
+                let Some(iri) = u.iri.as_deref() else {
+                    continue;
+                };
+                // IRI Expansion outside the walk: the same IRI, whichever
+                // flags gave it.
+                let ctx = d.index.context_at(u.span.start).expect("a context");
+                let expansions = [(false, false), (false, true), (true, false), (true, true)]
+                    .map(|(doc, vocab)| expand_iri(ctx, written, doc, vocab));
+                if prefix_len.is_some() || u.kind == UseKind::BlankNode {
+                    assert!(
+                        expansions.iter().all(|e| e.as_deref() == Some(iri)),
+                        "{what}: {expansions:?}"
+                    );
+                }
+                // The lint: a compact IRI is one for it too, and what is
+                // written in full is not.
+                match u.kind {
+                    UseKind::Compact { prefix_len, .. } => {
+                        assert_eq!(form_of(written, iri), Form::PName { prefix_len }, "{what}")
+                    }
+                    UseKind::BlankNode | UseKind::Absolute => {
+                        assert_eq!(form_of(written, iri), Form::Iri, "{what}")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            colons > 400 && compact > 50,
+            "{colons} strings, {compact} compact"
+        );
     }
 
     // LINTS of test/jsonld-fixtures.mjs.
@@ -319,6 +416,99 @@ mod tests {
         );
     }
 
+    /// The message of each finding of `text`.
+    fn messages(text: &str) -> Vec<String> {
+        let d = parse_document(text, Some(BASE), &NoNetwork::default());
+        let found = dropped(text, &d.dropped, &d.index);
+        found.into_iter().map(|f| f.message).collect()
+    }
+
+    #[test]
+    fn a_type_or_vocab_value_mapped_to_null_is_not_reported() {
+        // c4 and c4b of the audit: a `@type` value, a `@vocab`-coerced one.
+        for text in [
+            r#"{"@context": {"@vocab": "http://example.org/", "gone": null}, "@id": "http://example.org/a", "@type": "gone", "p": 1}"#,
+            r#"{"@context": {"@vocab": "http://example.org/", "gone": null, "p": {"@type": "@vocab"}}, "@id": "http://example.org/a", "p": "gone"}"#,
+        ] {
+            assert_eq!(messages(text), [""; 0], "{text}");
+        }
+        // What only looks like a keyword is still reported there.
+        for text in [
+            r#"{"@context": {"@vocab": "http://example.org/"}, "@id": "http://example.org/a", "@type": "@gone", "p": 1}"#,
+            r#"{"@context": {"@vocab": "http://example.org/", "p": {"@type": "@vocab"}}, "@id": "http://example.org/a", "p": "@gone"}"#,
+        ] {
+            assert_eq!(
+                messages(text),
+                ["'@gone' looks like a keyword but is not one, so JSON-LD ignores it"],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_iri_from_a_term_names_the_iri() {
+        // c5 of the audit: the key is the term, the IRI is its definition's.
+        let text = r#"{"@context": {"name": "http://exa mple.org/name"}, "@id": "http://example.org/a", "name": "x"}"#;
+        assert_eq!(
+            messages(text),
+            [
+                "Invalid IRI 'http://exa mple.org/name': Invalid IRI code point ' '. JSON-LD drops what it is in"
+            ]
+        );
+        // A relative IRI is named as resolved, with what is wrong in it.
+        let text = r#"{"@id": "a b", "http://example.org/p": 1}"#;
+        assert_eq!(
+            messages(text),
+            [
+                "Invalid IRI 'file:///x/a b': Invalid IRI code point ' '. JSON-LD drops what it is in"
+            ]
+        );
+    }
+
+    /// Every invalid IRI is named as the index records it at its span, with
+    /// what is wrong in that IRI: over the W3C toRdf inputs and each way of
+    /// writing an IRI (in full, compact, through a term, `@vocab`-relative,
+    /// relative to the base).
+    #[test]
+    fn an_invalid_iri_is_named_as_the_index_records_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/w3c/jsonld/toRdf");
+        let mut texts: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with("-in.jsonld"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(texts.len() > 300, "{}", texts.len());
+        texts.push(LINTS.to_string());
+        texts.push(
+            r#"{"@context": {"@vocab": "http://exa mple.org/v/", "ex": "http://exa mple.org/", "name": "http://example.org/na me", "ref": {"@id": "http://example.org/ref", "@type": "@id"}},
+  "@id": "a b", "@type": ["ex:T", "U", "http://example.org/a b"], "name": 1, "ex:p": 2, "word": 3, "ref": ["c d", "ex:o"]}"#
+                .to_string(),
+        );
+        let mut seen = 0;
+        for text in &texts {
+            let d = parse_document(text, Some(BASE), &NoNetwork::default());
+            for f in dropped(text, &d.dropped, &d.index) {
+                if f.code != INVALID_IRI {
+                    continue;
+                }
+                let u = d.index.use_at(f.span.start).filter(|u| u.span == f.span);
+                let Some(iri) = u.and_then(|u| u.iri.as_deref()) else {
+                    continue;
+                };
+                seen += 1;
+                let error = oxiri::Iri::parse(iri).expect_err("an invalid IRI");
+                assert_eq!(
+                    f.message,
+                    format!("Invalid IRI '{iri}': {error}. JSON-LD drops what it is in"),
+                    "{} in {text}",
+                    at(text, f.span)
+                );
+            }
+        }
+        assert!(seen >= 10, "{seen}");
+    }
+
     #[test]
     fn keys_the_context_defines_are_not_undefined() {
         // LINTS_CLEAN and VOCAB_KEYS of test/jsonld-fixtures.mjs.
@@ -346,7 +536,7 @@ mod tests {
         let text = r#"{"@context": {"@vocab": "http://ex.org/"}, "@id": "relative", "p": {"@id": "other"}}"#;
         let d = parse_document(text, None, &NoNetwork::default());
         assert!(!d.dropped.is_empty());
-        assert_eq!(dropped(text, &d.dropped), []);
+        assert_eq!(dropped(text, &d.dropped, &d.index), []);
     }
 
     #[test]

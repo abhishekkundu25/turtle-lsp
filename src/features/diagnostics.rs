@@ -830,7 +830,7 @@ fn unused_prefixes(a: &Analysis, mk: &Mk, out: &mut Vec<Diagnostic>) {
 /// What JSON-LD processing dropped, and `rdfs:lable` with no `rdfs` in the
 /// context, for a prefix the workspace knows: an IRI with scheme `rdfs:`.
 fn jsonld_lints(a: &Analysis, k: &Knowledge, mk: &Mk, out: &mut Vec<Diagnostic>) {
-    for f in jsonld::lint::dropped(&a.text, &a.dropped) {
+    for f in jsonld::lint::dropped(&a.text, &a.dropped, &a.source_index) {
         out.push(mk(f.span, severity_of(f.severity), f.code, f.message));
     }
     let mut namespaces: FxHashMap<&str, Option<String>> = FxHashMap::default();

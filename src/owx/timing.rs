@@ -13,10 +13,8 @@
 
 use super::source::OwlXml;
 use super::{CODE, printer, reader};
-use crate::ofn::rdf::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES};
 use crate::rdfxml::xml::{Event, Prolog, Scanner};
-use crate::syntax::Parsed;
-use crate::syntax::SyntaxError;
+use crate::syntax::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES, Parsed, SyntaxError};
 use std::time::{Duration, Instant};
 
 /// The time of each stage of one reading of `text`: the scanner alone,
@@ -99,6 +97,105 @@ fn timing_a_large_owl_xml_document_reads_within_budget() {
     );
 }
 
+/// One `xml:lang` on the root, `1000·s` characters long, inherited by
+/// `1000·s` literals (s = 4, then 8): the mapping takes the tag once, not
+/// once per literal, so twice the input allocates at most 2.05 times the
+/// bytes ([`work`]).
+#[test]
+fn literals_under_a_long_inherited_xml_lang_map_in_linear_work() {
+    let make = |s: usize| {
+        let tag = format!("en-x{}", "-aaaaaaaa".repeat(1000 * s / 9));
+        let items: String = (0..1000 * s)
+            .map(|k| format!("<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><IRI>c{k}</IRI><Literal>v{k}</Literal></AnnotationAssertion>\n"))
+            .collect();
+        format!(
+            "{OPEN} xml:lang=\"{tag}\" xml:base=\"http://example.org/\">\n<Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n{items}{CLOSE}"
+        )
+    };
+    let p = super::parse(&make(1), None);
+    assert!(
+        p.errors.is_empty(),
+        "{:?}",
+        &p.errors[..p.errors.len().min(3)]
+    );
+    assert!(
+        p.triples
+            .iter()
+            .any(|t| matches!(&t.o, crate::syntax::Node::Literal { lang: Some(_), .. })),
+        "the literals take the root's language"
+    );
+    work::doubles_within(
+        "inherited xml:lang: bytes",
+        4,
+        2.05,
+        |w| w.bytes,
+        |s| {
+            let text = make(s);
+            drop(super::parse(&text, None));
+            work::counted(|| drop(super::parse(&text, None))).1
+        },
+    );
+}
+
+/// The three shapes the mapper once took superlinear time on (the
+/// annotation of a pairwise axiom with a long IRI, one huge item before
+/// many small ones, and a long inherited `xml:lang`) allocate in
+/// proportion to the text: twice the input, at most 2.2 times the bytes
+/// ([`work`]), whatever the machine. A first parse, not counted, interns
+/// the IRIs.
+#[test]
+fn the_mapper_s_hard_shapes_allocate_in_proportion_to_the_text() {
+    const HEAD: &str = "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\n";
+    let pairwise = |n: usize| {
+        let operands: String = (0..n).map(|i| format!(" :i{i}")).collect();
+        let iri = format!("http://x/{}", "a".repeat(16 * n));
+        format!("{HEAD}SameIndividual(Annotation(rdfs:seeAlso <{iri}>){operands})\n)")
+    };
+    let huge = |n: usize| {
+        let annotations: String = (0..n)
+            .map(|i| format!("Annotation(rdfs:label \"{i}\")"))
+            .collect();
+        let small: String = (0..n).map(|i| format!("SubClassOf(:C{i} :D)\n")).collect();
+        format!("{HEAD}SubClassOf({annotations} :A :B)\n{small})")
+    };
+    let lang = |s: usize| {
+        let tag = format!("en-x{}", "-aaaaaaaa".repeat(1000 * s / 9));
+        let items: String = (0..1000 * s)
+            .map(|k| format!("<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/><IRI>c{k}</IRI><Literal>v{k}</Literal></AnnotationAssertion>\n"))
+            .collect();
+        format!(
+            "{OPEN} xml:lang=\"{tag}\" xml:base=\"http://example.org/\">\n<Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n{items}{CLOSE}"
+        )
+    };
+    let ofn = |t: &str| drop(crate::ofn::parse(t, None));
+    let owx = |t: &str| drop(super::parse(t, None));
+    type Shape<'f> = (
+        &'f str,
+        &'f dyn Fn(usize) -> String,
+        &'f dyn Fn(&str),
+        usize,
+    );
+    let shapes: [Shape; 3] = [
+        ("pairwise annotation", &pairwise, &ofn, 4_000),
+        ("a huge item, then small ones", &huge, &ofn, 8_000),
+        ("inherited xml:lang", &lang, &owx, 4),
+    ];
+    for (what, make, parse, n) in shapes {
+        let bytes = |n: usize| {
+            let text = make(n);
+            parse(&text);
+            work::counted(|| parse(&text)).1.bytes
+        };
+        let (small, big) = (bytes(n), bytes(2 * n));
+        eprintln!("{what}: {small} bytes at {n}, {big} at {}", 2 * n);
+        assert!(
+            big as f64 <= 2.2 * small as f64,
+            "{what}: {big} bytes at {}, {small} at {n}",
+            2 * n
+        );
+    }
+}
+
 /// The budget of [`timing_a_large_owl_xml_document_reads_within_budget`],
 /// the reader and the mapping together. Measured on 2026-11-23, release
 /// build with the shipped profile (fat LTO), on an Apple M6 (12 cores),
@@ -177,9 +274,11 @@ const CLOSE: &str = "</Ontology>\n";
 /// The work counted on this thread while [`work::counted`] runs: the lib
 /// test binary's allocator, which counts allocations, the key of the
 /// reader's prefix map, which counts its hashes and comparisons, and the
-/// reader's bases, which count the bytes read through them.
+/// reader's bases, which count the bytes read through them. The counts of
+/// allocations are every module's tests' to use: they are the same on every
+/// machine.
 #[allow(unsafe_code)]
-pub(super) mod work {
+pub(crate) mod work {
     use super::super::reader::Str;
     use std::alloc::{GlobalAlloc, Layout};
     use std::cell::Cell;
@@ -187,7 +286,7 @@ pub(super) mod work {
 
     /// What one reading did.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(in crate::owx) struct Work {
+    pub(crate) struct Work {
         /// Calls to allocate or reallocate.
         pub allocations: u64,
         /// Bytes allocated, and those a reallocation added.
@@ -199,6 +298,10 @@ pub(super) mod work {
         pub comparisons: u64,
         /// Bytes of bases read, resolved or as written ([`base_read`]).
         pub base_bytes: u64,
+        /// Units of work a test-only hook in product code counts where
+        /// nothing allocates ([`unit`]): names compared, bytes hashed, map
+        /// capacity cleared.
+        pub units: u64,
     }
 
     thread_local! {
@@ -206,7 +309,7 @@ pub(super) mod work {
         /// the allocator reads it without allocating.
         static ON: Cell<bool> = const { Cell::new(false) };
         static WORK: Cell<Work> = const {
-            Cell::new(Work { allocations: 0, bytes: 0, hashes: 0, comparisons: 0, base_bytes: 0 })
+            Cell::new(Work { allocations: 0, bytes: 0, hashes: 0, comparisons: 0, base_bytes: 0, units: 0 })
         };
     }
 
@@ -219,12 +322,61 @@ pub(super) mod work {
     }
 
     /// `f`'s result and the work it did on this thread.
-    pub(in crate::owx) fn counted<T>(f: impl FnOnce() -> T) -> (T, Work) {
+    pub(crate) fn counted<T>(f: impl FnOnce() -> T) -> (T, Work) {
         WORK.set(Work::default());
         ON.set(true);
         let out = f();
         ON.set(false);
         (out, WORK.get())
+    }
+
+    /// `n` units of work done on this thread, counted while [`counted`]
+    /// runs: the hook product code calls under `#[cfg(test)]` where the work
+    /// it bounds allocates nothing.
+    pub(crate) fn unit(n: usize) {
+        add(|w| w.units += n as u64);
+    }
+
+    /// `run(n)` and `run(2 * n)` do work in proportion by `measure` (bytes
+    /// allocated, or units): the larger at most `max` times the smaller,
+    /// whatever the machine and its load. Returns the work of each.
+    #[track_caller]
+    pub(crate) fn doubles_within(
+        what: &str,
+        n: usize,
+        max: f64,
+        measure: impl Fn(&Work) -> u64,
+        run: impl Fn(usize) -> Work,
+    ) -> [Work; 2] {
+        let [small, big] = [run(n), run(2 * n)];
+        let (s, b) = (measure(&small), measure(&big));
+        eprintln!(
+            "{what}: {s} at {n}, {b} at {}, x{:.3}",
+            2 * n,
+            b as f64 / s as f64
+        );
+        assert!(
+            b as f64 <= s as f64 * max,
+            "{what}: {b} at {}, {s} at {n}: more than {max} times",
+            2 * n
+        );
+        [small, big]
+    }
+
+    /// `run(n)` and `run(2 * n)` allocate in proportion: the larger at most
+    /// 2.2 times the bytes of the smaller. Returns the work of each.
+    #[track_caller]
+    pub(crate) fn doubles(what: &str, n: usize, run: impl Fn(usize) -> Work) -> [Work; 2] {
+        let [small, big] = [run(n), run(2 * n)];
+        eprintln!("{what}: {small:?} at {n}, {big:?} at {}", 2 * n);
+        assert!(
+            big.bytes as f64 <= small.bytes as f64 * 2.2,
+            "{what}: {} bytes at {}, {} at {n}",
+            big.bytes,
+            2 * n,
+            small.bytes
+        );
+        [small, big]
     }
 
     /// The server's allocator (mimalloc, as `main.rs` sets it), counting on

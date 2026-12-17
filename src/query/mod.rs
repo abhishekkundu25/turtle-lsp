@@ -430,26 +430,26 @@ pub(crate) fn parses(query: &str, base: Option<&str>, prefixes: &PrefixMap) -> b
 /// error reported.
 fn parse(text: &str, base: Option<&str>, prefixes: &PrefixMap) -> Result<Query, QueryError> {
     let doc = Document::parse(text, prefixes, base);
+    let first = doc.diagnostics().iter().find(|d| d.level == Level::Error);
+    if doc.structure().operations.is_empty() && first.is_none() {
+        return Err(QueryError::Unsupported(
+            "there is no query to run: the text holds no SELECT, ASK, CONSTRUCT or DESCRIBE".into(),
+        ));
+    }
     if doc.is_update() {
         return Err(QueryError::Unsupported(
             "SPARQL UPDATE is not supported: only queries (SELECT, ASK, CONSTRUCT, DESCRIBE) run"
                 .into(),
         ));
     }
-    if let Some(d) = doc.diagnostics().iter().find(|d| d.level == Level::Error) {
+    if let Some(d) = first {
         return Err(syntax_error(text, d.message.clone(), d.span.start as usize));
     }
-    let mut parser = SparqlParser::new();
-    if let Some(b) = base
-        && let Ok(p) = parser.clone().with_base_iri(b)
-    {
-        parser = p;
-    }
-    for (name, ns) in prefixes {
-        if let Ok(p) = parser.clone().with_prefix(name, ns) {
-            parser = p;
-        }
-    }
+    // A refused prefix is used nowhere: the diagnostics report each use.
+    let (parser, _refused) = crate::sparql::spargebra_input::parser_with(
+        base,
+        prefixes.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
     let fixed = crate::sparql::spargebra_input::text_for_spargebra(text, doc.tokens());
     // The diagnostics found nothing (they should have): locate it here.
     parser
@@ -461,12 +461,13 @@ fn parse(text: &str, base: Option<&str>, prefixes: &PrefixMap) -> Result<Query, 
 /// The syntax error of `text` (tokenized as `tokens`), which `parser`
 /// rejects, at its place in `text`: the parser is given a rewritten copy.
 fn located(text: &str, tokens: &[crate::sparql::lexer::Token], parser: SparqlParser) -> QueryError {
-    let e = crate::sparql::validate::check_tokens(text, tokens, parser, false);
-    let offset = match e.as_ref().map(|e| e.at) {
-        Some(crate::sparql::validate::ErrorAt::Token(s)) => s.start as usize,
-        _ => text.len(),
-    };
-    syntax_error(text, e.map_or_else(String::new, |e| e.message), offset)
+    match crate::sparql::validate::check_tokens(text, tokens, parser, false) {
+        Some(e) => {
+            let (span, message) = crate::sparql::diagnostics::placed(text, tokens, &e);
+            syntax_error(text, message, span.start as usize)
+        }
+        None => syntax_error(text, String::new(), text.len()),
+    }
 }
 
 fn syntax_error(text: &str, message: String, offset: usize) -> QueryError {
