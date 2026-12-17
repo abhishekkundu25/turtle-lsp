@@ -26,6 +26,20 @@ use std::cell::{OnceCell, RefCell};
 /// `data.turtle` of a "Shorten all IRIs in file" offered without its edit.
 const SHORTEN_ALL: &str = "shorten-all";
 
+#[cfg(test)]
+thread_local! {
+    /// The work of the quick fixes on this thread: the findings and the
+    /// references of the query they read. A clock cannot tell it from a
+    /// slow machine.
+    static FIXER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Adds `n` to [`FIXER_WORK`] in a test build.
+fn work(_n: usize) {
+    #[cfg(test)]
+    FIXER_WORK.with(|w| w.set(w.get() + _n));
+}
+
 /// The quick fixes of one SPARQL document. What it works out about the
 /// query (what its checks flag now, the lexing after a new `PREFIX` line) it
 /// keeps, so the fixes of thousands of diagnostics cost no more than one
@@ -77,6 +91,7 @@ impl<'a> Fixer<'a> {
     /// prefix diagnostic is fixed only where one of these is.
     fn flagged_now(&self, code: &str, s: Span) -> bool {
         let flagged = self.flagged.get_or_init(|| {
+            work(self.q.doc.diagnostics().len());
             let found = self.q.doc.diagnostics().iter();
             found.map(|f| (f.code, f.span)).collect()
         });
@@ -91,6 +106,7 @@ impl<'a> Fixer<'a> {
         let live = self.replacements.get_or_init(|| {
             let found =
                 super::diagnostics::diagnostics(self.q, self.k, self.enc, &Options::default());
+            work(found.len());
             let replacement = |d: Diagnostic| match (FixData::of(&d)?, d.code?) {
                 (FixData::Replace { replace, .. }, NumberOrString::String(code)) => {
                     Some((code, d.range, replace))
@@ -220,6 +236,7 @@ impl<'a> Fixer<'a> {
     pub(crate) fn add_all_missing(&self) -> Option<CodeAction> {
         let (q, k, enc) = (self.q, self.k, self.enc);
         let mut all: Vec<(&str, String, u32)> = Vec::new();
+        work(q.doc.structure().refs.len());
         for r in &q.doc.structure().refs {
             let Some(p) = prefix_of(q, r).filter(|_| r.prefix == Some(PrefixSource::Undeclared))
             else {
@@ -822,17 +839,16 @@ mod tests {
     }
 
     /// B2/T3/b2-T3-10: the fixes of a query's findings through
-    /// [`crate::batch::analyse`] (`check --format json`) take time in
+    /// [`crate::batch::analyse`] (`check --format json`) do work in
     /// proportion to the findings: one fixer per query, not the set of
-    /// current findings, "Add all missing prefixes" and the `PREFIX` line
-    /// made again for each diagnostic. Double the undeclared uses, at most
-    /// 2.2 times the time plus 5 ms; the best of three runs each, taken in
-    /// turn. N is 10,000 findings, one triple pattern per line, where a
-    /// run takes about 20 ms; the work per diagnostic this guards took
-    /// 1.0 s at 5,000 findings and 8.1 s at 10,000.
-    #[cfg(not(debug_assertions))]
+    /// current findings and the references "Add all missing prefixes" reads
+    /// gathered again for each diagnostic. Counted ([`FIXER_WORK`]), not
+    /// timed: double the undeclared uses, at most 2.05 times the work. The
+    /// code before 08/04 (1.0 s at 5,000 findings, 8.1 s at 10,000) counted
+    /// 8,000,000, 32,000,000 and 128,000,000 at 1,000, 2,000 and 4,000
+    /// lines; now 2,000, 4,000 and 8,000.
     #[test]
-    fn timing_fixes_per_diagnostic_scale_linearly() {
+    fn fixes_per_diagnostic_do_work_in_proportion() {
         use crate::batch::{BatchFile, Options, analyse};
         // As `check --format json` asks: no formatter verdict.
         let opts = Options {
@@ -841,29 +857,25 @@ mod tests {
             shacl: false,
             ..Options::default()
         };
-        let run = |n: usize| {
+        let work = |n: usize| {
             let text = format!(
                 "SELECT * {{ {}}}\n",
                 "?s foaf:x ?o ; dcterms:y ?p .\n".repeat(n)
             );
             let files = [BatchFile::named("q.rq", text, false)];
-            let start = std::time::Instant::now();
+            FIXER_WORK.with(|w| w.set(0));
             let r = analyse(&files, &Default::default(), &opts);
-            let took = start.elapsed().as_secs_f64();
             let fixed = r.files[0].problems.iter().filter(|p| !p.fixes.is_empty());
             assert_eq!(fixed.count(), 2 * n);
-            took
+            FIXER_WORK.with(|w| w.get())
         };
-        let (mut small, mut big) = (f64::INFINITY, f64::INFINITY);
-        for _ in 0..3 {
-            small = small.min(run(5_000));
-            big = big.min(run(10_000));
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 lines: {counts:?}"
+            );
         }
-        assert!(
-            big <= 2.2 * small + 0.005,
-            "10,000 findings: {small:.3}s, 20,000 findings: {big:.3}s, ratio {:.2}",
-            big / small
-        );
     }
 
     /// A1/A1/A1-13: a spelling fix is made for the IRI the name had. After
