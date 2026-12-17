@@ -199,7 +199,7 @@ pub(crate) fn code_actions(
         }
         let data = json!({ "uri": uri, "turtle": SHORTEN_ALL });
         let edits = if lazy {
-            (!shortenable(q).is_empty()).then_some(None)
+            shortenable(q).next().map(|_| None)
         } else {
             shorten_all_edits(q, enc)
                 .filter(|e| !e.is_empty())
@@ -296,24 +296,20 @@ fn ref_in(q: &SparqlAnalysis, start: u32, end: u32) -> Option<&TermRef> {
     }
 }
 
-/// Every `<...>` a prefix in effect there shortens, with its prefixed name.
-fn shortenable(q: &SparqlAnalysis) -> Vec<(Span, String)> {
+/// Every `<...>` a prefix in effect there shortens, with its prefixed name,
+/// in one pass in text order.
+fn shortenable(q: &SparqlAnalysis) -> impl Iterator<Item = (Span, String)> + '_ {
+    let mut sweep = crate::features::prefixes::Sweep::query(q);
     q.doc
         .structure()
         .refs
         .iter()
         .filter(|r| r.form == Form::Iri)
-        .filter_map(|r| {
-            Some((
-                r.span,
-                shorten(r.iri.as_deref()?, &Scope::in_query(q, r.span.start))?,
-            ))
-        })
-        .collect()
+        .filter_map(move |r| Some((r.span, sweep.at(r.span.start).shorten(r.iri.as_deref()?)?)))
 }
 
 fn shorten_all_edits(q: &SparqlAnalysis, enc: Encoding) -> Option<Vec<TextEdit>> {
-    text_edits(q, enc, shortenable(q))
+    text_edits(q, enc, shortenable(q).collect())
 }
 
 /// Edits replacing whole tokens, through [`token_edits_after`] on a window
@@ -723,6 +719,56 @@ mod tests {
             big < small * 6 + std::time::Duration::from_millis(5),
             "{big:?} for 20,000 uses, {small:?} for 5,000"
         );
+    }
+
+    /// A1/A1/A1-11: the rewrite actions of a query with N prefixes and N
+    /// full IRIs they shorten take time in proportion to N, offered (the
+    /// lazy action stops at the first IRI) or with every edit. N = 500
+    /// and 1,000; short runs, the best of five each; at most 2.2 times
+    /// plus a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_code_actions_with_many_prefixes_and_iris_are_linear() {
+        let time = |n: usize, lazy: bool| {
+            let uri = "file:///q.rq";
+            let mut text: String = (0..n)
+                .map(|i| format!("PREFIX p{i}: <http://example.org/p{i}/>\n"))
+                .collect();
+            text.push_str("SELECT * { VALUES ?x { ");
+            for i in 0..n {
+                text.push_str(&format!("<http://example.org/p{i}/x> "));
+            }
+            text.push_str("} }\n");
+            let q = SparqlAnalysis::new(uri.into(), &text, Arc::new(PrefixMap::default()));
+            let (k, enc) = (Knowledge::default(), Encoding::Utf8);
+            let params = CodeActionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: uri.parse().unwrap(),
+                },
+                range: Range::default(),
+                context: CodeActionContext {
+                    only: Some(vec![CodeActionKind::REFACTOR_REWRITE]),
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            let run = || {
+                let t = std::time::Instant::now();
+                let got = code_actions(&q, &k, enc, &params, lazy);
+                (t.elapsed(), got.len())
+            };
+            let (took, offered) = (0..5).map(|_| run()).min().unwrap();
+            assert_eq!(offered, 1);
+            took.as_secs_f64() * 1e3
+        };
+        for lazy in [true, false] {
+            let (small, large) = (time(500, lazy), time(1_000, lazy));
+            assert!(
+                large <= 2.2 * small + 1.0,
+                "lazy {lazy}: 500 pairs {small:.2} ms, 1,000 {large:.2} ms"
+            );
+        }
     }
 
     /// A diagnostic made for an older query gets no fix.

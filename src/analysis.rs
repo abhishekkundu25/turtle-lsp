@@ -371,7 +371,11 @@ impl Analysis {
         let sub_property_of = Iri::intern(RDFS_SUBPROPERTY_OF);
         let predicates = indexed_predicates();
         for (i, t) in parsed.triples.iter().enumerate() {
+            // An undeclared prefix: the triple is about no IRI, as in the graph.
             let Node::Iri(s) = t.s else { continue };
+            if t.unresolved {
+                continue;
+            }
             let Some(&(_, index)) = predicates.iter().find(|(p, _)| *p == t.p) else {
                 continue;
             };
@@ -1165,6 +1169,24 @@ fn same_lines(got: &Analysis, want: &Analysis) -> Result<(), String> {
 mod tests {
 
     use super::*;
+
+    /// A1-16: a triple whose name has an undeclared prefix is about no IRI,
+    /// so it gives none a label, a comment, a type or a super class.
+    #[test]
+    fn an_unresolved_triple_feeds_no_index() {
+        let text = "ex:x <http://www.w3.org/2000/01/rdf-schema#label> \"Wrong label\" .\n\
+                    <ex:x> <urn:p> 1 .\n\
+                    <urn:x> a undeclared:C .\n\
+                    <urn:y> <http://www.w3.org/2000/01/rdf-schema#subClassOf> undeclared:D .\n\
+                    <urn:z> <http://www.w3.org/2000/01/rdf-schema#comment> \"c\" ; a undeclared:E .\n";
+        let a = Analysis::new("file:///t.ttl".into(), text, Arc::default(), true);
+        assert_eq!(a.label("ex:x"), None);
+        assert!(a.types.get("urn:x").is_none());
+        assert!(a.supers.get("urn:y").is_none());
+        assert!(a.types.get("urn:z").is_none());
+        // A resolved triple of the same statement still counts.
+        assert_eq!(a.comment_en("urn:z").map(|c| c.0), Some("c"));
+    }
 
     #[test]
     fn positions_from_clients_are_clamped_to_valid_offsets() {

@@ -70,6 +70,20 @@ test("each deprecation marker flags its term, and a term with none stays unflagg
   assert.equal(termOf(text, "ex", "oldProperty").split("\t")[2], "P")
 })
 
+test("a datatype in a vocabulary source builds a D row", async () => {
+  const ttl = Buffer.from(
+    `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n` +
+      `<${EX}T> a rdfs:Datatype ; rdfs:label "t" .\n<${EX}C> a rdfs:Class .\n`,
+  )
+  const { text } = await build([row("ex", "ttl", ttl)])
+  assert.deepEqual(termLines(text, "ex"), ["term\tC\tC\t\t\t", "term\tT\tD\t\tt\t"])
+  // A frozen extract and a correction may say D too.
+  const frozen = await build([row("ex", "tsv", Buffer.from("term\tT\tD\t\tt\t\n"))], {
+    corrections: "add\tex\tU\tSome reason.\tD\t\tu\n",
+  })
+  assert.deepEqual(termLines(frozen.text, "ex"), ["term\tT\tD\t\tt\t", "term\tU\tD\t\tu\t"])
+})
+
 test("a frozen extract keeps its flags", async () => {
   const { text } = await build([row("ex", "tsv", source("deprecated.tsv"))])
   assert.deepEqual(termLines(text, "ex"), ["term\tCurrent\tC\t\t\t", "term\tOld\tC\tD\t\t"])

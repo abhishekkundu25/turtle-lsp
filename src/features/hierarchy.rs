@@ -12,7 +12,7 @@
 use crate::analysis::{Analysis, Encoding};
 use crate::features::hover::short;
 use crate::features::navigation::uri;
-use crate::knowledge::{Knowledge, Source};
+use crate::knowledge::{Knowledge, Source, TERM_CLASS, TERM_PROPERTY, types_kind};
 use crate::syntax::names::shorten;
 use crate::syntax::{Iri, PrefixMap, Span};
 use crate::vocab::{TermKind, VOCABS};
@@ -49,7 +49,7 @@ fn vocab_kind(iri: &str) -> Option<TermKind> {
 fn is_property(k: &Knowledge, iri: Iri) -> bool {
     vocab_kind(&iri) == Some(TermKind::Property)
         || k.used_as_predicate(&iri)
-        || k.types(&iri).iter().any(|t| t.ends_with("Property"))
+        || types_kind(&k.types(&iri)) & TERM_PROPERTY != 0
         || k.in_property_hierarchy(&iri)
 }
 
@@ -62,7 +62,7 @@ fn kind_of(k: &Knowledge, iri: Iri) -> Option<Kind> {
     let class = vocab_kind(&iri) == Some(TermKind::Class)
         || k.in_class_hierarchy(&iri)
         || !k.instances(&iri).is_empty()
-        || k.types(&iri).iter().any(|t| t.ends_with("Class"));
+        || types_kind(&k.types(&iri)) & TERM_CLASS != 0;
     class.then_some(Kind::Class)
 }
 

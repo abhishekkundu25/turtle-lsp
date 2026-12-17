@@ -13,8 +13,8 @@ use crate::knowledge::Knowledge;
 use crate::rdfxml::rename::{Effect, Refusal, line};
 use crate::sparql::{Form, PrefixSource, TermRef, VarOcc};
 use crate::syntax::has_scheme;
+use crate::syntax::names::is_pn_local;
 use crate::syntax::names::{is_pn_chars_u, is_pn_prefix};
-use crate::syntax::names::{is_pn_local, shorten};
 use crate::syntax::{Iri, PrefixMap, Span};
 use lsp_types::*;
 use std::collections::HashMap;
@@ -441,25 +441,28 @@ fn said_without_text(q: &SparqlAnalysis, old: &str) -> Option<u32> {
         .map(|i| tokens[i].span.start)
 }
 
-/// `new_iri` written in the form of `written`, the use `r` of query `q`, as
-/// a rename writes an RDF document ([`rdf::rename_term`]): a prefixed name
-/// with its own prefix when that still covers the new IRI, else with the
-/// prefixes in scope, else in full; an IRI in full; a relative IRI relative
+/// `new_iri` written in the form of `written`, the use `r` of query `q`
+/// with `scope` the prefixes in force there, as a rename writes an RDF
+/// document ([`rdf::rename_term`]): a prefixed name with its own prefix
+/// when that still covers the new IRI, else with the prefixes in scope
+/// (the indexed shortener), else in full; an IRI in full; a relative IRI relative
 /// to the base in force there, or `Err` when the new IRI is not under it.
 fn written_as(
     q: &SparqlAnalysis,
-    r: &crate::sparql::TermRef,
+    r: &TermRef,
+    scope: &Scope,
     written: &str,
     new_iri: &str,
 ) -> Result<String, String> {
-    let scope = Scope::in_query(q, r.span.start);
     if let Form::PName { prefix_len } = r.form {
         let own = &written[..prefix_len as usize];
         let local = |ns: &String| new_iri.strip_prefix(ns.as_str()).filter(|l| is_pn_local(l));
         if let Some(local) = scope.get(own).filter(|ns| !ns.is_empty()).and_then(local) {
             return Ok(format!("{own}:{local}"));
         }
-        return Ok(shorten(new_iri, &scope).unwrap_or_else(|| format!("<{new_iri}>")));
+        return Ok(scope
+            .shorten(new_iri)
+            .unwrap_or_else(|| format!("<{new_iri}>")));
     }
     let raw = written.trim_start_matches('<').trim_end_matches('>');
     if has_scheme(raw) {
@@ -510,6 +513,8 @@ fn sparql_term_edits(
                 line(d.text(), at)
             ));
         }
+        // One sweep of the query's prefixes for all its uses, in order.
+        let mut sweep = crate::features::prefixes::Sweep::query(d);
         let st = d.doc.structure();
         let mut reps: Vec<(Span, String)> = Vec::new();
         let uses = st
@@ -518,7 +523,8 @@ fn sparql_term_edits(
             .filter(|r| r.form != Form::A && r.iri.as_deref() == Some(old));
         for r in uses {
             let written = &d.text()[r.span.start as usize..r.span.end as usize];
-            reps.push((r.span, written_as(d, r, written, new_iri)?));
+            let scope = sweep.at(r.span.start);
+            reps.push((r.span, written_as(d, r, scope, written, new_iri)?));
         }
         if !reps.is_empty() {
             let edits = kept(d, text_edits(d, enc, reps))?;
@@ -559,6 +565,51 @@ mod tests {
         assert_eq!(
             renamed("http://example.org/a-b"),
             text.replacen("ex:a", "ex:a-b", 1)
+        );
+    }
+
+    /// B2/T1/b2-T1-7: N prefix lines, then N uses of one term, renamed:
+    /// time in proportion to N, not N times the prefixes. N = 1,000 and
+    /// 2,000; short runs, the best of five each; at most 2.2 times plus a
+    /// millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_term_rename_under_many_prefixes_is_linear() {
+        let time = |n: usize| {
+            let mut text: String = (0..n)
+                .map(|i| format!("PREFIX p{i}: <http://example.org/p{i}/>\n"))
+                .collect();
+            text.push_str("SELECT * {\n");
+            text.push_str(&"?s p0:p ?o .\n".repeat(n));
+            text.push_str("}\n");
+            let q = Arc::new(SparqlAnalysis::new(
+                "file:///q.rq".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+            ));
+            let run = || {
+                let mut edit = WorkspaceEdit::default();
+                let t = std::time::Instant::now();
+                rdf_term_rename(
+                    "http://example.org/p0/p",
+                    "http://example.org/p0/q",
+                    std::slice::from_ref(&q),
+                    Encoding::Utf16,
+                    &mut edit,
+                )
+                .unwrap();
+                let took = t.elapsed();
+                let edits = edit.changes.unwrap().into_values().flatten().count();
+                (took, edits)
+            };
+            let (took, edits) = (0..5).map(|_| run()).min().unwrap();
+            assert_eq!(edits, n);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_000), time(2_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "1,000 uses {small:.2} ms, 2,000 {large:.2} ms"
         );
     }
 

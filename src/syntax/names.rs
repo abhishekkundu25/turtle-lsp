@@ -3,6 +3,9 @@
 //! and where a prefix declaration goes.
 
 use super::{PrefixMap, Span, lines};
+use rustc_hash::FxHashMap;
+use std::borrow::Borrow;
+use std::hash::Hash;
 
 // ---- PN_CHARS tables (Turtle and SPARQL share them) ----
 
@@ -110,29 +113,95 @@ fn shorten_order(a: &(&str, &str), b: &(&str, &str)) -> std::cmp::Ordering {
         .then(n1.cmp(n2))
 }
 
-/// [`shorten`] for many IRIs under one scope: the PN_PREFIX names sorted
-/// once in its order, so that each IRI takes the first that writes it, and
-/// the split borrowed, so that a label is built only when one is wanted.
-pub(crate) struct Shortener<'a> {
-    /// (name, namespace), in [`shorten_order`].
-    names: Vec<(&'a str, &'a str)>,
+/// [`shorten`] for many IRIs under one scope: each namespace once, with
+/// the name [`shorten_order`] prefers for it, so that an IRI's namespace is
+/// found by looking up its heads, not by trying every prefix; the split is
+/// borrowed, so that a label is built only when one is wanted. `S` is
+/// `&str` over a borrowed scope, `String` where the shortener is kept.
+#[derive(Clone, Debug)]
+pub(crate) struct Shortener<S> {
+    index: Index<S>,
 }
 
-impl<'a> Shortener<'a> {
-    pub(crate) fn new(scope: &'a PrefixMap) -> Shortener<'a> {
-        let mut names: Vec<(&str, &str)> = scope
-            .iter()
-            .map(|(name, ns)| (name.as_str(), ns.as_str()))
-            .filter(|&(name, ns)| !ns.is_empty() && is_pn_prefix(name))
-            .collect();
-        names.sort_unstable_by(shorten_order);
-        Shortener { names }
+#[derive(Clone, Debug)]
+enum Index<S> {
+    /// Up to [`FEW`] (namespace, name), the longest namespace first: trying
+    /// each is faster than looking up the heads of an IRI.
+    Few(Vec<(S, S)>),
+    Many {
+        /// Namespace to name.
+        names: FxHashMap<S, S>,
+        /// The lengths of the namespaces, longest first, each once.
+        lengths: Vec<usize>,
+    },
+}
+
+/// The most namespaces a [`Shortener`] tries one by one.
+const FEW: usize = 8;
+
+impl<'a> Shortener<&'a str> {
+    pub(crate) fn new(scope: &'a PrefixMap) -> Shortener<&'a str> {
+        Shortener::from_pairs(scope.iter().map(|(name, ns)| (name.as_str(), ns.as_str())))
+    }
+}
+
+impl<S: Borrow<str> + Eq + Hash> Shortener<S> {
+    /// The shortener of the (name, namespace) `pairs`, each name once.
+    pub(crate) fn from_pairs(pairs: impl IntoIterator<Item = (S, S)>) -> Shortener<S> {
+        let mut names: FxHashMap<S, S> = FxHashMap::default();
+        for (name, ns) in pairs {
+            if ns.borrow().is_empty() || !is_pn_prefix(name.borrow()) {
+                continue;
+            }
+            match names.get_mut(ns.borrow()) {
+                Some(best) => {
+                    let pair = (name.borrow(), ns.borrow());
+                    if shorten_order(&pair, &((*best).borrow(), ns.borrow())).is_lt() {
+                        *best = name;
+                    }
+                }
+                None => {
+                    names.insert(ns, name);
+                }
+            }
+        }
+        let index = if names.len() <= FEW {
+            let mut few: Vec<(S, S)> = names.into_iter().collect();
+            few.sort_unstable_by_key(|(ns, _)| std::cmp::Reverse(ns.borrow().len()));
+            Index::Few(few)
+        } else {
+            let mut lengths: Vec<usize> = names.keys().map(|ns| ns.borrow().len()).collect();
+            lengths.sort_unstable_by(|a, b| b.cmp(a));
+            lengths.dedup();
+            Index::Many { names, lengths }
+        };
+        Shortener { index }
     }
 
-    /// The prefix name and the local name [`shorten`] writes `iri` with.
-    pub(crate) fn split<'i>(&self, iri: &'i str) -> Option<(&'a str, &'i str)> {
-        let &(name, ns) = self.names.iter().find(|(_, ns)| writes(ns, iri))?;
-        Some((name, &iri[ns.len()..]))
+    /// The prefix name and the local name [`shorten`] writes `iri` with: a
+    /// local name holds no `/` or `#`, so the namespace is a head of `iri`
+    /// that reaches past the last of them; the longest such head that is a
+    /// namespace and leaves a PN_LOCAL wins.
+    pub(crate) fn split<'i>(&self, iri: &'i str) -> Option<(&str, &'i str)> {
+        let (ns, name) = match &self.index {
+            Index::Few(few) => few
+                .iter()
+                .find(|(ns, _)| writes(ns.borrow(), iri))
+                .map(|(ns, name)| (ns, name))?,
+            Index::Many { names, lengths } => {
+                let floor = iri.rfind(['#', '/']).map_or(1, |i| i + 1);
+                let from = lengths.partition_point(|&l| l > iri.len());
+                lengths[from..]
+                    .iter()
+                    .take_while(|&&l| l >= floor)
+                    .filter(|&&l| iri.is_char_boundary(l))
+                    .find_map(|&l| {
+                        let entry = names.get_key_value(&iri[..l])?;
+                        is_pn_local(&iri[l..]).then_some(entry)
+                    })?
+            }
+        };
+        Some((name.borrow(), &iri[ns.borrow().len()..]))
     }
 }
 
@@ -598,6 +667,109 @@ mod tests {
                 assert_eq!(split, shorten(iri, &scope), "{iri}");
             }
         }
+    }
+
+    /// B2/T2/T2-14: for random scopes (nested namespaces, two names for one
+    /// namespace, OBO `…_` namespaces, namespaces ending in `:`, names that
+    /// are no PN_PREFIX; up to [`FEW`] namespaces and more) and IRIs
+    /// inside, beside and outside each namespace (locals with `:`, `.`,
+    /// `%`), the shortener splits as [`shorten`] writes.
+    #[test]
+    fn the_shortener_splits_as_shorten_writes_for_random_scopes() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut stems = [
+            "http://e.org/",
+            "http://e.org/a/",
+            "http://e.org/a#",
+            "http://e.org/a",
+            "http://e.org/ab",
+            "urn:x:",
+            "urn:x:y:",
+            "http://purl.obolibrary.org/obo/",
+            "http://purl.obolibrary.org/obo/GO_",
+            "http://purl.obolibrary.org/obo/GO_0",
+            "http://e.org/é/",
+            "",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // More namespaces and names than [`FEW`], so that both indexes run.
+        stems.extend((0..12).map(|i| format!("http://e.org/a/{i}/")));
+        stems.extend((0..4).map(|i| format!("http://purl.obolibrary.org/obo/P{i}_")));
+        let mut names = ["a", "b", "ab", "zz", "", "x.y", "1x", "a.", "é"]
+            .map(str::to_owned)
+            .to_vec();
+        names.extend((0..16).map(|i| format!("n{i}")));
+        let locals = [
+            "", "x", "x:y", "a.b", "a.", "%20", "%2", "0001", "-x", "b", "b:c/d", "é", "_x", "a#b",
+            ":",
+        ];
+        let mut runs = [0; 2];
+        for _ in 0..2_000 {
+            let scope: PrefixMap = (0..next(30))
+                .map(|_| {
+                    let name = names[next(names.len())].clone();
+                    (name, stems[next(stems.len())].clone())
+                })
+                .collect();
+            let shortener = Shortener::new(&scope);
+            runs[usize::from(matches!(shortener.index, Index::Many { .. }))] += 1;
+            for _ in 0..20 {
+                let iri = format!(
+                    "{}{}{}",
+                    stems[next(stems.len())],
+                    locals[next(locals.len())],
+                    locals[next(locals.len())]
+                );
+                let split = shortener.split(&iri).map(|(n, l)| format!("{n}:{l}"));
+                assert_eq!(split, shorten(&iri, &scope), "{iri} in {scope:?}");
+            }
+        }
+        // Both ways of finding a namespace are tried, many times.
+        assert!(runs.iter().all(|&n| n > 200), "few, many: {runs:?}");
+    }
+
+    /// B2/T2/T2-14: the shortener finds an IRI's prefix by lookup, so twice
+    /// the prefixes and twice the IRIs take about twice the time, not four
+    /// times. P = 400 and 800 prefixes (half `/` namespaces, half OBO `_`
+    /// ones), N = 32,000 and 64,000 IRIs over them. Each run is short and
+    /// the best of 31 is taken, so that a run the loaded machine does not
+    /// interrupt is among them; at most 2.2 times plus 0.1 ms. The scan
+    /// took 13 and 220 ms on a loaded machine.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_the_shortener_scales_with_the_iris_not_the_prefixes() {
+        let time = |p: usize, n: usize| {
+            let ns = |i: usize| {
+                if i.is_multiple_of(2) {
+                    format!("http://example.org/ontology/ns{i}/")
+                } else {
+                    format!("http://purl.obolibrary.org/obo/P{i}_")
+                }
+            };
+            let scope: PrefixMap = (0..p).map(|i| (format!("p{i}"), ns(i))).collect();
+            let iris: Vec<String> = (0..n).map(|j| format!("{}T{j}", ns(j % p))).collect();
+            let run = || {
+                let start = std::time::Instant::now();
+                let shortener = Shortener::new(&scope);
+                let found = iris.iter().filter(|i| shortener.split(i).is_some()).count();
+                (start.elapsed(), found)
+            };
+            let (took, found) = (0..31).map(|_| run()).min().unwrap();
+            assert_eq!(found, n);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(400, 32_000), time(800, 64_000));
+        assert!(
+            large <= 2.2 * small + 0.1,
+            "400 prefixes, 32,000 IRIs {small:.2} ms; 800 and 64,000 {large:.2} ms"
+        );
     }
 
     #[test]

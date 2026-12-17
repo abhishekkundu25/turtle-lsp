@@ -10,7 +10,7 @@ triples to the label, type and superclass indexes, so `urn:x rdfs:label
 The indexes skip unresolved triples, as the graph does
 (`src/rdf/graph.rs` ~:299-307).
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: `src/analysis.rs` (~:372-393 and one test).
 

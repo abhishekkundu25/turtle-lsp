@@ -835,11 +835,27 @@ fn xml_completions_keep_the_parse(
         let end_tag = span.is_some_and(|(s, _)| text[..s as usize].ends_with("</"));
         let complete =
             name && span.is_some_and(|(s, e)| complete_start_tag(text, s as usize, e as usize));
-        // An attribute-name edit without snippets writes `attr=""`, leaving
-        // the value empty until the user fills it (like an unclosed `<Class`).
-        let attr_name = item.kind == Some(lsp_types::CompletionItemKind::FIELD);
+        // An attribute-name edit without snippets writes `attr=""`: it is
+        // checked with a value written in, as the user goes on to type one.
+        let mut main = main;
+        let attribute = item.kind == Some(lsp_types::CompletionItemKind::FIELD);
+        if attribute {
+            main.new_text = with_value(&main.new_text);
+        }
+        // In a tag still being typed (a `<` or the end of the text cuts it),
+        // what follows is not its content yet (ticket 04): both sides are
+        // read with the tag closed empty where it is cut.
+        let close = span
+            .map(|(_, e)| e as usize)
+            .filter(|&e| attribute && !complete_start_tag(text, 0, e))
+            .map(|e| {
+                let cut = text[e..].find('<').map_or(text.len(), |i| e + i);
+                let at = a.position(enc, cut as u32);
+                TextEdit::new(lsp_types::Range::new(at, at), "/>".into())
+            });
         let mut edits = vec![main.clone()];
         edits.extend(added.into_iter().flatten().cloned());
+        edits.extend(close.clone());
         let after = applied(a, text, enc, &edits)
             .unwrap_or_else(|m| panic!("completion '{label}' {m}: {edits:?}"));
         // Fixing a broken closing tag in an already-broken document can let
@@ -850,10 +866,14 @@ fn xml_completions_keep_the_parse(
             let _ = read(&after);
             continue;
         }
-        let (was, original) = match (name, complete, attr_name, added) {
-            (false, _, false, _) | (true, true, _, _) => (before.clone(), true),
-            (true, false, _, None) | (false, _, true, None) => continue,
-            (true, false, _, Some(_)) | (false, _, true, Some(_)) => (
+        let (was, original) = match (name, complete, added) {
+            _ if close.is_some() => {
+                let closed = applied(a, text, enc, close.as_slice()).unwrap();
+                (errors(&read(&closed)), false)
+            }
+            (false, _, _) | (true, true, _) => (before.clone(), true),
+            (true, false, None) => continue,
+            (true, false, Some(_)) => (
                 errors(&read(&applied(a, text, enc, &[main]).unwrap())),
                 false,
             ),
@@ -918,6 +938,28 @@ fn xml_completions_keep_the_parse(
             );
         }
     }
+}
+
+/// `written`, an attribute-name item's `attr=""`, with a value the
+/// attribute takes: an IRI, a name, a `parseType`, a language tag, or a
+/// literal.
+fn with_value(written: &str) -> String {
+    let empty = |q: &'static str| written.strip_suffix(q).map(|n| (n, &q[..1]));
+    let Some((name, quote)) = empty("\"\"").or_else(|| empty("''")) else {
+        return written.to_string();
+    };
+    let attr = name.trim_end_matches('=');
+    let value = match attr.rsplit(':').next().unwrap_or(attr) {
+        "about" | "resource" | "datatype" | "type" | "IRI" | "datatypeIRI" | "ontologyIRI"
+        | "versionIRI" | "base" | "facet" => "http://example.org/x",
+        "abbreviatedIRI" => "owl:Thing",
+        "ID" | "nodeID" | "name" => "zz",
+        "parseType" => "Resource",
+        "lang" => "en",
+        "cardinality" => "1",
+        _ => "x",
+    };
+    format!("{name}{quote}{value}{quote}")
 }
 
 /// Whether `before`, the text up to a value, ends in `parseType`, `=` and
