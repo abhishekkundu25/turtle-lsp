@@ -18,16 +18,16 @@ left of the plan's tickets:
 
 | PR | Merged | Left open (see the spec's Status line) |
 |---|---|---|
-| 01 | #231 | — |
+| 01 | #231 | the `bench/perf.mjs` run against `main`, left to the maintainer |
 | 02 | #229 | — |
-| 03 | #235 | — |
-| 04 | #234 | tickets 19 and 22 moved to PR 12 (below) |
+| 03 | #235 | the `bench/perf.mjs` run against `main`, left to the maintainer |
+| 04 | #234 | tickets 19 and 22 moved to PR 12 (below); the `bench/perf.mjs` run against `main`, left to the maintainer |
 | 05 | #233 | — |
 | 06 | #239 | one choice for the maintainer (user story 23) |
-| 07 | #236 | `B1/S5/S5b-5` moved to PR 06 |
+| 07 | #236 | — (`B1/S5/S5b-5` moved to PR 06 and is fixed there) |
 | 08 | #240 | — |
 | 09 | #241 | — |
-| 10 | #242 | user story 15 in part: a recursive or SPARQL shape is still validated again for each dataset |
+| 10 | #242 | user story 15 in part: a recursive or SPARQL shape is still validated again for each dataset; three timing tests need one run on a quiet machine |
 | 11 | #243 | ticket 19 closed unbuilt; ticket 20 not built (gated, its own PR, decision D8(a)); the duplicate `A1/S2/S2-9` and issue #217 open |
 | 12 | this branch | ticket 20 (the in-round cancel, waits for turbowl#22) and the carried ticket 04/19 (`worker::Latest`, no finding) not built; both move to a later PR |
 

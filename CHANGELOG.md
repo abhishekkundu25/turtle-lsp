@@ -424,9 +424,9 @@
 - **An HTTP answer outside 2xx is not a document.** An import or a
   JSON-LD context that a server answered with, for example, a 300 was
   cached and read as the document, and the import was "loaded" with no
-  terms. Such an answer is now an error, as a 404 is: the import stays
-  unresolved and nothing is cached. An empty `204 No Content` is still a
-  document (choice 12-E).
+  terms. Such an answer is now an error, as a 404 is. The import stays
+  unresolved, and nothing is cached. An empty `204 No Content` is still a
+  document.
   <!-- B2/T7/b2-T7-7 -->
 - **A JSON-LD import is read against the URL it came from, with its
   contexts.** A redirected JSON-LD import resolved its relative IRIs
@@ -434,21 +434,20 @@
   the URL it was finally read from, as a Turtle import does. An import
   whose `@context` is a remote URL or a local file was "loaded" with no
   terms. It is now read with a context loader, as a workspace document
-  is: the import cache, the bundled contexts, then the web when the
-  network is on. A relative context of a file that a catalog maps is
-  found beside that file (choice 12-B). A context that still fails makes
+  is. The loader reads the import cache, the bundled contexts, then the
+  web when the network is on. A relative context of a file that a catalog maps is
+  found beside that file. A context that still fails makes
   the import an `import-truncated` warning with the context's message, or
-  unresolved when no triple is left. Go to definition
-  on a term of a cached JSON-LD import opens a copy whose terms keep their
-  web IRIs.
+  unresolved when no triple is left. Go to definition on a term of a
+  cached JSON-LD import opens a copy whose terms keep their web IRIs.
   <!-- A1/S9/S9-4, A1/A5/A5-5, B1/S9/B1-S9-3, B2/T7/b2-T7-12 -->
 - **A cached JSON-LD context has a file name of its own.** A context and
   an import of the same URL shared one cache file, so a cached context
   stood in for the ontology. A context is now cached as
   `<hash>.context.jsonld`; an import keeps `<hash>.jsonld`, and its `.url`
   file marks it as an import's copy. From a cache written by 0.26.0 or
-  earlier (choice 12-A), a context is still found under its old name, and
-  a JSON-LD import is fetched again: offline it is unresolved until then.
+  earlier, a context is still found under its old name, and a JSON-LD
+  import is fetched again. Offline, it is unresolved until then.
   <!-- B2/T7/b2-T7-10 -->
 - **A workspace ontology is imported with its project prefixes.** An
   import of a workspace Turtle or TriG file that uses the prefixes of
@@ -461,7 +460,7 @@
   it.** When `A` imports `B` and `B`'s own import fails, the editor and
   `check` said nothing. `A` is now an `import-truncated` warning whose
   message names each failed import once, also through a cycle or past the
-  depth limit (choice 12-C).
+  depth limit.
   <!-- B2/T7/b2-T7-13 -->
 - **The import statuses are matched in linear time.** Each import was
   compared with every status before it, so 20,000 local ontologies took
@@ -485,15 +484,14 @@
 - **A reasoning contradiction is one finding, drawn on the term.** One
   contradiction gave four or five findings, some at the same place, and a
   finding could name one term twice ("x and x"). Findings are now one per
-  rule and set of terms, and a finding with one term twice is dropped. In OWL Functional and OWL/XML, a finding on an axiom after the
-  first of a statement is drawn on its term, not on the statement's
-  subject.
+  rule and set of terms, and a finding with one term twice is dropped.
+  In OWL Functional and OWL/XML, a finding on an axiom after the first of
+  a statement is drawn on its term, not on the statement's subject.
   <!-- B1/S10/S10b-4, B1/S10/S10b-6 -->
-- **OWL/XML warns when it removes dot segments from an absolute IRI**
-  (decision D7(b)). `IRI="http://example.org/a/../E"` is read as
-  `http://example.org/E`, as before, now with a warning that names both
-  IRIs. The OWL API keeps the segments, so the two tools read another
-  IRI.
+- **OWL/XML warns when it removes dot segments from an absolute IRI.**
+  `IRI="http://example.org/a/../E"` is read as `http://example.org/E`, as
+  before, now with a warning that names both IRIs. The OWL API keeps the
+  segments, so the two tools read different IRIs.
   <!-- B1/S6/S6-N3 -->
 - **A label or comment is shown as text, not run as Markdown.** Hover,
   completion documentation and SPARQL hover rendered a `*`, `#`, `[x](y)`

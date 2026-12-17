@@ -622,13 +622,15 @@ requests sent with it are answered meanwhile. `worker::Spawn` says how a job run
 thread of its own in the stdio server, `Spawn::Inline` on the caller's
 thread when the server is embedded in a host with no threads. Threads start
 through `worker::spawn_guarded`, which turns a panic into a
-message. The exceptions are the main loop's own thread (above), the
-threads that carry the connection and watch the client's process (below),
-and two scoped threads that end before the function
-that starts them returns: `sparql::format` checks a formatted query on a
-thread whose stack grows with the query, and `query` runs a watcher
-beside a reasoning run that trips TurbOWL's cancel handle when the run's
-watch stops. A SHACL, reasoning or workspace-diagnostics thread that cannot
+message. Outside `worker`, the crate starts threads of its own in these
+places only: the main loop's thread (above); the threads that carry the
+connection and watch the client's process (below); and two scoped threads
+that end before the function that starts them returns. `sparql::format`
+checks a formatted query on a thread whose stack grows with the query,
+and `query` runs a watcher beside a reasoning run that trips TurbOWL's
+cancel handle when the run's watch stops. Parsing in parallel uses
+rayon's global pool, which `server::run` and `cli::run` set up with an
+8 MiB stack. A SHACL, reasoning or workspace-diagnostics thread that cannot
 start is reported to the client as a warning, and the server goes on. Each
 job carries a generation, and the main loop drops answers from superseded
 jobs. Every handler and every phase runs under a guard that turns a panic

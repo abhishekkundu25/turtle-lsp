@@ -330,6 +330,12 @@ released and PR 04 has moved it, or it is closed.
 2. Issue #97: ticket 17's request sweep closes it; close it when this PR
    is merged.
 3. Ticket 20 and the carried ticket 04/19 move to a later PR (above).
+4. **`check-cli` is 0.7% slower in wall-clock time** (0.3 to 0.4 ms of
+   51 ms; see the benchmark), with the same instructions, cycles and
+   start-up time as `main`. Accept it as noise of the binaries' layout,
+   or ask for a profile of the 202-file `check`.
+5. The engine is 15 KB under its 4,000,000-byte budget on macOS
+   (3,984,734 bytes; this PR adds 6 KB). The Linux CI job is the gate.
 
 ## Validation (17 December 2026)
 
@@ -351,7 +357,7 @@ cores.
 | CI's chaos run, `CHAOS_ITERS=30000`, default seed, each test of `-- mutated_` alone | 28 passed: the 4 request sweeps (`every_request_is_answered_on_mutated_documents_*`) and turtle, jsonld, sparql, rdfxml, functional and owlxml, 4 shards each. The longest (rdfxml) took 22 s |
 | `test/*.test.mjs` but `latency`, one file at a time, with the pending reporter (70 files, the Neovim tests and `resources` among them) | 1,095 tests: 1,091 passed, 1 pending (`invalid-literal:xml-literal`, still failing), 3 skipped (a Windows-only test, the private fixtures, and the release tag check without `RELEASE_TAG`) |
 | `npm run test:latency` | 13 passed |
-| `node web/build.mjs`, then the 26 runs of `web/test/` (`editor.test.mjs` in three parts) | 371 passed. The engine is 3,833,095 bytes gzipped (budget 4,000,000); `engine.test.mjs` 47 passed |
+| `node web/build.mjs`, then the 26 runs of `web/test/` (`editor.test.mjs` in three parts) | 371 passed. Built again with the shipped profile (LTO), the engine is 3,984,734 bytes gzipped on macOS, against 3,978,551 for `main` d932beb7 (6,183 bytes more) and the budget of 4,000,000; `engine.test.mjs` 47 passed on it. The no-LTO build of the test run is 3,833,095 bytes |
 | VS Code: `npm run build`, the Node test files and `npm run test:web` | 198 passed; 17 of 17 web checks passed |
 | Coverage: `python3 -I docs/audits/2026-12-15/coverage.py`, and the wave D script (`coverage.py <tree> 12`) | Both passed: 29 bugs (21 medium, 8 low) and 1 duplicate, each in one ticket; all 355 open bugs of the plan in one ticket each. Each of the 30 IDs is under Unreleased in `CHANGELOG.md` once |
 
@@ -401,28 +407,40 @@ the row's p50 (ms), or of its memory figure. Load average 1.8 to 3.5.
 | trig-shacl-widen: didSave -> SHACL diagnostics | 4.8 / 4.8 | 4.8 / 4.9 | 4.8 / 4.8 | same (alone, below) |
 | check-cli: 202 files, 180,000 triples, 1 shape | 50.8 / 51.1 | 50.8 / 51.4 | 50.6 / 51.1 | same (below) |
 
-Every row of the 31 the scenarios print is within the control's spread.
-The server's resident memory at the end of `editing` has a median 5 MB
-above `main`, but its 15 figures (186 to 204 MB) lie inside the
-control's (179 to 204 MB); resident memory is not a checked figure, and
-the committed memory of `big-file-peak` is the same. Two timed rows
-moved more than the control's, and were run again alone, 15 rotated
-rounds:
+29 of the 31 rows the scenarios print moved no more than the control.
+Two timed rows moved more, and were run again alone in 15 rotated
+rounds. The resident memory at the end of `editing` is not one of them:
+its median in this set is 5 MB above `main`, but with the 6 rounds of a
+first run of the same rows the medians are 195 MB (`main`), 197 MB
+(branch) and 193 MB (control), each over 181 to 204 MB. Resident memory
+is not a checked figure; the committed memory of `big-file-peak` is the
+same on all three.
+
+The two rows run again alone:
 
 | Row | main min / median | branch min / median | control min / median |
 |---|---|---|---|
 | trig-shacl-widen: didSave -> SHACL diagnostics | 4.8 / 4.9 | 4.8 / 4.9 | 4.8 / 4.9 |
 | check-cli: 202 files, 180,000 triples, 1 shape | 50.7 / 51.1 | 50.8 / 51.5 | 50.7 / 51.2 |
 
-`trig-shacl-widen` is the same. `check-cli`'s median is 0.3 to 0.4 ms
-(0.7%) above `main` in both sets, and its minimum is the same. The same
-`check` over the same workspace, measured by `/usr/bin/time -l` in 15
-rotated rounds, retires the same instructions: median 1.750e9 on the
-branch, 1.748e9 on `main` and 1.752e9 on the control (branch 1.0009 times
-`main`, control 1.0018). Its cycles (branch 1.009, control 1.023) and its
-peak memory (145 MB on all three) are the same too. The wall-clock gap is
-within what the binaries' layout moves; it is not counted as a
-regression.
+`trig-shacl-widen` is the same. `check-cli` stays slower: its median is
+0.3 to 0.4 ms (0.7%) above `main` in both sets, and in 26 of the 36
+rounds of the three runs the branch is above `main` (the control in 16).
+Its minimum is the same. The cause is not found:
+
+- The same `check` over the same workspace, under `/usr/bin/time -l` in
+  15 rotated rounds, retires the same instructions: median 1.750e9 on
+  the branch, 1.748e9 on `main` and 1.752e9 on the control (branch
+  1.0009 times `main`, control 1.0018). Its cycles (branch 1.009,
+  control 1.023) and its peak memory (145 MB on all three) are the same.
+- Start-up is the same: `--version` and `check` of an empty folder take
+  a median of 1.36 ms and 1.64 ms on all three binaries (300 rotated
+  runs each).
+- This PR's changes on the path of `check` run no import pass for a
+  workspace with no `owl:imports` (`imports::resolve_now` returns at
+  once), and the report is still one write to stdout.
+
+It is open point 4 below.
 
 ## Coverage
 
