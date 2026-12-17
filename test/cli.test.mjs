@@ -207,6 +207,10 @@ test("check: a bad flag or a missing path exits 2 with a message on stderr", (t)
   const h = run(ws, ["check", "--help"])
   assert.equal(h.code, 0)
   assert.match(h.out, /--max-warnings N/)
+  // --unsafe-fixes names each kind of fix it adds: renames, label trims
+  // (label-whitespace) and JSON-LD prefixes (jsonld-undefined-prefix).
+  const unsafe = h.out.match(/ --unsafe-fixes [\s\S]*?\n  --/)[0].replace(/\s+/g, " ")
+  for (const kind of ["renames", "label", "@context"]) assert.match(unsafe, new RegExp(kind), unsafe)
 })
 
 test("check: --fix applies the safe fixes, --unsafe-fixes the renames too", (t) => {
@@ -220,6 +224,7 @@ test("check: --fix applies the safe fixes, --unsafe-fixes the renames too", (t) 
   assert.equal(r.lines.length, 1)
   assert.match(r.lines[0], /warning\[unknown-term\]/)
   assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.doesNotMatch(r.err, /left/, "the rename needs --unsafe-fixes: this run cannot apply it")
   const u = run(ws, ["check", "--fix", "--unsafe-fixes"])
   assert.equal(u.code, 0)
   assert.equal(u.out, "")
@@ -252,6 +257,70 @@ test("check --fix: a file whose name a URI must escape is fixed too", (t) => {
   assert.match(read(ws, "notes [draft]^2.ttl"), /^@prefix rdfs: /)
 })
 
+// Each declaration goes to the top of the file: a round took one of them,
+// and the run stopped after 20 rounds without a word (S10-2).
+test("check --fix: more than 20 fixes at one place are applied in one run", (t) => {
+  const names = ["acl", "as", "bibo", "cc", "cnt", "csvw", "dash", "dcat", "dcterms", "doap", "dqv", "earl", "foaf", "gr", "hydra",
+    "ldp", "oa", "org", "owl", "prov", "qb", "rdfs", "schema", "sh", "sioc", "skos", "sosa", "time", "vann", "void"]
+  const text = names.map((p) => `<http://example.org/s> <http://example.org/p> ${p}:x .\n`).join("")
+  const ws = workspace(t, { "a.ttl": text })
+  const r = run(ws, ["check", "--fix", "--select", "undeclared-prefix"])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.err, /Applied 30 fixes in 1 file/)
+  assert.doesNotMatch(r.err, /left/)
+  const fixed = read(ws, "a.ttl")
+  assert.deepEqual(fixed.split("\n").slice(0, 30).map((l) => l.split(" ")[1]), names.map((p) => `${p}:`))
+  assert.ok(fixed.startsWith("@prefix acl: <http://www.w3.org/ns/auth/acl#> .\n@prefix as: <https://www.w3.org/ns/activitystreams#> .\n"))
+  assert.ok(fixed.endsWith(`@prefix void: <http://rdfs.org/ns/void#> .\n${text}`))
+  const again = run(ws, ["check", "--fix", "--select", "undeclared-prefix"])
+  assert.doesNotMatch(again.err, /Applied/)
+  assert.equal(read(ws, "a.ttl"), fixed)
+})
+
+// A JSON-LD context takes one new member per round, so the 20 rounds leave
+// 5 of 25 undefined prefixes: the run says so, and the next one adds them.
+test("check --fix: a run stopped by the round cap says how many fixable problems are left", (t) => {
+  const names = ["acl", "as", "bibo", "cc", "cnt", "csvw", "dash", "dcat", "dcterms", "doap", "dqv", "earl", "foaf", "gr", "hydra",
+    "ldp", "oa", "org", "owl", "qb", "rdfs", "schema", "sh", "sioc", "skos"]
+  const doc = `{"@context": {"ex": "http://example.org/"}${names.map((p) => `, "${p}:x": 1`).join("")}}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  const members = () => Object.keys(JSON.parse(read(ws, "a.jsonld"))["@context"]).length
+  const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
+  assert.equal(r.code, 0, "warnings alone pass, as before")
+  assert.match(r.err, /Applied 20 fixes in 1 file\n5 fixable problems left; run check --fix again\n/)
+  assert.equal(members(), 21)
+  assert.equal(r.lines.filter((l) => l.includes("warning[jsonld-undefined-prefix]")).length, 5)
+  const again = run(ws, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
+  assert.match(again.err, /Applied 5 fixes in 1 file/)
+  assert.doesNotMatch(again.err, /left/)
+  assert.equal(members(), 26)
+  assert.equal(again.out, "")
+})
+
+// Offline, a remote context does not load: the prefix may be defined
+// there. Each run wrote `"rdfs"` into the context 20 times (S10b-1).
+// `--unsafe-fixes` keeps the test valid whether the JSON-LD prefix fix is
+// safe or not.
+test("check --fix: a JSON-LD file whose remote context is not loaded is left as it is", (t) => {
+  const doc = `{"@context":"http://127.0.0.1:9/ctx.jsonld","rdfs:label":"x"}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  for (let i = 0; i < 2; i++) {
+    const r = run(ws, ["check", "--fix", "--unsafe-fixes"])
+    assert.doesNotMatch(r.err, /Applied/)
+    assert.match(r.out, /loading remote context failed/)
+    assert.doesNotMatch(r.out, /jsonld-undefined-prefix/)
+    assert.equal(read(ws, "a.jsonld"), doc)
+  }
+  // A context that loads still gets the prefix it lacks.
+  const loaded = workspace(t, {
+    "ctx.jsonld": `{"@context": {"ex": "http://example.org/"}}\n`,
+    "a.jsonld": `{"@context": "ctx.jsonld", "rdfs:label": "x"}\n`,
+  })
+  const r = run(loaded, ["check", "--fix", "--unsafe-fixes"])
+  assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(loaded, "a.jsonld"), `{"@context": ["ctx.jsonld", { "rdfs": "http://www.w3.org/2000/01/rdf-schema#" }], "rdfs:label": "x"}\n`)
+})
+
 test("check: columns count code points", (t) => {
   // "é" is 2 UTF-8 bytes and 1 UTF-16 unit; "😀" 4 bytes and 2 units.
   const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": "<http://x/é😀> rdfs:labl \"a\" .\n" })
@@ -272,6 +341,82 @@ test("check: --select, --ignore and --no-shacl", (t) => {
   assert.deepEqual(codes(ignored), ["unknown-term"])
   assert.equal(ignored.code, 0, "ignored errors do not fail the check")
   assert.deepEqual(codes(run(ws, ["check", "--no-shacl"])), ["undeclared-prefix", "unknown-term"])
+})
+
+// The fixes of a code the run leaves out of its report are not applied
+// either (S10b-2).
+test("check --fix: --ignore, --select and --min-severity limit the fixes", (t) => {
+  const text = "@prefix keep: <http://keep/> .\n<http://example.org/s> rdfs:label \"a\" .\n"
+  const declared = `@prefix keep: <http://keep/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n<http://example.org/s> rdfs:label "a" .\n`
+  for (const flags of [["--ignore", "unused-prefix"], ["--select", "undeclared-prefix"], ["--min-severity", "warning"]]) {
+    const ws = workspace(t, { "a.ttl": text })
+    const r = run(ws, ["check", "--fix", ...flags])
+    assert.match(r.err, /Applied 1 fix in 1 file/, flags.join(" "))
+    assert.equal(read(ws, "a.ttl"), declared, flags.join(" "))
+  }
+  const term = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n<http://example.org/a> foaf:nam \"x\" .\n"
+  const ws = workspace(t, { "a.ttl": term })
+  const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--ignore", "unknown-term"])
+  assert.doesNotMatch(r.err, /Applied/)
+  assert.equal(read(ws, "a.ttl"), term)
+})
+
+// Decision D3(b): a new prefix in a JSON-LD context changes what a compact
+// IRI of a valid document means, so its fix is unsafe (S10b-8).
+test("check --fix: a JSON-LD prefix is added only with --unsafe-fixes", (t) => {
+  const doc = `{"@context": {"ex": "http://example.org/"}, "@id": "ex:a", "rdfs:label": "x"}\n`
+  const ws = workspace(t, { "a.jsonld": doc })
+  const safe = run(ws, ["check", "--fix"])
+  assert.doesNotMatch(safe.err, /Applied/)
+  assert.match(safe.out, /warning\[jsonld-undefined-prefix\]/)
+  assert.equal(read(ws, "a.jsonld"), doc)
+  const all = run(ws, ["check", "--fix", "--unsafe-fixes"])
+  assert.match(all.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(ws, "a.jsonld"), `{"@context": {"rdfs": "http://www.w3.org/2000/01/rdf-schema#", "ex": "http://example.org/"}, "@id": "ex:a", "rdfs:label": "x"}\n`)
+})
+
+// The findings of `code` in `name` as (message, the text under the range),
+// in report order: `--format json` columns count code points.
+function findings(ws, name, code) {
+  const chars = Array.from(read(ws, name))
+  const starts = [0]
+  chars.forEach((c, i) => c === "\n" && starts.push(i + 1))
+  const at = (p) => starts[p.line - 1] + p.column - 1
+  const report = JSON.parse(run(ws, ["check", "--select", code, "--format", "json"]).out)
+  return report.files
+    .filter((f) => f.path === name)
+    .flatMap((f) => f.diagnostics)
+    .map((d) => [d.message, chars.slice(at(d.range.start), at(d.range.end)).join("")])
+}
+
+// For each code with a fix: `--fix --unsafe-fixes --ignore <code>` applies
+// the other fixes of the file and leaves that code's findings and the text
+// under them.
+test("check --fix: an ignored code keeps its findings and their text, for every code with a fix", (t) => {
+  const keep = "@prefix keep: <http://keep/> .\n"
+  const cases = [
+    ["undeclared-prefix", { "a.ttl": `${keep}<http://example.org/s> foaf:name "a" .\n` }],
+    ["unused-prefix", { "a.ttl": `${keep}<http://example.org/s> foaf:name "a" .\n` }],
+    ["duplicate-prefix", { "a.ttl": "@prefix ex: <http://example.org/> .\n@prefix ex: <http://example.org/> .\nex:s ex:p foaf:x .\n" }],
+    ["unknown-term", { "a.ttl": `@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n${keep}<http://example.org/a> foaf:nam "x" .\n` }],
+    ["undescribed-term", {
+      "vocab.ttl": `${PREFIXES}ex:Person a rdfs:Class .\nex:Place a rdfs:Class .\nex:name a rdf:Property .\n`,
+      "a.ttl": `@prefix ex: <http://example.org/> .\n${keep}ex:bob a ex:Persn .\n`,
+    }],
+    ["label-whitespace", { "a.ttl": `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n${keep}<http://example.org/a> rdfs:label " a " .\n` }],
+    ["jsonld-undefined-prefix", { "a.jsonld": `{"@context": {"label": "http://www.w3.org/2000/01/rdf-schema#label"}, "@id": "http://example.org/a", "label": " x ", "foaf:name": "y"}\n` }],
+    ["undeclared-prefix", { "a.rq": "PREFIX keep: <http://keep/>\nSELECT * WHERE { ?s foaf:name ?o }\n" }],
+    ["unused-prefix", { "a.rq": "PREFIX keep: <http://keep/>\nSELECT * WHERE { ?s foaf:name ?o }\n" }],
+  ]
+  for (const [code, files] of cases) {
+    const name = Object.keys(files).at(-1)
+    const ws = workspace(t, files)
+    const before = findings(ws, name, code)
+    assert.ok(before.length > 0, `${code} in ${name}`)
+    const r = run(ws, ["check", "--fix", "--unsafe-fixes", "--ignore", code])
+    assert.match(r.err, /Applied \d+ fix/, `${code} in ${name}: the other fixes are applied`)
+    assert.deepEqual(findings(ws, name, code), before, `${code} in ${name}`)
+  }
 })
 
 test("check: --max-diagnostics, --statistics and --format json", (t) => {
@@ -625,6 +770,29 @@ test("format and check --fix: CRLF files stay CRLF", (t) => {
   const out = read(ws, "a.ttl")
   assert.notEqual(out, crlf)
   assert.ok(out.includes("\r\n") && !/[^\r]\n/.test(out), JSON.stringify(out))
+})
+
+// A `.rdf` or `.owl` file is read as its content says. Without its only
+// `@prefix` line this Turtle starts with `<s> <p>`, which reads as XML: the
+// next check reported 7 rdfxml-syntax errors.
+test("check --fix: removing the last prefix of Turtle in a .rdf file keeps it Turtle", (t) => {
+  const text = "@prefix ex: <http://example.org/> .\n<s> <p> <o> .\n"
+  const ws = workspace(t, { "a.rdf": text, "a.owl": text, "a.ttl": text })
+  const r = run(ws, ["check", "--fix"])
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.err, /Applied 1 fix in 1 file/)
+  assert.equal(read(ws, "a.rdf"), text)
+  assert.equal(read(ws, "a.owl"), text)
+  assert.equal(read(ws, "a.ttl"), "<s> <p> <o> .\n", "the name fixes the syntax: the unused prefix goes")
+  const again = run(ws, ["check"])
+  assert.equal(again.code, 0, again.out)
+  assert.deepEqual(again.lines.map((l) => l.replace(/:.*?(\w+)\[/, " $1[").split("]")[0]), ["a.owl hint[unused-prefix", "a.rdf hint[unused-prefix"])
+  // Two unused prefixes with a blank line between them: each removal alone
+  // keeps the start Turtle, the two together would not. One goes.
+  const two = workspace(t, { "b.rdf": "@prefix a: <http://a/> .\n\n@prefix b: <http://b/> .\n<s> <p> <o> .\n" })
+  assert.match(run(two, ["check", "--fix"]).err, /Applied 1 fix in 1 file/)
+  assert.equal(read(two, "b.rdf"), "\n@prefix b: <http://b/> .\n<s> <p> <o> .\n")
+  assert.equal(run(two, ["check", "--min-severity", "warning"]).out, "")
 })
 
 test("check: a scan that stops at its cap says so and exits 2; what it checks is the first files in path order", (t) => {

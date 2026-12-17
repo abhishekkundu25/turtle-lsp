@@ -1573,6 +1573,13 @@ reader sees the old text or the new, never half of it. A symbolic link stays
 a link: the file it points at is replaced. A file that changed after it was
 read, and a read-only file, are left alone and reported.
 
+`check --fix` applies the fixes in rounds: each round analyses the files
+again and applies every fix that does not overlap another. A fix whose
+problem is still there after its round is not applied again, and the run
+stops after 20 rounds. When fixes are still offered at the end, a line on
+stderr says how many: `3 fixable problems left; run check --fix again`.
+The exit code counts the problems that are left, as without `--fix`.
+
 **Options of `check`**
 
 | Option | Effect |
@@ -1581,8 +1588,8 @@ read, and a read-only file, are left alone and reported.
 | `--stdin-filename PATH` | with `-`: the path of the text from standard input (default `stdin.ttl`) |
 | `--format F` | `concise` (default), `json`, `github` (workflow annotations) or `sarif` (GitHub code scanning) |
 | `--output-file PATH` | write the report to a file instead of stdout |
-| `--fix` | apply the safe fixes (add a missing prefix, remove an unused one), then report what is left |
-| `--unsafe-fixes` | needs `--fix`; also apply "did you mean" renames of terms and the trim of a label's whitespace, which can change meaning |
+| `--fix` | apply the safe fixes (add a missing prefix, remove an unused one) of the problems the run reports, then report what is left; `--select`, `--ignore` and `--min-severity` limit the fixes too |
+| `--unsafe-fixes` | needs `--fix`; also apply "did you mean" renames of terms, the trim of a label's whitespace and a prefix added to a JSON-LD `@context` (it gives a compact IRI already written another IRI), which can change meaning |
 | `--max-warnings N` | exit 1 when there are more than N warnings |
 | `--exit-zero` | exit 0 when the run completes, whatever it found |
 | `--select CODE,...` | report only these diagnostic codes (an unknown code is an error) |

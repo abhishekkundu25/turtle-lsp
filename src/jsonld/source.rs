@@ -223,6 +223,9 @@ pub(crate) struct SourceIndex {
     contexts: Vec<ActiveContext>,
     /// The JSON of each `@json` literal: no part of it is JSON-LD.
     json_literals: Vec<Span>,
+    /// A context of the document is not applied (it did not load, or it is
+    /// invalid): any word may be defined there.
+    pub(crate) context_failed: bool,
 }
 
 impl SourceIndex {
@@ -340,6 +343,11 @@ enum Target {
 }
 
 impl Builder {
+    /// A context of the document is not applied.
+    pub(crate) fn context_failed(&mut self) {
+        self.index.context_failed = true;
+    }
+
     /// The id of `term`'s definition `d`.
     pub(crate) fn define(&mut self, term: &str, d: &TermDefinition) -> DefId {
         let key = d.span.unwrap_or_default();

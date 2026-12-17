@@ -21,7 +21,7 @@ edit that writes the text already there is dropped and not counted;
 (`src/cli/check.rs` ~:90-98) prints `N fixable problems left; run check
 --fix again` on stderr when it is not 0. `MAX_FIX_ROUNDS` (~:42) stays.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (about 120 source lines,
+**Blocked by:** none. **Status:** done. **Size:** M (about 120 source lines,
 most of them the transaction; the loop gets shorter).
 
 Files: **`src/batch.rs`** (~:42, ~:235-240, ~:447-512 and tests), `src/cli/check.rs` (~:90-98 only), `test/cli.test.mjs`.

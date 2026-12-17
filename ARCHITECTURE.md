@@ -14,7 +14,7 @@ say the rest.
 |---|---|---|
 | `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
 | `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
-| `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `features`, `server`, `workspace` |
+| `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `batch`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
 | `ofn` | OWL 2 Functional-Style Syntax: a lexer, the grammar of the OWL 2 specification into a flat tree with the exact span of every construct, read on past each error to the next axiom, the signature table of the constructs' operands, and the W3C mapping of the tree to RDF, which asks a source for each term, into the same parse as Turtle with the exact span of every IRI | `analysis`, `features`, `imports`, `owx` |
 | `owx` | The OWL 2 XML Serialization (OWL/XML): a reader over the `rdfxml` scanner that checks the Recommendation's schema and prose and builds the `ofn` tree, mapped by the `ofn` mapping through a source of its own; what may come at an offset (`owx::expected`), for completion | `analysis`, `features`, `imports` |
@@ -113,6 +113,7 @@ Inside the larger modules, these files hold one part each:
 | `src/server/timers.rs` | The server's one-shot timers, keyed by what they are for |
 | `src/server/workspace_diagnostics.rs` | The diagnostics of files that are not open |
 | `src/server/registrations.rs` | Formatting, rename, completion and code actions (only for a client that takes code-action literals): static capabilities, or, for a client that opts in (`registerOutsideRdfXml` in `initializationOptions`, as VS Code does) and registers them itself, registered for a selector that leaves `.owl`, `.rdf`, `.owx` (all three in the editor's XML language) and the `ofn` language (`.ofn`) out; completion's and rename's selectors take all four in |
+| `src/sparql/features/actions.rs` | The code actions of a SPARQL document. `Fixer` is made once per query and request: it keeps what the query's checks flag now and the replacements its lints propose, and offers a fix for a diagnostic only when that finding is still there. The code-action request and `batch::fix_all` both use it. The refactorings (organise prefixes, shorten and expand IRIs) are here too |
 | `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason); `blocked`, whether a broken text may spell the IRI, as written or with its references expanded as the scanner expands them, in time linear in the text; and `kept`, the one comparison of every rename's check: a document read again after a rename says what it said before, triple for triple, under the rename's effect (`Effect::Maps(old, new)`, or `Same` for a prefix, a JSON-LD term or a variable) |
 | `src/features/navigation.rs` | Navigation and rename of RDF documents. `visited`, the one selection of the documents a term rename reads: those that reference the IRI, and those that say it with no reference (RDF/XML, OWL, a JSON-LD datatype or term definition, a statement error recovery skipped, a use with no text, a SHACL shape's query). `verified`, the check of a rename: each document read again with the edits and compared (`rdfxml::rename::kept`, `embedded::query_kept`, `sparql::features::kept_query`); a Turtle or TriG term rename whose edits each turn one token that reads the old IRI into one that reads the new one (`proved_by_tokens`) needs no second parse |
 | `src/jsonld/source.rs` | The JSON-LD source index: every place expansion reads a term (keys, `@type` and `@id` values, map keys, an alias of `@none` as a map key, the `@index` value of a term definition), the definitions and the context strings. Rename, references and highlights read the same uses |
@@ -337,7 +338,15 @@ and in the browser:
   load imports as the editor does) back `turtle-lsp check`, `format`,
   `query` and the browser toolbox. `Options` names what a caller reads:
   `check` asks for no formatter verdict, `format` for no diagnostics (and
-  so no imports); the browser asks for both.
+  so no imports); the browser asks for both. `fix_all` applies fixes in
+  rounds. Each round analyses the files again, asks one fixer per document
+  (`quickfix::Fixer`, `sparql::features::actions::Fixer`) for the fixes of
+  the diagnostics the caller keeps, and puts their edits in one
+  `EditTransaction`: a fix goes in whole or waits for the next round, and
+  each changed text is built once. A fix offered again at the place of its
+  diagnostic did not remove it and is not taken again. The run ends when a
+  round takes nothing, or after `MAX_FIX_ROUNDS`, and `FixOutcome::left`
+  counts the fixes still offered.
 - **`server::Embedded`**: the language server driven by its host instead of
   its own loop: the host hands over messages, and calls `tick` when a timer
   is due. The browser editor runs the server this way in a Web Worker; SHACL

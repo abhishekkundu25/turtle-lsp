@@ -518,7 +518,9 @@ impl<'a> Expander<'a, '_, '_, '_> {
         Skip
     }
 
+    /// A context that is not applied: it did not load or is invalid.
     fn context_error(&mut self, e: ContextError) {
+        self.index.context_failed();
         self.errors.push(e.to_syntax_error());
     }
 

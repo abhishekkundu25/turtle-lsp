@@ -608,6 +608,13 @@ pub fn diagnostics_with<'s>(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The triples [`fetch_actions`] looked at on this thread: a clock
+    /// cannot tell the work from a slow machine.
+    static FETCH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// "Fetch <iri> and cache it" quick fixes for the unresolved web imports among
 /// the diagnostics of `params`; each runs [`FETCH_COMMAND`].
 pub(crate) fn fetch_actions(
@@ -620,6 +627,9 @@ pub(crate) fn fetch_actions(
         return vec![];
     }
     let p = preds();
+    // The `owl:imports` objects by range, made on the first diagnostic
+    // that needs it; the first triple at a range wins.
+    let mut imports: Option<FxHashMap<lsp_types::Range, _>> = None;
     let mut out = Vec::new();
     for d in &params.context.diagnostics {
         if d.source.as_deref() != Some(SOURCE)
@@ -627,10 +637,20 @@ pub(crate) fn fetch_actions(
         {
             continue;
         }
-        let Some(iri) = a.parsed.triples.iter().find_map(|t| match &t.o {
-            Node::Iri(o) if t.p == p.imports && a.range(enc, t.o_span) == d.range => Some(*o),
-            _ => None,
-        }) else {
+        let imports = imports.get_or_insert_with(|| {
+            let mut by_range = FxHashMap::default();
+            #[cfg(test)]
+            FETCH_WORK.with(|w| w.set(w.get() + a.parsed.triples.len()));
+            for t in &a.parsed.triples {
+                if let Node::Iri(o) = &t.o
+                    && t.p == p.imports
+                {
+                    by_range.entry(a.range(enc, t.o_span)).or_insert(*o);
+                }
+            }
+            by_range
+        });
+        let Some(&iri) = imports.get(&d.range) else {
             continue;
         };
         if !(iri.starts_with("http://") || iri.starts_with("https://")) {
@@ -961,6 +981,59 @@ mod tests {
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
         params.context.only = Some(vec![CodeActionKind::QUICKFIX]);
         assert_eq!(fetch_actions(&a, Encoding::Utf16, &params).len(), 1);
+        // A request with no unresolved import among its diagnostics gets nothing.
+        let mut other = params.context.diagnostics[0].clone();
+        other.code = Some(NumberOrString::String("unused-prefix".into()));
+        params.context.diagnostics = vec![other];
+        assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
+    }
+
+    /// B2/T7/b2-T7-14: one code-action request with the diagnostics of N
+    /// unresolved web imports does work in proportion to N: each diagnostic
+    /// is looked up among the imports, not searched for from the first
+    /// triple. Counted ([`FETCH_WORK`]), not timed: double the imports, at
+    /// most 2.05 times the work. One import per line. The search before
+    /// 08/08 counted 500,500, 2,001,000 and 8,002,000 at 1,000, 2,000 and
+    /// 4,000 imports; now 1,000, 2,000 and 4,000.
+    #[test]
+    fn fetch_actions_do_work_in_proportion() {
+        let missing = Status::Unresolved("nope".into());
+        let work = |n: usize| {
+            let text: String = (0..n)
+                .map(|i| format!("<http://ex.com/me> <{OWL_IMPORTS}> <http://ex.com/o{i}> .\n"))
+                .collect();
+            let a = Analysis::new(
+                "file:///d.ttl".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+                false,
+            );
+            let diagnostics = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing));
+            assert_eq!(diagnostics.len(), n);
+            let params = CodeActionParams {
+                text_document: lsp_types::TextDocumentIdentifier {
+                    uri: "file:///d.ttl".parse().unwrap(),
+                },
+                range: lsp_types::Range::default(),
+                context: lsp_types::CodeActionContext {
+                    diagnostics,
+                    ..Default::default()
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            };
+            FETCH_WORK.with(|w| w.set(0));
+            let got = fetch_actions(&a, Encoding::Utf16, &params);
+            assert_eq!(got.len(), n);
+            FETCH_WORK.with(|w| w.get())
+        };
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 imports: {counts:?}"
+            );
+        }
     }
 
     #[test]
