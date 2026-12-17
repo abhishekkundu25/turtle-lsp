@@ -1421,6 +1421,23 @@ mod tests {
         );
     }
 
+    /// Chaos, seed 1592590355 (JSON-LD iterations 6028, 9498, 20116 and
+    /// 27204): in broken JSON the reader takes a later `"@context": null`
+    /// (or another context) where the token scan sees none. The prefix fix
+    /// put its member first in the `@context` the scan found, under a key
+    /// that object has already: the last member with a key counts, so it
+    /// changed nothing, and every run added one more.
+    #[test]
+    fn a_jsonld_prefix_fix_adds_no_key_its_context_has() {
+        let text = "{\"@context\": {\"prefix\": \"http://www.example.org/vocab#\",\"prefix:foo\":\"prefix:foo\"},\n  \"@id\":\"http://example.com/vocab#id\",\"@type\": \"prefix:C\"@context\": nullfix:foo\":\"bar\"\n}\n";
+        let once = fix_all(&[file("a.jsonld", text)], &Settings::default(), true);
+        let twice = fix_all(&once.files, &Settings::default(), true);
+        assert_eq!(
+            (once.applied, twice.applied, once.files[0].text.as_str()),
+            (0, 0, text)
+        );
+    }
+
     /// Fix twice equals fix once where the parser's recovery makes a
     /// finding equal to one fixed appear: the declaration inside the broken
     /// IRI counts as a duplicate once the line after it is gone (chaos,

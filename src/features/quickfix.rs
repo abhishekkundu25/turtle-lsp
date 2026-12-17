@@ -529,10 +529,16 @@ impl<'a> Fixer<'a> {
                 else {
                     return Vec::new();
                 };
-                let member = format!("{}: {}", Value::from(prefix), Value::from(namespace));
+                let member = format!("{}: {}", Value::from(&*prefix), Value::from(namespace));
                 let tokens = self.json.get_or_init(|| Tokens::new(&a.text));
                 let (at, del, new_text) =
                     tokens.add_member_in(&a.source_index, offset as usize, &member);
+                // First in an object with the key already, the member counts
+                // for nothing (the last one does): the reader took another
+                // context than the one the text shows.
+                if new_text.starts_with(&member) && tokens.object_before_has(at, &prefix) {
+                    return Vec::new();
+                }
                 let edit = TextEdit {
                     range: a.range(enc, Span::new(at as u32, (at + del) as u32)),
                     new_text,
