@@ -154,6 +154,7 @@ pub(crate) fn completion_at(
     let mut incomplete = true;
     let mut ranked = ranking::Ranking::default();
     let mut slot = Slot::Object;
+    let mut expression = false;
     // On the label of a `PREFIX` line: the prefix names, and no term.
     // After the label, and after `BASE`, the IRI goes: nothing is offered.
     let mut before = toks[..toks.partition_point(|t| t.span.end as usize <= start)]
@@ -217,6 +218,7 @@ pub(crate) fn completion_at(
         match context(q, start as u32) {
             Context::Top(words) => keywords(&mut cands, &words, typed),
             Context::Expression { aggregates } => {
+                expression = true;
                 functions(&mut cands, typed, aggregates);
                 let fit = |w: &&str| operand || !w.ends_with("IN");
                 let words: Vec<_> = EXPRESSION.iter().copied().filter(fit).collect();
@@ -266,6 +268,19 @@ pub(crate) fn completion_at(
                 e.new_text = first.to_string();
             }
         }
+        // In an expression an item fits the token after it: before a `(`
+        // a function's name; before an operand nothing, but such a
+        // keyword's first word.
+        let starts = match next.kind {
+            TokenKind::Var | TokenKind::Iri | TokenKind::PName | TokenKind::Function => true,
+            TokenKind::String | TokenKind::Number | TokenKind::Boolean => true,
+            _ => matches!(keyword_of(q, next), Some("EXISTS" | "NOT")),
+        };
+        if expression && is_punct(q, next, "(") {
+            items.retain(|i| i.kind == Some(CompletionItemKind::FUNCTION));
+        } else if expression && starts {
+            items.retain(|i| i.label.contains(' ') && Some(i.label.as_str()) != new_text(i));
+        }
     }
     // Only a name character joins a SPARQL word (`?price-1` subtracts).
     if text[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
@@ -275,6 +290,14 @@ pub(crate) fn completion_at(
         is_incomplete: incomplete,
         items,
     }))
+}
+
+/// The text `item` writes.
+fn new_text(item: &CompletionItem) -> Option<&str> {
+    match &item.text_edit {
+        Some(CompletionTextEdit::Edit(e)) => Some(&e.new_text),
+        _ => None,
+    }
 }
 
 /// Term items are resolved by the Turtle resolver (they carry `data.iri`).
@@ -843,7 +866,9 @@ mod tests {
             }
         };
         let with = "PREFIX ex: <http://e/>\nSELECT * WHERE {";
-        assert_eq!(new_text(&format!("{with} FILTER(|2020) }}"), "STR"), "STR ");
+        // (Before an operand in an expression nothing fits, `STR 2020`.)
+        let q = format!("{with} ?s ?p ?o }}");
+        assert_eq!(new_text(&format!("{q} |10"), "LIMIT"), "LIMIT ");
         // A prefix is half a name; before a delimiter, no space.
         assert_eq!(
             new_text(&format!("{with} ?s ?p ( |2020 ) }}"), "ex:"),
@@ -967,10 +992,10 @@ mod tests {
     #[test]
     fn an_aggregate_holds_no_aggregate() {
         for text in [
-            "SELECT (COUNT(|?o) AS ?n) WHERE { ?s ?p ?o }",
-            "SELECT (COUNT(STR(|?o)) AS ?n) WHERE { ?s ?p ?o }",
+            "SELECT (COUNT(|) AS ?n) WHERE { ?s ?p ?o }",
+            "SELECT (COUNT(STR(|)) AS ?n) WHERE { ?s ?p ?o }",
             // Neon review: a comment between the name and its `(`.
-            "SELECT (COUNT # c\n(|?o) AS ?n) WHERE { ?s ?p ?o }",
+            "SELECT (COUNT # c\n(|) AS ?n) WHERE { ?s ?p ?o }",
         ] {
             let o = offered(text);
             assert!(
@@ -979,8 +1004,51 @@ mod tests {
             );
             assert!(o.iter().any(|l| l == "STR"), "{text}: {o:?}");
         }
-        let o = offered("SELECT (STR(|?o) AS ?n) WHERE { ?s ?p ?o }");
+        let o = offered("SELECT (STR(|) AS ?n) WHERE { ?s ?p ?o }");
         assert!(o.iter().any(|l| l == "SUM"), "{o:?}");
+    }
+
+    /// Oracle (PR 11): an expression item fits the token after it: before
+    /// a `(` only a function's name, before an operand nothing (but a
+    /// keyword of two words before its second word).
+    #[test]
+    fn an_expression_item_fits_the_token_after_it() {
+        let q = "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s ?p ?o }";
+        let rows: &[(String, &[&str], &[&str])] = &[
+            (format!("{q} ORDER BY |DESC(?n)"), &["STR"], &["AS", "true"]),
+            (
+                "SELECT ?s (|COUNT(?o) AS ?n) WHERE { ?s ?p ?o }".into(),
+                &["SUM"],
+                &["AS", "true"],
+            ),
+            (
+                "SELECT ?s (COUNT(|?o) AS ?n) WHERE { ?s ?p ?o }".into(),
+                &[],
+                &["CONCAT", "COALESCE", "true"],
+            ),
+            (
+                "SELECT * WHERE { ?s ?p ?o FILTER |NOT EXISTS { ?s ?p ?o } }".into(),
+                &["NOT EXISTS"],
+                &["CONCAT", "true", "EXISTS"],
+            ),
+            (format!("{q} GROUP BY |?s"), &[], &["CONCAT", "true", "AS"]),
+            (
+                format!("{q} ORDER BY DESC(|?n)"),
+                &[],
+                &["CONCAT", "COALESCE", "AS"],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (text, want, not) in rows {
+            let o = offered(text);
+            let has = |w: &&&str| o.iter().any(|l| l == **w);
+            let missing: Vec<_> = want.iter().filter(|w| !has(w)).collect();
+            let offered: Vec<_> = not.iter().filter(has).collect();
+            if !missing.is_empty() || !offered.is_empty() {
+                wrong.push(format!("{text}: missing {missing:?}, offered {offered:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Oracle finding S5: `UNION` follows a group `{ }` of its own, and
