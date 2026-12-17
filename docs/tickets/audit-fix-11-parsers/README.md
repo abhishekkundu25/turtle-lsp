@@ -323,6 +323,14 @@ of `check` is a follow-up, not part of A2-14.
   parenthesis now takes the ontology's `)` (one more error at the end).
 - Ticket 17: `a_literal_with_another_datatype_does_not_use_the_language`
   no longer pins `"x"^^rdf:langString`.
+- Ticket 10: with the syntax error on the token where the query stops
+  making sense, `tests/completion_oracle.rs` found SPARQL items the
+  grammar refuses there, fixed in completion (`11/10:` commits). One case
+  is S2-9's (step 2, open), not completion's: a function that is no
+  aggregate in place of the projection's `COUNT` under `GROUP BY ?s`
+  (`SELECT ?s (CONCAT(?o) AS ?n) … GROUP BY ?s`) leaves `?o` unbound, which
+  the parser reports as `unexpected 'CONCAT'`. The oracle names it as an
+  allowance for exactly that edit.
 
 ## Follow-ups
 

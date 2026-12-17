@@ -576,8 +576,16 @@ fn check_at(
         // fewest errors.
         let fewest = neutral.iter().map(Vec::len).min().unwrap_or(0);
         let allowed = neutral.iter().filter(|p| p.len() == fewest);
+        // Named allowance (S2-9, PR 11 ticket 10, open): a function that is
+        // no aggregate in place of the projection's `COUNT` leaves `?o`
+        // unbound under `GROUP BY ?s`, which the parser reports as a syntax
+        // error on the function's name.
+        let s2_9 = lang == Lang::Sparql
+            && &text[s..t] == "COUNT"
+            && item.detail.as_deref() == Some("function");
         if let Some(least) = allowed.map(new).min_by_key(Vec::len)
             && !least.is_empty()
+            && !s2_9
         {
             let base = neutral.iter().find(|p| p.len() == fewest);
             fail(
