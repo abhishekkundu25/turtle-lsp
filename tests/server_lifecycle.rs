@@ -612,3 +612,20 @@ fn requests_that_change_nothing_do_not_move_the_refresh_deadline() {
         "a.ttl is clean once the pause has passed"
     );
 }
+
+/// Neon review of PR 12, finding 7: `--version` into a reader that stopped
+/// (`| head -0`) ends quietly, as `--help` does.
+#[test]
+fn version_into_a_closed_pipe_exits_without_a_panic() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_turtle-lsp"))
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{:?}: {stderr}", out.status);
+    assert_eq!(stderr, "");
+}

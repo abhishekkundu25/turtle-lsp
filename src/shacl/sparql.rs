@@ -16,11 +16,12 @@ use super::Path;
 use crate::rdf::dataset::{BLANK, Index, STerm};
 use crate::rdf::graph::Id;
 use crate::sparql::lexer::{Token, TokenKind, tokenize, too_complex};
-use crate::sparql::spargebra_input::{text_for_spargebra, too_wide};
+use crate::sparql::spargebra_input::{parser_with, text_for_spargebra, too_wide};
 use rustc_hash::FxHashMap;
 use spareval::{
     CancellationToken, QueryEvaluationError, QueryEvaluator, QueryResults, QuerySolution,
 };
+use spargebra::Query;
 use spargebra::algebra::{
     AggregateExpression, Expression, Function, GraphPattern, OrderExpression,
 };
@@ -28,7 +29,6 @@ use spargebra::term::{
     BlankNode, GroundTerm, Literal, NamedNode, NamedNodePattern, Term, TermPattern, TriplePattern,
     Variable,
 };
-use spargebra::{Query, SparqlParser};
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -96,11 +96,14 @@ pub(crate) fn prepare(
     path: Option<&Path>,
     role: &Role,
 ) -> Result<Query, String> {
-    let mut parser = SparqlParser::new();
-    for (name, ns) in prefixes {
-        parser = parser
-            .with_prefix(name, ns)
-            .map_err(|e| format!("namespace <{ns}> of prefix {name}: {e}"))?;
+    let pairs = prefixes.iter().map(|(n, ns)| (n.as_str(), ns.as_str()));
+    let (parser, refused) = parser_with(None, pairs);
+    if let Some((name, ns)) = refused.first() {
+        let why = oxiri::Iri::parse(*ns).err().map(|e| e.to_string());
+        return Err(format!(
+            "namespace <{ns}> of prefix {name}: {}",
+            why.unwrap_or_default()
+        ));
     }
     let mut tokens = tokenize(text);
     let spliced = path.and_then(|p| with_path(text, &tokens, &path_sparql(p)));
@@ -1475,6 +1478,34 @@ fn display(t: &Term) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A prefix whose namespace SPARQL refuses fails the query, named; the
+    /// others bind.
+    #[test]
+    fn a_refused_namespace_fails_the_query_and_names_its_prefix() {
+        let prefixes = [
+            ("ex".to_string(), "http://e/".to_string()),
+            ("bad".to_string(), "no iri".to_string()),
+        ];
+        let q = "SELECT * WHERE { ?s ex:p ?o }";
+        let e = prepare(q, &prefixes, None, &Role::Target).unwrap_err();
+        assert!(e.starts_with("namespace <no iri> of prefix bad: "), "{e}");
+        assert!(prepare(q, &prefixes[..1], None, &Role::Target).is_ok());
+    }
+
+    /// Neon review of PR 12, finding 10: two declarations of one name, the
+    /// second refused: the message names the refused namespace.
+    #[test]
+    fn a_refused_namespace_beside_a_good_one_of_the_same_name_is_the_one_named() {
+        let prefixes = [
+            ("ex".to_string(), "http://e/".to_string()),
+            ("ex".to_string(), "no iri".to_string()),
+        ];
+        let q = "SELECT * WHERE { ?s ex:p ?o }";
+        let e = prepare(q, &prefixes, None, &Role::Target).unwrap_err();
+        assert!(e.starts_with("namespace <no iri> of prefix ex: "), "{e}");
+        assert!(e.len() > "namespace <no iri> of prefix ex: ".len(), "{e}");
+    }
     use crate::syntax::Iri;
 
     #[test]

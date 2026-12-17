@@ -122,6 +122,8 @@ struct Job {
     settings: Settings,
     enc: Encoding,
     imports: FxHashMap<String, Status>,
+    /// See [`crate::imports::Imports::fetchable`].
+    import_fetchable: FxHashSet<String>,
     /// See [`crate::imports::Imports::files`].
     import_files: FxHashSet<PathBuf>,
     shacl: shacl_validate::ByUri,
@@ -321,8 +323,10 @@ fn run(
             let a = k.get(uri)?;
             let status = |iri: &str| job.imports.get(iri);
             let imported = |uri: &str| crate::imports::imports_file(&job.import_files, uri);
+            let fetchable = |iri: &str| crate::imports::fetchable_in(&job.import_fetchable, iri);
             let inputs = DiagnosticInputs {
                 import_status: &status,
+                import_fetchable: &fetchable,
                 imported: &imported,
                 shacl: job.shacl.get(uri).map_or(&[], Vec::as_slice),
                 reasoning: job.reasoning.get(uri).map_or(&[], Vec::as_slice),
@@ -587,6 +591,7 @@ impl Server {
             settings: self.layers.settings().clone(),
             enc: self.enc,
             imports: self.imports.statuses().clone(),
+            import_fetchable: self.imports.fetchable().clone(),
             import_files: self.imports.files().clone(),
             shacl,
             reasoning,

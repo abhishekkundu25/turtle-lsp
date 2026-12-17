@@ -980,8 +980,10 @@ pub(crate) fn too_complex(text: &str, tokens: &[Token]) -> Option<(Span, String)
             }
         }
         // A separator ends the expression or the path. So does a group
-        // opening outside an expression.
-        if matches!(w, "." | ";" | ",") || (w == "{" && !frame.paren) {
+        // opening or a `FILTER` or `BIND` outside an expression.
+        let clause = t.kind == TokenKind::Keyword
+            && (word.eq_ignore_ascii_case("FILTER") || word.eq_ignore_ascii_case("BIND"));
+        if matches!(w, "." | ";" | ",") || ((w == "{" || clause) && !frame.paren) {
             for kind in [OPERATORS, PATH] {
                 if frame.runs[kind].end() > LIMITS[kind] {
                     return Some((t.span, too_long(kind)));

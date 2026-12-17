@@ -28,6 +28,9 @@ const ONTO = `@prefix owl: <http://www.w3.org/2002/07/owl#> .
 
 let web, base
 const hits = []
+const flipped = new Set()
+// Answers held open by `/hold-…`: a test ends each.
+const held = []
 before(async () => {
   web = http.createServer((req, res) => {
     hits.push({ url: req.url, accept: req.headers.accept })
@@ -53,6 +56,20 @@ before(async () => {
       // RDF/XML type a `.owl` name gets, or plain text (raw GitHub files).
       res.writeHead(200, { "content-type": FUNCTIONAL_SERVED[req.url] })
       res.end(req.url.startsWith("/cut") ? CUT_FUNCTIONAL : functionalAt(req.url))
+    } else if (req.url === "/old-ld") {
+      res.writeHead(302, { location: "/book-ld" })
+      res.end()
+    } else if (req.url === "/book-ld") {
+      res.writeHead(200, { "content-type": "application/ld+json" })
+      res.end('{"@id": "#Book", "@type": "http://www.w3.org/2002/07/owl#Class"}')
+    } else if (req.url.startsWith("/flip-")) {
+      // Not found the first time, found after.
+      const seen = flipped.has(req.url)
+      flipped.add(req.url)
+      res.writeHead(seen ? 200 : 404, { "content-type": "text/turtle" })
+      res.end(seen ? ONTO : "")
+    } else if (req.url.startsWith("/hold-")) {
+      held.push(res)
     } else if (req.url === "/donn%C3%A9es.ttl") {
       res.writeHead(200, { "content-type": "text/turtle" })
       res.end(VOCAB)
@@ -454,6 +471,38 @@ test("the quick fix fetches one import on request; its cached copy is what defin
   assert.equal(hits.length, before + 1)
 })
 
+test("a cached JSON-LD import opened from definition names its terms by their web IRI and finds their references", async () => {
+  const before = hits.length
+  const book = `${base}/book-ld#Book`
+  const w = importsWorkspace("open-jsonld", [`${base}/old-ld`])
+  const text = `${w.text}<http://example.com/x> a <${book}> .\n`
+  fs.writeFileSync(fileURLToPath(w.uri), text)
+  const pos = positionOf(text, "#Book>", 2)
+  const s = await start(w.ws, w.cache, { imports: { network: true } })
+  try {
+    s.open(w.uri, text)
+    await hoverUntil(s, w.uri, pos, "owl:Class")
+    const locs = await s.request("textDocument/definition", { textDocument: { uri: w.uri }, position: pos })
+    assert.equal(locs.length, 1, JSON.stringify(locs))
+    const copy = fs.readFileSync(fileURLToPath(locs[0].uri), "utf8")
+    s.open(locs[0].uri, copy, "jsonld")
+    await s.diagnosticsFor(locs[0].uri)
+    const at = positionOf(copy, "#Book", 2)
+    // Its relative IRI resolves against the URL it was read from, as in the import.
+    const hover = await hoverText(s, locs[0].uri, at)
+    assert.ok(hover.includes(`<${book}>`), hover)
+    const refs = await s.request("textDocument/references", {
+      textDocument: { uri: locs[0].uri },
+      position: at,
+      context: { includeDeclaration: false },
+    })
+    assert.ok(refs.some((r) => r.uri === w.uri), JSON.stringify(refs))
+  } finally {
+    await s.stop()
+  }
+  assert.deepEqual(hits.slice(before).map((h) => h.url), ["/old-ld", "/book-ld"])
+})
+
 test("a fetch on request that fails keeps the diagnostic and the fix, and asking again retries at once", async () => {
   const before = hits.length
   const w = remoteWorkspace("quickfix-missing", `${base}/missing`)
@@ -475,6 +524,74 @@ test("a fetch on request that fails keeps the diagnostic and the fix, and asking
     assert.deepEqual(hits.slice(before).map((h) => h.url), ["/missing", "/missing"])
     await diagnosticsUntil(s, w.uri, failed)
   } finally {
+    await s.stop()
+  }
+})
+
+// A workspace with one file importing each of `iris`.
+function importsWorkspace(name, iris) {
+  const root = tempDir(name)
+  const ws = path.join(root, "ws")
+  fs.mkdirSync(ws)
+  const text = `@prefix owl: <http://www.w3.org/2002/07/owl#> .
+<http://example.com/ont/app> a owl:Ontology ;
+    owl:imports ${iris.map((i) => `<${i}>`).join(", ")} .
+`
+  const file = path.join(ws, "app.ttl")
+  fs.writeFileSync(file, text)
+  return { ws, cache: path.join(root, "cache"), uri: uriOf(file), text }
+}
+
+test("two fetch commands in quick succession retry both failed imports", async () => {
+  const before = hits.length
+  const w = importsWorkspace("two-fetches", [`${base}/flip-A`, `${base}/flip-B`])
+  const s = await start(w.ws, w.cache)
+  const unresolved = (d) => d.filter((x) => x.code === "unresolved-import")
+  const fetchBoth = async (diags) => {
+    const actions = []
+    for (const d of unresolved(diags)) actions.push(await fetchAction(s, w.uri, d))
+    assert.equal(actions.filter(Boolean).length, 2, JSON.stringify(diags))
+    await Promise.all(actions.map((a) => s.request("workspace/executeCommand", a.command)))
+  }
+  const requested = () => hits.slice(before).map((h) => h.url).sort()
+  try {
+    s.open(w.uri, w.text)
+    let diags = await diagnosticsUntil(s, w.uri, (d) => unresolved(d).length === 2)
+    await fetchBoth(diags)
+    const failed = (d) => unresolved(d).length === 2 && unresolved(d).every((x) => /could not be fetched/.test(x.message))
+    diags = await diagnosticsUntil(s, w.uri, failed)
+    assert.deepEqual(requested(), ["/flip-A", "/flip-B"])
+    await fetchBoth(diags)
+    const end = Date.now() + 5000
+    while (hits.length < before + 4 && Date.now() < end) await sleep(50)
+    assert.deepEqual(requested(), ["/flip-A", "/flip-A", "/flip-B", "/flip-B"])
+    await diagnosticsUntil(s, w.uri, (d) => unresolved(d).length === 0)
+  } finally {
+    await s.stop()
+  }
+})
+
+test("removing every import stops the downloads still queued", async () => {
+  const before = hits.length
+  const w = importsWorkspace("stop-queue", [`${base}/hold-a`, `${base}/hold-b`])
+  const s = await start(w.ws, w.cache, { imports: { network: true } })
+  try {
+    s.open(w.uri, w.text)
+    const end = Date.now() + 10000
+    while (held.length === 0 && Date.now() < end) await sleep(20)
+    assert.deepEqual(hits.slice(before).map((h) => h.url), ["/hold-a"])
+    s.change(w.uri, "<http://example.com/s> <http://example.com/p> <http://example.com/o> .\n")
+    await diagnosticsUntil(s, w.uri, (d) => d.length === 0)
+    const res = held.shift()
+    res.writeHead(404)
+    res.end()
+    await sleep(1000)
+    assert.deepEqual(hits.slice(before).map((h) => h.url), ["/hold-a"])
+  } finally {
+    for (const res of held.splice(0)) {
+      res.writeHead(404)
+      res.end()
+    }
     await s.stop()
   }
 })

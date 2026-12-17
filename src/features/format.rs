@@ -461,6 +461,7 @@ impl Cst<'_> {
                 let t = self.bump();
                 Some(Term::Atom(t, t))
             }
+            Kind::LBracket if self.kind(1) == Some(Kind::RBracket) => Some(self.empty_pair()),
             _ => None,
         }
     }

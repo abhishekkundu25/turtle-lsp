@@ -66,7 +66,7 @@ pub(super) fn diagnostics(
             if r.prefix == Some(PrefixSource::External)
                 && let Some(p) = r.prefix_span()
                 && let name = &text[p.start as usize..p.end as usize - 1]
-                && refused.contains(&name)
+                && refused.iter().any(|(n, _)| *n == name)
             {
                 refused_uses.push(syntax(
                     r.span,
@@ -85,7 +85,7 @@ pub(super) fn diagnostics(
     if let Some(k) = FUEL_PER_BYTE.get() {
         parser = parser.with_fuel_per_byte(k);
     }
-    for name in refused {
+    for (name, _) in refused {
         parser = parser
             .with_prefix(name, placeholder(0))
             .expect("placeholder namespace is an IRI");

@@ -622,6 +622,24 @@ fn relative_iris_owl_api_reads_otherwise_warn_in_linear_work() {
             "{what}: {b} {name} per item at 4x, {s} at 1x"
         );
     }
+    // Absolute IRIs whose dot segments are removed: one warning each, in
+    // linear work.
+    let dotted = |s: usize| {
+        let items: String = (0..2_000 * s)
+            .map(|k| {
+                format!(
+                    "<Declaration><Class IRI=\"http://example.org/a/./b/../c{k}\"/></Declaration>\n"
+                )
+            })
+            .collect();
+        // A base in scope, read once for its shape, as long per item.
+        let base = format!("http://example.org/{}/", "a".repeat(40_000 * s));
+        (
+            format!("{OPEN} xml:base=\"{base}\">\n{items}{CLOSE}"),
+            2_000 * s,
+        )
+    };
+    linear_work("absolute IRIs with dot segments", dotted, |n| n);
     for c in [&small, &big] {
         // The budget named some warnings' IRIs, not all.
         let named = c

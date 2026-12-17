@@ -229,8 +229,17 @@ fn get_from(
             current = next;
             continue;
         }
+        if !(200..300).contains(&status) {
+            return Err(failed(ureq::Error::StatusCode(status)));
+        }
         let content_type = header("content-type");
-        let link = header("link");
+        let links: Vec<&str> = resp
+            .headers()
+            .get_all("link")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let link = (!links.is_empty()).then(|| links.join(", "));
         let limit = budget.left().min(MAX_FETCH_BYTES);
         let body = resp
             .body_mut()
@@ -565,36 +574,51 @@ pub(crate) fn header_matches(bytes: &[u8], url: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest[0] == b'\n' || rest.starts_with(b"\r\n"))
 }
 
-/// The file beside a cached JSON document, which cannot carry a header line:
-/// its first line is the header of the URL, its second (if the URL moved) the
-/// URL the document was finally read from.
+/// The file beside a cached JSON document, which cannot carry a header line.
 pub(crate) fn sidecar(path: &Path) -> PathBuf {
     path.with_extension("url")
 }
 
-/// The text of the [`sidecar`] of a document read from `url` and finally from `final_url`.
-pub(crate) fn sidecar_text(url: &str, final_url: &str) -> String {
-    if final_url == url {
-        format!("{}\n", header_line(url))
-    } else {
-        format!("{}\n{final_url}\n", header_line(url))
-    }
+/// What the [`sidecar`] of a cached JSON document records: its first line
+/// is the header of the URL, its second the URL the document was finally
+/// read from (empty when it did not move), its third `import` for an
+/// import's copy (a context's has none).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Sidecar {
+    pub(crate) url: String,
+    pub(crate) final_url: String,
+    pub(crate) import: bool,
 }
 
-/// The URL a [`sidecar`] says the document was finally read from, if the
-/// sidecar belongs to `url`: `Some(None)` when it was not redirected.
-pub(crate) fn read_sidecar(text: &str, url: &str) -> Option<Option<String>> {
-    let mut lines = text.lines();
-    if lines.next()? != header_line(url) {
-        return None;
+impl Sidecar {
+    /// The sidecar of the cached document `doc`, if it names a URL.
+    pub(crate) fn read(doc: &Path) -> Option<Sidecar> {
+        let text = std::fs::read_to_string(sidecar(doc)).ok()?;
+        let mut lines = text.lines();
+        let url = lines.next()?.strip_prefix(&header_line(""))?.to_string();
+        let moved = lines.next().map(str::trim).filter(|u| !u.is_empty());
+        Some(Sidecar {
+            final_url: moved.unwrap_or(&url).to_string(),
+            import: lines.next().is_some_and(|l| l.trim() == "import"),
+            url,
+        })
     }
-    Some(
-        lines
-            .next()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .map(str::to_string),
-    )
+
+    /// Write it beside the cached document `doc`.
+    pub(crate) fn write(&self, doc: &Path) -> std::io::Result<()> {
+        let moved = if self.final_url == self.url {
+            ""
+        } else {
+            &self.final_url
+        };
+        let header = header_line(&self.url);
+        let text = match (moved, self.import) {
+            ("", false) => format!("{header}\n"),
+            (_, false) => format!("{header}\n{moved}\n"),
+            (_, true) => format!("{header}\n{moved}\nimport\n"),
+        };
+        write_atomic(&sidecar(doc), text.as_bytes())
+    }
 }
 
 /// Write `bytes` to `path` so that readers see the old file or the whole new
@@ -823,6 +847,51 @@ mod tests {
     }
 
     #[test]
+    fn only_a_2xx_answer_is_a_document() {
+        let answer = |status: &str| {
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        let (base, _) = serve(move |path| match path {
+            "/200" => ok("<a> <b> <c> ."),
+            "/203" => answer("203 Non-Authoritative Information"),
+            "/204" => answer("204 No Content"),
+            "/300" => answer("300 Multiple Choices"),
+            "/304" => answer("304 Not Modified"),
+            "/305" => answer("305 Use Proxy"),
+            "/400" => answer("400 Bad Request"),
+            "/404" => answer("404 Not Found"),
+            _ => answer("500 Internal Server Error"),
+        });
+        for status in [200, 203, 204, 300, 304, 305, 400, 404, 500] {
+            let r = get(
+                &format!("{base}/{status}"),
+                "*/*",
+                loopback(),
+                &mut Budget::pass(),
+            );
+            match r {
+                Ok(_) => assert!((200..300).contains(&status), "{status} is a document"),
+                Err(e) => {
+                    assert!(!(200..300).contains(&status), "{status}: {}", e.message);
+                    assert_eq!(e.status, Some(status), "{}", e.message);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_link_field_is_read() {
+        let (base, _) = serve(|_| {
+            "HTTP/1.1 200 OK\r\nLink: <a>; rel=preload\r\nLink: <b>; rel=alternate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+        });
+        let r = get(&format!("{base}/x"), "*/*", loopback(), &mut Budget::pass()).unwrap();
+        assert_eq!(
+            r.link.as_deref(),
+            Some("<a>; rel=preload, <b>; rel=alternate")
+        );
+    }
+
+    #[test]
     fn redirects_are_followed_hop_by_hop_and_counted() {
         let (base, log) = serve(|path| match path {
             "/one" => redirect("/two"),
@@ -946,15 +1015,37 @@ mod tests {
         assert!(!header_matches(file.as_bytes(), "http://ex.com/"));
         assert!(!header_matches(b"<a> <b> <c> .\n", url));
         assert!(cacheable(url) && !cacheable("http://ex.com/a\nb"));
-        let text = sidecar_text(url, url);
-        assert_eq!(read_sidecar(&text, url), Some(None));
-        let text = sidecar_text(url, "http://ex.com/v2/o");
+    }
+
+    #[test]
+    fn a_sidecar_says_where_a_copy_came_from_and_what_it_is() {
+        let dir = std::env::temp_dir().join(format!("turtle-lsp-sidecar-{}", std::process::id()));
+        let doc = dir.join("x.jsonld");
+        let url = "http://ex.com/o";
+        for (final_url, import) in [(url, false), ("http://ex.com/v2/o", false), (url, true)] {
+            let s = Sidecar {
+                url: url.into(),
+                final_url: final_url.into(),
+                import,
+            };
+            s.write(&doc).unwrap();
+            assert_eq!(Sidecar::read(&doc), Some(s));
+        }
+        // The released version's two lines read the same; a first line that
+        // is no header is no sidecar.
+        std::fs::write(
+            sidecar(&doc),
+            format!("{}\nhttp://ex.com/v2/o\n", header_line(url)),
+        )
+        .unwrap();
+        let s = Sidecar::read(&doc).unwrap();
         assert_eq!(
-            read_sidecar(&text, url),
-            Some(Some("http://ex.com/v2/o".into()))
+            (s.final_url.as_str(), s.import),
+            ("http://ex.com/v2/o", false)
         );
-        assert_eq!(read_sidecar(&text, "http://ex.com/p"), None);
-        assert_eq!(read_sidecar("http://ex.com/v2/o\n", url), None);
+        std::fs::write(sidecar(&doc), "http://ex.com/v2/o\n").unwrap();
+        assert_eq!(Sidecar::read(&doc), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

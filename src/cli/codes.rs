@@ -4,12 +4,11 @@
 //! ([`Settings::lint_on`]), the off-by-default list
 //! ([`crate::features::curation::OPT_IN`]); neither is copied here.
 
-use super::args::Parsed;
+use super::args::{Args, Item, Parsed, unknown};
 use super::output::{CODES, ENCODING_CODE, IO_CODE};
 use crate::settings::Settings;
 use crate::vocab::EditBuf;
 use serde_json::{Value, json};
-use std::io::Write;
 
 /// The output of `codes` and `explain`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,31 +32,26 @@ pub(crate) struct ExplainArgs {
 fn parse(args: &[String], command: &str) -> Result<Parsed<(CodesFormat, Vec<String>)>, String> {
     let mut format = CodesFormat::Text;
     let mut words = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-            _ => (a.as_str(), None),
+    let mut it = Args::new(args);
+    while let Some(item) = it.next()? {
+        let flag = match item {
+            Item::Path(w) => {
+                words.push(w);
+                continue;
+            }
+            Item::Flag(f) => f,
         };
-        match flag {
-            "-h" | "--help" if inline.is_none() => return Ok(Parsed::Help),
+        match flag.as_str() {
+            "-h" | "--help" => return Ok(Parsed::Help),
             "--format" => {
-                let v = match inline {
-                    Some(v) => v,
-                    None => it.next().cloned().ok_or("--format needs a value")?,
-                };
+                let v = it.value(&flag)?;
                 format = match v.as_str() {
                     "text" => CodesFormat::Text,
                     "json" => CodesFormat::Json,
                     _ => return Err(format!("--format must be text or json, not '{v}'")),
                 };
             }
-            f if f.starts_with('-') => {
-                return Err(format!(
-                    "unknown option '{a}' (see 'turtle-lsp {command} --help')"
-                ));
-            }
-            _ => words.push(a.clone()),
+            f => return Err(unknown(f, command)),
         }
     }
     Ok(Parsed::Run((format, words)))
@@ -229,13 +223,7 @@ pub(crate) fn run_explain(a: ExplainArgs) -> Result<i32, String> {
 }
 
 fn print(text: &str) -> Result<i32, String> {
-    let mut out = std::io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => Ok(0),
-        // A reader that stopped early (`| head`) is not a failure.
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
-        Err(e) => Err(format!("cannot write to stdout: {e}")),
-    }
+    super::print_out(text).map(|()| 0)
 }
 
 #[cfg(test)]

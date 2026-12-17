@@ -26,7 +26,7 @@ them; each file's `//!` doc says what it owns.
 - A workspace change: the `Workspace` method returns `Effects`, and
   `Server::apply` acts on them. A request that reads other files calls
   `Server::settle_cross_file` first.
-- Server state: the groups in `src/server/{client,caps,progress,shacl,reasoning,hovers,refresh,layers,index}.rs`;
+- Server state: the groups in `src/server/{client,caps,progress,shacl,reasoning,hovers,refresh,layers,index,workspace_diagnostics}.rs`;
   what goes out on stdio, written as JSON text, in `src/server/wire.rs`.
   What the client declared it accepts is `ClientCaps` (`src/server/caps.rs`),
   read once from `initialize`: an answer whose shape depends on it asks
@@ -54,7 +54,9 @@ them; each file's `//!` doc says what it owns.
   proposed on its own.
 - The libraries name only libraries: `syntax` and `sparql::lexer` only
   `syntax`; `rdf`, `shacl` and `sparql::spargebra_input` only `syntax`,
-  `rdf`, `shacl` and those two `sparql` files. The libraries name no LSP or
+  `rdf`, `shacl` and those two `sparql` files. `sparql::{structure,
+  validate, diagnostics, format}` have layers of their own in the same
+  test, and are not libraries. The libraries name no LSP or
   JSON crate (`lsp_types`, `lsp_server`, `serde_json`). Nothing below
   `server` names `crate::server` (only `server` and `extensions` do).
   Product code never names `crate::oracle`. The test `boundaries` in

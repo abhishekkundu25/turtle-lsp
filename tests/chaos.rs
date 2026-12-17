@@ -483,9 +483,13 @@ impl<'t> Lexed<'t> {
         };
         // What is lexed again: from two old tokens before the edits to two
         // after them and the tokens that touch those (the Turtle and JSON
-        // lexers look only ahead, and not past a space: `@prefix0` is a
-        // language tag and `0`), or the whole of a SPARQL query, whose lexer
-        // reads a `<` by the tokens before it.
+        // lexers look ahead, and not past a space: `@prefix0` is a language
+        // tag and `0`), or the whole of a SPARQL query, whose lexer reads a
+        // `<` by the tokens before it. The Turtle lexer reads a directive
+        // word by the two tokens before it that are no comments (after a
+        // string it is a tag, unless `VERSION` names the string): the window
+        // starts at a `.` (or the text's start), after which a word is read
+        // alone, as the whole text reads it.
         let (w0, w1) = if lex == Lexer::Sparql {
             (0, text.len())
         } else {
@@ -494,7 +498,15 @@ impl<'t> Lexed<'t> {
             while toks.get(end + 1).is_some_and(|n| n.1 == toks[end].2) {
                 end += 1;
             }
-            let w0 = before.checked_sub(2).map_or(0, |i| toks[i].1);
+            let mut start = before.checked_sub(2);
+            if let Some(i) = &mut start
+                && matches!(lex, Lexer::Turtle | Lexer::TriG)
+            {
+                while *i > 0 && toks[*i].0 != Kind::Dot as u8 {
+                    *i -= 1;
+                }
+            }
+            let w0 = start.map_or(0, |i| toks[i].1);
             (w0, toks.get(end).map_or(text.len(), |t| t.2))
         };
         // The window's new text; offsets below are into it.
@@ -941,8 +953,8 @@ fn xml_completions_keep_the_parse(
 }
 
 /// `written`, an attribute-name item's `attr=""`, with a value the
-/// attribute takes: an IRI, a name, a `parseType`, a language tag, or a
-/// literal.
+/// attribute takes: an IRI, a name, `Literal` for a `parseType`, a language
+/// tag, or a literal.
 fn with_value(written: &str) -> String {
     let empty = |q: &'static str| written.strip_suffix(q).map(|n| (n, &q[..1]));
     let Some((name, quote)) = empty("\"\"").or_else(|| empty("''")) else {
@@ -954,7 +966,9 @@ fn with_value(written: &str) -> String {
         | "versionIRI" | "base" | "facet" => "http://example.org/x",
         "abbreviatedIRI" => "owl:Thing",
         "ID" | "nodeID" | "name" => "zz",
-        "parseType" => "Resource",
+        // The one value that holds any content: the item is offered on a
+        // property element with text or a node element in it.
+        "parseType" => "Literal",
         "lang" => "en",
         "cardinality" => "1",
         _ => "x",
@@ -995,6 +1009,24 @@ fn edited_end(main: (usize, usize, usize), added: &[(usize, usize, usize)]) -> u
     (start as isize + moved) as usize + written
 }
 
+/// CI chaos (seed 1592590355, rdfxml iterations 1369 and 29968):
+/// `rdf:parseType` is offered on a property element with text or a node
+/// element in it (audit A1/A2/A2-07), where only some values hold that
+/// content; the check writes `Literal`, which holds any, as the user would.
+#[test]
+fn a_parse_type_on_a_property_element_with_content_is_checked_with_literal() {
+    for body in [
+        "<ex:name xml:lang=\"ar\" |>\u{646}\u{635}</ex:name>",
+        "<ex:says |>\n      <rdf:Description rdf:about=\"http://example.org/a\"/>\n    </ex:says>",
+    ] {
+        xml_check(
+            Syntax::RdfXml,
+            &rdf_xml(&format!("    {body}")),
+            "rdf:parseType",
+        );
+    }
+}
+
 #[test]
 fn a_parse_type_value_with_white_space_around_the_equals_sign() {
     assert!(parse_type_value("<ex:p rdf:parseType=\""));
@@ -1023,6 +1055,50 @@ fn the_edited_end_counts_an_insertion_at_the_start_of_a_replacement() {
     // Inserting at the same place as an insertion: the main edit goes first.
     assert_eq!(edited_end((10, 10, 2), &[(10, 10, 5)]), 12);
     assert_eq!(edited_end((10, 13, 2), &[(0, 4, 1), (20, 20, 9)]), 9);
+}
+
+/// Directive words as language tags and a failed directive in a TriG block:
+/// edits around them give what a fresh open gives.
+#[test]
+fn directive_words_after_strings_and_a_failed_directive_in_a_block_match_a_fresh_open() {
+    let tags = "<http://e/a> <http://e/p> \"x\" @basic .\n<http://e/b> <http://e/p> 2 @base .\n<http://e/c> <http://e/p> \"z\"@version .\n";
+    let mut cases = Vec::new();
+    for syntax in [
+        Syntax::Turtle,
+        Syntax::TriG,
+        Syntax::NTriples,
+        Syntax::NQuads,
+    ] {
+        for (find, put) in [("@basic", "@base"), ("2", "\"2\""), ("\"z\"", "z")] {
+            cases.push((syntax, tags.to_string(), find, put));
+        }
+    }
+    let version = "VERSION \"1.2\"\n@base <http://e/> .\n<a> <b> \"c\" # c\n@base .\n<d> <e> 2 # c\n@prefix .\n";
+    for (find, put) in [
+        ("VERSION", "x"),
+        ("\"c\"", "VERSION \"c\""),
+        ("2", "\"2\""),
+        ("\"c\" #", "c #"),
+    ] {
+        cases.push((Syntax::Turtle, version.to_string(), find, put));
+    }
+    for directive in ["@base", "@prefix", "@prefix p:", "@version"] {
+        let block = format!("{{ {directive}\np:x a <urn:T> . }}\n");
+        cases.push((Syntax::TriG, block, "p:x", "<urn:x>"));
+    }
+    for (syntax, text, find, put) in cases {
+        let at = text.find(find).unwrap();
+        for enc in [Encoding::Utf8, Encoding::Utf16] {
+            let batches = vec![Batch {
+                changes: vec![oracle::change(&text, at..at + find.len(), put, enc)],
+                analyse: true,
+                companion: None,
+            }];
+            if let Err(diff) = oracle::check(syntax, &text, batches, enc) {
+                panic!("{syntax:?} {text:?}, {find:?} to {put:?}: {diff}");
+            }
+        }
+    }
 }
 
 /// [`xml_completions_keep_the_parse`] on `text`, completing at its `|`,
@@ -2324,15 +2400,13 @@ fn exercise(rng: &mut Rng, text: &str, syntax: Syntax, k: &mut Knowledge) {
     k.set(doc_uri(syntax), Source::Open, a.clone());
     let docs = &*k;
     // Formatting: refused on errors, else a fixed point. JSON-LD is refused on
-    // JSON syntax errors only (context problems do not stop it), and has
-    // nothing to format when empty.
+    // JSON syntax errors only (context problems do not stop it); an empty one
+    // is its own text.
     let opts = format::Options::default();
     let formatted = format::format(text, &a.parsed, &a.external, &opts);
     // RDF/XML, OWL Functional syntax and OWL/XML are never formatted.
     let refused = match syntax {
-        Syntax::JsonLd => {
-            a.parsed.errors.iter().any(|e| e.code == "json-syntax") || text.trim().is_empty()
-        }
+        Syntax::JsonLd => a.parsed.errors.iter().any(|e| e.code == "json-syntax"),
         Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => true,
         _ => a
             .parsed
@@ -2395,7 +2469,7 @@ fn exercise(rng: &mut Rng, text: &str, syntax: Syntax, k: &mut Knowledge) {
         };
         let _ = diagnostics::diagnostics_with(&a, docs, enc, &lint_off);
         let unresolved = imports::Status::Unresolved("x".into());
-        for d in imports::diagnostics_with(&a, enc, |_| Some(&unresolved)) {
+        for d in imports::diagnostics_with(&a, enc, |_| Some(&unresolved), |_| true) {
             assert!(d.range.start <= d.range.end, "bad import diagnostic range");
         }
         let _ = symbols::document_symbols(&a, enc);
@@ -2941,9 +3015,12 @@ fn edits_match_a_fresh_open(k: usize) {
                 e.resend();
             }
             let analyse = rng.below(2) == 0;
+            // One batch in four also edits the document beside it.
+            let companion = (rng.below(4) == 0).then(|| rng.below(3) as u32);
             batches.push(Batch {
                 changes: e.take(),
                 analyse,
+                companion,
             });
         }
         let ext = extension(syntax);
@@ -4503,6 +4580,7 @@ fn edits_match_a_fresh_open_functional(k: usize) {
             batches.push(Batch {
                 changes: e.take(),
                 analyse,
+                companion: None,
             });
         }
         // An `.owl` name: its syntax comes from its text at each change.
@@ -4586,6 +4664,7 @@ fn mutated_functional(k: usize) {
                 batches.push(Batch {
                     changes: e.take(),
                     analyse,
+                    companion: None,
                 });
             }
             // An `.owl` name: its syntax comes from its text at each change.
@@ -5181,6 +5260,7 @@ fn mutated_owlxml(k: usize) {
                 batches.push(Batch {
                     changes: e.take(),
                     analyse,
+                    companion: None,
                 });
             }
             // An `.owl` name: its syntax comes from its text at each change.
@@ -5246,6 +5326,7 @@ fn edits_match_a_fresh_open_owlxml(k: usize) {
             batches.push(Batch {
                 changes: e.take(),
                 analyse,
+                companion: None,
             });
         }
         // An `.owl` name: its syntax comes from its text at each change.
@@ -6312,6 +6393,22 @@ fn spliced(text: &str, lex: Lexer, old: &str, at: usize, new: &str) -> Result<St
     Lexed::new(text, lex).splice(vec![(s, e, new)], true)
 }
 
+/// CI chaos (seed 1592590355, turtle iterations 17727, 10576 and 29945 at
+/// CHAOS_ITERS=30000): an edit near an `@prefix` that a `VERSION` string,
+/// or a string and a comment, come before is checked with those in the
+/// window, as the lexer reads the word by them.
+#[test]
+fn the_window_holds_what_a_directive_word_reads_by() {
+    let text = "# header\nVERSION \"1.2\"@prefix ex: <http://e/> .\nex:a ex:b ex:c .\n";
+    assert!(spliced(text, Lexer::Turtle, "ex:", 1, "1").is_ok());
+    let text = "VERSION \"1.2\" # note\n@prefix ex: <http://e/> .\n";
+    assert!(spliced(text, Lexer::Turtle, "ex:", 1, "1").is_ok());
+    // The word after a string and a comment is a tag; a line removed after
+    // it leaves it one.
+    let text = "@prefix o: <http://e/o \"1.2\"#> .\n@prefix r: <http://e/r> .\n@prefix s: <http://e/s> .\n@prefix t: <http://e/t> .\n";
+    assert!(spliced(text, Lexer::Turtle, "@prefix s: <http://e/s> .\n", 0, "").is_ok());
+}
+
 #[test]
 fn a_declaration_goes_only_between_document_level_statements() {
     let text = "# header\nex:s ex:p \"\"\"x\ny\"\"\" .\nPREFIX a: <http://a/>\n";
@@ -6788,4 +6885,425 @@ fn jsonld_spans_stay_on_character_boundaries() {
         });
         assert!(outcome.is_ok(), "panicked on {text:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Every request through the server: the mutated documents of the generators
+// above, opened in `server::Embedded` under URIs that need care, and asked
+// every method the server's request match knows, through its own decode,
+// routing and encode (issue #97). `src/server/tests.rs` reads
+// [`SERVER_METHODS`] from this file and fails when the server knows a
+// method it does not hold.
+
+/// Every request method the server answers, then every notification it
+/// takes, in the order the sweep sends them.
+const SERVER_METHODS: &[&str] = &[
+    "textDocument/completion",
+    "completionItem/resolve",
+    "textDocument/hover",
+    "textDocument/definition",
+    "textDocument/typeDefinition",
+    "textDocument/implementation",
+    "textDocument/references",
+    "textDocument/documentHighlight",
+    "textDocument/prepareRename",
+    "textDocument/rename",
+    "textDocument/documentSymbol",
+    "workspace/symbol",
+    "textDocument/foldingRange",
+    "textDocument/diagnostic",
+    "textDocument/codeAction",
+    "workspace/executeCommand",
+    "codeAction/resolve",
+    "textDocument/formatting",
+    "textDocument/prepareTypeHierarchy",
+    "typeHierarchy/supertypes",
+    "typeHierarchy/subtypes",
+    "textDocument/semanticTokens/full",
+    "textDocument/semanticTokens/range",
+    "textDocument/inlayHint",
+    "textDocument/codeLens",
+    "codeLens/resolve",
+    "turtle/graph",
+    "turtle/query",
+    // Notifications.
+    "textDocument/didChange",
+    "textDocument/didSave",
+    "workspace/didChangeConfiguration",
+    "workspace/didChangeWatchedFiles",
+    "textDocument/didClose",
+];
+
+/// The URI the sweep opens a document of extension `ext` under: one that
+/// needs care (an escaped `~`, a drive letter written `c%3A`, an extension
+/// in capitals) or a plain one.
+fn sweep_uri(rng: &mut Rng, ext: &str) -> String {
+    match rng.below(4) {
+        0 => format!("file:///chaos/a%7Eb/doc.{ext}"),
+        1 => format!("file:///c%3A/chaos/doc.{ext}"),
+        2 => format!("file:///chaos/DOC.{}", ext.to_ascii_uppercase()),
+        _ => format!("file:///chaos/doc.{ext}"),
+    }
+}
+
+/// A request's answer is no internal error: the server turns a panic in a
+/// handler into one ([`turtle_lsp::server`]'s guard), so this is where a
+/// handler's panic shows. `None` when it is well formed.
+fn ill_answered(method: &str, answer: Option<&lsp_server::Response>) -> Option<String> {
+    let Some(r) = answer else {
+        return Some(format!("{method}: no answer"));
+    };
+    match &r.response_result {
+        Err(e) if e.code == lsp_server::ErrorCode::InternalError as i32 => {
+            Some(format!("{method}: internal error: {}", e.message))
+        }
+        _ => None,
+    }
+}
+
+/// A client's capabilities: each one the server reads (`src/server/caps.rs`)
+/// on or off, code actions (which a client without literals is not
+/// offered) on three times in four.
+fn sweep_capabilities(rng: &mut Rng) -> serde_json::Value {
+    use serde_json::json;
+    let mut on = || rng.below(2) == 0;
+    let formats = |plain: bool| match plain {
+        true => json!(["plaintext"]),
+        false => json!(["markdown", "plaintext"]),
+    };
+    let (snippets, plain_docs, plain_hover, tree) = (on(), on(), on(), on());
+    let (resolve, annotations, watch) = (on(), on(), on());
+    let actions = on() || on();
+    let mut caps = json!({
+        "textDocument": {
+            "completion": {"completionItem": {"snippetSupport": snippets, "documentationFormat": formats(plain_docs)}},
+            "hover": {"contentFormat": formats(plain_hover)},
+            "documentSymbol": {"hierarchicalDocumentSymbolSupport": tree},
+        },
+        "workspace": {
+            "workspaceEdit": {"documentChanges": true},
+            "didChangeWatchedFiles": {"dynamicRegistration": watch},
+        },
+    });
+    if actions {
+        caps["textDocument"]["codeAction"] = json!({
+            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}},
+            "dataSupport": true,
+            "resolveSupport": {"properties": if resolve { vec!["edit"] } else { vec![] }},
+        });
+    }
+    if annotations {
+        caps["workspace"]["workspaceEdit"]["changeAnnotationSupport"] = json!({});
+    }
+    caps
+}
+
+/// Open `text` as `uri` in a new embedded server and send it every method
+/// of [`SERVER_METHODS`], with positions and ranges `rng` picks and items
+/// the earlier answers gave; then a change, and every request again.
+/// `Err` names the first request answered badly; `Ok` the methods that got
+/// an answer with something in it.
+fn sweep(rng: &mut Rng, uri: &str, text: &str, sparql: bool) -> Result<Vec<&'static str>, String> {
+    use lsp_server::{Message, Notification, Request};
+    use serde_json::{Value, json};
+    let capabilities = sweep_capabilities(rng);
+    let (mut server, _) = turtle_lsp::server::Embedded::start(
+        json!({"processId": null, "rootUri": null, "capabilities": capabilities}),
+    )?;
+    let language = if sparql { "sparql" } else { "" };
+    let notify = |server: &mut turtle_lsp::server::Embedded, method: &str, params: Value| {
+        server.handle(vec![Message::Notification(Notification::new(
+            method.into(),
+            params,
+        ))])
+    };
+    notify(
+        &mut server,
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": uri, "languageId": language, "version": 1, "text": text}}),
+    );
+    let mut id = 0;
+    let mut text = text.to_string();
+    let mut answered = Vec::new();
+    for round in 0..2 {
+        // An LSP position anywhere in the text, past its end at times.
+        let lines: Vec<&str> = text.split('\n').collect();
+        let pos = |rng: &mut Rng| {
+            let line = rng.below(lines.len() + 1);
+            let width = lines.get(line).map_or(0, |l| l.encode_utf16().count());
+            json!({"line": line, "character": rng.below(width + 2)})
+        };
+        let (p, q) = (pos(rng), pos(rng));
+        let range = json!({"start": p, "end": q});
+        let doc = json!({"uri": uri});
+        let mut last: std::collections::HashMap<&str, Value> = Default::default();
+        for &method in SERVER_METHODS {
+            let params = match method {
+                "textDocument/completion"
+                | "textDocument/hover"
+                | "textDocument/definition"
+                | "textDocument/typeDefinition"
+                | "textDocument/implementation"
+                | "textDocument/documentHighlight"
+                | "textDocument/prepareRename"
+                | "textDocument/prepareTypeHierarchy" => {
+                    json!({"textDocument": doc, "position": pos(rng)})
+                }
+                "textDocument/references" => json!({
+                    "textDocument": doc, "position": pos(rng),
+                    "context": {"includeDeclaration": rng.below(2) == 0}
+                }),
+                "textDocument/rename" => json!({
+                    "textDocument": doc, "position": pos(rng),
+                    "newName": (["renamed", "ex:renamed", "<http://example.org/r>", ""][rng.below(4)])
+                }),
+                "completionItem/resolve" => last
+                    .get("textDocument/completion")
+                    .and_then(|c| c.get("items").or(Some(c)))
+                    .and_then(|items| items.as_array()?.first().cloned())
+                    .unwrap_or_else(|| json!({"label": "x"})),
+                "textDocument/documentSymbol"
+                | "textDocument/foldingRange"
+                | "textDocument/semanticTokens/full"
+                | "textDocument/codeLens"
+                | "textDocument/diagnostic" => json!({"textDocument": doc}),
+                "workspace/symbol" => json!({"query": (["", "a", "ex:"][rng.below(3)])}),
+                "textDocument/codeAction" => {
+                    let diagnostics = last
+                        .get("textDocument/diagnostic")
+                        .and_then(|d| d.get("items").cloned())
+                        .unwrap_or_else(|| json!([]));
+                    json!({"textDocument": doc, "range": range, "context": {"diagnostics": diagnostics}})
+                }
+                "workspace/executeCommand" => {
+                    let from_action = last
+                        .get("textDocument/codeAction")
+                        .and_then(|a| a.as_array()?.iter().find_map(|x| x.get("command").cloned()));
+                    from_action
+                        .filter(|c| c.get("command").is_some_and(Value::is_string))
+                        .unwrap_or_else(|| {
+                            json!({"command": "turtle.fetchImport", "arguments": ["urn:x:nowhere"]})
+                        })
+                }
+                "codeAction/resolve" => last
+                    .get("textDocument/codeAction")
+                    .and_then(|a| a.as_array()?.first().cloned())
+                    .filter(|a| a.get("title").is_some())
+                    .unwrap_or_else(|| json!({"title": "x"})),
+                "textDocument/formatting" => json!({
+                    "textDocument": doc,
+                    "options": {"tabSize": 1 + rng.below(8), "insertSpaces": rng.below(2) == 0}
+                }),
+                "typeHierarchy/supertypes" | "typeHierarchy/subtypes" => {
+                    let item = last
+                        .get("textDocument/prepareTypeHierarchy")
+                        .and_then(|a| a.as_array()?.first().cloned());
+                    match item {
+                        Some(item) => json!({"item": item}),
+                        None => json!({"item": {
+                            "name": "x", "kind": 5, "uri": uri, "range": range, "selectionRange": range
+                        }}),
+                    }
+                }
+                "textDocument/semanticTokens/range" | "textDocument/inlayHint" => {
+                    json!({"textDocument": doc, "range": range})
+                }
+                "codeLens/resolve" => last
+                    .get("textDocument/codeLens")
+                    .and_then(|a| a.as_array()?.first().cloned())
+                    .unwrap_or_else(|| json!({"range": range})),
+                "turtle/graph" => json!({"textDocument": doc}),
+                "turtle/query" => json!({
+                    "query": "SELECT * WHERE { ?s ?p ?o } LIMIT 3",
+                    "files": [uri]
+                }),
+                // Sent after every request.
+                "textDocument/didChange"
+                | "textDocument/didSave"
+                | "workspace/didChangeConfiguration"
+                | "workspace/didChangeWatchedFiles"
+                | "textDocument/didClose" => continue,
+                other => panic!("the sweep has no params for {other}"),
+            };
+            id += 1;
+            let request = Request::new(id.into(), method.into(), params);
+            let mut sent = server.handle(vec![Message::Request(request)]);
+            // An answer held for later comes with the timers.
+            for _ in 0..3 {
+                if sent
+                    .iter()
+                    .any(|m| matches!(m, Message::Response(r) if r.id == id.into()))
+                {
+                    break;
+                }
+                sent.extend(server.tick());
+            }
+            let answer = sent.iter().find_map(|m| match m {
+                Message::Response(r) if r.id == id.into() => Some(r),
+                _ => None,
+            });
+            if let Some(why) = ill_answered(method, answer) {
+                return Err(format!("round {round}: {why}"));
+            }
+            if let Some(Ok(result)) = answer.map(|r| r.response_result.clone()) {
+                if !result.is_null() && result.as_array().is_none_or(|a| !a.is_empty()) {
+                    answered.push(method);
+                }
+                last.insert(method, result);
+            }
+        }
+        if round == 1 {
+            break;
+        }
+        // A change, a save, settings, a watched-file event; then again.
+        let mut e = Edited::new(&text, None);
+        let snippets = if sparql { SPARQL_SNIPPETS } else { SNIPPETS };
+        mutation(rng, &mut e, snippets, true, Lexer::Turtle);
+        text = e.text;
+        notify(
+            &mut server,
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": text}]}),
+        );
+        notify(
+            &mut server,
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        let settings = [
+            json!({"turtle": {"reasoning": {"rules": "default", "diagnostics": true}}}),
+            json!({"turtle": {"inlayHints": {"labels": "all"}, "lint": {"ignore": ["unused-prefix"]}}}),
+            json!({"turtle": null}),
+        ];
+        notify(
+            &mut server,
+            "workspace/didChangeConfiguration",
+            json!({"settings": settings[rng.below(settings.len())]}),
+        );
+        notify(
+            &mut server,
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": uri, "type": 1 + rng.below(3)}]}),
+        );
+        server.tick();
+    }
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    Ok(answered)
+}
+
+/// The mutated documents of every generator, each opened in its own
+/// embedded server and sent every request the server knows.
+fn every_request_is_answered(k: usize) {
+    let seed = env_or("CHAOS_SEED", 0x5EED_0017_u64);
+    // A session asks about thirty requests: a tenth of the iterations. The
+    // replay line names the CHAOS_ITERS asked for.
+    let asked = env_or("CHAOS_ITERS", 2000usize);
+    let iters = asked / 10;
+    let corpus = corpus();
+    let (json, xml) = (jsonld_corpus(), rdfxml_corpus());
+    let (functional, owlxml, queries) = (functional_corpus(), owlxml_corpus(), sparql_corpus());
+    let mut dog = Watchdog::new("requests", seed, asked);
+    for i in iterations(iters, k) {
+        let mut rng = Rng::at(seed, i);
+        let (source, syntax): (&str, Option<Syntax>) = match rng.below(12) {
+            0 => (&json[rng.below(json.len())], Some(Syntax::JsonLd)),
+            1 => (&xml[rng.below(xml.len())], Some(Syntax::RdfXml)),
+            2 => (
+                &functional[rng.below(functional.len())],
+                Some(Syntax::OwlFunctional),
+            ),
+            3 => (&owlxml[rng.below(owlxml.len())], Some(Syntax::OwlXml)),
+            4 => (&queries[rng.below(queries.len())], None),
+            _ => {
+                let (t, s) = &corpus[rng.below(corpus.len())];
+                (t, Some(*s))
+            }
+        };
+        let text = match syntax {
+            None => sparql_mutate(&mut rng, source),
+            Some(syntax) => {
+                let snippets = match syntax {
+                    Syntax::JsonLd => JSON_SNIPPETS,
+                    Syntax::RdfXml => RDFXML_SNIPPETS,
+                    Syntax::OwlFunctional => FUNCTIONAL_SNIPPETS,
+                    Syntax::OwlXml => OWLXML_SNIPPETS,
+                    _ => SNIPPETS,
+                };
+                let mut e = Edited::new(source, None);
+                for _ in 0..1 + rng.below(3) {
+                    mutation(&mut rng, &mut e, snippets, true, Lexer::of(syntax));
+                }
+                e.text
+            }
+        };
+        let ext = syntax.map_or("rq", extension);
+        let uri = sweep_uri(&mut rng, ext);
+        dog.start(i, &text, ext);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sweep(&mut rng, &uri, &text, syntax.is_none())
+        }));
+        let why = match r {
+            Ok(Ok(_)) => continue,
+            Ok(Err(why)) => format!("{uri}: {why}"),
+            Err(e) => format!("{uri}: {}", panic_message(&*e)),
+        };
+        panic!(
+            "{}",
+            failure_report("requests", seed, asked, i, ext, &text, &why)
+        );
+    }
+}
+
+/// Neon review of PR 12, finding 6: the sweep's clients take code actions,
+/// so the actions, their resolves and their commands are asked for.
+#[test]
+fn the_sweep_gets_code_actions() {
+    let text = "@prefix ex: <http://example.org/> .\nex:a ex:p foaf:b .\n";
+    let with_actions = (0..8)
+        .filter(|&i| {
+            let answered = sweep(&mut Rng::at(1, i), "file:///chaos/doc.ttl", text, false);
+            answered.unwrap().contains(&"textDocument/codeAction")
+        })
+        .count();
+    assert!(with_actions > 0);
+}
+
+#[test]
+fn every_request_is_answered_on_mutated_documents_1() {
+    every_request_is_answered(0);
+}
+
+#[test]
+fn every_request_is_answered_on_mutated_documents_2() {
+    every_request_is_answered(1);
+}
+
+#[test]
+fn every_request_is_answered_on_mutated_documents_3() {
+    every_request_is_answered(2);
+}
+
+#[test]
+fn every_request_is_answered_on_mutated_documents_4() {
+    every_request_is_answered(3);
+}
+
+/// The sweep's own check: an internal error, which a handler's panic
+/// becomes, and a missing answer fail it; a JSON-RPC error of another kind
+/// and a result do not.
+#[test]
+fn the_sweep_fails_on_an_internal_error_or_no_answer() {
+    use lsp_server::{ErrorCode, Response};
+    let id = lsp_server::RequestId::from(1);
+    let panicked = Response::new_err(id.clone(), ErrorCode::InternalError as i32, "boom".into());
+    assert!(ill_answered("m", Some(&panicked)).is_some());
+    assert!(ill_answered("m", None).is_some());
+    let invalid = Response::new_err(id.clone(), ErrorCode::InvalidParams as i32, "no".into());
+    assert_eq!(ill_answered("m", Some(&invalid)), None);
+    let ok = Response::new_ok(id, serde_json::Value::Null);
+    assert_eq!(ill_answered("m", Some(&ok)), None);
 }

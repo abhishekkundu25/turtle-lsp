@@ -293,11 +293,25 @@ export function tableOf(answer, prefixes) {
 const collator = new Intl.Collator("en", { numeric: true })
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 
+/** A number with no exponent: its sign, integer digits and fraction digits. */
+const EXACT = /^([+-]?)(\d*)(?:\.(\d*))?$/
+
+/** -1, 0, 1 for two numbers: exactly (as `BigInt`, the fractions padded to one length) when neither has an exponent. */
+function compareNumbers(a, b) {
+  const x = EXACT.exec(a)
+  const y = EXACT.exec(b)
+  if (!x || !y) return Math.sign(Number(a) - Number(b))
+  const len = Math.max((x[3] ?? "").length, (y[3] ?? "").length)
+  const big = (m) => BigInt(`${m[1]}${m[2] || "0"}${(m[3] ?? "").padEnd(len, "0")}`)
+  const d = big(x) - big(y)
+  return d > 0n ? 1 : d < 0n ? -1 : 0
+}
+
 /** -1, 0, 1 for two non-empty cell texts: numbers by value and before the rest, the rest by text. */
 function compareText(a, b) {
   const na = NUMBER.test(a)
   const nb = NUMBER.test(b)
-  if (na && nb) return Math.sign(Number(a) - Number(b))
+  if (na && nb) return compareNumbers(a, b)
   if (na !== nb) return na ? -1 : 1
   return collator.compare(a, b)
 }

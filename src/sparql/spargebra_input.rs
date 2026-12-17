@@ -12,12 +12,12 @@ use spargebra::{Query, SparqlParser};
 use std::borrow::Cow;
 
 /// A parser with `base` (left out when `spargebra` refuses it) and
-/// `prefixes`, and the names of the prefixes whose namespace it refuses,
-/// which are not bound: each caller decides what a refused name means.
+/// `prefixes`, and the prefixes (name and namespace) whose namespace it
+/// refuses, which are not bound: each caller decides what a refused name means.
 pub(crate) fn parser_with<'p>(
     base: Option<&str>,
     prefixes: impl IntoIterator<Item = (&'p str, &'p str)>,
-) -> (SparqlParser, Vec<&'p str>) {
+) -> (SparqlParser, Vec<(&'p str, &'p str)>) {
     let mut parser = SparqlParser::new();
     if let Some(b) = base
         && let Ok(p) = parser.clone().with_base_iri(b)
@@ -28,7 +28,7 @@ pub(crate) fn parser_with<'p>(
     for (name, ns) in prefixes {
         match parser.clone().with_prefix(name, ns) {
             Ok(p) => parser = p,
-            Err(_) => refused.push(name),
+            Err(_) => refused.push((name, ns)),
         }
     }
     (parser, refused)

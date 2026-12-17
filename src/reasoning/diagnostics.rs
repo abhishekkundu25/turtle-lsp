@@ -70,10 +70,29 @@ pub(super) fn of(
     // finding whose proof takes too long keeps its message without it.
     let budget = super::Budget::new(limit);
     let mut naming: FxHashMap<String, Naming> = FxHashMap::default();
+    // TurbOWL reports a symmetric rule once per order of its terms and the
+    // equality rules once per replacement: one finding per code and set of
+    // terms, and none that a term is the same as itself but different when
+    // a finding about two terms shows it.
+    let mut once = FxHashSet::default();
+    let paired: FxHashSet<&Term> = found
+        .iter()
+        .filter_map(eq_diff)
+        .filter(|(x, y)| x != y)
+        .flat_map(|(x, y)| [x, y])
+        .collect();
+    let distinct = |d: &&turbowl::Diagnostic| {
+        let mut terms: Vec<String> = d.terms.iter().map(Term::to_string).collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let one = eq_diff(d).is_some_and(|(x, y)| x == y && paired.contains(x));
+        !one && once.insert((d.code, terms))
+    };
     // Only the findings shown in the workspace's documents are explained,
     // so only they share the limit.
     let placed: Vec<_> = found
         .iter()
+        .filter(distinct)
         .map(|d| (d, mentions.places(base, d)))
         .filter(|(_, places)| !places.is_empty())
         .collect();
@@ -165,6 +184,12 @@ fn at_fault(d: &turbowl::Diagnostic) -> impl Iterator<Item = &Term> {
         .map(|(_, t)| t)
 }
 
+/// The two terms an `eq-diff` finding says are the same and different.
+fn eq_diff(d: &turbowl::Diagnostic) -> Option<(&Term, &Term)> {
+    let mut fault = at_fault(d).filter(|_| d.code.starts_with("eq-diff"));
+    Some((fault.next()?, fault.next()?))
+}
+
 fn is_subject(t: &Term) -> bool {
     matches!(t, Term::NamedNode(_) | Term::BlankNode(_))
 }
@@ -215,8 +240,24 @@ impl Mentions {
             if !statements.insert((place.0, t.statement)) {
                 continue;
             }
-            let range = match a.parsed.statements[t.statement as usize].subject {
-                Some((iri, span)) if t.s == crate::syntax::Node::Iri(iri) => a.range(enc, span),
+            let statement = &a.parsed.statements[t.statement as usize];
+            let named = match t.s {
+                crate::syntax::Node::Iri(iri) => Some(iri),
+                _ => None,
+            };
+            let range = match (statement.subject, named) {
+                (Some((iri, span)), Some(s)) if s == iri => a.range(enc, span),
+                // Not the statement's subject (an axiom of OWL Functional or
+                // OWL/XML): its reference inside the statement.
+                (_, Some(s)) => {
+                    let refs = &a.parsed.refs;
+                    let from = refs.partition_point(|r| r.span.start < statement.span.start);
+                    refs[from..]
+                        .iter()
+                        .take_while(|r| r.span.start < statement.span.end)
+                        .find(|r| r.iri == s)
+                        .map_or_else(|| base.place(*place).range, |r| a.range(enc, r.span))
+                }
                 // A blank node: the `[ … ]` it is written as inside the
                 // statement, else the triple.
                 _ => self
@@ -426,11 +467,15 @@ mod tests {
 
     /// The findings in `text`, shown with related information or not.
     fn findings(text: &str, related: bool) -> Vec<Diagnostic> {
+        findings_with(text, related, Reasoning::Default)
+    }
+
+    fn findings_with(text: &str, related: bool, rules: Reasoning) -> Vec<Diagnostic> {
         let shared = Shared::new(Spawn::Thread);
         let job = Job {
             generation: 1,
             docs: vec![doc(Source::Open, URI, text)],
-            rules: Reasoning::Default,
+            rules,
             max_triples: 1000,
             enc: Encoding::Utf16,
             related,
@@ -598,6 +643,32 @@ mod tests {
         assert_eq!(
             found[0].message,
             "<http://example.org/tom> is both a <http://example.org/Cat> and a <http://example.org/Dog>, which are disjoint."
+        );
+    }
+
+    /// Neon review of PR 12, finding 9: a term different from itself is a
+    /// contradiction of its own (with every OWL 2 RL rule); beside a real
+    /// pair, the equality rules' replacements that make it reflexive are not
+    /// shown.
+    #[test]
+    fn a_term_different_from_itself_is_a_finding_unless_a_pair_shows_it() {
+        let head = "@prefix ex: <http://example.org/> .\n\
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .\n";
+        let messages = |body: &str| -> Vec<String> {
+            let found = findings_with(&format!("{head}{body}"), false, Reasoning::Complete);
+            let first = |d: &Diagnostic| d.message.lines().next().unwrap_or("").to_string();
+            found.iter().map(first).collect()
+        };
+        assert_eq!(
+            messages("ex:a owl:differentFrom ex:a .\n"),
+            ["ex:a and ex:a are the same, but declared different."]
+        );
+        let pair = messages("ex:a owl:sameAs ex:b .\nex:a owl:differentFrom ex:b .\n");
+        assert!(!pair.is_empty());
+        assert!(
+            pair.iter()
+                .all(|m| m == "ex:a and ex:b are the same, but declared different."),
+            "{pair:?}"
         );
     }
 

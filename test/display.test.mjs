@@ -296,6 +296,35 @@ describe("display follows an edit of another file", () => {
   })
 })
 
+test("a label and a comment are shown as written", async () => {
+  const label = "A](http://evil) <img src=x>"
+  const comment = "a_b_c *x*\n\n# h\n[l](command:x)\n1. one\n- two"
+  const text =
+    "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n" +
+    `<http://example.org/T> a rdfs:Class ; rdfs:label ${JSON.stringify(label)} ; rdfs:comment ${JSON.stringify(comment)} .\n` +
+    "<http://example.org/x> a <http://example.org/T> .\n"
+  const cwd = tempDir("turtle-display-markdown-")
+  const uri = uriOf(path.join(cwd, "a.ttl"))
+  const s = await startServer({ cwd })
+  try {
+    s.open(uri, text)
+    await s.diagnosticsFor(uri)
+    const hover = await s.request("textDocument/hover", { textDocument: { uri }, position: positionOf(text, "<http://example.org/T> .", 3) })
+    const value = hover.contents.value
+    // Without its escapes, the hover holds the two texts as written.
+    const unescaped = value.replace(/\\([!-/:-@[-`{-~])/g, "$1")
+    assert.ok(unescaped.includes(`**${label}**`), value)
+    assert.ok(unescaped.includes(comment), value)
+    // In the Markdown, no character of theirs starts a construct: a link, an
+    // image or HTML, emphasis, a heading or a list.
+    const body = value.slice(value.indexOf("`\n\n**") + 5, value.lastIndexOf("\n\n_"))
+    assert.doesNotMatch(body.replace("**\n\n", "\n\n"), /(^|[^\\])[`*_[\]<>#|~!]|^\d+[.)]|^[-+]/m, value)
+  } finally {
+    await s.stop()
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 test("the outline of a subject with many types stays small, and a JSON-LD graph holds its own nodes", async () => {
   const cwd = tempDir("turtle-display-outline-")
   const s = await startServer({ cwd })

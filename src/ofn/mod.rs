@@ -15,7 +15,9 @@
 //! - [`tree`]: the document's constructs as a flat tree with exact spans;
 //! - [`rdf`]: the mapping of the tree to the triples of the W3C mapping,
 //!   with the references, statements and prefixes of the shared parse; it
-//!   asks a source ([`rdf::Source`]) how the text spells each term.
+//!   asks a source ([`rdf::Source`]) how the text spells each term;
+//! - [`expected`]: what the grammar expects where the user types, read from
+//!   the tokens before the offset, for completion.
 //!
 //! [`parse`] gives the shared [`Parsed`], as Turtle, JSON-LD and RDF/XML
 //! do, so the workspace, knowledge, SHACL, reasoning, the query graph and

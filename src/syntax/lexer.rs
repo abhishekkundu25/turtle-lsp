@@ -128,15 +128,81 @@ struct Lexer<'a> {
     b: &'a [u8],
     i: usize,
     out: Vec<Token>,
+    /// What comes before `src`, when it is a piece of a text.
+    before: After,
 }
 
 #[cfg(test)]
 thread_local! {
     /// Bytes this thread has lexed: an edit's cost without a clock.
     pub(crate) static LEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tokens this thread has looked back at for what a directive word
+    /// reads as.
+    pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn looked(n: usize) {
+    LOOKED.with(|c| c.set(c.get() + n));
 }
 
 pub fn tokenize(src: &str) -> Vec<Token> {
+    tokenize_after(src, After::default())
+}
+
+/// Whether `@base`, `@prefix` and `@version` after some tokens are
+/// language tags, by the last two that are not comments: the last is a
+/// string that ends with its quotes (one the line or the text cuts takes no
+/// tag), and no directive follows a string, except the one a `VERSION`
+/// directive (with no dot) names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct After {
+    /// The last is a `VERSION`.
+    version: bool,
+    pub(crate) tag: bool,
+}
+
+impl After {
+    /// After one more token.
+    pub(crate) fn then(self, t: &Token) -> After {
+        let cut = [
+            Fault::UnterminatedString as u8,
+            Fault::UnterminatedLongString as u8,
+        ];
+        match t.kind {
+            Kind::Comment => self,
+            Kind::String => After {
+                version: false,
+                tag: !cut.contains(&t.error) && !self.version,
+            },
+            k => After {
+                version: k == Kind::SparqlVersion,
+                tag: false,
+            },
+        }
+    }
+
+    /// After `toks` too, looking back from their end.
+    pub(crate) fn after<'t>(self, toks: impl DoubleEndedIterator<Item = &'t Token>) -> After {
+        let mut back = toks
+            .rev()
+            .inspect(|_| {
+                #[cfg(test)]
+                looked(1)
+            })
+            .filter(|t| t.kind != Kind::Comment);
+        match back.next() {
+            None => self,
+            Some(t) => back
+                .next()
+                .map_or(self, |p| After::default().then(p))
+                .then(t),
+        }
+    }
+}
+
+/// [`tokenize`] a piece of a text, read as [`After`] `before`.
+pub(crate) fn tokenize_after(src: &str, before: After) -> Vec<Token> {
     #[cfg(test)]
     LEXED.with(|n| n.set(n.get() + src.len()));
     let mut lx = Lexer {
@@ -144,6 +210,7 @@ pub fn tokenize(src: &str) -> Vec<Token> {
         b: src.as_bytes(),
         i: 0,
         out: Vec::with_capacity(src.len() / 6),
+        before,
     };
     lx.run();
     lx.out
@@ -326,7 +393,8 @@ impl<'a> Lexer<'a> {
             b"base" => Some(Kind::BaseDirective),
             b"version" => Some(Kind::VersionDirective),
             _ => None,
-        };
+        }
+        .filter(|_| !self.before.after(self.out.iter()).tag);
         if let Some(k) = kind {
             return self.push(k, self.i + 1 + word_end, None);
         }
@@ -660,6 +728,39 @@ mod tests {
         assert_eq!(k[4].0, Kind::RTripleTerm);
         assert!(k.iter().any(|t| t.0 == Kind::Tilde));
         assert!(k.contains(&(Kind::LangTag, "@en--ltr")));
+    }
+
+    #[test]
+    fn a_directive_word_after_a_string_is_a_language_tag() {
+        let k = kinds("<http://e/s> <http://e/p> \"x\"@base .");
+        assert_eq!(
+            k.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [Kind::Iri, Kind::Iri, Kind::String, Kind::LangTag, Kind::Dot]
+        );
+        for (text, tag) in [
+            ("\"x\" @prefix", "@prefix"),
+            ("'''x''' @version", "@version"),
+            ("\"x\" # a comment\n @base", "@base"),
+        ] {
+            assert_eq!(kinds(text).last(), Some(&(Kind::LangTag, tag)), "{text}");
+        }
+        // CI chaos (seed 1592590343, turtle iterations 2271, 9259, 23111):
+        // a string the line end cuts takes no tag, so removing a line
+        // between it and a directive leaves the directive one.
+        for text in ["'s TriG\n@prefix xsd: <x> .", "\"x\n @base <x> ."] {
+            assert!(
+                kinds(text)
+                    .iter()
+                    .any(|t| matches!(t.0, Kind::PrefixDirective | Kind::BaseDirective)),
+                "{text:?}"
+            );
+        }
+        // Anywhere else they are directives, also after the version a
+        // `VERSION` directive names.
+        let k = kinds("\"x\" . @base <a> . ex:a @prefix VERSION \"1.2\" @version");
+        assert_eq!(k[2].0, Kind::BaseDirective);
+        assert_eq!(k[6].0, Kind::PrefixDirective);
+        assert_eq!(k[9].0, Kind::VersionDirective);
     }
 
     #[test]

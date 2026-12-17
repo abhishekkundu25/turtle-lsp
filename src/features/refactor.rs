@@ -598,7 +598,8 @@ fn leading_block(a: &Analysis) -> Option<&[PrefixDecl]> {
 pub(crate) use crate::syntax::lines::line_end as line_content_end;
 
 /// Text after applying `edits` (positions in `enc`), for tests.
-pub fn apply(a: &Analysis, enc: Encoding, edits: &[TextEdit]) -> String {
+#[cfg(test)]
+pub(crate) fn apply(a: &Analysis, enc: Encoding, edits: &[TextEdit]) -> String {
     let mut spans: Vec<(u32, u32, &str)> = edits
         .iter()
         .map(|e| {

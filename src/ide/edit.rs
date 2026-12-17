@@ -90,16 +90,7 @@ impl Session<'_> {
             Doc::Rdf(a) => a,
             Doc::Sparql(q) => return Some(sparql_features::code_actions(&q, k, enc, p, lazy)),
         };
-        let only = p.context.only.as_deref();
-        let mut actions: Vec<_> = quickfix::code_actions(&a, k, enc, p)
-            .into_iter()
-            .filter(|c| match c {
-                CodeActionOrCommand::CodeAction(c) => {
-                    c.kind.as_ref().is_none_or(|k| refactor::wanted(only, k))
-                }
-                CodeActionOrCommand::Command(_) => true,
-            })
-            .collect();
+        let mut actions = quickfix::code_actions(&a, k, enc, p);
         actions.extend(refactor::code_actions(&a, enc, p, lazy));
         actions.extend(crate::imports::fetch_actions(&a, enc, p));
         Some(actions)
@@ -282,8 +273,11 @@ mod tests {
         let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
         let status = Status::Unresolved("not loaded".into());
         let lookup = |iri: &str| (iri == "http://example.org/missing").then_some(&status);
+        // As the resolver says: with no catalog, Fetch can load a web IRI.
+        let fetchable = |iri: &str| iri == "http://example.org/missing";
         let inputs = DiagnosticInputs {
             import_status: &lookup,
+            import_fetchable: &fetchable,
             ..DiagnosticInputs::new(&settings)
         };
         let diagnostics = s.diagnostics(TTL, &inputs).unwrap();

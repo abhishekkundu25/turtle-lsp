@@ -10,6 +10,35 @@ Two corrections to the TSV's severities are accepted: `A1/A5/A5-1` is low
 and `A1/S9/S9-3` is medium. With them there are **7 open critical bugs**:
 5 in PR 01, 2 in PR 02.
 
+## State, 17 December 2026
+
+PRs 01 to 11 are merged into `main`. PR 12 is done on
+`fix/audit-12-imports-and-leftovers` and is the last of the plan. What is
+left of the plan's tickets:
+
+| PR | Merged | Left open (see the spec's Status line) |
+|---|---|---|
+| 01 | #231 | the `bench/perf.mjs` run against `main`, left to the maintainer |
+| 02 | #229 | — |
+| 03 | #235 | the `bench/perf.mjs` run against `main`, left to the maintainer |
+| 04 | #234 | tickets 19 and 22 moved to PR 12 (below); the `bench/perf.mjs` run against `main`, left to the maintainer |
+| 05 | #233 | — |
+| 06 | #239 | one choice for the maintainer (user story 23) |
+| 07 | #236 | — (`B1/S5/S5b-5` moved to PR 06 and is fixed there) |
+| 08 | #240 | — |
+| 09 | #241 | — |
+| 10 | #242 | user story 15 in part: a recursive or SPARQL shape is still validated again for each dataset; three timing tests need one run on a quiet machine |
+| 11 | #243 | ticket 19 closed unbuilt; ticket 20 not built (gated, its own PR, decision D8(a)); the duplicate `A1/S2/S2-9` and issue #217 open |
+| 12 | this branch | ticket 20 (the in-round cancel, waits for turbowl#22) and the carried ticket 04/19 (`worker::Latest`, no finding) not built; both move to a later PR |
+
+Next, in this order:
+
+1. **The full benchmark** of `bench/perf.mjs` on an integration branch
+   with every PR merged, against the pre-audit `main` 8d0766c5.
+2. **PR 13, the coverage report** (below).
+3. Later, outside the 12 PRs: 12/20 with 04/19 when turbowl#22 is
+   released, and 11/20 if decision D8(a) builds it.
+
 ## The 12 PRs
 
 | PR | Spec | Tickets | Wave | Bugs | C | H | M | L | Ticket rows | Size of the tickets (S / S-M / M / L / no source) | Source lines, rough |
@@ -63,7 +92,7 @@ PRs of one wave are built at the same time, each on its own branch
 |---|---|---|---|
 | A | 01, 02 | `main` 8d0766c5 | 01: atomic `cli::files::write_back` (signature kept); the document key (`workspace::uri::normalize_uri` keeps query and fragment; `workspace::uri::file_key` is the file without them; **no `DocKey` type**); `Standing` and one active source per file in `Knowledge`; `jsonld::json::path_to`; the frame reader of `server::wire`. 02: one recovery path in `EmbeddedServer` (`web/app/lsp-host.js`); stable `turtle/graph` ids; `WorkerHost` only if its optional ticket 13 is built |
 | B | 03, 04, 05 | A | 03: `syntax::lines`; `Effects` from index merges; `Server::settle_cross_file` and `Workspace::settle_contexts` (the cross-file barrier; **no `workspace::deps` module**); the saved and live state of a `prefixes.ttl`; `data/file-kinds.json` beside `workspace/kinds.rs`. 04: `ClientCaps` (`src/server/caps.rs`); `Layers::set_file`; the display and lint change channels; stored SHACL and reasoning results that follow edits; `worker::Latest` and `knowledge::Mirror` only if tickets 19 and 21 are built. 05: the `vscode` stand-in for Node tests; `test/fixtures/release-targets.json` |
-| C | 06, 07, 08, 09 | A, B | 06: one start-tag scan (`cursor::scan_start_tag`); `tests/completion_oracle.rs`. 07: indexed `Shortener`, `Scope`/`Sweep`, `Knowledge::term_kind`. 08: `EditTransaction`; `tests/fix_oracle.rs`. 09: `verified` rename; `tests/rename_oracle.rs`, `tests/rename_oracle_jsonld.rs` |
+| C | 06, 07, 08, 09 | A, B | 06: one start-tag scan (`rdfxml::xml::raw_attrs`; the plan named `cursor::scan_start_tag`, which PR 06 deleted); `tests/completion_oracle.rs`. 07: indexed `Shortener`, `Scope`/`Sweep`, `Knowledge::term_kind`. 08: `EditTransaction`; `tests/fix_oracle.rs`. 09: `verified` rename; `tests/rename_oracle.rs`, `tests/rename_oracle_jsonld.rs` |
 | D | 10, 11, 12 | A, B, C | 12 merges last: its ticket 19 waits for the merge of PRs 10 and 11 |
 
 Recommended merge order inside a wave (the PR that merges later rebases the
@@ -219,8 +248,9 @@ apart by the order of the tickets, not by a rebase.
 
 ## Coverage
 
-`python3 -I docs/audits/2026-12-15/coverage.py`, last run 16 December 2026
-(exit 0):
+`python3 -I docs/audits/2026-12-15/coverage.py`, last run 17 December 2026
+on PR 12's branch, the last PR (exit 0). PR 10 has 24 tickets: the
+script also counts the 12 rows of the line-count table in its README:
 
 ```text
 all-bugs.tsv: 394 rows = 355 open bugs + 3 fixed by #227 + 34 merged duplicates + 2 heading rows
@@ -235,10 +265,10 @@ all-bugs.tsv: 394 rows = 355 open bugs + 3 fixed by #227 + 34 merged duplicates 
 | 07 | 17 | 33 | 0 | 2 | 18 | 13 | 1 |
 | 08 | 10 | 15 | 0 | 5 | 10 | 0 | 1 |
 | 09 | 16 | 40 | 0 | 9 | 25 | 6 | 5 |
-| 10 | 24 | 43 | 0 | 1 | 28 | 14 | 2 |
+| 10 | 36 | 43 | 0 | 1 | 28 | 14 | 2 |
 | 11 | 21 | 31 | 0 | 2 | 20 | 9 | 5 |
 | 12 | 21 | 29 | 0 | 0 | 21 | 8 | 1 |
-| all | 210 | 355 | 7 | 38 | 227 | 83 | 31 |
+| all | 222 | 355 | 7 | 38 | 227 | 83 | 31 |
 OK: every open bug is in exactly one ticket of one PR; 22 count lines of READMEs and specs agree
 ```
 

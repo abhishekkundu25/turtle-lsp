@@ -160,17 +160,11 @@ impl Workspace {
     /// settings prefixes. A relative namespace resolves against `uri`, as it
     /// does in the file's own analysis.
     pub(crate) fn over_settings(&self, text: &str, uri: &str) -> PrefixMap {
-        let mut map = self.settings_prefixes.clone();
-        let none = PrefixMap::default();
-        let parsed = crate::syntax::parse_with_base(text, &none, Syntax::Turtle, Some(uri));
-        for p in parsed.prefixes {
-            map.insert(p.name, p.iri.to_string());
-        }
-        map
+        over_settings(&self.settings_prefixes, text, uri)
     }
 
     /// The settings prefixes alone.
-    fn settings_only(&mut self) -> Arc<PrefixMap> {
+    pub(crate) fn settings_only(&mut self) -> Arc<PrefixMap> {
         let settings = &self.settings_prefixes;
         self.settings_map
             .get_or_insert_with(|| Arc::new(settings.clone()))
@@ -403,6 +397,18 @@ impl Workspace {
 
 /// The prefixes.ttl on disk that supplies prefixes to files in `dir`
 /// (searching up to the innermost workspace root), if any.
+/// The prefixes the prefixes.ttl text `text` at `uri` declares, over
+/// `settings`: the workspace's prefix files and the imports' read them so.
+pub(crate) fn over_settings(settings: &PrefixMap, text: &str, uri: &str) -> PrefixMap {
+    let mut map = settings.clone();
+    let none = PrefixMap::default();
+    let parsed = crate::syntax::parse_with_base(text, &none, Syntax::Turtle, Some(uri));
+    for p in parsed.prefixes {
+        map.insert(p.name, p.iri.to_string());
+    }
+    map
+}
+
 pub(crate) fn find_prefix_file(roots: &[PathBuf], dir: &Path) -> Option<PathBuf> {
     nearest_dir(roots, dir, |d, in_root| {
         serves(&d.join(PREFIX_FILE), in_root, roots)

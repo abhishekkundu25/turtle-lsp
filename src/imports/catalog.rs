@@ -66,39 +66,77 @@ impl Catalog {
     }
 }
 
-/// The `<uri name="..." uri="..."/>` entries of an XML catalog, with targets
-/// resolved against `dir`. Comments are skipped; anything else is ignored.
+#[cfg(test)]
+thread_local! {
+    /// Bytes of base URLs [`parse_catalog`] made or copied on this thread.
+    static BASE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn base_bytes(base: &Option<url::Url>) {
+    BASE_BYTES.with(|c| c.set(c.get() + base.as_ref().map_or(0, |b| b.as_str().len())));
+}
+
+/// The `<uri name="..." uri="..."/>` entries of an XML catalog (in the OASIS
+/// catalog namespace or in none), with targets resolved against `dir` and
+/// the `xml:base` in scope. Anything else is ignored.
 pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
+    use crate::rdfxml::xml::{Event, Ns, Prolog, Scanner, XML_NS};
+    const CATALOG_NS: &str = "urn:oasis:names:tc:entity:xmlns:xml:catalog";
     let mut out = Vec::new();
-    let base = crate::workspace::file_url_of(dir, true);
-    let mut rest = text;
-    while let Some(i) = rest.find('<') {
-        rest = &rest[i + 1..];
-        if let Some(r) = rest.strip_prefix("!--") {
-            rest = r.find("-->").map_or("", |j| &r[j + 3..]);
-            continue;
-        }
-        let end = tag_end(rest);
-        let tag = &rest[..end];
-        rest = &rest[end..];
-        let Some(attrs) = tag.strip_prefix("uri") else {
-            continue;
+    let prolog = Prolog::read(text);
+    let mut scanner = Scanner::new(text, &prolog);
+    // The base of each open element, innermost last, shared: only an
+    // `xml:base` makes a new one.
+    let mut bases = vec![crate::workspace::file_url_of(dir, true).map(std::rc::Rc::new)];
+    loop {
+        let tag = match scanner.next() {
+            Event::Eof => break,
+            Event::Start(tag) => tag,
+            Event::End(_) => {
+                bases.pop();
+                continue;
+            }
+            _ => continue,
         };
-        if !attrs.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let attrs = attributes(attrs);
-        let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        let (Some(name), Some(uri)) = (get("name"), get("uri")) else {
+        let attr = |ns: Option<&str>, local: &str| {
+            tag.attrs
+                .iter()
+                .find(|a| a.name.ns() == ns && a.name.local() == local)
+                .map(|a| a.value.text.to_string())
+        };
+        let outer = bases.last().cloned().flatten();
+        let base = match attr(Some(XML_NS), "base") {
+            Some(b) => {
+                let made = match outer {
+                    Some(o) => o.join(&b).ok(),
+                    None => url::Url::parse(&b).ok(),
+                };
+                #[cfg(test)]
+                base_bytes(&made);
+                made.map(std::rc::Rc::new)
+            }
+            None => outer,
+        };
+        bases.push(base.clone());
+        let entry = tag.name.local() == "uri"
+            && match &tag.name.ns {
+                Ns::Bound(ns) => &**ns == CATALOG_NS,
+                Ns::Unbound => true,
+                Ns::Unknown => false,
+            };
+        let (true, Some(name), Some(uri)) = (entry, attr(None, "name"), attr(None, "uri")) else {
             continue;
         };
         let target = match url::Url::parse(&uri) {
             Ok(u) if u.scheme() == "file" => file_target(&u, &uri),
             // A one-letter scheme is a Windows drive.
-            Ok(u) if u.scheme().len() > 1 => Some(Target::Url(uri)),
-            _ => match base.as_ref().and_then(|b| b.join(&uri).ok()) {
-                // `//server/share/x.ttl` is a reference to a host.
-                Some(u) if u.scheme() == "file" && names_host(&u).is_some() => {
+            Ok(u) if u.scheme().len() == 1 => Some(Target::File(dir.join(&uri))),
+            Ok(_) => Some(Target::Url(uri)),
+            _ => match base.and_then(|b| b.join(&uri).ok()) {
+                // `//server/share/x.ttl` is a reference to a host; an
+                // `xml:base` may be a web address.
+                Some(u) if u.scheme() != "file" || names_host(&u).is_some() => {
                     Some(Target::Url(u.to_string()))
                 }
                 joined => joined
@@ -122,84 +160,6 @@ fn file_target(u: &url::Url, uri: &str) -> Option<Target> {
         return Some(Target::Url(uri.to_string()));
     }
     crate::workspace::file_path_of(u).map(Target::File)
-}
-
-/// Length of a tag's content up to its closing `>` (quotes respected).
-fn tag_end(s: &str) -> usize {
-    let mut quote = None;
-    for (i, c) in s.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if q == c => quote = None,
-            (None, '>') => return i,
-            _ => {}
-        }
-    }
-    s.len()
-}
-
-/// `name="value"` pairs of a tag, values unescaped.
-fn attributes(s: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = s;
-    loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
-        let Some(eq) = rest.find('=') else { break };
-        let name = rest[..eq].trim().to_string();
-        let after = rest[eq + 1..].trim_start();
-        let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else {
-            break;
-        };
-        let Some(close) = after[1..].find(q) else {
-            break;
-        };
-        out.push((name, unescape(&after[1..1 + close])));
-        rest = &after[close + 2..];
-    }
-    out
-}
-
-fn unescape(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|&e| e <= 10) else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let entity = &rest[1..end];
-        let c = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => entity
-                .strip_prefix("#x")
-                .map(|h| u32::from_str_radix(h, 16))
-                .or_else(|| entity.strip_prefix('#').map(str::parse::<u32>))
-                .and_then(Result::ok)
-                .and_then(char::from_u32),
-        };
-        match c {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 #[cfg(test)]
@@ -236,6 +196,114 @@ mod tests {
         ] {
             let _ = parse_catalog(s, dir);
         }
-        assert_eq!(unescape("a&lt;b&#65;&#x42;&bogus;"), "a<bAB&bogus;");
+    }
+
+    fn dir() -> &'static Path {
+        Path::new(if cfg!(windows) { "C:\\p\\q" } else { "/p/q" })
+    }
+
+    #[test]
+    fn a_prefixed_catalog_entry_maps_like_one_in_the_default_namespace() {
+        let xml = r#"<cat:catalog xmlns:cat="urn:oasis:names:tc:entity:xmlns:xml:catalog"><cat:uri name="urn:book" uri="book.xml"/></cat:catalog>"#;
+        assert_eq!(
+            parse_catalog(xml, dir()),
+            [("urn:book".to_string(), Target::File(dir().join("book.xml")))]
+        );
+    }
+
+    #[test]
+    fn xml_base_on_catalog_group_and_uri_rebases_relative_uris() {
+        let xml = r#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" xml:base="">
+  <group xml:base=".lib/">
+    <uri name="http://ex.com/j" uri="j.jsonld"/>
+    <uri name="http://ex.com/k" uri="k.ttl" xml:base="https://mirror.example.com/o/"/>
+  </group>
+  <uri name="http://ex.com/l" uri="l.ttl"/>
+</catalog>"#;
+        assert_eq!(
+            parse_catalog(xml, dir()),
+            [
+                (
+                    "http://ex.com/j".to_string(),
+                    Target::File(dir().join(".lib").join("j.jsonld"))
+                ),
+                (
+                    "http://ex.com/k".to_string(),
+                    Target::Url("https://mirror.example.com/o/k.ttl".into())
+                ),
+                (
+                    "http://ex.com/l".to_string(),
+                    Target::File(dir().join("l.ttl"))
+                ),
+            ]
+        );
+    }
+
+    /// Neon review of PR 12, finding 3: a Windows drive path is a file, not
+    /// a URL with the scheme `c`.
+    #[test]
+    fn a_windows_drive_path_is_a_file() {
+        for uri in [r"C:\ws\a.ttl", "C:/ws/a.ttl"] {
+            let xml = format!(r#"<catalog><uri name="http://ex.com/a" uri="{uri}"/></catalog>"#);
+            let want = Target::File(dir().join(uri));
+            assert_eq!(
+                parse_catalog(&xml, dir()),
+                [("http://ex.com/a".into(), want)]
+            );
+        }
+    }
+
+    /// Neon review of PR 12, finding 3: an absolute `xml:base` holds where
+    /// the catalog's folder has no URL (a relative one).
+    #[test]
+    fn an_absolute_xml_base_needs_no_folder_url() {
+        let xml = r#"<catalog xml:base="https://mirror.example.com/o/"><uri name="http://ex.com/k" uri="k.ttl"/></catalog>"#;
+        let want = Target::Url("https://mirror.example.com/o/k.ttl".into());
+        assert_eq!(
+            parse_catalog(xml, Path::new("rel")),
+            [("http://ex.com/k".into(), want)]
+        );
+    }
+
+    /// Under a long `xml:base`, an element costs what it holds, not the
+    /// base again: twice the base and twice the elements, at most twice
+    /// the work (the chaos test's "long base" OWL/XML document took 5 to 7
+    /// times PR 11's time in `parse_catalog`).
+    #[test]
+    fn a_long_xml_base_is_not_copied_for_each_element() {
+        let work = |n: usize| {
+            let xml = format!(
+                r#"<catalog xml:base="http://ex.com/{}/">{}<uri name="http://ex.com/a" uri="a.ttl"/></catalog>"#,
+                "a".repeat(n),
+                "<group/>".repeat(n)
+            );
+            BASE_BYTES.with(|c| c.set(0));
+            assert_eq!(parse_catalog(&xml, dir()).len(), 1);
+            BASE_BYTES.with(|c| c.get())
+        };
+        let (small, big) = (work(2_000), work(4_000));
+        assert!(big as f64 <= 2.05 * small as f64, "{small} then {big}");
+    }
+
+    #[test]
+    fn every_spelling_of_a_catalog_maps_the_same() {
+        let plain = r#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="http://ex.com/a&amp;b" uri="a.ttl"/><uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></catalog>"#;
+        let want = parse_catalog(plain, dir());
+        assert_eq!(want.len(), 2, "{want:?}");
+        for xml in [
+            r#"<c:catalog xmlns:c="urn:oasis:names:tc:entity:xmlns:xml:catalog"><c:uri name="http://ex.com/a&amp;b" uri="a.ttl"/><c:uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></c:catalog>"#,
+            r#"<catalog><uri name="http://ex.com/a&amp;b" uri="a.ttl"/><uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></catalog>"#,
+            r#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><group><uri name="http://ex.com/a&amp;b" uri="a.ttl"/></group><!-- <uri name="x" uri="y"/> --><uri name="http://ex.com/c" uri="https://mirror.example.com/c.ttl"/></catalog>"#,
+            "<!DOCTYPE catalog [<!ENTITY m 'https://mirror.example.com/'>]>\n<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\"><uri name=\"http://ex.com/a&#38;b\" uri=\"a.ttl\"/><uri name=\"http://ex.com/c\" uri=\"&m;c.ttl\"/></catalog>",
+            &format!("\u{feff}{plain}"),
+            &format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!DOCTYPE catalog PUBLIC \"-//OASIS//DTD XML Catalogs V1.1//EN\" \"http://www.oasis-open.org/committees/entity/release/1.1/catalog.dtd\">\n{plain}"
+            ),
+        ] {
+            assert_eq!(parse_catalog(xml, dir()), want, "{xml}");
+        }
+        // A `uri` in another namespace is no catalog entry.
+        let other = r#"<catalog xmlns:x="http://example.org/x"><x:uri name="http://ex.com/a" uri="a.ttl"/></catalog>"#;
+        assert_eq!(parse_catalog(other, dir()), []);
     }
 }

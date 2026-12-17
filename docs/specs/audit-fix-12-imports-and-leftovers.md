@@ -1,6 +1,12 @@
 # Audit fix 12: imports, and the leftovers
 
-Status: planned. Tickets:
+Status: tickets 01-19 and the close-out (21) done on
+`fix/audit-12-imports-and-leftovers`; the 29 findings and the duplicate
+`A1/A5/A5-5` are closed. Ticket 20 (the in-round cancel) and the carried
+ticket 04/19 (`worker::Latest`) are not built and move to a later PR:
+turbowl#22 is not released, and 04/19 closes no finding. The departures,
+what ticket 17 found, the follow-ups, the checks and the benchmark
+against `main` are in the tickets README:
 [../tickets/audit-fix-12-imports-and-leftovers/](../tickets/audit-fix-12-imports-and-leftovers/README.md).
 PR 12 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation

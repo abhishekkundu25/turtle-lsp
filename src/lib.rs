@@ -50,7 +50,6 @@
 //! use turtle_lsp::batch::analyse as _; // tests, web/engine
 //! use turtle_lsp::batch::fix_all as _; // tests, web/engine
 //! use turtle_lsp::batch::query as _; // web/engine
-//! use turtle_lsp::cli::USAGE as _; // main
 //! use turtle_lsp::cli::run as _; // main
 //! use turtle_lsp::clock::Instant as _; // web/engine
 //! use turtle_lsp::clock::elapsed as _; // examples, tests
@@ -76,7 +75,6 @@
 //! use turtle_lsp::features::navigation::rename as _; // tests
 //! use turtle_lsp::features::navigation::type_definition as _; // tests
 //! use turtle_lsp::features::quickfix::code_actions as _; // tests
-//! use turtle_lsp::features::refactor::apply as _; // tests
 //! use turtle_lsp::features::refactor::code_actions as _; // tests
 //! use turtle_lsp::features::refactor::edits_of as _; // tests
 //! use turtle_lsp::features::semantic::full as _; // tests
@@ -242,6 +240,20 @@ mod boundaries {
         ("src/syntax/", "syntax"),
         ("src/sparql/lexer.rs", "syntax"),
         ("src/sparql/spargebra_input.rs", LIBRARIES),
+        ("src/sparql/structure.rs", "syntax sparql::lexer"),
+        (
+            "src/sparql/validate.rs",
+            "syntax sparql::lexer sparql::spargebra_input",
+        ),
+        (
+            "src/sparql/diagnostics.rs",
+            "syntax sparql::lexer sparql::spargebra_input sparql::structure sparql::validate \
+             sparql::Diagnostic sparql::Level sparql::PrefixDecl sparql::VarRole",
+        ),
+        (
+            "src/sparql/format.rs",
+            "syntax layout sparql::lexer sparql::spargebra_input sparql::Document",
+        ),
         ("src/rdf/", LIBRARIES),
         ("src/shacl/", LIBRARIES),
         ("src/rdfxml/", "syntax rdfxml"),

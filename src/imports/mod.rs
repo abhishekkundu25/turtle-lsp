@@ -37,6 +37,8 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::features::diagnostics::SOURCE;
+use crate::features::quickfix::FixData;
+use crate::jsonld::loader::is_web;
 use crate::knowledge::{DocFacts, Knowledge, Source};
 use crate::syntax::{self, Iri, Node, PrefixMap};
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,6 +55,7 @@ use lsp_types::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -69,7 +72,7 @@ const KEY_PREFIX: &str = "import:";
 /// on its unresolved-import diagnostic.
 pub(crate) const FETCH_COMMAND: &str = "turtle.fetchImport";
 /// The code of the diagnostic on an import that is not loaded.
-const UNRESOLVED: &str = "unresolved-import";
+pub(crate) const UNRESOLVED: &str = "unresolved-import";
 /// The code of the diagnostic on an import with an error in it.
 const TRUNCATED: &str = "import-truncated";
 
@@ -102,13 +105,16 @@ struct Request {
     /// Fetch from loopback, private and other internal addresses too (see
     /// `fetch::ALLOW_PRIVATE_ENV`).
     allow_private: bool,
+    /// The settings prefixes: under a workspace file's prefixes.ttl, the
+    /// prefixes a Turtle or TriG file it imports reads.
+    prefixes: Arc<PrefixMap>,
 }
 
 struct Job {
     generation: u64,
     req: Request,
-    /// An import to fetch again now, even if fetching it failed lately.
-    refetch: Option<String>,
+    /// Imports to fetch again now, even if fetching them failed lately.
+    refetch: Vec<String>,
 }
 
 /// One loaded ontology.
@@ -127,6 +133,9 @@ pub(crate) struct Done {
     /// The workspace files the imports were read from, or failed to be
     /// read from (canonical): see [`imports_file`].
     files: FxHashSet<PathBuf>,
+    /// The unresolved imports the Fetch command can load (12-D), by `norm`:
+    /// the URL a catalog maps them to, or their IRI, is a web address.
+    fetchable: FxHashSet<String>,
 }
 
 /// What one workspace document says about ontologies.
@@ -176,6 +185,15 @@ pub(crate) fn unloaded_note(iri: &str) -> String {
     )
 }
 
+/// Of `imports` (none loaded), those Fetch can load when no catalog is read:
+/// the web addresses. The browser fetches them itself.
+fn web_imports<'i>(imports: impl Iterator<Item = &'i String>) -> FxHashSet<String> {
+    imports
+        .filter(|i| is_web(without_fragment(i)))
+        .map(|i| norm(i).to_string())
+        .collect()
+}
+
 /// The workspace's imports that stay unresolved when nothing can be loaded
 /// (the browser build): every `owl:imports` no workspace document declares
 /// as its ontology or version IRI, sorted. What [`Imports::unresolved`]
@@ -221,7 +239,12 @@ impl Resolved {
 /// Resolve the imports of the workspace documents in `k` as the server's
 /// background thread does (workspace, catalogs under `roots`, the import
 /// cache, then the network if `network`), but now and on this thread.
-pub(crate) fn resolve_now(k: &Knowledge, roots: &[PathBuf], network: bool) -> Resolved {
+pub(crate) fn resolve_now(
+    k: &Knowledge,
+    roots: &[PathBuf],
+    network: bool,
+    prefixes: &PrefixMap,
+) -> Resolved {
     let (mut imports, mut local) = (BTreeSet::new(), BTreeSet::new());
     for (_, _, a) in k.docs().filter(|(_, src, _)| *src != Source::External) {
         let d = doc_onto(a);
@@ -241,8 +264,9 @@ pub(crate) fn resolve_now(k: &Knowledge, roots: &[PathBuf], network: bool) -> Re
             network,
             fetch: Vec::new(),
             allow_private: allow_private_hosts(),
+            prefixes: Arc::new(prefixes.clone()),
         },
-        refetch: None,
+        refetch: Vec::new(),
     };
     let Some(done) = resolve(&job, &mut Memo::default(), &|| false) else {
         return Resolved::default();
@@ -285,11 +309,14 @@ pub(crate) struct Imports {
     /// The generation of the last answer taken (see [`Imports::busy`]).
     answered: u64,
     last: Option<Request>,
-    /// Knowledge generation and network setting the last request was built from.
-    seen: Option<(u64, bool)>,
+    /// Knowledge generation, network setting and settings prefixes the last
+    /// request was built from.
+    seen: Option<(u64, bool, Arc<PrefixMap>)>,
     status: FxHashMap<String, Status>,
     /// See [`Done::files`].
     files: FxHashSet<PathBuf>,
+    /// See [`Done::fetchable`].
+    fetchable: FxHashSet<String>,
     /// External source keys registered with the knowledge index.
     registered: FxHashSet<String>,
     /// Workspace URI -> its analysis when [`DocOnto`] was computed.
@@ -300,7 +327,10 @@ pub(crate) struct Imports {
     /// Imports the user asked to fetch this session.
     fetch: BTreeSet<String>,
     /// For the next job: see [`Job::refetch`].
-    refetch: Option<String>,
+    refetch: Vec<String>,
+    /// The newest generation, shared with the worker: it stops a pass that
+    /// is no longer wanted between two imports.
+    latest: Arc<AtomicU64>,
 }
 
 impl Default for Imports {
@@ -330,6 +360,7 @@ impl Imports {
             seen: None,
             status: FxHashMap::default(),
             files: FxHashSet::default(),
+            fetchable: FxHashSet::default(),
             registered: FxHashSet::default(),
             per_doc: FxHashMap::default(),
             cache: match spawn {
@@ -338,7 +369,8 @@ impl Imports {
             },
             allow_private: allow_private_hosts(),
             fetch: BTreeSet::new(),
-            refetch: None,
+            refetch: Vec::new(),
+            latest: Arc::default(),
         }
     }
 
@@ -391,8 +423,14 @@ impl Imports {
     /// Look at the workspace's imports and start resolving them if they (or
     /// the setting) changed. Cheap when nothing did. With no imports at all
     /// the answer is immediate and returned.
-    pub(crate) fn sync(&mut self, k: &Knowledge, roots: &[PathBuf], network: bool) -> Option<Done> {
-        let seen = Some((k.generation(), network));
+    pub(crate) fn sync(
+        &mut self,
+        k: &Knowledge,
+        roots: &[PathBuf],
+        network: bool,
+        prefixes: Arc<PrefixMap>,
+    ) -> Option<Done> {
+        let seen = Some((k.generation(), network, prefixes.clone()));
         if self.seen == seen {
             return None;
         }
@@ -441,11 +479,13 @@ impl Imports {
             network,
             fetch: self.fetch.iter().cloned().collect(),
             allow_private: self.allow_private,
+            prefixes,
         };
         if self.last.as_ref() == Some(&req) {
             return None;
         }
         self.generation += 1;
+        self.latest.store(self.generation, Ordering::Relaxed);
         let empty = req.imports.is_empty();
         self.last = Some(req.clone());
         if empty {
@@ -454,6 +494,7 @@ impl Imports {
                 status: vec![],
                 loaded: vec![],
                 files: FxHashSet::default(),
+                fetchable: FxHashSet::default(),
             });
         }
         if self.spawn == Spawn::Inline {
@@ -470,25 +511,28 @@ impl Imports {
                     (i.clone(), st)
                 })
                 .collect();
+            let unloaded = req.imports.iter().filter(|i| !local.contains(norm(i)));
             return Some(Done {
                 generation: self.generation,
                 status,
                 loaded: vec![],
                 files: FxHashSet::default(),
+                fetchable: web_imports(unloaded),
             });
         }
         let job = Job {
             generation: self.generation,
             req,
-            refetch: self.refetch.take(),
+            refetch: std::mem::take(&mut self.refetch),
         };
         if self.jobs.is_none() {
             let (tx, rx) = unbounded();
             let (out, results) = unbounded();
+            let latest = self.latest.clone();
             let started = self.spawn.run(
                 "turtle-lsp-imports",
                 16 << 20,
-                move || worker(rx, out),
+                move || worker(rx, out, latest),
                 |_| {},
             );
             if started.is_err() {
@@ -519,7 +563,7 @@ impl Imports {
     /// [`Imports::sync`] even if it failed a moment ago.
     pub(crate) fn fetch(&mut self, iri: &str) {
         self.fetch.insert(iri.to_string());
-        self.refetch = Some(iri.to_string());
+        self.refetch.push(iri.to_string());
         self.last = None;
         self.seen = None;
     }
@@ -557,7 +601,16 @@ impl Imports {
             self.files = done.files;
             changed = true;
         }
+        if done.fetchable != self.fetchable {
+            self.fetchable = done.fetchable;
+            changed = true;
+        }
         changed
+    }
+
+    /// See [`Done::fetchable`].
+    pub(crate) fn fetchable(&self) -> &FxHashSet<String> {
+        &self.fetchable
     }
 
     /// The workspace files the imports are read from ([`imports_file`]).
@@ -571,13 +624,22 @@ impl Imports {
     }
 }
 
+/// Whether `iri` is in a [`Done::fetchable`] set.
+pub(crate) fn fetchable_in(set: &FxHashSet<String>, iri: &str) -> bool {
+    set.contains(norm(iri))
+}
+
 /// Diagnostics on the imports of `a`: information on one not loaded
 /// (`unresolved-import`), a warning on one with an error in it
-/// (`import-truncated`). The status of each import is looked up by `status`.
+/// (`import-truncated`). The status of each import is looked up by `status`;
+/// an unresolved one is marked with whether `fetchable` says Fetch can load
+/// it ([`FixData::Fetch`](crate::features::quickfix::FixData)), when it is
+/// or its IRI is a web address.
 pub fn diagnostics_with<'s>(
     a: &Analysis,
     enc: Encoding,
     status: impl Fn(&str) -> Option<&'s Status>,
+    fetchable: impl Fn(&str) -> bool,
 ) -> Vec<Diagnostic> {
     // A document with no `owl:imports` written has no import triple, but
     // in a syntax that writes the keyword `Import`.
@@ -596,14 +658,21 @@ pub fn diagnostics_with<'s>(
                 Status::Truncated(_, m) => (DiagnosticSeverity::WARNING, TRUNCATED, m),
                 Status::Local | Status::Loaded(_) => return None,
             };
-            Some(Diagnostic {
+            let mut d = Diagnostic {
                 range: a.range(enc, t.o_span),
                 severity: Some(severity),
                 code: Some(NumberOrString::String(code.into())),
                 source: Some(SOURCE.to_string()),
                 message: message.clone(),
                 ..Default::default()
-            })
+            };
+            if code == UNRESOLVED
+                && let fetch = fetchable(o)
+                && (fetch || is_web(without_fragment(o)))
+            {
+                FixData::Fetch { fetch }.attach(&mut d);
+            }
+            Some(d)
         })
         .collect()
 }
@@ -615,8 +684,9 @@ thread_local! {
     static FETCH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// "Fetch <iri> and cache it" quick fixes for the unresolved web imports among
-/// the diagnostics of `params`; each runs [`FETCH_COMMAND`].
+/// "Fetch <iri> and cache it" quick fixes for the unresolved imports among the
+/// diagnostics of `params` that are web IRIs or marked fetchable (an import a
+/// catalog maps to a web URL); each runs [`FETCH_COMMAND`].
 pub(crate) fn fetch_actions(
     a: &Analysis,
     enc: Encoding,
@@ -653,7 +723,12 @@ pub(crate) fn fetch_actions(
         let Some(&iri) = imports.get(&d.range) else {
             continue;
         };
-        if !(iri.starts_with("http://") || iri.starts_with("https://")) {
+        // A client may send the diagnostic back without its mark.
+        let fetch = match FixData::of(d) {
+            Some(FixData::Fetch { fetch }) => fetch,
+            _ => is_web(without_fragment(&iri)),
+        };
+        if !fetch {
             continue;
         }
         out.push(CodeActionOrCommand::CodeAction(CodeAction {
@@ -724,7 +799,7 @@ pub use catalog::parse_catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use load::fs_policy;
 pub use load::sniff;
-pub(crate) use load::{fs_policy_path, is_network_path};
+pub(crate) use load::{fs_policy_path, is_network_path, jsonld_copy_base};
 pub use ntriples::{functional_to_ntriples, owl_xml_to_ntriples, rdf_xml_to_ntriples};
 
 /// Whether web fetches may reach internal addresses: set by the environment
@@ -817,9 +892,7 @@ mod tests {
         );
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Local;
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &missing } else { &ok })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &missing } else { &ok }));
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::INFORMATION));
         assert_eq!(d[0].range.start.character, 31);
@@ -835,9 +908,7 @@ mod tests {
         assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Loaded("/w/y.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &missing } else { &ok })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &missing } else { &ok }));
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].code, Some(NumberOrString::String(UNRESOLVED.into())));
         assert_eq!(
@@ -861,7 +932,7 @@ mod tests {
         let missing = Status::Unresolved("nope".into());
         let part = Status::Truncated("/w/y.owl".into(), "cut".into());
         let ok = Status::Loaded("/w/z.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
+        let d = diagnostics_of(&a, |i| {
             Some(match i.as_bytes().last() {
                 Some(b'x') => &missing,
                 Some(b'y') => &part,
@@ -904,9 +975,7 @@ mod tests {
         let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
         let part = Status::Truncated("/w/x.owl".into(), "cut".into());
         let whole = Status::Loaded("/w/y.owl".into());
-        let d = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('x') { &part } else { &whole })
-        });
+        let d = diagnostics_of(&a, |i| Some(if i.ends_with('x') { &part } else { &whole }));
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(d[0].code, Some(NumberOrString::String(TRUNCATED.into())));
@@ -927,6 +996,14 @@ mod tests {
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
     }
 
+    /// [`diagnostics_with`] in UTF-16, with nothing marked fetchable.
+    fn diagnostics_of<'s>(
+        a: &Analysis,
+        status: impl Fn(&str) -> Option<&'s Status>,
+    ) -> Vec<Diagnostic> {
+        diagnostics_with(a, Encoding::Utf16, status, |i| is_web(without_fragment(i)))
+    }
+
     #[test]
     fn fetch_actions_are_offered_on_unresolved_web_imports() {
         let text = format!(
@@ -940,9 +1017,7 @@ mod tests {
         );
         let missing = Status::Unresolved("nope".into());
         let ok = Status::Local;
-        let diags = diagnostics_with(&a, Encoding::Utf16, |i| {
-            Some(if i.ends_with('z') { &ok } else { &missing })
-        });
+        let diags = diagnostics_of(&a, |i| Some(if i.ends_with('z') { &ok } else { &missing }));
         assert_eq!(diags.len(), 2);
         let mut params = CodeActionParams {
             text_document: lsp_types::TextDocumentIdentifier {
@@ -988,6 +1063,31 @@ mod tests {
         assert!(fetch_actions(&a, Encoding::Utf16, &params).is_empty());
     }
 
+    /// Neon review of PR 12, finding 8: a web IRI that a catalog maps to a
+    /// missing local file is no Fetch: the catalog's file is what loads.
+    #[test]
+    fn no_fetch_for_a_web_import_that_a_catalog_maps_to_a_file() {
+        let text = format!("<http://ex.com/me> <{OWL_IMPORTS}> <http://ex.com/x> .\n");
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        let missing = Status::Unresolved("the catalog's file is missing".into());
+        let diags = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing), |_| false);
+        assert_eq!(diags.len(), 1);
+        let params = CodeActionParams {
+            text_document: lsp_types::TextDocumentIdentifier {
+                uri: "file:///d.ttl".parse().unwrap(),
+            },
+            range: lsp_types::Range::default(),
+            context: lsp_types::CodeActionContext {
+                diagnostics: diags,
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let got = fetch_actions(&a, Encoding::Utf16, &params);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
     /// B2/T7/b2-T7-14: one code-action request with the diagnostics of N
     /// unresolved web imports does work in proportion to N: each diagnostic
     /// is looked up among the imports, not searched for from the first
@@ -1008,7 +1108,7 @@ mod tests {
                 Arc::new(PrefixMap::default()),
                 false,
             );
-            let diagnostics = diagnostics_with(&a, Encoding::Utf16, |_| Some(&missing));
+            let diagnostics = diagnostics_of(&a, |_| Some(&missing));
             assert_eq!(diagnostics.len(), n);
             let params = CodeActionParams {
                 text_document: lsp_types::TextDocumentIdentifier {
@@ -1052,21 +1152,29 @@ mod tests {
         );
         let mut imports = Imports::new();
         imports.cache = None;
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         let g = imports.generation;
         imports.fetch("http://ex.com/other");
         imports.fetch("http://ex.com/other");
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         assert_eq!(imports.generation, g + 1);
         assert_eq!(
             imports.last.as_ref().unwrap().fetch,
             ["http://ex.com/other"]
         );
-        assert!(imports.refetch.is_none());
+        assert!(imports.refetch.is_empty());
         // Asking again sends another job, though the request is the same.
         imports.fetch("http://ex.com/other");
-        imports.sync(&k, &[], false);
+        imports.sync(&k, &[], false, Arc::default());
         assert_eq!(imports.generation, g + 2);
+        // So do other settings prefixes.
+        let prefixes: PrefixMap = [("ex".into(), "http://ex.com/".into())]
+            .into_iter()
+            .collect();
+        imports.sync(&k, &[], false, Arc::new(prefixes.clone()));
+        assert_eq!(imports.generation, g + 3);
+        assert!(imports.sync(&k, &[], false, Arc::new(prefixes)).is_none());
+        assert_eq!(imports.generation, g + 3);
     }
 
     /// Knowledge with one document importing each of `iris`.
@@ -1100,7 +1208,7 @@ mod tests {
         let mut k = importing(&["http://ex.com/turtle-lsp-test-panic"]);
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert!(imports.busy());
         let done = imports
             .results()
@@ -1118,7 +1226,7 @@ mod tests {
         // The same worker answers the next pass.
         let k = importing(&["http://ex.com/other"]);
         imports.retry();
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let done = imports
             .results()
             .recv_timeout(Duration::from_secs(10))
@@ -1138,7 +1246,7 @@ mod tests {
         imports.cache = None;
         // Nothing runs yet: a disconnected channel answers nothing.
         assert!(imports.received(Err(RecvError)).is_none());
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert!(imports.busy());
         // The worker is gone before it answered (here: we stop listening).
         let done = imports.received(Err(RecvError)).expect("the pass ends");
@@ -1156,7 +1264,7 @@ mod tests {
         // A change of the imports starts a new worker, which answers.
         let k = importing(&["http://ex.com/lost", "http://ex.com/new"]);
         imports.retry();
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let done = imports
             .results()
             .recv_timeout(Duration::from_secs(10))
@@ -1178,14 +1286,14 @@ mod tests {
         );
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(req.imports, ["http://ex.com/me#", "http://ex.com/other"]);
         assert_eq!(req.local, ["http://ex.com/me", "http://ex.com/me/1.0"]);
         // Nothing changed: no new job.
         let g = imports.generation;
         imports.seen = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         assert_eq!(imports.generation, g);
         let done = imports
             .results()
@@ -1199,7 +1307,7 @@ mod tests {
         ));
         // Without imports the answer is immediate.
         k.remove("file:///a.ttl");
-        let done = imports.sync(&k, &[], false).unwrap();
+        let done = imports.sync(&k, &[], false, Arc::default()).unwrap();
         assert!(imports.apply(done, &mut k));
         assert!(imports.status("http://ex.com/other").is_none());
     }
@@ -1221,7 +1329,7 @@ mod tests {
         }
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(req.imports, ["http://ex.com/absent", "http://ex.com/lib"]);
         assert_eq!(req.local, ["http://ex.com/lib", "http://ex.com/lib/1.0"]);
@@ -1249,7 +1357,7 @@ mod tests {
         }
         let mut imports = Imports::new();
         imports.cache = None;
-        assert!(imports.sync(&k, &[], false).is_none());
+        assert!(imports.sync(&k, &[], false, Arc::default()).is_none());
         let req = imports.last.clone().unwrap();
         assert_eq!(
             req.imports,
@@ -1260,5 +1368,21 @@ mod tests {
             ]
         );
         assert_eq!(req.local, ["http://ex.com/lib", "http://ex.com/lib/1.0"]);
+    }
+
+    /// The browser loads nothing, and fetches a web import itself: Fetch
+    /// stays offered there (Neon review of PR 12, finding 8).
+    #[test]
+    fn in_the_browser_fetch_can_load_the_web_imports() {
+        let mut k = Knowledge::default();
+        let text =
+            format!("<http://ex.com/app> <{OWL_IMPORTS}> <https://ex.com/o#>, <urn:x:y> .\n");
+        let a = Analysis::new("file:///app.ttl".into(), &text, Arc::default(), false);
+        k.set("file:///app.ttl", Source::Disk, Arc::new(a));
+        let mut imports = Imports::with_spawn(Spawn::Inline);
+        let done = imports.sync(&k, &[], false, Arc::default()).unwrap();
+        assert_eq!(done.status.len(), 2, "{:?}", done.status);
+        assert!(fetchable_in(&done.fetchable, "https://ex.com/o#"));
+        assert!(!fetchable_in(&done.fetchable, "urn:x:y"));
     }
 }

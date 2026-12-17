@@ -16,7 +16,7 @@ use crate::knowledge::Knowledge;
 use crate::shacl::sparql::{Role, restrictions};
 use crate::shacl::vocab;
 use crate::sparql::lexer::{self, Token, TokenKind};
-use crate::sparql::spargebra_input::text_for_spargebra;
+use crate::sparql::spargebra_input::{parser_with, text_for_spargebra};
 use crate::sparql::validate::{self, ErrorAt, ErrorKind};
 use crate::syntax::{Node, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -68,12 +68,13 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
             continue;
         };
         let value = lit.value;
-        let mut parser = SparqlParser::new();
-        for (name, ns) in qs.prefixes(&t.s, t.o_span.start) {
-            if let Ok(next) = parser.clone().with_prefix(&name, &ns) {
-                parser = next;
-            }
-        }
+        // A prefix whose namespace SPARQL refuses is left unbound.
+        let prefixes: Vec<(String, String)> =
+            qs.prefixes(&t.s, t.o_span.start).into_iter().collect();
+        let (parser, _) = parser_with(
+            None,
+            prefixes.iter().map(|(n, ns)| (n.as_str(), ns.as_str())),
+        );
         let tokens = lexer::tokenize(value);
         if let Some((_, why)) = lexer::too_complex(value, &tokens) {
             push(out, lit.span, SYNTAX, why);

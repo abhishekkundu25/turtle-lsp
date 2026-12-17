@@ -30,6 +30,9 @@ pub(crate) struct DiagnosticInputs<'a> {
     /// The status of each `owl:imports` target by IRI; an import without one
     /// is not reported.
     pub(crate) import_status: &'a dyn Fn(&str) -> Option<&'a Status>,
+    /// Whether the Fetch command can load an unresolved import
+    /// ([`imports::fetchable_in`]).
+    pub(crate) import_fetchable: &'a dyn Fn(&str) -> bool,
     /// Whether an import of a workspace document is read from the document
     /// at this URI ([`imports::imports_file`]). Its `unsupported-syntax` is
     /// an error then, and a warning when nothing imports it.
@@ -57,6 +60,7 @@ impl<'a> DiagnosticInputs<'a> {
         DiagnosticInputs {
             settings,
             import_status: &no_status,
+            import_fetchable: &|_| false,
             imported: &|_| false,
             shacl: &[],
             reasoning: &[],
@@ -123,9 +127,12 @@ fn compose(
     }
     if let Doc::Rdf(a) = doc {
         soften_unsupported(&mut out, || (inputs.imported)(&a.uri));
-        out.extend(imports::diagnostics_with(a, enc, |iri| {
-            (inputs.import_status)(iri)
-        }));
+        out.extend(imports::diagnostics_with(
+            a,
+            enc,
+            |iri| (inputs.import_status)(iri),
+            |iri| (inputs.import_fetchable)(iri),
+        ));
     }
     out.extend(inputs.shacl.iter().cloned());
     out.extend(inputs.reasoning.iter().cloned());

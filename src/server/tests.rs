@@ -2855,3 +2855,91 @@ fn every_request_that_reads_other_files_settles_first() {
         }
     }
 }
+
+/// The request sweep of `tests/chaos.rs` asks every method of its table
+/// `SERVER_METHODS`: every method of the request match in
+/// [`Server::request`] and every extension request must be in it, so a new
+/// request is swept from the day it is added.
+#[test]
+fn the_chaos_sweep_asks_every_request_the_server_answers() {
+    use lsp_types::request::*;
+    let chaos = include_str!("../../tests/chaos.rs");
+    let table = chaos
+        .split_once("const SERVER_METHODS: &[&str] = &[")
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .expect("the table in tests/chaos.rs")
+        .0;
+    let swept: Vec<&str> = table
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('"')?.split_once('"'))
+        .map(|(m, _)| m)
+        .collect();
+    // The type names the request match names, as `T::METHOD`.
+    let source = include_str!("../server.rs");
+    let arms = source
+        .split_once("let answer = match req.method.as_str() {")
+        .and_then(|(_, rest)| rest.split_once("m if extensions::handles(m)"))
+        .expect("the request match in src/server.rs")
+        .0;
+    let names: Vec<&str> = arms
+        .split("::METHOD")
+        .filter_map(|piece| {
+            let start = piece.rfind(|c: char| !c.is_alphanumeric() && c != '_')? + 1;
+            Some(&piece[start..]).filter(|n| !n.is_empty())
+        })
+        .collect();
+    macro_rules! method_of {
+        ($name:expr, $($t:ident),*) => {
+            match $name {
+                $(stringify!($t) => <$t as Request>::METHOD,)*
+                other => panic!("add {other} to this test's list of request types"),
+            }
+        };
+    }
+    let mut known: Vec<String> = names
+        .iter()
+        .map(|n| {
+            method_of!(
+                *n,
+                Completion,
+                ResolveCompletionItem,
+                HoverRequest,
+                GotoDefinition,
+                GotoTypeDefinition,
+                GotoImplementation,
+                References,
+                DocumentHighlightRequest,
+                PrepareRenameRequest,
+                Rename,
+                DocumentSymbolRequest,
+                WorkspaceSymbolRequest,
+                FoldingRangeRequest,
+                DocumentDiagnosticRequest,
+                CodeActionRequest,
+                ExecuteCommand,
+                CodeActionResolveRequest,
+                Formatting,
+                TypeHierarchyPrepare,
+                TypeHierarchySupertypes,
+                TypeHierarchySubtypes,
+                SemanticTokensFullRequest,
+                SemanticTokensRangeRequest,
+                InlayHintRequest,
+                CodeLensRequest,
+                CodeLensResolve
+            )
+            .to_string()
+        })
+        .collect();
+    assert!(known.len() > 20, "{names:?}");
+    let extensions = crate::extensions::capabilities();
+    known.extend(extensions.as_object().expect("by method").keys().cloned());
+    let missing: Vec<&String> = known
+        .iter()
+        .filter(|m| !swept.contains(&m.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "not in SERVER_METHODS of tests/chaos.rs: {missing:?}"
+    );
+}

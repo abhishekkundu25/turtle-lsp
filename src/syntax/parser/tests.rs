@@ -175,6 +175,27 @@ fn rdf12_syntax() {
 }
 
 #[test]
+fn an_anonymous_reifier_is_a_blank_node() {
+    for src in [
+        "@prefix ex: <http://e/> .\nex:s ex:p ex:o ~ [] .\n",
+        "@prefix ex: <http://e/> .\nex:a ex:b << ex:s ex:p ex:o ~ [] >> .\n",
+    ] {
+        let r = p(src);
+        assert!(r.errors.is_empty(), "{src}: {:?}", r.errors);
+        let reifies: Vec<_> = r
+            .triples
+            .iter()
+            .filter(|t| t.p.ends_with("#reifies"))
+            .collect();
+        assert_eq!(reifies.len(), 1, "{src}");
+        assert!(matches!(reifies[0].s, Node::Blank(_)), "{src}");
+    }
+    // Only the empty form: a reifier with properties is an error.
+    let r = p("@prefix ex: <http://e/> .\nex:s ex:p ex:o ~ [ ex:q ex:r ] .\n");
+    assert!(!r.errors.is_empty());
+}
+
+#[test]
 fn triples_carry_predicate_and_object_spans() {
     let src = "@prefix ex: <http://e/> .\nex:a ex:p \"x\"@en ;\n  ex:q [ ex:r ( ex:l1 ex:l2 ) ] .\nex:b ex:p ex:o ~ ex:r .\n";
     let r = p(src);

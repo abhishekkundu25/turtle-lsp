@@ -2,19 +2,32 @@
 //! catalogs, cache, network) and sends the answers back.
 
 use super::catalog::Catalog;
-use super::load::{Budget, load};
+use super::load::{Budget, Inputs, fetchable, load};
 use super::*;
 
 // ---- background thread ----
 
 #[derive(Default)]
 pub(super) struct Memo {
-    /// Path -> (modified, length, base IRI, parsed ontology).
-    pub(super) files: FxHashMap<PathBuf, (SystemTime, u64, String, Ontology)>,
+    /// The files read, by path and base IRI. A pass drops those it did not
+    /// read.
+    pub(super) files: FxHashMap<(PathBuf, String), Kept>,
     /// Import IRI (see `norm`) -> when fetching it failed, from which URL,
     /// and why. Under the import, not the URL, so that fetching the import
     /// again finds it whatever a catalog maps it to.
     pub(super) failed: FxHashMap<String, (Instant, String, String)>,
+}
+
+/// A file as a pass read it: valid while the file and what it was read
+/// with are as they were.
+pub(super) struct Kept {
+    pub(super) modified: SystemTime,
+    pub(super) len: u64,
+    pub(super) prefixes: Arc<PrefixMap>,
+    pub(super) network: bool,
+    pub(super) onto: Ontology,
+    /// The context files read beside it, with their [`stamp`](super::load).
+    pub(super) contexts: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
 }
 
 /// A failed fetch is not tried again for this long.
@@ -42,7 +55,8 @@ pub(super) const CRASHED: &str = "the import resolver stopped after an internal 
 /// Why imports are unresolved when no thread could be started for them.
 pub(super) const NO_THREAD: &str = "the import resolver could not be started";
 
-/// The answer of pass `generation` that resolved none of `imports`.
+/// The answer of pass `generation` that resolved none of `imports`: Fetch
+/// may load those that name web addresses.
 pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
     Done {
         generation,
@@ -52,16 +66,19 @@ pub(super) fn failed(generation: u64, imports: &[String], why: &str) -> Done {
             .collect(),
         loaded: vec![],
         files: FxHashSet::default(),
+        fetchable: web_imports(imports.iter()),
     }
 }
 
-pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
+/// Resolves each job's imports; `latest` is the newest generation, which a
+/// pass that is no longer wanted stops at.
+pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>, latest: Arc<AtomicU64>) {
     let mut memo = Memo::default();
     while let Ok(mut job) = jobs.recv() {
         // Only the latest job matters.
-        // A superseded job's refetch still counts.
+        // A superseded job's refetches still count.
         let take = |job: &mut Job, mut j: Job| {
-            j.refetch = j.refetch.or(job.refetch.take());
+            j.refetch.append(&mut job.refetch);
             *job = j;
         };
         loop {
@@ -75,7 +92,7 @@ pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
                 Err(_) => break,
             }
         }
-        let superseded = || !jobs.is_empty();
+        let superseded = || !jobs.is_empty() || latest.load(Ordering::Relaxed) != job.generation;
         // A bug on one pass must not leave the main loop waiting for its
         // answer: that pass is unresolved, with the reason, and the thread
         // goes on with a memo that starts over.
@@ -103,32 +120,64 @@ pub(super) fn worker(jobs: Receiver<Job>, out: Sender<Done>) {
 /// Resolve a job's imports transitively; `None` when a newer job arrived.
 pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool) -> Option<Done> {
     let req = &job.req;
-    if let Some(iri) = &job.refetch {
+    for iri in &job.refetch {
         memo.failed.remove(norm(iri));
     }
     let catalog = Catalog::scan(&req.roots);
+    // One context loader for the pass: the request's cache, network and
+    // address policy.
+    #[cfg(not(target_arch = "wasm32"))]
+    let contexts = crate::jsonld::loader::DesktopLoader::new_with(
+        req.cache.clone(),
+        req.network,
+        crate::fetch::Policy {
+            allow_private: req.allow_private,
+        },
+    );
+    #[cfg(target_arch = "wasm32")]
+    let contexts = crate::jsonld::loader::Bundled;
+    let mut inputs = Inputs::new(req, &contexts);
     let local: FxHashSet<&str> = req.local.iter().map(String::as_str).collect();
     let mut queue: VecDeque<(String, u32)> = req.imports.iter().map(|i| (i.clone(), 0)).collect();
-    let mut seen: FxHashSet<String> = FxHashSet::default();
-    let mut status = Vec::new();
+    // Each import's status, by its normalised IRI; whether it is one the
+    // workspace asks for; what each loaded one imports.
+    let n = req.imports.len();
+    let mut seen: FxHashMap<String, usize> = FxHashMap::default();
+    seen.reserve(n);
+    let mut roots = Vec::with_capacity(n);
+    let mut edges: Vec<(usize, String)> = Vec::new();
+    let mut web = FxHashSet::default();
+    let mut status = Vec::with_capacity(n);
     let mut loaded = Vec::new();
     let mut files = Vec::new();
     // What this pass may fetch: more is for the next pass, with a note.
     let mut budget = Budget::pass();
     while let Some((iri, depth)) = queue.pop_front() {
-        if !seen.insert(norm(&iri).to_string()) {
+        if seen.contains_key(norm(&iri)) {
             continue;
         }
         if superseded() {
             return None;
         }
+        let at = status.len();
+        seen.insert(norm(&iri).to_string(), at);
+        roots.push(depth == 0);
         let st = if local.contains(norm(&iri)) {
             Status::Local
         } else {
-            match load(&iri, req, &catalog, memo, &mut budget, &mut files) {
+            match load(
+                &iri,
+                req,
+                &catalog,
+                memo,
+                &mut inputs,
+                &mut budget,
+                &mut files,
+            ) {
                 Ok((location, onto, fresh)) => {
                     if depth < MAX_DEPTH {
                         queue.extend(onto.imports.iter().map(|i| (i.clone(), depth + 1)));
+                        edges.extend(onto.imports.iter().map(|i| (at, norm(i).to_string())));
                     }
                     let st = match &onto.truncated {
                         Some(why) => {
@@ -146,19 +195,36 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
                     });
                     st
                 }
-                Err(msg) => Status::Unresolved(msg),
+                Err(msg) => {
+                    if fetchable(&iri, &catalog) {
+                        web.insert(norm(&iri).to_string());
+                    }
+                    Status::Unresolved(msg)
+                }
             }
         };
         status.push((iri, st));
     }
-    // `<x>` and `<x#>` are one import; each spelling gets its status.
+    below_roots(&mut status, &roots, &edges, &seen);
+    // What this pass did not read, and failures old enough to try again.
+    memo.files.retain(|key, _| inputs.used.contains(key));
+    memo.failed
+        .retain(|_, (at, _, _)| at.elapsed() < RETRY_FETCH_AFTER);
+    // `<x>` and `<x#>` are one import; each spelling gets its status, whose
+    // message names it.
     for i in &req.imports {
-        if !status.iter().any(|(s, _)| s == i)
-            && let Some(st) = status
-                .iter()
-                .find(|(s, _)| norm(s) == norm(i))
-                .map(|(_, st)| st.clone())
-        {
+        let Some(&at) = seen.get(norm(i)) else {
+            continue;
+        };
+        let (first, st) = &status[at];
+        if first != i {
+            let named =
+                |m: &String| m.replacen(&format!("Import <{first}>"), &format!("Import <{i}>"), 1);
+            let st = match st {
+                Status::Unresolved(m) => Status::Unresolved(named(m)),
+                Status::Truncated(l, m) => Status::Truncated(l.clone(), named(m)),
+                other => other.clone(),
+            };
             status.push((i.clone(), st));
         }
     }
@@ -167,7 +233,76 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
         status,
         loaded,
         files: files.iter().map(|f| canonical(f)).collect(),
+        fetchable: web,
     })
+}
+
+/// A root (an import the workspace asks for) that is loaded, with an import
+/// below it that failed, becomes truncated, its message naming each such
+/// failure once (12-C: a warning). `edges` are (importer, imported's key in
+/// `seen`).
+fn below_roots(
+    status: &mut [(String, Status)],
+    roots: &[bool],
+    edges: &[(usize, String)],
+    seen: &FxHashMap<String, usize>,
+) {
+    let failed: Vec<usize> = (0..status.len())
+        .filter(|&i| matches!(status[i].1, Status::Unresolved(_)))
+        .collect();
+    if edges.is_empty() || failed.is_empty() {
+        return;
+    }
+    let mut up = vec![Vec::new(); status.len()];
+    for (from, to) in edges {
+        if let Some(&to) = seen.get(to.as_str()) {
+            up[to].push(*from);
+        }
+    }
+    // From each failure up to the roots it is below.
+    let mut below: Vec<Vec<usize>> = vec![Vec::new(); status.len()];
+    let mut mark = vec![usize::MAX; status.len()];
+    for f in failed {
+        mark[f] = f;
+        let mut stack = vec![f];
+        while let Some(n) = stack.pop() {
+            for &p in &up[n] {
+                if mark[p] != f {
+                    mark[p] = f;
+                    if roots[p] {
+                        below[p].push(f);
+                    }
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    for (r, failures) in below.into_iter().enumerate() {
+        if failures.is_empty() {
+            continue;
+        }
+        let why: Vec<&str> = failures
+            .iter()
+            .filter_map(|&f| match &status[f].1 {
+                Status::Unresolved(m) => Some(m.as_str()),
+                _ => None,
+            })
+            .collect();
+        let why = why.join("; ");
+        let (iri, st) = &status[r];
+        let st = match st {
+            Status::Loaded(l) => Status::Truncated(
+                l.clone(),
+                format!("Import <{iri}> is loaded, but not every import below it: {why}"),
+            ),
+            Status::Truncated(l, m) => Status::Truncated(
+                l.clone(),
+                format!("{m}. Not every import below it is loaded either: {why}"),
+            ),
+            _ => continue,
+        };
+        status[r].1 = st;
+    }
 }
 
 #[cfg(test)]
@@ -189,8 +324,9 @@ mod tests {
                 network: false,
                 fetch: vec![],
                 allow_private: true,
+                prefixes: Arc::default(),
             },
-            refetch: None,
+            refetch: Vec::new(),
         }
     }
 
@@ -465,7 +601,11 @@ mod tests {
         let mut memo = Memo::default();
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         let st: FxHashMap<_, _> = done.status.iter().cloned().collect();
-        assert!(matches!(st["http://ex.com/a"], Status::Loaded(_)), "{st:?}");
+        // a is loaded, and says that c, below it, is not.
+        assert!(
+            matches!(&st["http://ex.com/a"], Status::Truncated(_, m) if m.contains("Import <http://ex.com/c>")),
+            "{st:?}"
+        );
         assert!(matches!(st["http://ex.com/b"], Status::Loaded(_)), "{st:?}");
         assert_eq!(st["http://ex.com/local"], Status::Local);
         assert!(
@@ -477,9 +617,9 @@ mod tests {
         assert_eq!(done.loaded.len(), 2);
         // a imports <http://ex.com/a#> (via b): the same import, same status.
         assert!(
-            done.status
-                .iter()
-                .all(|(_, s)| !matches!(s, Status::Unresolved(m) if m.contains("http://ex.com/a")))
+            done.status.iter().all(
+                |(_, s)| !matches!(s, Status::Unresolved(m) if m.contains("http://ex.com/a>"))
+            )
         );
         // Relative IRIs resolve against the import IRI.
         let a = &done
@@ -529,6 +669,229 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Resolving N local ontologies takes time linear in N: the best of five
+    /// passes. A pass at 20,000 takes a few ms (quadratic, 0.6 s): plus 5 ms,
+    /// as the other short timing tests.
+    #[test]
+    fn timing_resolving_local_imports_grows_linearly() {
+        let run = |n: usize| {
+            let iris: Vec<String> = (0..n).map(|i| format!("http://ex.com/o{i}")).collect();
+            let refs: Vec<&str> = iris.iter().map(String::as_str).collect();
+            let j = job(&refs, &refs, vec![], None);
+            (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+                    let t = start.elapsed().as_secs_f64();
+                    assert_eq!(done.status.len(), n);
+                    t
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (run(20_000), run(40_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "20,000: {small:.4}s, 40,000: {big:.4}s, ratio {:.2}",
+            big / small
+        );
+    }
+
+    /// Ontologies in `dir`, each a catalog entry: (name, its imports).
+    fn ontologies(dir: &Path, graph: &[(&str, &[&str])]) {
+        let mut catalog = String::from("<catalog>");
+        for (name, imports) in graph {
+            let mut text = String::new();
+            for i in *imports {
+                text.push_str(&format!(
+                    "<http://ex.com/{name}> <{OWL_IMPORTS}> <http://ex.com/{i}> .\n"
+                ));
+            }
+            text.push_str(&format!("<http://ex.com/{name}#T> a <urn:x:C> .\n"));
+            fs::write(dir.join(format!("{name}.ttl")), text).unwrap();
+            catalog.push_str(&format!(
+                "<uri name=\"http://ex.com/{name}\" uri=\"{name}.ttl\"/>"
+            ));
+        }
+        catalog.push_str("</catalog>");
+        fs::write(dir.join(CATALOG_FILE), catalog).unwrap();
+    }
+
+    #[test]
+    fn every_failure_below_a_root_is_shown_on_the_root() {
+        // The failure at the depth limit, the deepest import read.
+        let last = MAX_DEPTH - 1;
+        let deep: Vec<(String, Vec<String>)> = (0..last)
+            .map(|i| (format!("d{i}"), vec![format!("d{}", i + 1)]))
+            .chain([(format!("d{last}"), vec!["gone".to_string()])])
+            .collect();
+        let deep: Vec<(&str, Vec<&str>)> = deep
+            .iter()
+            .map(|(n, i)| (n.as_str(), i.iter().map(String::as_str).collect()))
+            .collect();
+        let deep: Vec<(&str, &[&str])> = deep.iter().map(|(n, i)| (*n, i.as_slice())).collect();
+        let chain: &[(&str, &[&str])] = &[("r", &["a"]), ("a", &["gone"])];
+        let diamond: &[(&str, &[&str])] = &[
+            ("r", &["a", "b"]),
+            ("a", &["c"]),
+            ("b", &["c"]),
+            ("c", &["gone"]),
+        ];
+        let cycle: &[(&str, &[&str])] = &[("r", &["a"]), ("a", &["r", "gone", "lost"])];
+        for (name, graph, root, failed) in [
+            ("chain", chain, "r", &["gone"][..]),
+            ("diamond", diamond, "r", &["gone"][..]),
+            ("cycle", cycle, "r", &["gone", "lost"][..]),
+            ("depth limit", &deep[..], "d0", &["gone"][..]),
+        ] {
+            let dir = tmp(&format!("below-{}", name.replace(' ', "-")));
+            ontologies(&dir, graph);
+            let root = format!("http://ex.com/{root}");
+            let spellings = [root.clone(), format!("{root}#")];
+            let refs: Vec<&str> = spellings.iter().map(String::as_str).collect();
+            let j = job(&refs, &[], vec![dir.clone()], None);
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            for spelling in &spellings {
+                let st = done
+                    .status
+                    .iter()
+                    .find(|(s, _)| s == spelling)
+                    .map(|(_, st)| st)
+                    .unwrap_or_else(|| panic!("{name}: {spelling}: {:?}", done.status));
+                let Status::Truncated(_, m) = st else {
+                    panic!("{name}: {spelling}: {st:?}");
+                };
+                assert!(
+                    m.starts_with(&format!("Import <{spelling}>")),
+                    "{name}: {m}"
+                );
+                for f in failed {
+                    let f = format!("<http://ex.com/{f}>");
+                    assert_eq!(m.matches(&f).count(), 1, "{name}: {f} in {m}");
+                }
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn an_import_with_an_upper_case_scheme_is_fetched() {
+        let root = tmp("upper-scheme");
+        let (base, log) = serve();
+        let iri = format!("{}/ok-upper", base.replacen("http://", "HTTP://", 1));
+        let mut j = job(&[&iri], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        assert!(
+            matches!(statuses(&done)[iri.as_str()], Status::Loaded(_)),
+            "{:?}",
+            done.status
+        );
+        assert_eq!(*log.lock().unwrap(), ["/ok-upper"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The quick fixes for the diagnostics of `a` under `done`.
+    fn fetch_fixes(a: &Analysis, done: &Done) -> (Vec<Diagnostic>, Vec<serde_json::Value>) {
+        let st = statuses(done);
+        let diags = diagnostics_with(
+            a,
+            Encoding::Utf16,
+            |i| st.get(i),
+            |i| fetchable_in(&done.fetchable, i),
+        );
+        let params = CodeActionParams {
+            text_document: lsp_types::TextDocumentIdentifier {
+                uri: a.uri.parse().unwrap(),
+            },
+            range: lsp_types::Range::default(),
+            context: lsp_types::CodeActionContext {
+                diagnostics: diags.clone(),
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let args = fetch_actions(a, Encoding::Utf16, &params)
+            .into_iter()
+            .filter_map(|c| match c {
+                CodeActionOrCommand::CodeAction(c) => c.command?.arguments?.pop(),
+                _ => None,
+            })
+            .collect();
+        (diags, args)
+    }
+
+    #[test]
+    fn a_urn_mapped_to_a_web_url_offers_the_fetch_fix_and_names_the_mapping() {
+        let root = tmp("urn-to-url");
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="urn:book" uri="http://127.0.0.1:9/book"/></catalog>"#,
+        )
+        .unwrap();
+        let text = format!("<http://ex.com/me> <{OWL_IMPORTS}> <urn:book> .\n");
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        let j = job(&["urn:book"], &[], vec![root.clone()], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let (diags, args) = fetch_fixes(&a, &done);
+        assert_eq!(diags.len(), 1, "{:?}", done.status);
+        assert!(
+            diags[0].message.contains("http://127.0.0.1:9/book")
+                && diags[0].message.contains(CATALOG_FILE),
+            "{}",
+            diags[0].message
+        );
+        assert_eq!(args, [serde_json::json!("urn:book")]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The Fetch fix is offered exactly when `Imports::fetch` would load
+    /// the import: its target is a web URL, in any letter case.
+    #[test]
+    fn the_fetch_fix_is_offered_exactly_when_a_fetch_would_load_the_import() {
+        let root = tmp("fetch-table");
+        fs::write(root.join("f.ttl"), "<urn:x:a> <urn:x:b> <urn:x:c> .\n").unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="urn:file" uri="f-missing.ttl"/><uri name="urn:web" uri="http://127.0.0.1:9/w"/><uri name="urn:dead" uri="http://127.0.0.1:9/dead"/></catalog>"#,
+        )
+        .unwrap();
+        let (base, _) = serve();
+        let failing = format!("{base}/missing");
+        let rows: Vec<(String, bool)> = vec![
+            ("urn:nomap".into(), false),
+            ("urn:file".into(), false),
+            ("urn:web".into(), true),
+            ("urn:dead".into(), true),
+            ("http://127.0.0.1:9/off".into(), true),
+            ("HTTP://127.0.0.1:9/upper".into(), true),
+            ("Https://127.0.0.1:9/mixed".into(), true),
+            ("FILE:///nowhere/x.ttl".into(), false),
+            (failing.clone(), true),
+        ];
+        let iris: Vec<&str> = rows.iter().map(|(i, _)| i.as_str()).collect();
+        let text: String = iris
+            .iter()
+            .map(|i| format!("<http://ex.com/me> <{OWL_IMPORTS}> <{i}> .\n"))
+            .collect();
+        let a = Analysis::new("file:///d.ttl".into(), &text, Arc::default(), false);
+        // A fetch that fails (404), and a mapped one that cannot be reached.
+        let mut j = job(&iris, &[], vec![root.clone()], None);
+        j.req.fetch = vec![failing.clone(), "urn:dead".into()];
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let (diags, args) = fetch_fixes(&a, &done);
+        assert_eq!(diags.len(), rows.len(), "{:?}", done.status);
+        for (iri, offered) in &rows {
+            assert_eq!(
+                args.contains(&serde_json::json!(iri)),
+                *offered,
+                "{iri}: {:?}",
+                statuses(&done).get(iri.as_str())
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fetch_loads_only_the_listed_import_and_names_it_by_its_cache_file() {
         let root = tmp("fetch");
@@ -571,6 +934,27 @@ mod tests {
     }
 
     #[test]
+    fn each_spelling_of_an_import_is_named_in_its_own_message() {
+        let spellings = ["http://example.org/t", "http://example.org/t/"];
+        let j = job(&spellings, &[], vec![], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        for spelling in spellings {
+            let (_, st) = done
+                .status
+                .iter()
+                .find(|(s, _)| s == spelling)
+                .unwrap_or_else(|| panic!("{spelling}: {:?}", done.status));
+            let Status::Unresolved(m) = st else {
+                panic!("{st:?}");
+            };
+            assert!(
+                m.starts_with(&format!("Import <{spelling}> ")),
+                "{spelling}: {m}"
+            );
+        }
+    }
+
+    #[test]
     fn refetch_tries_a_recently_failed_import_again() {
         let root = tmp("refetch");
         let (base, log) = serve();
@@ -588,7 +972,7 @@ mod tests {
             [(c.clone(), Status::Unresolved("earlier".into()))]
         );
         assert!(log.lock().unwrap().is_empty());
-        j.refetch = Some(c.clone());
+        j.refetch = vec![c.clone()];
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         assert!(
             matches!(&done.status[0].1, Status::Unresolved(m) if m.contains("could not be fetched")),
@@ -612,6 +996,389 @@ mod tests {
             "{iri}: {s:?} (wanted {what:?})"
         );
         s
+    }
+
+    /// The triples of the loaded import whose key ends with `end`, as text.
+    fn triples_of(done: &Done, end: &str) -> Vec<String> {
+        let l = done
+            .loaded
+            .iter()
+            .find(|l| l.key.ends_with(end))
+            .unwrap_or_else(|| panic!("{end}: {:?}", done.status));
+        let mut v: Vec<String> = l
+            .analysis
+            .parsed
+            .triples
+            .iter()
+            .map(|t| format!("{:?} {} {:?}", t.s, t.p, t.o))
+            .collect();
+        v.sort();
+        v
+    }
+
+    const CONTEXT: &str = r#"{"@context": {"j": "http://ex.com/j#", "owl": "http://www.w3.org/2002/07/owl#", "label": "http://www.w3.org/2000/01/rdf-schema#label"}}"#;
+    const USES: &str =
+        r#"{"@context": "ctx.jsonld", "@id": "j:Thing", "@type": "owl:Class", "label": "A thing"}"#;
+
+    #[test]
+    fn a_jsonld_import_reads_its_remote_context() {
+        let root = tmp("remote-context");
+        let (base, log) = serve_with(|path| match path {
+            "/remote.jsonld" => document("application/ld+json", USES),
+            "/ctx.jsonld" => document("application/ld+json", CONTEXT),
+            _ => NOT_FOUND.into(),
+        });
+        let iri = format!("{base}/remote.jsonld");
+        let mut j = job(&[&iri], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["/remote.jsonld", "/ctx.jsonld"]);
+        let t = triples_of(&done, "/remote.jsonld");
+        assert!(
+            t.iter()
+                .any(|t| t.contains("j#Thing") && t.contains("rdf-schema#label")),
+            "{t:?}"
+        );
+        assert!(t.iter().any(|t| t.contains("owl#Class")), "{t:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Where a JSON-LD import's context is: its triples, or a status that
+    /// says the context failed; never "loaded" with no terms.
+    #[test]
+    fn a_jsonld_import_is_read_with_its_context_wherever_it_is() {
+        let root = tmp("contexts");
+        let (base, _) = serve_with(|path| match path {
+            "/ctx.jsonld" => document("application/ld+json", CONTEXT),
+            _ => NOT_FOUND.into(),
+        });
+        let inline = USES.replace(r#""ctx.jsonld""#, &CONTEXT[12..CONTEXT.len() - 1]);
+        let remote = USES.replace("ctx.jsonld", &format!("{base}/ctx.jsonld"));
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        for (name, text) in [
+            ("inline", &inline),
+            ("remote", &remote),
+            ("beside", &USES.to_string()),
+        ] {
+            fs::write(root.join(format!("{name}.jsonld")), text).unwrap();
+        }
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o/inline" uri="inline.jsonld"/><uri name="http://ex.com/o/remote" uri="remote.jsonld"/><uri name="http://ex.com/o/beside" uri="beside.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let iris = [
+            "http://ex.com/o/inline",
+            "http://ex.com/o/remote",
+            "http://ex.com/o/beside",
+        ];
+        for network in [true, false] {
+            let mut j = job(&iris, &[], vec![root.clone()], None);
+            j.req.network = network;
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            let st = statuses(&done);
+            for name in ["inline", "remote", "beside"] {
+                let iri = format!("http://ex.com/o/{name}");
+                if name == "remote" && !network {
+                    // Not bundled, and the network is off.
+                    assert!(
+                        matches!(&st[iri.as_str()], Status::Truncated(_, m) | Status::Unresolved(m) if m.contains("ctx.jsonld")),
+                        "{name}: {st:?}"
+                    );
+                    continue;
+                }
+                assert!(
+                    matches!(st[iri.as_str()], Status::Loaded(_)),
+                    "{name} {network}: {st:?}"
+                );
+                let t = triples_of(&done, &format!("/{name}"));
+                assert!(
+                    t.iter()
+                        .any(|t| t.contains("j#Thing") && t.contains("label")),
+                    "{name} {network}: {t:?}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Neon review of PR 12, finding 4: the folder of an IRI with no path
+    /// is its root; a context path that names a root of its own is no
+    /// file beside; a context changed on disk is read again, and only then.
+    #[test]
+    fn a_context_beside_is_found_by_the_iri_folder_and_read_again_when_changed() {
+        let root = tmp("beside-folder");
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join("other").join("ctx.jsonld"), CONTEXT).unwrap();
+        let far = format!(
+            "http://ex.com/o/{}",
+            root.join("other").join("ctx.jsonld").display()
+        );
+        fs::write(root.join("far.jsonld"), USES.replace("ctx.jsonld", &far)).unwrap();
+        fs::write(root.join("beside.jsonld"), USES).unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com" uri="beside.jsonld"/><uri name="http://ex.com/o/far" uri="far.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com", "http://ex.com/o/far"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let mut memo = Memo::default();
+        let done = resolve(&j, &mut memo, &|| false).unwrap();
+        let st = statuses(&done);
+        assert!(matches!(st["http://ex.com"], Status::Loaded(_)), "{st:?}");
+        assert!(
+            !matches!(st["http://ex.com/o/far"], Status::Loaded(_)),
+            "{st:?}"
+        );
+        let labelled = |done: &Done| {
+            triples_of(done, "//ex.com")
+                .iter()
+                .any(|t| t.contains("rdf-schema#label"))
+        };
+        assert!(labelled(&done));
+        // Unchanged, the parse is kept.
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        let kept = again.loaded.iter().find(|l| l.key.ends_with("//ex.com"));
+        assert!(kept.unwrap().facts.is_none(), "read again");
+        fs::write(
+            root.join("ctx.jsonld"),
+            CONTEXT.replace("rdf-schema#label", "rdf-schema#comment"),
+        )
+        .unwrap();
+        let done = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(!labelled(&done), "{:?}", triples_of(&done, "//ex.com"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The folder of an import IRI is cut from it as written: a spelling a
+    /// URL parser would rewrite (case, default port, a non-ASCII letter)
+    /// still finds the context beside it.
+    #[test]
+    fn a_context_beside_is_found_whatever_the_iri_spelling() {
+        let root = tmp("beside-spelling");
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        fs::write(root.join("beside.jsonld"), USES).unwrap();
+        let iris = [
+            "HTTP://EX.com/o/upper",
+            "http://ex.com:80/o/port",
+            "http://ex.com/\u{f6}/accent",
+            "http://ex.com/o/query?x=/y",
+        ];
+        let entries: String = iris
+            .iter()
+            .map(|i| {
+                format!(
+                    r#"<uri name="{}" uri="beside.jsonld"/>"#,
+                    i.replace('&', "&amp;")
+                )
+            })
+            .collect();
+        fs::write(
+            root.join(CATALOG_FILE),
+            format!("<catalog>{entries}</catalog>"),
+        )
+        .unwrap();
+        let j = job(&iris, &[], vec![root.clone()], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let st = statuses(&done);
+        for iri in iris {
+            assert!(matches!(st[iri], Status::Loaded(_)), "{iri}: {st:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A context that failed once is asked for again on the next pass: the
+    /// parse that missed it is not kept.
+    #[test]
+    fn a_failed_context_is_tried_again_on_the_next_pass() {
+        let root = tmp("context-again");
+        let served = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on = served.clone();
+        let (base, _) = serve_with(move |path| match path {
+            "/ctx.jsonld" if on.load(std::sync::atomic::Ordering::SeqCst) => {
+                document("application/ld+json", CONTEXT)
+            }
+            _ => NOT_FOUND.into(),
+        });
+        fs::write(
+            root.join("o.jsonld"),
+            USES.replace("ctx.jsonld", &format!("{base}/ctx.jsonld")),
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o" uri="o.jsonld"/></catalog>"#,
+        )
+        .unwrap();
+        let mut j = job(&["http://ex.com/o"], &[], vec![root.clone()], None);
+        j.req.network = true;
+        let mut memo = Memo::default();
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            matches!(statuses(&first)["http://ex.com/o"], Status::Truncated(..)),
+            "{:?}",
+            first.status
+        );
+        served.store(true, std::sync::atomic::Ordering::SeqCst);
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            matches!(statuses(&again)["http://ex.com/o"], Status::Loaded(_)),
+            "{:?}",
+            again.status
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_local_import_uses_its_folders_prefixes() {
+        let root = tmp("folder-prefixes");
+        fs::create_dir_all(root.join("v")).unwrap();
+        fs::write(
+            root.join("prefixes.ttl"),
+            "@prefix ex: <http://ex.com/v#> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("v").join("book.owl"),
+            "ex:Book a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("v").join("inline.ttl"),
+            "@prefix ex: <http://ex.com/v#> .\nex:Book a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/book" uri="v/book.owl"/><uri name="http://ex.com/inline" uri="v/inline.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com/book", "http://ex.com/inline"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let st = statuses(&done);
+        assert!(
+            matches!(st["http://ex.com/book"], Status::Loaded(_)),
+            "{st:?}"
+        );
+        // The same triples as the file that declares the prefix itself.
+        assert_eq!(triples_of(&done, "/book"), triples_of(&done, "/inline"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_iris_mapped_to_one_file_are_both_served_from_the_memo() {
+        let root = tmp("one-file");
+        fs::write(
+            root.join("o.ttl"),
+            "<#T> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/a" uri="o.ttl"/><uri name="http://ex.com/b" uri="o.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let j = job(
+            &["http://ex.com/a", "http://ex.com/b"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        let mut memo = Memo::default();
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(first.loaded.iter().all(|l| l.facts.is_some()));
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        assert_eq!(again.loaded.len(), 2);
+        assert!(
+            again.loaded.iter().all(|l| l.facts.is_none()),
+            "a parse read again: {:?}",
+            again
+                .loaded
+                .iter()
+                .map(|l| (&l.key, l.facts.is_some()))
+                .collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_parse_is_not_reused_under_other_prefixes_or_network() {
+        let root = tmp("memo-inputs");
+        fs::write(
+            root.join("o.ttl"),
+            "ex:A a <http://www.w3.org/2002/07/owl#Class> .\n<http://x/B> a <http://www.w3.org/2002/07/owl#Class> .\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/o" uri="o.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let mut memo = Memo::default();
+        let mut j = job(&["http://ex.com/o"], &[], vec![root.clone()], None);
+        let first = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(
+            !triples_of(&first, "/o")
+                .iter()
+                .any(|t| t.contains("ex.com/v#A"))
+        );
+        j.req.prefixes = Arc::new(
+            [("ex".to_string(), "http://ex.com/v#".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        let second = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(second.loaded[0].facts.is_some(), "parsed again");
+        assert!(
+            triples_of(&second, "/o")
+                .iter()
+                .any(|t| t.contains("ex.com/v#A"))
+        );
+        j.req.network = true;
+        let third = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(third.loaded[0].facts.is_some(), "parsed again");
+        let fourth = resolve(&j, &mut memo, &|| false).unwrap();
+        assert!(fourth.loaded[0].facts.is_none(), "from the memo");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The one test that reads the memo's size: what the worker thread
+    /// holds for its life has no other seam.
+    #[test]
+    fn a_file_no_longer_imported_leaves_the_memo() {
+        let root = tmp("memo-prune");
+        for name in ["a", "b"] {
+            fs::write(root.join(format!("{name}.ttl")), "<#T> a <urn:x:C> .\n").unwrap();
+        }
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://ex.com/a" uri="a.ttl"/><uri name="http://ex.com/b" uri="b.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let mut memo = Memo::default();
+        let both = job(
+            &["http://ex.com/a", "http://ex.com/b"],
+            &[],
+            vec![root.clone()],
+            None,
+        );
+        resolve(&both, &mut memo, &|| false).unwrap();
+        assert_eq!(memo.files.len(), 2);
+        let one = job(&["http://ex.com/a"], &[], vec![root.clone()], None);
+        resolve(&one, &mut memo, &|| false).unwrap();
+        assert_eq!(memo.files.len(), 1);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -789,6 +1556,120 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The subjects of the loaded import whose key ends with `end`.
+    fn subjects(done: &Done, end: &str) -> Vec<String> {
+        let l = done
+            .loaded
+            .iter()
+            .find(|l| l.key.ends_with(end))
+            .unwrap_or_else(|| panic!("{end}: {:?}", done.status));
+        l.analysis
+            .parsed
+            .triples
+            .iter()
+            .map(|t| format!("{:?}", t.s))
+            .collect()
+    }
+
+    #[test]
+    fn a_redirected_jsonld_import_resolves_against_its_final_url_fresh_and_cached() {
+        let root = tmp("redirected-jsonld");
+        let cache = root.join("cache");
+        let redirect = |to: &str| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let (base, log) = serve_with(move |path| match path {
+            "/redir/rel.jsonld" => redirect("/moved/rel.jsonld"),
+            "/redir/rel.ttl" => redirect("/moved/rel.ttl"),
+            "/moved/rel.jsonld" => document(
+                "application/ld+json",
+                r##"{"@id": "#T", "@type": "http://www.w3.org/2002/07/owl#Class"}"##,
+            ),
+            "/moved/rel.ttl" => document(
+                "text/turtle",
+                "<#T> a <http://www.w3.org/2002/07/owl#Class> .\n",
+            ),
+            _ => NOT_FOUND.into(),
+        });
+        let (jsonld, turtle) = (
+            format!("{base}/redir/rel.jsonld"),
+            format!("{base}/redir/rel.ttl"),
+        );
+        let mut j = job(
+            &[&jsonld, &turtle],
+            &[],
+            vec![root.clone()],
+            Some(cache.clone()),
+        );
+        j.req.network = true;
+        for pass in ["fresh", "cached"] {
+            let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+            assert_eq!(
+                subjects(&done, "rel.jsonld"),
+                [format!("Iri(\"{base}/moved/rel.jsonld#T\")")],
+                "{pass}"
+            );
+            assert_eq!(
+                subjects(&done, "rel.ttl"),
+                [format!("Iri(\"{base}/moved/rel.ttl#T\")")],
+                "{pass}"
+            );
+            j.req.network = false;
+        }
+        assert_eq!(
+            log.lock().unwrap().len(),
+            4,
+            "the second pass reads the cache"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A cache written by the released version (12-A): a Turtle copy with
+    /// its header line is read; a JSON-LD copy whose sidecar does not say it
+    /// is an import's (a context's, or the old format) is fetched again, and
+    /// is unresolved offline.
+    #[test]
+    fn a_cache_written_by_the_released_version_is_read_as_before_or_fetched_again() {
+        let root = tmp("old-cache");
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let (base, log) = serve_with(|path| match path {
+            "/j" => document(
+                "application/ld+json",
+                r#"{"@id": "urn:x:fetched", "@type": "urn:x:C"}"#,
+            ),
+            _ => NOT_FOUND.into(),
+        });
+        let (t, j) = (format!("{base}/t"), format!("{base}/j"));
+        fs::write(
+            cache.join(format!("{}.ttl", hash_name(&t))),
+            crate::fetch::with_header(&t, "<urn:x:old> a <urn:x:C> .\n"),
+        )
+        .unwrap();
+        let old = cache.join(format!("{}.jsonld", hash_name(&j)));
+        fs::write(&old, r#"{"@id": "urn:x:old", "@type": "urn:x:C"}"#).unwrap();
+        fs::write(
+            old.with_extension("url"),
+            format!("{}\n", crate::fetch::header_line(&j)),
+        )
+        .unwrap();
+        let mut job = job(&[&t, &j], &[], vec![root.clone()], Some(cache.clone()));
+        let done = resolve(&job, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(subjects(&done, "/t"), ["Iri(\"urn:x:old\")"]);
+        assert!(
+            done.loaded.iter().all(|l| !l.key.ends_with("/j")),
+            "{:?}",
+            done.status
+        );
+        job.req.network = true;
+        let done = resolve(&job, &mut Memo::default(), &|| false).unwrap();
+        assert_eq!(subjects(&done, "/j"), ["Iri(\"urn:x:fetched\")"]);
+        assert_eq!(*log.lock().unwrap(), ["/j"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_fetched_trig_or_jsonld_document_is_cached_and_read_in_its_syntax() {
         use crate::syntax::Syntax;
@@ -872,7 +1753,7 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 1);
         // ...until the user asks to fetch this import again. (The failure
         // used to be kept under the catalog's URL, which the IRI never named.)
-        j.refetch = Some(iri.to_string());
+        j.refetch = vec![iri.to_string()];
         resolve(&j, &mut memo, &|| false).unwrap();
         assert_eq!(*log.lock().unwrap(), ["/missing", "/missing"]);
         // A different mapping is not held to the old failure.
@@ -881,7 +1762,7 @@ mod tests {
             format!(r#"<catalog><uri name="{iri}" uri="{base}/ok-new"/></catalog>"#),
         )
         .unwrap();
-        j.refetch = None;
+        j.refetch = Vec::new();
         let done = resolve(&j, &mut memo, &|| false).unwrap();
         assert!(
             matches!(statuses(&done)[iri], Status::Loaded(_)),

@@ -4,7 +4,7 @@
 //! end exclusive). Every format prints lines and columns from 1.
 
 use crate::batch::{Fix, Problem};
-use lsp_types::{DiagnosticSeverity, NumberOrString, Position, Range, TextEdit};
+use lsp_types::{DiagnosticSeverity, Position, Range, TextEdit};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
@@ -133,7 +133,7 @@ pub(crate) fn render(
 pub(crate) fn statistics(files: &[CheckedFile], out: &mut dyn Write) -> io::Result<()> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for p in files.iter().flat_map(|f| f.problems) {
-        *counts.entry(code(p).unwrap_or("(no code)")).or_default() += 1;
+        *counts.entry(p.code().unwrap_or("(no code)")).or_default() += 1;
     }
     let mut rows: Vec<(&str, usize)> = counts.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -209,14 +209,6 @@ fn plural(n: usize, word: &str) -> String {
     }
 }
 
-fn code(p: &Problem) -> Option<&str> {
-    match &p.diagnostic.code {
-        Some(NumberOrString::String(s)) => Some(s),
-        // turtle-lsp produces no numeric codes.
-        Some(NumberOrString::Number(_)) | None => None,
-    }
-}
-
 /// error, warning, info or hint. A diagnostic without a severity is an
 /// error, as LSP clients treat it.
 fn severity(p: &Problem) -> &'static str {
@@ -245,7 +237,7 @@ fn concise(files: &[CheckedFile], out: &mut dyn Write) -> io::Result<()> {
             let (line, col) = one_based(p.diagnostic.range.start);
             let sev = severity(p);
             let message = one_line(&p.diagnostic.message);
-            match code(p) {
+            match p.code() {
                 Some(c) => writeln!(out, "{}:{line}:{col}: {sev}[{c}] {message}", f.path)?,
                 None => writeln!(out, "{}:{line}:{col}: {sev}: {message}", f.path)?,
             }
@@ -279,7 +271,7 @@ fn github(files: &[CheckedFile], out: &mut dyn Write) -> io::Result<()> {
             let Range { start, end } = p.diagnostic.range;
             let (line, col) = one_based(start);
             let (end_line, end_col) = one_based(end);
-            let title = match code(p) {
+            let title = match p.code() {
                 Some(c) => format!("turtle-lsp {c}"),
                 None => "turtle-lsp".to_string(),
             };
@@ -331,7 +323,7 @@ fn json_report(files: &[CheckedFile], summary: &Summary) -> Value {
                     json!({
                         "range": json_range(p.diagnostic.range),
                         "severity": severity(p),
-                        "code": code(p),
+                        "code": p.code(),
                         "message": p.diagnostic.message,
                         "fixes": p.fixes.iter().map(json_fix).collect::<Vec<_>>(),
                     })
@@ -642,7 +634,7 @@ fn sarif_report(files: &[CheckedFile]) -> Value {
             .iter()
             .flat_map(|f| f.problems.iter().map(move |p| (f, p)))
     };
-    let rule_id = |p: &Problem| code(p).unwrap_or(NO_CODE_RULE).to_string();
+    let rule_id = |p: &Problem| p.code().unwrap_or(NO_CODE_RULE).to_string();
     // Rules sorted by id; a result points at its rule by index.
     let mut rule_index: BTreeMap<String, usize> =
         problems().map(|(_, p)| (rule_id(p), 0)).collect();
@@ -705,7 +697,7 @@ fn sarif_report(files: &[CheckedFile]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Diagnostic;
+    use lsp_types::{Diagnostic, NumberOrString};
 
     fn range(l0: u32, c0: u32, l1: u32, c1: u32) -> Range {
         Range::new(Position::new(l0, c0), Position::new(l1, c1))

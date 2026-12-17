@@ -26,8 +26,9 @@
 //!   with their roles; `errors` carry `json-syntax` and `jsonld-context`
 //!   problems, and the warnings of [`json`] (`json-duplicate-key`,
 //!   `json-lone-surrogate`);
-//! - `prefixes`, `prefix_uses`, `graphs` and `comments` stay empty: JSON-LD
-//!   prefixes live in `@context`, and JSON has no comments or graph blocks;
+//! - `graphs` holds each `@graph`, with the statements of its node objects;
+//! - `prefixes`, `prefix_uses` and `comments` stay empty: JSON-LD prefixes
+//!   live in `@context`, and JSON has no comments;
 //! - `tokens` stays empty: its kinds are Turtle's. Spans for highlighting
 //!   come from the [`json::Json`] tree.
 //!

@@ -558,11 +558,13 @@ test("a cached context without the file that names its URL is not trusted, and i
       await server.stop()
     }
     assert.deepEqual(hits.slice(before), ["/ctx.jsonld"])
+    // A context is cached under a name of its own (an import of the URL may
+    // negotiate another representation).
     assert.equal(
-      fs.readFileSync(path.join(imports, `${name}.url`), "utf8"),
+      fs.readFileSync(path.join(imports, `${name}.context.url`), "utf8"),
       `# turtle-lsp cache for ${url}\n`,
     )
-    assert.ok(!fs.readFileSync(path.join(imports, `${name}.jsonld`), "utf8").includes("planted"))
+    assert.ok(!fs.readFileSync(path.join(imports, `${name}.context.jsonld`), "utf8").includes("planted"))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

@@ -564,6 +564,17 @@ test("format --check: exit 1, the files listed, nothing changed", (t) => {
   assert.equal(read(ws, "a.ttl"), UNFORMATTED)
 })
 
+test("format --check: an empty JSON-LD file is formatted (exit 0)", (t) => {
+  for (const text of ["", "  \n", "\ufeff"]) {
+    const ws = workspace(t, { "empty.jsonld": text })
+    const r = run(ws, ["format", "--check"])
+    assert.equal(r.code, 0, `${JSON.stringify(text)}: ${r.out}${r.err}`)
+    assert.equal(r.out, "")
+    assert.equal(run(ws, ["format"]).code, 0)
+    assert.equal(read(ws, "empty.jsonld"), text)
+  }
+})
+
 test("format: writes the files, and a second run changes nothing", (t) => {
   const ws = workspace(t, { "a.ttl": UNFORMATTED })
   const r = run(ws, ["format"])
@@ -637,6 +648,89 @@ test("check: turtle-lsp.json cannot turn on the network; --network can", async (
   const on = await runAsync(ws, ["check", "--network"])
   assert.equal(hits.length, 1, JSON.stringify(hits))
   assert.equal(on.err.includes("ignored imports.network"), true, "the file still cannot do it; the flag did")
+})
+
+test("check: an import answered with HTTP 300 is not cached as loaded", async (t) => {
+  const hits = []
+  const web = http.createServer((req, res) => {
+    hits.push(req.url)
+    res.writeHead(300)
+    res.end()
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const ws = workspace(t, {
+    "d.ttl": `@prefix owl: <http://www.w3.org/2002/07/owl#> .
+<http://ex.com/d> a owl:Ontology ; owl:imports <http://127.0.0.1:${web.address().port}/book> .
+`,
+  })
+  const first = await runAsync(ws, ["check", "--network"])
+  assert.match(first.out, /unresolved-import\].*300/, first.out + first.err)
+  const second = await runAsync(ws, ["check", "--network"])
+  assert.deepEqual(hits, ["/book", "/book"], second.out + second.err)
+})
+
+test("check: a context cached for a URL does not stand in for the ontology an import negotiates there", async (t) => {
+  const hits = []
+  const web = http.createServer((req, res) => {
+    const jsonld = req.headers.accept.startsWith("application/ld+json")
+    hits.push(jsonld ? "context" : "ontology")
+    res.setHeader("Vary", "Accept")
+    if (jsonld) {
+      res.setHeader("content-type", "application/ld+json")
+      res.end('{"@context": {"title": "http://example.org/title"}}')
+    } else {
+      res.setHeader("content-type", "text/turtle")
+      res.end("<http://example.org/Book> a <http://www.w3.org/2002/07/owl#Class> .\n")
+    }
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const url = `http://127.0.0.1:${web.address().port}/doc`
+  const ctx = JSON.stringify({ "@context": url, "@id": "urn:one", title: "Example" })
+  const main = `@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix ex: <http://example.org/> .\n<http://ex.com/main> a owl:Ontology ; owl:imports <${url}> .\nex:x a ex:Book .\n`
+  const undescribed = /undescribed-term\].*ex:Book/
+  // Context then import, and import then context, over one cache each; then
+  // both again offline.
+  for (const order of [["ctx.jsonld", "main.ttl"], ["main.ttl", "ctx.jsonld"]]) {
+    const ws = workspace(t, {})
+    hits.length = 0
+    for (const f of order) {
+      for (const g of order) fs.rmSync(path.join(ws, g), { force: true })
+      fs.writeFileSync(path.join(ws, f), f === "main.ttl" ? main : ctx)
+      const r = await runAsync(ws, ["check", "--root", ws, "--network", f])
+      if (f === "main.ttl") assert.doesNotMatch(r.out, undescribed, `${order}: ${r.out}${r.err}`)
+      else assert.doesNotMatch(r.out + r.err, /context|error/i, `${order}: ${r.out}${r.err}`)
+    }
+    assert.deepEqual(hits.sort(), ["context", "ontology"], order.join(" "))
+    for (const f of order) fs.writeFileSync(path.join(ws, f), f === "main.ttl" ? main : ctx)
+    const offline = await runAsync(ws, ["check", "--root", ws])
+    assert.doesNotMatch(offline.out, /undescribed-term\].*ex:Book|unresolved-import|context/, `${order} offline: ${offline.out}`)
+    assert.equal(hits.length, 2)
+  }
+})
+
+test("check: an import whose own import fails says so on the importing line", async (t) => {
+  const web = http.createServer((req, res) => {
+    if (req.url === "/a") {
+      res.writeHead(200, { "content-type": "text/turtle" })
+      res.end(`<http://127.0.0.1:${web.address().port}/a> <http://www.w3.org/2002/07/owl#imports> </b> .\n`)
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  await new Promise((r) => web.listen(0, "127.0.0.1", r))
+  t.after(() => web.close())
+  const base = `http://127.0.0.1:${web.address().port}`
+  const ws = workspace(t, {
+    "main.ttl": `@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://ex.com/main> a owl:Ontology ;\n    owl:imports <${base}/a> .\n`,
+  })
+  const r = await runAsync(ws, ["check", "--network"])
+  const line = r.out.split("\n").find((l) => l.startsWith("main.ttl:3:"))
+  assert.ok(line, r.out + r.err)
+  assert.match(line, /warning\[/, line)
+  assert.ok(line.includes(`<${base}/a>`) && line.includes(`<${base}/b>`), line)
 })
 
 test("check: a timeout in turtle-lsp.json that no duration can hold exits 2 with a message, not a panic", (t) => {
@@ -879,6 +973,19 @@ test("check: a scan that stops at its cap says so and exits 2; what it checks is
   const f = run(ws, ["format"], { env: { TURTLE_LSP_MAX_FILES: "1" } })
   assert.equal(f.code, 2)
   assert.match(f.err, /more than 1 RDF and SPARQL files/)
+})
+
+test("check: a named file that is not RDF or SPARQL is skipped with a warning (exit 2)", (t) => {
+  const ws = workspace(t, { "prefixes.ttl": PREFIXES, "a.ttl": CLEAN, "data.txt": "notes\n" })
+  for (const args of [["check", "data.txt"], ["check", "--format", "json", "data.txt"], ["format", "data.txt"]]) {
+    const r = run(ws, args)
+    assert.equal(r.code, 2, `${args.join(" ")}: ${r.err}`)
+    assert.match(r.err, /^turtle-lsp: warning: data\.txt: not an RDF or SPARQL file, skipped$/m, args.join(" "))
+  }
+  // Found by a folder scan, it is no file of the run.
+  const r = run(ws, ["check", "."])
+  assert.equal(r.code, 0, r.err)
+  assert.equal(r.err, "")
 })
 
 test("check: a file over 50 MB is skipped with a warning naming it (exit 2)", (t) => {
@@ -1363,4 +1470,19 @@ Ontology(AnnotationAssertion(rdfs:label ex:Thing " Thing "))
   assert.ok(bytes("onto.owl").equals(before))
   assert.ok(bytes("data.rdf").equals(before))
   assert.equal(read(ws, "onto.ofn"), functional)
+})
+
+test("help and usage do not fail when the reader has gone", async () => {
+  for (const args of [["--help"], ["help"], ["help", "check"]]) {
+    const r = await new Promise((resolve) => {
+      const p = spawn(serverPath, args, { env: { ...process.env, NO_COLOR: "1" } })
+      // The reader goes before the first byte: every write fails.
+      p.stdout.destroy()
+      let err = ""
+      p.stderr.on("data", (d) => (err += d))
+      p.on("close", (code) => resolve({ code, err }))
+    })
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.err}`)
+    assert.doesNotMatch(r.err, /panicked/, args.join(" "))
+  }
 })

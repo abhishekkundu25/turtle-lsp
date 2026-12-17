@@ -421,6 +421,84 @@
   would write two texts at one place is refused; it kept the first one
   without a word.
   <!-- A1/A2/A2-15, A1/S3/S3-08 -->
+- **An HTTP answer outside 2xx is not a document.** An import or a
+  JSON-LD context that a server answered with, for example, a 300 was
+  cached and read as the document, and the import was "loaded" with no
+  terms. Such an answer is now an error, as a 404 is. The import stays
+  unresolved, and nothing is cached. An empty `204 No Content` is still a
+  document.
+  <!-- B2/T7/b2-T7-7 -->
+- **A JSON-LD import is read against the URL it came from, with its
+  contexts.** A redirected JSON-LD import resolved its relative IRIs
+  against the URL it was asked for, fresh and from the cache; it now uses
+  the URL it was finally read from, as a Turtle import does. An import
+  whose `@context` is a remote URL or a local file was "loaded" with no
+  terms. It is now read with a context loader, as a workspace document
+  is. The loader reads the import cache, the bundled contexts, then the
+  web when the network is on. A relative context of a file that a catalog maps is
+  found beside that file. A context that still fails makes
+  the import an `import-truncated` warning with the context's message, or
+  unresolved when no triple is left. Go to definition on a term of a
+  cached JSON-LD import opens a copy whose terms keep their web IRIs.
+  <!-- A1/S9/S9-4, A1/A5/A5-5, B1/S9/B1-S9-3, B2/T7/b2-T7-12 -->
+- **A cached JSON-LD context has a file name of its own.** A context and
+  an import of the same URL shared one cache file, so a cached context
+  stood in for the ontology. A context is now cached as
+  `<hash>.context.jsonld`; an import keeps `<hash>.jsonld`, and its `.url`
+  file marks it as an import's copy. From a cache written by 0.26.0 or
+  earlier, a context is still found under its old name, and a JSON-LD
+  import is fetched again. Offline, it is unresolved until then.
+  <!-- B2/T7/b2-T7-10 -->
+- **A workspace ontology is imported with its project prefixes.** An
+  import of a workspace Turtle or TriG file that uses the prefixes of
+  `prefixes.ttl` or the `prefixes` setting was refused with syntax errors.
+  The file is now read with the settings prefixes and the `prefixes.ttl`
+  of its folder, as the workspace reads it. A change of the settings
+  prefixes resolves the imports again.
+  <!-- B2/T7/b2-T7-9 -->
+- **A failed import of an import is shown on the import that leads to
+  it.** When `A` imports `B` and `B`'s own import fails, the editor and
+  `check` said nothing. `A` is now an `import-truncated` warning whose
+  message names each failed import once, also through a cycle or past the
+  depth limit.
+  <!-- B2/T7/b2-T7-13 -->
+- **The import statuses are matched in linear time.** Each import was
+  compared with every status before it, so 20,000 local ontologies took
+  0.6 s per pass. They now take about 1.4 ms.
+  <!-- A1/A5/A5-13 -->
+- **A file named on the command line that `check` or `format` skips makes
+  the run exit 2**, as the help of both commands says. A named file that
+  is not RDF or SPARQL (`check notes.txt`) exited 0. A file that a folder
+  scan finds and skips is still left out without a word.
+  <!-- A1/S10/S10-5 -->
+- **`"x"@base`, `"x"@prefix` and `"x"@version` are language tags** in
+  Turtle, TriG, N-Triples and N-Quads, also while you type. After a
+  string they were read as a directive. After the version of a `VERSION`
+  directive, which needs no dot, `@prefix` is still a directive.
+  <!-- B1/S1/b1-S1-1 -->
+- **`~ []` is a reifier.** An empty anonymous reifier (`ex:s ex:p ex:o
+  ~ [] .`) was a syntax error, and the formatter refused it. Both accept
+  it now. A reifier with properties in the brackets is still an error, as
+  RDF 1.2 Turtle says.
+  <!-- A1/S1/S1-4 -->
+- **A reasoning contradiction is one finding, drawn on the term.** One
+  contradiction gave four or five findings, some at the same place, and a
+  finding could name one term twice ("x and x"). Findings are now one per
+  rule and set of terms, and a finding with one term twice is dropped.
+  In OWL Functional and OWL/XML, a finding on an axiom after the first of
+  a statement is drawn on its term, not on the statement's subject.
+  <!-- B1/S10/S10b-4, B1/S10/S10b-6 -->
+- **OWL/XML warns when it removes dot segments from an absolute IRI.**
+  `IRI="http://example.org/a/../E"` is read as `http://example.org/E`, as
+  before, now with a warning that names both IRIs. The OWL API keeps the
+  segments, so the two tools read different IRIs.
+  <!-- B1/S6/S6-N3 -->
+- **A label or comment is shown as text, not run as Markdown.** Hover,
+  completion documentation and SPARQL hover rendered a `*`, `#`, `[x](y)`
+  or `<b>` in a document's `rdfs:label` or `rdfs:comment` as Markdown. The
+  text is now escaped, and a client that takes plain text gets it as
+  written. The built-in vocabularies' comments stay Markdown.
+  <!-- A1/S8/S8-8 -->
 
 ### Fixed
 
@@ -1486,6 +1564,59 @@
   start of the text for each use. With 40,000 refused uses the refusal
   took 3.4 s and now takes 21 ms.
   <!-- A1/A2/A2-18 -->
+- **Every `Link` field of an answer is read.** A JSON-LD context named by
+  `rel="alternate"` in a second `Link` field was not found, and a comma
+  inside a link's URL split the link.
+  <!-- B2/T7/b2-T7-4, B2/T7/b2-T7-5 -->
+- **`HTTP://example.org/o` is fetched as `http://example.org/o`**, as an
+  import and as a JSON-LD context. A URL whose scheme was not in lower
+  case was "not a web address". The IRI is kept as written.
+  <!-- B2/T7/b2-T7-8 -->
+- **An import that a catalog maps to a web URL gets the Fetch quick
+  fix.** With the network off, an import such as `urn:book` mapped to an
+  `https:` URL was unresolved with no fix, and its message did not name
+  the mapping. The message now names the URL and the catalog, and "Fetch
+  … and cache it" loads the mapped URL.
+  <!-- B2/T7/b2-T7-3 -->
+- **A catalog maps its entries with a namespace prefix, entities and
+  `xml:base`.** A `<cat:uri>` entry in the OASIS catalog namespace was
+  ignored, an entity of the DOCTYPE was not expanded, and an `xml:base`
+  on `catalog`, `group` or `uri` did not apply. The catalog is now read
+  by the same XML scanner as RDF/XML and OWL/XML.
+  <!-- B2/T7/b2-T7-1, B1/S9/B1-S9-4 -->
+- **Two quick Fetch commands both fetch.** The second one replaced the
+  first, so only one import was tried again. When the last import of the
+  workspace is removed, the downloads still queued now stop.
+  <!-- B2/T7/b2-T7-2, B2/T7/b2-T7-6 -->
+- **An import written in two spellings (`<x>` and `<x/>`) gets a message
+  for each spelling.** The second diagnostic named the first spelling.
+  <!-- B1/S9/B1-S9-9 -->
+- **A TriG edit after a failed directive in a graph block gets the
+  diagnostics of a fresh parse.** The incremental parse read the block
+  from the wrong place and kept a stale error.
+  <!-- B2/T4/b2-T4-3 -->
+- **Thousands of short SPARQL property paths with `FILTER` or `BIND`
+  between them are checked.** More than 2,000 of them were "too large to
+  check".
+  <!-- B1/S2/S2b-3 -->
+- **`format` and `format --check` take an empty JSON-LD file as
+  formatted.** A file with nothing, only white space or only a byte order
+  mark failed with exit 2.
+  <!-- A1/S3/S3-10 -->
+- **The VS Code Query Results panel sorts numbers exactly.** Integers past
+  2^53 and long decimals were compared as floating-point numbers, so close
+  values sorted in the wrong order. The CSV export keeps the panel's
+  order.
+  <!-- B2/T8/b2-T8-2 -->
+- **An IRI with a `\u` or `\U` escape is coloured as one IRI** in VS Code,
+  in Turtle, TriG, N-Triples, N-Quads and SPARQL. A `#` after the escape
+  started a comment.
+  <!-- B2/T8/b2-T8-17 -->
+- **`turtle-lsp --help` and `help` no longer fail when the reader closes
+  the pipe** (`turtle-lsp --help | head -1`). They panicked with exit 101.
+- **`codes` reads its flags as the other commands do** (`--`, `-`,
+  `--help=x`).
+- **A code-action request for refactorings only gets no quick fix.**
 
 ## 0.26.0 — 2026-12-13
 

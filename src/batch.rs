@@ -216,6 +216,21 @@ pub struct Problem {
     pub fixes: Vec<Fix>,
 }
 
+impl Problem {
+    /// Its code ([`code_of`]).
+    pub fn code(&self) -> Option<&str> {
+        code_of(&self.diagnostic)
+    }
+}
+
+/// The code of `d`: turtle-lsp writes no numeric code.
+pub(crate) fn code_of(d: &Diagnostic) -> Option<&str> {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(s)) => Some(s),
+        Some(lsp_types::NumberOrString::Number(_)) | None => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Fix {
     pub title: String,
@@ -798,7 +813,13 @@ impl<'a> Input<'a> {
         }
         let imports = disk.filter(|_| resolve).map(|d| {
             let r = loaded.unwrap_or_else(|| {
-                Arc::new(imports::resolve_now(ws.knowledge(), &d.roots, d.network))
+                let prefixes = &settings.prefixes;
+                Arc::new(imports::resolve_now(
+                    ws.knowledge(),
+                    &d.roots,
+                    d.network,
+                    prefixes,
+                ))
             });
             let k = ws.knowledge_mut();
             for (key, a) in &r.loaded {

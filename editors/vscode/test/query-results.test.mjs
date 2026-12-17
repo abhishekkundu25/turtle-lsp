@@ -126,6 +126,53 @@ test("sorting by a column: numbers by value, unbound last, then descending; ties
   assert.deepEqual(order(t, { column: 0, descending: false }), [2, 1, 0])
 })
 
+// A one-column table of numbers.
+const numbers = (...texts) => ({ kind: "table", columns: ["n"], rows: texts.map((text) => [{ text }]) })
+const ascending = (...texts) => order(numbers(...texts), { column: 0, descending: false }).map((i) => texts[i])
+
+test("sorting compares integers and decimals exactly past 2^53", () => {
+  assert.deepEqual(ascending("9007199254740993", "9007199254740992"), ["9007199254740992", "9007199254740993"])
+  assert.deepEqual(ascending("0.10000000000000001", "0.1"), ["0.1", "0.10000000000000001"])
+  assert.deepEqual(ascending("-9007199254740992", "-9007199254740993"), ["-9007199254740993", "-9007199254740992"])
+  // Equal values keep their order; a form with an exponent is compared as a double.
+  assert.deepEqual(ascending("+1.50", "1.5", "01.5"), ["+1.50", "1.5", "01.5"])
+  assert.deepEqual(ascending("2e0", "1.5"), ["1.5", "2e0"])
+})
+
+test("random decimals sort as an exact comparison sorts them", () => {
+  let seed = 0x2545f491
+  const next = (n) => {
+    seed ^= seed << 13
+    seed ^= seed >>> 17
+    seed ^= seed << 5
+    return (seed >>> 0) % n
+  }
+  const digits = (n) => Array.from({ length: n }, () => next(10)).join("")
+  const decimal = () => {
+    const sign = ["", "-", "+"][next(3)]
+    const int = next(4) === 0 ? "" : `${"0".repeat(next(3))}${digits(1 + next(20))}`
+    const frac = next(3) === 0 ? "" : `.${digits(next(25))}`
+    return `${sign}${int || (frac.length > 1 ? "" : "0")}${frac}`
+  }
+  // The reference: sign, integer and fraction as one BigInt at a common scale.
+  const exact = (a, b) => {
+    const parts = (s) => {
+      const [, sign, int, frac = ""] = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(s)
+      return { sign: sign === "-" ? -1n : 1n, int: int || "0", frac }
+    }
+    const [x, y] = [parts(a), parts(b)]
+    const len = Math.max(x.frac.length, y.frac.length)
+    const big = (p) => p.sign * BigInt(p.int + p.frac.padEnd(len, "0"))
+    const d = big(x) - big(y)
+    return d > 0n ? 1 : d < 0n ? -1 : 0
+  }
+  for (let i = 0; i < 1000; i++) {
+    const [a, b] = [decimal(), decimal()]
+    const want = exact(a, b) > 0 ? [b, a] : [a, b]
+    assert.deepEqual(ascending(a, b), want, `${a} ${b}`)
+  }
+})
+
 test("IRI shortening takes the longest namespace whose rest is a local name", () => {
   const p = { ex: EX, exd: `${EX}def/`, x: "http://x/" }
   assert.equal(shorten(`${EX}def/Thing`, p), "exd:Thing")
