@@ -1,4 +1,4 @@
-use super::facts::TermState;
+use super::facts::{MAX_PATH_STEPS, PropertyConstraint, TermState};
 use super::*;
 use crate::shacl::vocab;
 use crate::syntax::PrefixMap;
@@ -224,7 +224,7 @@ fn facts_from_the_project_fixture() {
         shape
             .properties
             .iter()
-            .find(|p| p.path.is_some_and(|x| x == iri(l).as_str()))
+            .find(|p| p.path == [Iri::intern(&iri(l))])
             .unwrap()
     };
     let d = by_path("designation");
@@ -236,8 +236,8 @@ fn facts_from_the_project_fixture() {
     let f = by_path("fillsPosition");
     assert_eq!(f.class, [Iri::intern(&iri("Position"))]);
     assert_eq!((f.min_count, f.max_count), (None, Some(1)));
-    // A sequence path is not a simple predicate; its sh:in list is kept.
-    let seq = shape.properties.iter().find(|p| p.path.is_none()).unwrap();
+    // A sequence path is its predicates; its sh:in list is kept.
+    let seq = shape.properties.iter().find(|p| p.path.len() == 2).unwrap();
     assert_eq!(
         seq.in_values,
         Some(vec![Node::Iri(Iri::intern(
@@ -593,6 +593,126 @@ fn the_term_rule() {
     k.remove("file:///a.ttl");
     assert!(k.is_term("http://ex.org/c1"));
     assert!(!k.is_term("http://ex.org/c2"));
+}
+
+/// A1/A3/A3-13: a local name may hold a colon, which the index cuts
+/// the namespace at (`…/Part:` for `…/Part:1`); the terms of `…/` still
+/// hold it, and not a term past another `/`.
+#[test]
+fn terms_in_finds_local_names_with_a_colon() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "<http://ex.org/Part:1> a owl:Class .\nex:b a owl:Class .\n<http://ex.org/x/y:z> a owl:Class .\n<http://ex.org/a:b:c> a owl:Class .\n",
+    );
+    let mut got = names(k.terms_in("http://ex.org/"));
+    got.sort();
+    for want in ["ex:Part:1", "ex:b", "ex:a:b:c"] {
+        assert!(got.iter().any(|g| g == want), "{want} not in {got:?}");
+    }
+    assert!(!got.iter().any(|g| g == "ex:x/y:z"), "{got:?}");
+    // Gone with the text that said them.
+    put_ttl(&mut k, "a", "ex:b a owl:Class .\n");
+    assert_eq!(names(k.terms_in("http://ex.org/")), ["ex:b"]);
+    assert!(k.colon_namespaces.is_empty());
+}
+
+/// A1/A3/A3-10: the terms of several namespaces asked at once are those
+/// each would get alone, and those are the index's terms that start with
+/// the namespace (and leave a local name without `#` or `/` when the
+/// namespace ends at a delimiter).
+#[test]
+fn the_terms_of_several_namespaces_are_each_ones_terms() {
+    let mut k = Knowledge::default();
+    let mut body = String::new();
+    for i in 0..30 {
+        for t in [
+            format!("<http://purl.obolibrary.org/obo/GO_{i:04}>"),
+            format!("<http://purl.obolibrary.org/obo/CHEBI_{i}>"),
+            format!("<http://purl.obolibrary.org/obo/GO_{i}/sub>"),
+            format!("<http://ex.org/P{i}:{i}>"),
+            format!("<urn:x:{i}:y>"),
+            format!("ex:t{i}"),
+        ] {
+            body.push_str(&format!("{t} a owl:Class .\n"));
+        }
+    }
+    body.push_str("<http://ex.org/P1:10> a owl:Class .\n");
+    put_ttl(&mut k, "a", &body);
+    let all: Vec<Iri> = k
+        .namespaces
+        .values()
+        .flat_map(|n| n.terms.iter().copied())
+        .collect();
+    let nss = [
+        "http://purl.obolibrary.org/obo/GO_",
+        "http://purl.obolibrary.org/obo/GO_00",
+        "http://purl.obolibrary.org/obo/CHEBI_",
+        "http://purl.obolibrary.org/obo/",
+        "http://ex.org/",
+        "http://ex.org/P1",
+        "http://ex.org/P1:1",
+        "urn:x:",
+        "urn:x:1:",
+        "http://nowhere.org/",
+    ];
+    let sorted = |mut v: Vec<Iri>| {
+        v.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        v
+    };
+    let together = k.terms_by_namespace(&nss);
+    for (ns, got) in nss.iter().zip(together) {
+        let delimited = ns.ends_with(['#', '/', ':']);
+        let want: Vec<Iri> = all
+            .iter()
+            .copied()
+            .filter(|t| {
+                t.len() > ns.len()
+                    && t.starts_with(ns)
+                    && (!delimited || !t[ns.len()..].contains(['#', '/']))
+            })
+            .collect();
+        assert_eq!(sorted(got), sorted(want.clone()), "{ns}");
+        assert_eq!(sorted(k.terms_in(ns)), sorted(want), "{ns}");
+    }
+}
+
+/// A1-16: a triple whose name has an undeclared prefix describes nothing
+/// in the knowledge either: no term, label, instance, sub or domain.
+#[test]
+fn an_unresolved_triple_describes_nothing() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "zz:x rdfs:label \"Wrong label\" .\nzz:x a owl:Class .\n\
+         ex:y rdfs:subClassOf zz:C .\nex:p rdfs:domain zz:D ; rdfs:range zz:E .\n\
+         ex:z a zz:F .\n\
+         ex:w rdfs:seeAlso zz:o ; a owl:Class ; rdfs:label \"Right label\" .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         zz:S a sh:NodeShape ; sh:targetClass ex:C .\n\
+         zz:t rdfs:label \"Other label\" .\n<zz:t> a owl:Class .\n",
+    );
+    // `<zz:t>` is a term; the unresolved `zz:t` gives it no label.
+    assert!(k.is_term("zz:t"));
+    assert!(k.labelled("Other label", None).is_empty());
+    assert!(!k.is_term("zz:x"));
+    assert_eq!(k.term_kind("zz:x"), 0);
+    assert!(k.labelled("Wrong label", None).is_empty());
+    assert_eq!(
+        names(k.instances(&vocab::get().owl_class)),
+        ["ex:w", "zz:t"]
+    );
+    assert!(k.instances("zz:F").is_empty());
+    assert!(k.subs("zz:C").is_empty());
+    assert!(!k.is_term("http://ex.org/y"));
+    assert!(k.domains("http://ex.org/p").is_empty());
+    assert!(k.ranges("http://ex.org/p").is_empty());
+    // A resolved triple after an unresolved one of its statement counts,
+    // and a shape is read from the parse, whatever its name.
+    assert_eq!(names(k.labelled("Right label", None)), ["ex:w"]);
+    assert_eq!(k.shapes_targeting("http://ex.org/C").len(), 1);
 }
 
 #[test]
@@ -1018,6 +1138,93 @@ fn timing_shared_comments_are_not_quadratic() {
     assert!(took.as_millis() < 200, "took {took:?}");
 }
 
+/// The best of three runs of `f` on a knowledge index of one document
+/// (`body` after [`CURATION_HEADER`]), in seconds.
+#[cfg(not(debug_assertions))]
+fn best_of_three(body: &str, f: impl Fn(&Knowledge)) -> f64 {
+    let mut k = Knowledge::default();
+    put_ttl(&mut k, "a", body);
+    let run = || {
+        let start = std::time::Instant::now();
+        f(&k);
+        start.elapsed().as_secs_f64()
+    };
+    (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+}
+
+/// A5-8: Go to Implementation reads a class's instances per document. Twice
+/// the instances in one document take about twice the time: at most 2.2
+/// times plus 5 ms, best of three; the `Vec::contains` scan took about
+/// four times (0.1 s at 20,000 on an M-series laptop).
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_the_instances_of_a_class_by_document_are_linear() {
+    let time = |n: usize| {
+        let body: String = (0..n).map(|i| format!("ex:i{i} a ex:C .\n")).collect();
+        best_of_three(&body, |k| {
+            let docs = k.related_by_doc("http://ex.org/C");
+            assert_eq!(docs[0].1.len(), n);
+        })
+    };
+    let (small, big) = (time(20_000), time(40_000));
+    assert!(
+        big <= 2.2 * small + 0.005,
+        "20,000 instances: {small:.4}s, 40,000: {big:.4}s"
+    );
+}
+
+/// B2/T4/b2-T4-5: a subject's direct types are collected in time linear in
+/// their number, as [`timing_the_instances_of_a_class_by_document_are_linear`].
+#[cfg(not(debug_assertions))]
+#[test]
+fn timing_the_types_of_a_subject_are_linear() {
+    let time = |n: usize| {
+        let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+        let body = format!("ex:s a {} .\n", types.join(", "));
+        best_of_three(&body, |k| assert_eq!(k.types("http://ex.org/s").len(), n))
+    };
+    let (small, big) = (time(20_000), time(40_000));
+    assert!(
+        big <= 2.2 * small + 0.005,
+        "20,000 types: {small:.4}s, 40,000: {big:.4}s"
+    );
+}
+
+/// The order of [`Knowledge::types`] and [`Knowledge::related_by_doc`]:
+/// first seen first, each once, across documents.
+#[test]
+fn types_and_instances_keep_their_order_each_once() {
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:s a ex:B, ex:A, ex:B .\nex:j a ex:C .\nex:i a ex:C .\nex:Sub rdfs:subClassOf ex:C .\nex:j a ex:C .\n",
+    );
+    put_ttl(&mut k, "b", "ex:s a ex:C, ex:A .\n");
+    let names = |v: Vec<Iri>| -> Vec<String> {
+        v.iter().map(|i| i.replace("http://ex.org/", "")).collect()
+    };
+    assert_eq!(names(k.types("http://ex.org/s")), ["B", "A", "C"]);
+    let docs: Vec<(DocId, Vec<String>)> = k
+        .related_by_doc("http://ex.org/C")
+        .into_iter()
+        .map(|(d, v)| (d, names(v)))
+        .collect();
+    assert_eq!(docs.len(), 2, "{docs:?}");
+    assert_eq!(docs[0].1, ["j", "i", "Sub"]);
+    assert_eq!(docs[1].1, ["s"]);
+    // Past the short lists the set beside them takes over.
+    let many: Vec<String> = (0..20).map(|i| format!("ex:T{i}")).collect();
+    put_ttl(
+        &mut k,
+        "a",
+        &format!("ex:m a {}, ex:T5 .\n", many.join(", ")),
+    );
+    put_ttl(&mut k, "b", "ex:m a ex:T19, ex:T20, ex:T3 .\n");
+    let want: Vec<String> = (0..21).map(|i| format!("T{i}")).collect();
+    assert_eq!(names(k.types("http://ex.org/m")), want);
+}
+
 /// A vocabulary of `n` classes, four triples each (the shape of the
 /// `big-vocab` benchmark), with `edit` appended to the label of class
 /// `n / 2`.
@@ -1245,6 +1452,72 @@ fn described_generation_moves_when_a_term_changes_kind() {
     assert_eq!(k.term_kind("http://ex.org/A"), TERM_PROPERTY);
 }
 
+/// B6: one table says what a type makes its subject, and the workspace's
+/// term kinds are read from it: the meta-classes of RDF, RDFS, OWL, SKOS
+/// and SHACL, never a name that ends like one.
+#[test]
+fn a_type_gives_the_kind_of_its_meta_class() {
+    let kind = |iri: &str| type_kind(Iri::intern(iri));
+    let owl = |l: &str| kind(&format!("http://www.w3.org/2002/07/owl#{l}"));
+    for l in ["Class", "Restriction", "DeprecatedClass"] {
+        assert_eq!(owl(l), TERM_CLASS, "{l}");
+    }
+    for l in [
+        "ObjectProperty",
+        "DatatypeProperty",
+        "AnnotationProperty",
+        "FunctionalProperty",
+        "TransitiveProperty",
+        "OntologyProperty",
+    ] {
+        assert_eq!(owl(l), TERM_PROPERTY, "{l}");
+    }
+    assert_eq!(owl("Ontology"), TERM_ONTOLOGY);
+    assert_eq!(owl("NamedIndividual"), 0);
+    assert_eq!(owl("topObjectProperty"), 0);
+    let rdfs = |l: &str| kind(&format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
+    assert_eq!(rdfs("Class"), TERM_CLASS);
+    assert_eq!(rdfs("ContainerMembershipProperty"), TERM_PROPERTY);
+    assert_eq!(
+        kind("http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"),
+        TERM_PROPERTY
+    );
+    assert_eq!(
+        kind("http://www.w3.org/2004/02/skos/core#Concept"),
+        TERM_CONCEPT
+    );
+    for l in ["NodeShape", "PropertyShape", "Shape"] {
+        assert_eq!(kind(&format!("http://www.w3.org/ns/shacl#{l}")), TERM_SHAPE);
+    }
+    for name in ["BusinessClass", "RentalProperty", "PetShape", "Ontology"] {
+        assert_eq!(kind(&format!("http://ex.org/{name}")), 0, "{name}");
+    }
+    let mut k = Knowledge::default();
+    put_ttl(
+        &mut k,
+        "a",
+        "ex:t a owl:TransitiveProperty .\nex:b a ex:BusinessClass .\nex:o a owl:Ontology .\n",
+    );
+    assert_eq!(k.term_kind("http://ex.org/t"), TERM_PROPERTY);
+    assert_eq!(k.term_kind("http://ex.org/b"), 0);
+    assert_eq!(k.term_kind("http://ex.org/o"), 0);
+}
+
+/// The shape lint of another document reads a `sh:path` from the triples
+/// as written ([`path_elsewhere`](crate::features::shacl_lint)), so a path
+/// under an undeclared prefix is a change for other documents too.
+#[test]
+fn an_unresolved_path_is_a_change_other_documents_read() {
+    let mut k = Knowledge::default();
+    let sh = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+    put_ttl(&mut k, "b", &format!("{sh}zz:s ex:p 1 .\n"));
+    k.changes();
+    let before = k.described_generation();
+    put_ttl(&mut k, "b", &format!("{sh}zz:s ex:p 1 ; sh:path ex:o .\n"));
+    assert!(k.described_generation() > before);
+    assert_eq!(k.changes().links.clone(), [Iri::intern("zz:s")]);
+}
+
 /// What the shape lint and the SKOS checks of another document read of a
 /// subject, a term or not: whether it has a `sh:path`, its types, its super
 /// terms and its SKOS hierarchy links. And of a prefix: the namespace most
@@ -1407,7 +1680,7 @@ fn describe(text: &str, s: &Shape) -> Vec<String> {
         out.push(format!(
             "{:?} path={:?} min={:?} max={:?} class={:?} datatype={:?} in={:?}",
             at(c.span),
-            c.path.as_ref().map(short),
+            c.path.iter().map(short).collect::<Vec<_>>(),
             c.min_count,
             c.max_count,
             c.class.iter().map(short).collect::<Vec<_>>(),
@@ -1445,8 +1718,8 @@ ex:V sh:property [ sh:path ex:r ; sh:maxCount 2 ] .
         found,
         [
             r#"ex:S "ex:S a sh:NodeShape ; sh:targetClass ex:C ;" targets=["ex:C"]"#,
-            r#""[ sh:path ex:p ; sh:minCount 1 ; sh:class ex:K ]" path=Some("ex:p") min=Some(1) max=None class=["ex:K"] datatype=None in=None"#,
-            r#""[ ]" path=None min=None max=None class=[] datatype=None in=None"#,
+            r#""[ sh:path ex:p ; sh:minCount 1 ; sh:class ex:K ]" path=["ex:p"] min=Some(1) max=None class=["ex:K"] datatype=None in=None"#,
+            r#""[ ]" path=[] min=None max=None class=[] datatype=None in=None"#,
         ]
     );
     for class in ["U", "V", "p", "q", "r", "K", "S"] {
@@ -1510,9 +1783,34 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
     let g = Graph::new(&[&*all]);
     let shapes = model::Shapes::new(&g);
     let doc = |n: u32| &triples[g.origin(n).1 as usize];
+    // The validator's rule: only the literal `true`.
+    let deactivated = |shape: Id| {
+        let params = shapes.get(shape).map_or(&[][..], |s| s.params.as_slice());
+        params.iter().map(|&i| doc(i)).any(|t| {
+            t.p == v.deactivated
+                && matches!(&t.o, Node::Literal { value, datatype, .. }
+                    if &**value == "true" && *datatype == v.xsd_boolean)
+        })
+    };
+    // The model's path, when it is one predicate or a sequence of them.
+    let steps = |shape: Id| -> Vec<Iri> {
+        let predicate = |p: &model::Path| match p {
+            model::Path::Predicate(i) => Some(*i),
+            _ => None,
+        };
+        match shapes.get(shape).and_then(|s| s.path.as_ref()) {
+            Some((model::Path::Sequence(ps), _)) if ps.len() <= MAX_PATH_STEPS => ps
+                .iter()
+                .map(predicate)
+                .collect::<Option<Vec<Iri>>>()
+                .unwrap_or_default(),
+            Some((p, _)) => predicate(p).into_iter().collect(),
+            None => Vec::new(),
+        }
+    };
     let constraint = |shape: Id, span: Span| {
         let mut c = PropertyConstraint {
-            path: None,
+            path: steps(shape),
             min_count: None,
             max_count: None,
             class: Vec::new(),
@@ -1526,12 +1824,6 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
                 Node::Literal { value, .. } => value.trim().parse::<u32>().ok(),
                 _ => None,
             };
-            if t.p == v.path {
-                if let Node::Iri(o) = &t.o {
-                    c.path = Some(*o);
-                }
-                continue;
-            }
             match (v.param(t.p), &t.o) {
                 (Some(Param::Class), Node::Iri(o)) => c.class.push(*o),
                 (Some(Param::Datatype), Node::Iri(o)) => c.datatype = Some(*o),
@@ -1572,7 +1864,7 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
                 targets.push(iri);
             }
         }
-        if targets.is_empty() {
+        if targets.is_empty() || deactivated(s.node) {
             continue;
         }
         targets.sort_unstable();
@@ -1581,7 +1873,7 @@ fn shapes_from_the_model(a: &Analysis) -> (Vec<Shape>, IriMap<Vec<u32>>) {
             .params
             .iter()
             .map(|&i| (i, g.triple_at(i)))
-            .filter(|(_, t)| t.p == v.property && is_node(&g, t.o))
+            .filter(|(_, t)| t.p == v.property && is_node(&g, t.o) && !deactivated(t.o))
             .map(|(i, t)| constraint(t.o, doc(i).o_span))
             .collect();
         let span = g
@@ -1623,6 +1915,11 @@ fn same_shapes_as_the_model(name: &str, text: &str, external: &Arc<PrefixMap>) -
 /// malformed and cyclic `sh:in` lists, an `sh:property` IRI with no
 /// triples, an undeclared prefix, and shapes that the model finds
 /// earlier than their target (by `sh:targetNode`, `sh:node`, `sh:path`).
+/// T2-08 and T2-09: `sh:deactivated` `true`, `false` and the string
+/// `"true"` on a shape and on a property shape, inline and named; and
+/// paths that are a sequence of predicates (named too, and of 10 and 11
+/// steps) or are not (one member, empty, a literal or a path as member,
+/// an operator, a list that goes round, forks or does not end).
 const CORNERS: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -1660,13 +1957,31 @@ ex:Typed a sh:NodeShape .
 ex:Shared sh:targetClass ex:S1 ; sh:property _:shared .
 ex:Shared2 sh:targetClass ex:S2 ; sh:property _:shared .
 _:shared sh:path ex:sh ; sh:minCount 0 .
+ex:Off sh:targetClass ex:O ; sh:deactivated true ; sh:property [ sh:path ex:off ] .
+ex:NotOff sh:targetClass ex:O ; sh:deactivated false ; sh:property [ sh:path ex:on1 ] .
+ex:StringOff sh:targetClass ex:O ; sh:deactivated \"true\" ; sh:property [ sh:path ex:on2 ] .
+ex:PartOff sh:targetClass ex:O ;
+  sh:property [ sh:path ex:off ; sh:deactivated true ] , [ sh:path ex:on3 ; sh:deactivated false ] ,
+              [ sh:path ex:on4 ; sh:deactivated \"true\" ] , ex:NamedOff , ex:NamedSeq .
+ex:NamedOff sh:path ex:off ; sh:deactivated true , false .
+ex:NamedSeq sh:path ( ex:s1 ex:s2 ex:s3 ) ; sh:minCount 1 .
+ex:Paths sh:targetClass ex:P ;
+  sh:property [ sh:path ( ex:one ) ] , [ sh:path ( ) ] , [ sh:path ( ex:s1 \"two\" ) ] ,
+              [ sh:path ( ex:s1 [ sh:inversePath ex:s2 ] ) ] , [ sh:path [ sh:inversePath ex:s1 ] ] ,
+              [ sh:path _:cycle ] , [ sh:path _:forked ] , [ sh:path _:open ] , [ sh:path rdf:nil ] ,
+              [ sh:path ( ex:s1 rdf:nil ) ] , [ sh:path \"lit\" ] ,
+              [ sh:path ( ex:s1 ex:s2 ) ; sh:path ex:second ] ,
+              [ sh:path ( ex:a1 ex:a2 ex:a3 ex:a4 ex:a5 ex:a6 ex:a7 ex:a8 ex:a9 ex:a10 ) ] ,
+              [ sh:path ( ex:a1 ex:a2 ex:a3 ex:a4 ex:a5 ex:a6 ex:a7 ex:a8 ex:a9 ex:a10 ex:a11 ) ] .
+_:open rdf:first ex:o1 ; rdf:rest _:open2 .
+_:open2 rdf:first ex:o2 .
 ";
 
 #[test]
 fn the_builder_finds_the_shapes_of_the_model_that_target_classes() {
     let none = Arc::new(PrefixMap::default());
     let project = project_prefixes();
-    assert_eq!(same_shapes_as_the_model("corners.ttl", CORNERS, &none), 12);
+    assert_eq!(same_shapes_as_the_model("corners.ttl", CORNERS, &none), 16);
     // Every fixture, cut short and renamed as the incremental test does.
     let texts = fixtures();
     let mut found = 0;

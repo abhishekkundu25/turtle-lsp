@@ -329,3 +329,21 @@ test("references see a query file created, rewritten, deleted or removed with it
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// B2/T1/b2-T1-5: each operation of an update can declare ex: again; a
+// prefix's highlights and references are the uses of its own declaration.
+test("a prefix declared again in an update is found by its binding", async () => {
+  const text = "PREFIX ex: <urn:one:>\nINSERT DATA { ex:a ex:p 1 } ;\nPREFIX ex: <urn:two:>\nINSERT DATA { ex:b ex:p 2 }\n"
+  await q.withScratch(
+    text,
+    async ({ uri }) => {
+      const lines = (xs) => xs.map((x) => `${x.range.start.line}:${x.range.start.character}`).sort()
+      const second = positionOf(text, "ex:b", 1)
+      const h = await req("textDocument/documentHighlight", uri, second)
+      assert.deepEqual(lines(h), ["2:7", "3:14", "3:19"])
+      const refs = await req("textDocument/references", uri, positionOf(text, "ex:a", 1), { context: { includeDeclaration: true } })
+      assert.deepEqual(lines(refs), ["0:7", "1:14", "1:19"])
+    },
+    "ru",
+  )
+})

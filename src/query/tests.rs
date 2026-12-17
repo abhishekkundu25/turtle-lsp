@@ -124,6 +124,62 @@ fn ask_true_and_false() {
     );
 }
 
+/// A1/A1/A1-01: the IRIs SHACL uses for blank nodes in its own queries
+/// are ordinary IRIs in a query.
+#[test]
+fn an_iri_in_the_shacl_blank_namespace_is_an_ordinary_iri() {
+    let d = doc(
+        "file:///w/a.ttl",
+        "[] <urn:p> 1 . <urn:x-shacl:blank:real> <urn:q> 2 .\n",
+    );
+    assert_eq!(
+        run_on(&[&d], "ASK { <urn:x-shacl:blank:real> <urn:q> 2 }"),
+        Ok(Answer::Boolean(true))
+    );
+    for n in 0..4 {
+        assert_eq!(
+            run_on(
+                &[&d],
+                &format!("ASK {{ <urn:x-shacl:blank:g{n}> <urn:p> 1 }}")
+            ),
+            Ok(Answer::Boolean(false)),
+            "g{n}"
+        );
+    }
+}
+
+/// The class of A1/A1/A1-01: renaming every `urn:x-shacl:blank:` IRI of
+/// the data and the query to another namespace changes no answer.
+#[test]
+fn the_shacl_namespace_is_no_special_case_in_a_query() {
+    let data = "[] <urn:p> 1 ; <urn:r> <urn:x-shacl:blank:g0> .\n\
+                [] <urn:p> 2 .\n\
+                <urn:x-shacl:blank:g1> <urn:p> 3 ; <urn:q> <urn:x-shacl:blank:real> .\n\
+                <urn:x-shacl:blank:> <urn:p> 4 .\n";
+    let queries = [
+        "SELECT ?s ?o WHERE { ?s <urn:p> ?o } ORDER BY ?o",
+        "ASK { <urn:x-shacl:blank:g0> <urn:p> 1 }",
+        "ASK { <urn:x-shacl:blank:g1> <urn:p> 3 }",
+        "SELECT ?o WHERE { <urn:x-shacl:blank:g1> ?p ?o } ORDER BY ?o",
+        "SELECT ?s WHERE { ?s ?p <urn:x-shacl:blank:real> }",
+        "SELECT ?s WHERE { ?s <urn:r> ?o FILTER (?o = <urn:x-shacl:blank:g0>) }",
+        "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o FILTER (isIRI(?s)) }",
+        "ASK { <urn:x-shacl:blank:> <urn:p> 4 }",
+    ];
+    let answer = |data: &str, q: &str| {
+        let d = doc("file:///w/a.ttl", data);
+        format!("{:?}", run_on(&[&d], q))
+    };
+    let rename = |t: &str| t.replace("urn:x-shacl:blank:", "urn:other:");
+    for q in queries {
+        assert_eq!(
+            rename(&answer(data, q)),
+            answer(&rename(data), &rename(q)),
+            "{q}"
+        );
+    }
+}
+
 #[test]
 fn construct_gives_each_triple_once() {
     let d = people();

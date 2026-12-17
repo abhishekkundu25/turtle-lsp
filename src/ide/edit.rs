@@ -24,6 +24,14 @@ impl Session<'_> {
     pub(crate) fn completion(&mut self, p: &CompletionParams) -> Option<CompletionResponse> {
         let at = &p.text_document_position;
         let doc = self.doc(at.text_document.uri.as_str())?;
+        // An OWL Functional document takes no prefixes of its own from the
+        // project: its completion offers them (decision D7c).
+        let project = match &doc {
+            Doc::Rdf(a) if a.parsed.syntax == crate::syntax::Syntax::OwlFunctional => {
+                Some(self.ws.project_prefixes_for(&a.uri))
+            }
+            Doc::Rdf(_) | Doc::Sparql(_) => None,
+        };
         let k = self.ws.knowledge();
         let a = match doc {
             Doc::Rdf(a) => a,
@@ -40,12 +48,13 @@ impl Session<'_> {
         {
             return None;
         }
-        Some(completion::complete_in(
+        Some(completion::complete_with(
             &a,
             k,
             self.enc,
             at.position,
             self.snippets,
+            project.as_deref().unwrap_or(&Default::default()),
         ))
     }
 

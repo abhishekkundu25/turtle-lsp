@@ -21,7 +21,7 @@ that, then that local finding gets its own code and only the cross-file
 arm waits.
 
 **Blocked by:** none. Builds on PR 07 (ticket 08 edits ~:330-361 of the
-file). **Status:** todo. **Size:** S.
+file). **Status:** done. **Size:** S.
 
 Files: **`src/features/shacl_lint.rs`** (`NEEDS_INDEX` ~:28-36, `Ctx` ~:60-65, `lint` ~:154-179, `path_elsewhere` ~:317-329), `test/shacl-lint.test.mjs`.
 

@@ -25,6 +25,9 @@ pub(crate) enum TermKind {
 pub(crate) struct Term {
     pub(crate) local: String,
     pub(crate) kind: TermKind,
+    /// A class that is a datatype (typed `rdfs:Datatype`): kind `D` in the
+    /// list.
+    pub(crate) datatype: bool,
     pub(crate) deprecated: bool,
     pub(crate) label: String,
     pub(crate) comment: String,
@@ -131,6 +134,7 @@ impl Vocabularies {
 static MEMBERSHIP: LazyLock<Term> = LazyLock::new(|| Term {
     local: "_n".to_string(),
     kind: TermKind::Property,
+    datatype: false,
     deprecated: false,
     label: String::new(),
     comment: "A container membership property: rdf:_1, rdf:_2 and so on are each a \
@@ -234,10 +238,11 @@ fn load() -> Vocabularies {
 fn parse_term(line: &str, namespace: &str) -> Option<Term> {
     let mut f = line.strip_prefix("term\t")?.split('\t');
     let local = unescape(f.next()?);
-    let kind = match f.next()? {
-        "C" => TermKind::Class,
-        "P" => TermKind::Property,
-        _ => TermKind::Individual,
+    let (kind, datatype) = match f.next()? {
+        "C" => (TermKind::Class, false),
+        "D" => (TermKind::Class, true),
+        "P" => (TermKind::Property, false),
+        _ => (TermKind::Individual, false),
     };
     let deprecated = f.next()? == "D";
     let label = unescape(f.next().unwrap_or(""));
@@ -247,6 +252,7 @@ fn parse_term(line: &str, namespace: &str) -> Option<Term> {
     Some(Term {
         local,
         kind,
+        datatype,
         deprecated,
         label,
         comment,
@@ -474,6 +480,25 @@ impl NameTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `D` row is a class with the datatype flag; a `C` row is a class
+    /// without it.
+    #[test]
+    fn a_datatype_row_is_a_class_that_is_a_datatype() {
+        let term = |iri: &str| {
+            let (v, local) = VOCABS.lookup(iri).unwrap();
+            let t = v.term(local).unwrap();
+            (t.kind, t.datatype)
+        };
+        let geo = "http://www.opengis.net/ont/geosparql#";
+        assert_eq!(term(&format!("{geo}wktLiteral")), (TermKind::Class, true));
+        assert_eq!(term(&format!("{geo}Geometry")), (TermKind::Class, false));
+        assert_eq!(
+            term("http://xmlns.com/foaf/0.1/Person"),
+            (TermKind::Class, false)
+        );
+        assert_eq!(term(&format!("{RDF}langString")), (TermKind::Class, true));
+    }
 
     #[test]
     fn a_swap_of_neighbours_is_one_edit() {

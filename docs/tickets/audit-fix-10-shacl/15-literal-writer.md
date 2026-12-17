@@ -17,7 +17,7 @@ the two copies, their `is_integer` and `is_decimal`, and `term_name`'s own
 rule are deleted.
 
 **Blocked by:** none. Builds on PR 07 (ticket 10 edits ~:425-450 of
-`render.rs`, ticket 09 other hunks of `ranking.rs`). **Status:** todo.
+`render.rs`, ticket 09 other hunks of `ranking.rs`). **Status:** done.
 **Size:** S (about 60 changed lines, fewer lines after than before).
 
 Files: `src/syntax/strings.rs`, **`src/features/shacl_validate.rs`** (`term_name` ~:1052-1079), `src/query/render.rs` (~:49-84), **`src/features/completion/ranking.rs`** (~:787-823), `test/shacl-validate.test.mjs`.

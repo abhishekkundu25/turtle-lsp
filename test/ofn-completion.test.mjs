@@ -102,6 +102,14 @@ describe("completion in an OWL Functional document", () => {
     ])
   })
 
+  test("after the axioms: no Import and no ontology Annotation", async () => {
+    const { res } = await complete("Imp")
+    assert.ok(!labels(res).includes("Import"), labels(res).join(", "))
+    const { res: ann } = await complete("Ann")
+    assert.ok(!labels(ann).includes("Annotation"), labels(ann).join(", "))
+    assert.ok(labels(ann).includes("AnnotationAssertion"), labels(ann).join(", "))
+  })
+
   test("a slot of individuals, while the axiom is not closed", async () => {
     const { res } = await complete("ClassAssertion(:Pump ")
     assert.deepEqual(labels(res).filter((l) => l.startsWith(":") && l.length > 1), [":p1"])

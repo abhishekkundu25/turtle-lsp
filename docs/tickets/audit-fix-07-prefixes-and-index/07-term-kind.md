@@ -22,7 +22,7 @@ A3-4: `completion/ofn.rs::kinds` (~:264-290) unions `Entity::typed_by`
 `owl:FunctionalProperty` gives both property kinds. A type that names one
 kind wins; the ambiguous type counts only when no other type decides.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (net deletion).
+**Blocked by:** none. **Status:** done. **Size:** M (net deletion).
 
 Files: `src/knowledge/facts.rs` and `src/knowledge.rs` (the export), **`src/features/symbols.rs`** (~:13-29), `src/features/hierarchy.rs` (~:44-68), **`src/features/completion.rs`** (~:886-899 only; PR 06 edits other functions), **`src/features/completion/ofn.rs`** (~:264-290; PR 06 edits ~:97-102, ~:222-232), `src/extensions/graph.rs` (~:894-903), `src/features/semantic.rs` (~:379-395, optional), `test/hierarchy.test.mjs`, `test/graph.test.mjs`.
 

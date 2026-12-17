@@ -16,7 +16,7 @@ by `end_tags` ~:639); `owx::expected::attribute` (`src/owx/expected.rs`
 `attr_name_at` reports a place for a new name only when white space stands
 before the cursor (`offset > ws_start`, today `>=` at ~:277).
 
-**Blocked by:** none. **Status:** todo. **Size:** M (about 80 new lines,
+**Blocked by:** none. **Status:** done. **Size:** M (about 80 new lines,
 about 150 deleted).
 
 Files: **`src/rdfxml/xml.rs`** (one new function and its tests), **`src/rdfxml/xml/cursor.rs`** (~:263-300, ~:455-503), **`src/rdfxml/expected.rs`** (~:574-700), **`src/owx/expected.rs`** (~:718-812), `test/rdfxml-completion.test.mjs`, `test/owx-completion.test.mjs`.

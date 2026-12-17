@@ -164,6 +164,201 @@
   quadratic in its size with UTF-16 positions, and an edit that keeps the
   length moved every later line start.
   <!-- B2/T4/b2-T4-1, B2/T4/b2-T4-2 -->
+- **A rename is checked before it is returned.** The server applies the
+  rename to a copy of each document it edits, and of each document that
+  reads a prefix or a JSON-LD context through one it edits, and reads the
+  copies again. When one of them would say something other than before,
+  with the new name in place of the old, or would get a new syntax error,
+  the whole rename is refused with the file, the line and the reason, and
+  no file changes. Before, a JSON-LD rename could turn another node's
+  literal into a resource, make an ordinary term a prefix, or change an
+  unrelated property, with no message.
+  <!-- B2/T1/b2-T1-8, B2/T1/b2-T1-9, B2/T1/b2-T1-2 -->
+- **A rename of an IRI that a document says with no text is refused**, and
+  the message names that document. Such an IRI is RDF's or XSD's: `a` for
+  `rdf:type`, the datatype of a plain or numeric literal, `rdf:first`,
+  `rdf:rest` and `rdf:nil` of a collection, `rdf:reifies` of a reified
+  triple, JSON-LD's `@type` and native values. A rename edited the
+  written uses and left these. In a query the rule reads tokens, so a
+  rename of `xsd:integer` is refused while any query of the workspace
+  holds a number (`LIMIT 10` too), and a rename of `rdf:first` while any
+  query holds a parenthesis.
+  <!-- B1/S8/B7 -->
+- **A SHACL parameter that cannot be read is a `shacl-failure`, and a
+  path that cannot be read is a `shacl-invalid-path`.** The validator
+  dropped such a parameter without a word, or read it as another one.
+  `sh:maxCount -0` and a count past 2^64 turned the constraint off; they
+  are now zero and the largest count. A count that is no integer (`1.0`,
+  `"five"`) is a failure. `sh:in "a"` (not a list) made every value a
+  violation. `sh:nodeKind sh:NodeShape`, `sh:datatype "xsd:integer"`,
+  `sh:closed "true"`, a literal `sh:qualifiedValueShape` and a literal
+  member of `sh:and`, `sh:or` or `sh:xone` were dropped. Each is now one
+  `shacl-failure` warning on its triple, and the shape is not fully
+  validated. A path list of one member, a list that does not end, or a
+  path node with two operators was checked as another path and gave data
+  violations. It is now a `shacl-invalid-path` error, as other paths that
+  cannot be read already were.
+  <!-- A1/A4/A4-11, A1/S7/S7-9, B1/S7/B1-S7-2, B1/S7/B1-S7-3, A1/A4/A4-03 -->
+- **A class with an explicit target gets no implicit class target unless
+  it is typed as a shape.** An `owl:Class` or `rdfs:Class` with, for
+  example, `sh:targetNode` and a constraint, but no `sh:NodeShape` or
+  `sh:PropertyShape` type, also validated every instance of the class. As
+  SHACL says, the implicit class target needs a node that is a class and
+  a shape by its type.
+  <!-- A1/S7/S7-3 -->
+- **A SHACL result's message is the shape's `sh:message`, else the SPARQL
+  constraint's or validator's, else the component's** (SHACL 2.1.5). A
+  SPARQL constraint with no `sh:message` did not use the shape's, and the
+  `sh:message` of a SPARQL-based component was never used. A SPARQL
+  constraint with its own message, under a shape with one too, now gives
+  the shape's message; it gave the constraint's.
+  <!-- B1/S7/B1-S7-6, A1/S7/S7-5 -->
+- **The SHACL step budget no longer stops a large valid workspace.** Since
+  0.8.0 each shape check counted as one step of the 40 million that one
+  validation has. A million valid nodes with 45 property shapes used them
+  up: validation stopped with a `shacl-failure`, and the shapes after it
+  were not validated. Shape checks now count per focus node of a shape
+  with a target: each focus node has its own 40 million. A focus node
+  that uses them up is a `shacl-failure` warning on its shape, which
+  stops there; the next shape is validated. Property path steps and the
+  constraints that can cost more than their values keep the one budget of
+  the validation. On the million nodes, validation now reports the one
+  violation the data has.
+  <!-- B1/S7/B1-S7-5 -->
+- **`check` reports the reasoning findings the editor shows.** With
+  `reasoning.diagnostics` on, the editor showed `turbowl/…` errors and
+  `check` passed with exit 0. `check` now runs TurbOWL once over the
+  workspace when the settings ask for its findings, and reports them with
+  their `turbowl/<rule>` codes. A reasoning run cut short by
+  `reasoning.maxTriples` or by its time limit is one `reasoning-skipped`
+  warning, as a skipped SHACL run is `shacl-skipped`: `--min-severity`
+  does not hide it, and it is on the same file in every `check` of the
+  workspace. `--select` and `--ignore` take any `turbowl/` code, and
+  `codes` lists `reasoning-skipped`, `turbowl/more` and
+  `turbowl/internal`. With `reasoning.diagnostics` off, `check` does no
+  reasoning, as before.
+  <!-- B1/S10/S10b-3 -->
+- **The note at the end of a long list of syntax problems has the
+  severity of what it hides**, and says how many it hides: "500 more
+  syntax problems are not shown". Past the first 1,000 problems, a
+  document with only warnings got the error "More than 1000 syntax
+  errors". `check` reports every problem, as before.
+  <!-- B2/T5/b2-T5-6 -->
+- **A SHACL-SPARQL target that selects nodes outside the data graph, or a
+  `sh:target` with no query, is a `shacl-failure`.** The nodes outside
+  the graph were dropped without a word, and a target with no `sh:select`
+  of its own (a SHACL-AF target type) selected nothing. The failure says
+  how many nodes were not validated.
+  <!-- A1/A4/A4-10, A1/S7/S7-14 -->
+- **SHACL compiles many qualified sibling shapes in linear time.** Each
+  qualified child with `sh:qualifiedValueShapesDisjoint true` walked
+  every property shape of every parent again, so the compile was cubic:
+  0.14 s for 1,600 children, 0.85 s for 3,200. The siblings of a parent
+  are now found once. On 3,000 qualified children, `check` retires 35
+  times fewer instructions than before (0.44e9, not 15.3e9).
+  <!-- A1/A4/A4-12 -->
+- **SHACL compiles the shared shapes once for all TriG and N-Triples
+  datasets.** Each dataset file built the shape model and compiled every
+  shared shape again, and asked every shared document whether it has
+  shapes. A dataset now reuses the shared compile unless it adds a shape
+  triple. On 400 TriG datasets over 300 shared shapes, `check` retires
+  2.9 times fewer instructions (0.93e9, not 2.70e9).
+  <!-- A1/S7/S7-11, A1/S7/S7-12 -->
+- **SHACL validation of large inputs does a little less work.** On 20,000
+  nodes against 300 property shapes, `check` retires 2.8% fewer
+  instructions; on 64,000 nodes against 45 property shapes, 1.2% fewer.
+- **A term's kind comes from the meta-classes of its types, not from how a
+  type's name ends.** An instance of `ex:BusinessClass` or of
+  `ex:RentalProperty` was shown as a class or a property in the outline,
+  workspace symbols, the type hierarchy, completion and the graph view. A
+  term's kind now comes only from the RDF, RDFS, OWL, SKOS and SHACL
+  meta-classes among its types and from its `rdfs:subClassOf` and
+  `rdfs:subPropertyOf` statements; an instance of any other class is an
+  individual. A term with no type that is the subject of `rdfs:subClassOf`
+  is a class, also in OWL Functional and OWL/XML completion.
+  <!-- B1/S8/B6, A1/S10/S10-6 -->
+- **`sh:datatype` accepts a vocabulary term only when its vocabulary types
+  it `rdfs:Datatype`.** `sh:datatype foaf:Person` was accepted, as was every
+  vocabulary class; it is now flagged. `geo:wktLiteral` and
+  `rdf:PlainLiteral` are accepted. The schema.org list has no datatypes, so
+  `sh:datatype schema:Date` is flagged too.
+  <!-- A1/S7/S7-15 -->
+- **The outline of a subject with many types stays small.** A subject's
+  detail is its label, or else its first three types and `, … (+N)` for the
+  others. Every statement of the subject repeated the whole type list: the
+  outline of a 24 KB file that gives one subject 1,000 types, one per
+  statement, was 11 MB of JSON, and is now 248 KB.
+  <!-- A1/A4/A4-20 -->
+- **Completion writes IRIs with many prefixes faster.** The shortener
+  looks a namespace up, where it tried every prefix for every IRI. A word
+  completed as an object with 40 more prefixes declared takes 9 ms where
+  it took 23 to 30 ms (the median of ten benchmark runs each).
+  <!-- B2/T2/T2-14 -->
+- **`check --fix` and `check --format json` take linear time on many uses of
+  an undeclared prefix** after an `@prefix` declaration. The keyword of the
+  fix was searched for in all tokens, once per fix. On 40,000 uses,
+  `check --format json` took about 6 s and now takes about 1 s.
+  <!-- A1/S1/S1-5 -->
+- **SPARQL diagnostics, the rewrite code actions and the SPARQL part of a
+  term rename take linear time.** They built the prefix scope again from
+  every earlier `PREFIX` line for each reference, so an update with a
+  prologue before each of many operations, or a query with many prefixes
+  and IRIs, took seconds.
+  <!-- A1/S2/S2-1, A1/A1/A1-11, B2/T1/b2-T1-7 -->
+- **More requests take linear time in their input**: Organise prefixes on
+  thousands of declarations; OWL Functional completion with hundreds of
+  OBO-style (`…/GO_`) prefixes, which now reads each namespace's terms once;
+  Go to Implementation on a class with many instances; predicate completion
+  and the semantic tokens of one token on a subject with thousands of
+  types (the class limit of completion now applies to the direct types
+  too); a CONSTRUCT result with many predicates on one subject; and a
+  `turtle/query` over thousands of files, which is now accepted at once,
+  so that a cancel can run.
+  <!-- B2/T3/b2-T3-11, A1/A3/A3-10, A1/A5/A5-8, B2/T2/T2-15, B2/T4/b2-T4-5, A1/A1/A1-15, B2/T6/b2-T6-15 -->
+- **`check --fix` fixes only what the run reports.** `--select`,
+  `--ignore` and `--min-severity` now limit the fixes as they limit the
+  report. `check --fix --ignore unused-prefix` removed the unused prefixes
+  all the same, and `--unsafe-fixes --ignore unknown-term` still renamed
+  terms.
+  <!-- B1/S10/S10b-2 -->
+- **A prefix added to a JSON-LD `@context` is an unsafe fix.** A plain
+  `check --fix` no longer adds it. In a valid document, a compact IRI whose
+  prefix the context does not define is an IRI with the prefix as its
+  scheme, and the new prefix gives it another IRI. Use
+  `check --fix --unsafe-fixes`, or the quick fix in the editor.
+  <!-- B1/S10/S10b-8 -->
+- **`check --fix` applies every fix that does not conflict in one round.**
+  Two prefix declarations at one place counted as a clash, so a file with
+  more than 20 undeclared prefixes kept some of them after the run, with no
+  message. A Turtle, TriG or SPARQL file now gets all its declarations in
+  one run. A JSON-LD `@context` still takes one new member per round, so a
+  context with more than 20 undefined prefixes stops at the round limit.
+  When a run ends with fixes still offered, it says so on stderr:
+  `3 fixable problems left; run check --fix again`.
+  <!-- A1/S10/S10-2 -->
+- **`check --fix` with many fixes takes time in proportion to the file.**
+  Each fix was compared with every other fix of its round, and each edit
+  moved the rest of the file. On 40,000 labels with spaces at the ends,
+  `check --fix --unsafe-fixes` runs a sixth of the instructions it ran,
+  and takes 0.2 to 0.5 s in place of 1.5 to 5.3 s.
+  <!-- B2/T3/b2-T3-12 -->
+- **SPARQL quick fixes cost the same for each diagnostic.** The fixes of a
+  query rebuilt the query's findings and "Add all missing prefixes" for
+  each diagnostic. On a query with 20,000 findings, `check --format json`
+  runs a thirty-fifth of the instructions it ran, and takes 0.3 to 0.5 s
+  in place of 5 to 18 s.
+  <!-- B2/T3/b2-T3-10 -->
+- **The import quick fixes of a document take time in proportion to its
+  imports.** Each unresolved import searched the triples from the start.
+  The fixes of 8,000 unresolved imports took 2.3 s, and now take a few
+  milliseconds.
+  <!-- B2/T7/b2-T7-14 -->
+- **A JSON-LD rename takes time in proportion to the uses in a file.** Each
+  edit was compared with every edit before it. A rename of a term with
+  20,000 uses in one file took 0.24 s, and now takes 8 ms. A rename that
+  would write two texts at one place is refused; it kept the first one
+  without a word.
+  <!-- A1/A2/A2-15, A1/S3/S3-08 -->
 
 ### Fixed
 
@@ -351,6 +546,142 @@
   `@index` or another string with the same text. The trim is still an
   unsafe fix: `check --fix --unsafe-fixes`, or the quick fix in the editor.
   <!-- B2/T3/b2-T3-4 -->
+- **Completion no longer offers the reference you are typing as a term**,
+  in Turtle, RDF/XML, OWL/XML and OWL Functional. The half-typed IRI, or
+  the base of an empty value, came back as a term of the document, often
+  first. It is still offered when another statement, another file or a
+  bundled vocabulary names it.
+  <!-- A1/S6/S6-4, B1/S4/S4b-4, A1/S4/S4-7 -->
+- **An item is no longer joined to the word at the cursor.** In Turtle,
+  with nothing typed before a word, the item was written against it:
+  `ex:since true2020`. It now gets a space after it.
+- **RDF/XML and OWL/XML: an attribute accepted right after a closing quote
+  gets a space before it.** It was written against the quote
+  (`rdf:about="x"rdf:type=""`), which the reader refuses. An attribute
+  name is now offered only after white space.
+  <!-- A1/S6/S6-1, A1/A2/A2-08 -->
+- **RDF/XML and OWL/XML: IRIs are offered in a value that holds an escape
+  or a relative reference.** A typed `&amp;`, `&#58;` or relative `#Pu`
+  matched nothing in `rdf:about`, `rdf:resource`, `rdf:type`,
+  `rdf:datatype` or an OWL/XML `IRI`. The typed text is now read as the
+  reader reads it, a relative reference against `xml:base` or the file's
+  URL, and the item keeps the text as you typed it.
+  <!-- A1/S4/S4-6, B1/S6/S6-K1, A1/S6/S6-2, B1/S4/S4b-3 -->
+- **RDF/XML offers no attribute that gives a property a second object.**
+  Beside a child node no attribute that sets the object is offered; beside
+  text only `rdf:datatype`. `rdf:resource` and `rdf:nodeID` come only on
+  an empty element.
+  <!-- A1/A2/A2-07 -->
+- **RDF/XML offers no attribute that adds a triple inside
+  `rdf:parseType="Triple"`**: no `rdf:type` on the node element, no
+  `rdf:ID` on the property element. Each broke the triple term.
+  <!-- A1/A2/A2-09 -->
+- **RDF/XML offers no reserved name as a property element**, such as
+  `rdf:Description` or `rdf:ID`, also when the workspace uses it.
+  <!-- B2/T2/T2-04 -->
+- **RDF/XML offers `rdf:li` as a property element**, as it offers
+  `rdf:Description` as a node element.
+  <!-- B1/S4/S4b-5 -->
+- **OWL/XML gives no item in an `<IRI>` text that a comment, a CDATA
+  section or a processing instruction continues.** The reader joins the
+  pieces into one IRI, and the item replaced only the first piece, so the
+  IRI was not the one you chose.
+  <!-- A1/A3/A3-1, A1/S6/S6-3, B1/S6/S6-K2, B2/T2/T2-05 -->
+- **OWL/XML offers `versionIRI` only on an `Ontology` that has
+  `ontologyIRI`**, as the reader requires.
+  <!-- B2/T2/T2-16 -->
+- **The `<Prefix>` that OWL/XML completion adds goes where it belongs.**
+  When the last `<Prefix>` came from an entity reference, the new one went
+  after the axioms of that entity; it now goes before the reference. A
+  comment on the line of the last `<Prefix>` stays beside it.
+  <!-- A1/A3/A3-11, B1/S6/S6-N4 -->
+- **OWL Functional completion follows the order of the ontology.**
+  `Import` is no longer offered after an annotation or an axiom, nor an
+  ontology annotation after an axiom.
+  <!-- A1/A3/A3-3, A1/S5/S5-2 -->
+- **OWL Functional offers nothing after the `)` that closes the
+  ontology.** It offered `Prefix` and `Ontology`, which the grammar refuses
+  there. `Ontology` is also not offered when the ontology header follows
+  the cursor.
+  <!-- B1/S5/S5b-2 -->
+- **OWL Functional offers nothing right after a `<`.** A prefixed name
+  went inside the full IRI being typed.
+  <!-- A1/A3/A3-12, A1/S5/S5-4 -->
+- **An OWL Functional snippet sees a `(` after a comment.** A keyword
+  accepted before a comment and its `(` wrote its operands a second time.
+  <!-- B2/T2/T2-17 -->
+- **On an OWL Functional constructor's name, only keywords are offered.**
+  A term accepted there left the operands behind:
+  `SubClassOf(:Pump :Hose(:feeds :Hose))`.
+- **OWL Functional offers nothing right before a string.** Each term
+  offered there was one operand too many.
+- **OWL Functional completion offers the project's prefixes.** A `.ofn`
+  file got only its own and the well-known prefixes; the prefixes of the
+  project's `prefixes.ttl` and of the `prefixes` setting were not offered.
+  They are now, with their namespaces' terms, and accepting one adds its
+  `Prefix(…)` line.
+  <!-- B1/S5/S5b-5 -->
+- **Turtle offers nothing in a comment or in a string not yet closed.** It
+  offered terms there, and could add a `@prefix` line. An `sh:select`
+  string not yet closed now gets no completion either; before, it got
+  Turtle terms, not SPARQL.
+  <!-- A1/A4/A4-08, A1/S8/S8-4, B2/T2/T2-02 -->
+- **Turtle completion in a prefix declaration** offers prefix names on
+  the name, then the well-known namespace of that name, and nothing else.
+  It offered terms, and an accepted item added a second declaration.
+  <!-- B1/S8/B4 -->
+- **A SHACL `sh:in` value accepted at the start of a string replaces the
+  literal**, with its language tag or datatype. It was written beside the
+  old string. A value that would span lines is not offered.
+  <!-- B2/T2/T2-12 -->
+- **Turtle completion after a `PREFIX`, `BASE` or `VERSION` line** offers
+  subjects. It offered predicates or objects.
+  <!-- A1/S8/S8-1 -->
+- **Turtle completes the second and later items of a collection, and the
+  object after a predicate with an undeclared prefix, as objects.** It
+  offered predicates.
+  <!-- A1/S8/S8-5 -->
+- **Turtle completion around `<< … >>` finds the right slot**: subject,
+  predicate and object inside it, and a predicate after it.
+  <!-- B1/S8/B5 -->
+- **TriG offers no directive inside a graph block**, and none between a
+  graph name and its `{`.
+  <!-- B2/T2/T2-18 -->
+- **Turtle offers no `true` or `false` after `^^`**, where a datatype IRI
+  goes.
+  <!-- B2/T2/T2-03 -->
+- **Turtle and TriG offer nothing after a complete object**, before `;`,
+  `.`, a language tag or `>>`. They offered predicates and `a`.
+- **A two-word SPARQL keyword accepted before its own second word writes
+  the first word only.** `ORD| BY` gives `ORDER BY`, not `ORDER BY BY`.
+  This holds in `sh:select` strings too.
+  <!-- B2/T2/T2-19 -->
+- **Completion on a SPARQL `PREFIX` label offers prefix names**, with no
+  term and no second declaration. It rewrote the label and added a
+  `PREFIX` line.
+  <!-- B2/T2/T2-06 -->
+- **SPARQL variable completion works right after an IRI.** `$` always
+  starts a variable; `?` does unless it makes a path optional.
+  <!-- A1/A1/A1-06 -->
+- **SPARQL completion in a property path** reads the place after `/`,
+  `|`, `^`, `!` or a path's `(` as a predicate: `a` and the properties
+  come first again.
+  <!-- B1/S2/S2b-4 -->
+- **SPARQL offers pattern keywords only where a pattern can start**: not
+  after `GRAPH` or `SERVICE`, and not inside a collection or a triple
+  term.
+  <!-- B1/S2/S2b-5 -->
+- **SPARQL offers no keyword where the IRI of a `PREFIX` or `BASE` line
+  goes.** It offered every query and update keyword there.
+- **SPARQL offers `SELECT`'s keywords in order.** Right after `SELECT`,
+  before the projection, it no longer offers `WHERE`, `FROM` or `NAMED`.
+  `NAMED` comes only after `FROM` or `USING`.
+- **SPARQL offers no function after `AS`**, where only a variable goes,
+  and `IN` and `NOT IN` only after an operand.
+- **SPARQL offers no aggregate inside an aggregate**, which the reader
+  refuses (`COUNT(AVG …)`).
+- **SPARQL offers `UNION` only after a group**, not after `{`, a triple,
+  `OPTIONAL { }` or `GRAPH ?g { }`.
 - **Open Folder in Place keeps unsaved edits** when you choose the same
   folder again in the browser editor. Files you did not edit refresh from
   disk. If both copies changed, Save asks before overwriting the disk copy.
@@ -489,6 +820,66 @@
 - **A `turtle/graph` layout** stops when its request is cancelled and at
   shutdown. The server stayed up after `exit` until the layout ended,
   seconds for a large graph.
+- **A functional data property is offered where a data property goes** in
+  OWL Functional and OWL/XML completion. `owl:FunctionalProperty` names
+  both property kinds, and it made the term an object property too. A type
+  that names one kind now decides.
+  <!-- A1/A3/A3-4 -->
+- **Two different IRIs are never shown as one name.** Query results, SPARQL
+  hover, the type hierarchy and the graph wrote an IRI with a well-known
+  vocabulary's prefix also where the query bound that prefix to another
+  namespace, so `foaf:name` could stand for two IRIs. Such an IRI is now
+  written in full.
+  <!-- A1/A1/A1-07 -->
+- **The imports fold and the `prefixes` outline symbol cover the prefix
+  declarations only.** With declarations in two places, they covered the
+  statements between them, and the fold hid them. Each run of declarations
+  now folds alone, and the symbol covers the first run.
+  <!-- A1/S8/S8-6, A1/A4/A4-15 -->
+- **Organise prefixes is offered when a comment sits inside `@base`**
+  (`@base # why` with the IRI on the next line).
+  <!-- B2/T3/b2-T3-9 -->
+- **The `undeclared-prefix` message suggests the keyword the file uses.**
+  In a file that declares its prefixes with `PREFIX`, it suggested an
+  `@prefix` line.
+  <!-- A1/S8/S8-10 -->
+- **OWL Functional completion offers local names that hold a colon**, such
+  as `ex:Part:1` under `Prefix(ex:=<http://example.org/>)`.
+  <!-- A1/A3/A3-13 -->
+- **A triple with an undeclared prefix describes nothing.** With `ex:`
+  undeclared, `ex:x rdfs:label "L"` gave a label to the IRI `ex:x`, its
+  spelling read as an IRI, and hover showed it there. Such a triple now
+  gives no label, type or super class.
+  <!-- A1/A1/A1-16 -->
+- **JSON-LD outline nodes are under the graph they are written in.** A
+  node written after a `@graph` member was listed inside that graph.
+  <!-- A1/S3/S3-02 -->
+- **An N-Quads subject is listed once in the outline**, however it is
+  spelled.
+  <!-- A1/A4/A4-16 -->
+- **A JSON-LD label hint comes after the closing quote**, not inside the
+  string.
+  <!-- A1/S8/S8-9 -->
+- **Inlay hints come only inside the range the editor asks for.** The
+  range was compared with the term, not with the place of its hint.
+  <!-- A1/A4/A4-14 -->
+- **Terms inside a quoted triple `<< … >>` keep their colours**: the
+  predicate as a property, the datatype as a datatype and the object of
+  `rdf:type` as a class. A quoted triple still asserts nothing.
+  <!-- B2/T4/b2-T4-9 -->
+- **The `@type` of a JSON-LD value object is coloured as a datatype.**
+  <!-- B1/S1/b1-S1-2 -->
+- **No `undescribed-term` on a SPARQL graph name**, a `SERVICE` endpoint or
+  a `LOAD` source.
+  <!-- B1/S2/S2b-6 -->
+- **`missing-label` and `missing-definition` give the same answer wherever
+  the label or definition is written.** In the document itself they did
+  not count `sh:name` or `dcterms:description`; in other documents they
+  did.
+  <!-- A1/S8/S8-7 -->
+- **`skos-label-overlap` checks blank-node concepts.** The message names
+  such a concept "A blank node".
+  <!-- A1/A4/A4-17 -->
 - **"Organise prefixes" in Turtle keeps the file header.** A comment such
   as a licence directly above the first prefix moved with it or was
   deleted when the prefix was unused.
@@ -643,7 +1034,10 @@
   <!-- B1/S9/B1-S9-7 -->
 - **A change of `prefixes.ttl` is no longer dropped as unchanged** when
   another file had read the new text before the change event came. The
-  other files of the folder kept the old prefixes until a restart.
+  other files of the folder kept the old prefixes until a restart. Nor is
+  it dropped when the file is written again with other text of the same
+  length within one tick of the file system's clock: the change is told by
+  what the file says, not by its modification time and length.
   <!-- B1/S9/B1-S9-6 -->
 - **A new `prefixes.ttl` that is not saved yet supplies its prefixes** to
   the open files below it.
@@ -676,6 +1070,284 @@
 - **OWL Functional documents (`.ofn`) have the graph entries** in the
   editor title and the Explorer of VS Code.
   <!-- B2/T8/b2-T8-18 -->
+- **A class typed with a subclass of `sh:NodeShape` or `sh:PropertyShape`
+  gets its implicit class target.** Shape typing read only the two
+  classes themselves, so such a class validated none of its instances.
+  <!-- A1/A4/A4-02 -->
+- **A Core component that `shacl.ttl` or DASH declares with a SPARQL
+  validator reports each violation once.** The validator ran beside the
+  built-in check, one query per value, so every Core violation was shown
+  twice. The validators of components in the `sh:` namespace are now
+  skipped.
+  <!-- A1/S7/S7-2 -->
+- **A custom SHACL component checks every value of its parameter.** It
+  checked only the first value, by triple order.
+  <!-- A1/A4/A4-01 -->
+- **A recursive shape gives the same results whatever the order of the
+  shapes.** An answer that rested on the shape being valid while it was
+  being checked is withdrawn when that check fails, and the focus node is
+  checked again until no new check fails.
+  <!-- A1/S7/S7-1 -->
+- **A recursive shape over cyclic data no longer uses up the step
+  budget.** On a few hundred persons who know each other in a cycle, the
+  validation walked the cycle again for each check, ran out of steps
+  (8.9 s in a test of 600 persons) and left the shapes after it
+  unvalidated. Each focus node now walks it once: the same test takes
+  0.06 s and reports its violation.
+  <!-- B1/S7/B1-S7-1 -->
+- **A SHACL result on a literal focus node is shown on the literal in the
+  data file.** It was shown on the constraint in the shapes file, so
+  `check data.ttl` passed. A list cell of a shape (`sh:in ( "BAD" )`) does
+  not take the result.
+  <!-- A1/S7/S7-13 -->
+- **Completion reads SHACL shapes as the validator does.** A shape with
+  `sh:deactivated true` no longer labels a property "required". A
+  sequence path completes also when its property shape has its own
+  statement. The path is read once, when the document is indexed, not
+  again from the shape's statement for each property at each request.
+  <!-- B2/T2/T2-08, B2/T2/T2-09, B2/T2/T2-13 -->
+- **No `shacl-misplaced` "this is a node shape" warning for a property
+  shape whose `sh:path` is in another file.** The shape lint now reads
+  each file once: it read a whole file again for each property shape
+  with no local path, so thousands of them took quadratic time.
+  <!-- A1/S7/S7-7, B2/T5/b2-T5-7 -->
+- **`check` of some files applies the settings to the files it reads as
+  context.** A context file's `shacl-skipped` was reported even when
+  `lint.ignore` named it, so `check data.ttl` could exit 1 where
+  `check .` exited 0.
+  <!-- B2/T5/b2-T5-2 -->
+- **The Toolbox SHACL tab says "Incomplete" when a shape could not be
+  checked**, and lists what was not checked. It said the data conforms
+  when a path could not be read, a query failed or timed out, or the run
+  was skipped.
+  <!-- B2/T10/b2-T10-1 -->
+- **SHACL messages write a literal as Turtle reads it.**
+  `"1"^^xsd:decimal` was written `1`, which Turtle reads as an integer,
+  and text in Thai or with a combining accent showed Rust escapes
+  (`\u{e31}`). Query results and completion write literals by the same
+  rule; `+.5` as an `xsd:decimal` is now written bare in both.
+  <!-- A1/S7/S7-10, B1/S7/B1-S7-4 -->
+- **SHACL messages on a JSON-LD file use the file's prefixes.** They
+  wrote every IRI in full. The shape lint's messages do too.
+  <!-- B1/S7/B1-S7-8 -->
+- **SHACL-SPARQL replaces `?PATH` as it replaces `$PATH`, and neither
+  inside a string or a comment.**
+  <!-- A1/S7/S7-4, A1/A4/A4-09 -->
+- **The "subquery drops `$this`" warning is on the subquery that drops
+  it.** The lint counted the word `SELECT` in the text, so the warning
+  could be at another subquery, or missing.
+  <!-- A1/S7/S7-6 -->
+- **A query reads an IRI that starts with `urn:x-shacl:blank:` as an
+  ordinary IRI.** The validator's private name for a blank node also
+  changed the answers of `query`, ▶ Run query and `turtle/query`.
+  <!-- A1/A1/A1-01 -->
+- **A string `"true"` in a SHACL-SPARQL `?failure` no longer hides a
+  violation.** Only the boolean `true` (and `"1"^^xsd:boolean`) makes
+  the row a failure.
+  <!-- A1/A4/A4-04 -->
+- **A computed `?value` of a SHACL-SPARQL constraint is in the message**,
+  such as a count or a built string, and two results with different
+  values are two results. It was dropped, and the message began with a
+  space.
+  <!-- B1/S7/B1-S7-7 -->
+- **Hover and highlighting in a SHACL query use the prefixes the shapes
+  declare, before the file's own.** When one `sh:prefixes` source was
+  declared nowhere, the file's `@prefix` lines won over the declared
+  ones, and a `@prefix` after the query counted. Highlighting many
+  queries that each have their own prefix node now takes time in
+  proportion to their number; it was quadratic.
+  <!-- A1/A1/A1-08, B2/T4/b2-T4-6 -->
+- **SHACL compares dates, times and durations as XSD says.** A year past
+  about 2.5e16 compared in the wrong order. Fraction digits past the ninth
+  were dropped, so instants a tenth of a nanosecond apart were equal and
+  `24:00:00.0000000001` was midnight. An `xsd:time` of `24:00:00` is
+  `00:00:00`. A duration such as `PT1.S` or `PT.5S` is ill-formed.
+  <!-- A1/S7/S7-16, A1/A4/A4-18, A1/A4/A4-19, B1/S7/B1-S7-9 -->
+- **`sh:pattern` reads a character class as XSD reads it.** The XSD
+  subtraction `[a-z-[aeiou]]` was read as a union, and `&&`, `~~` and
+  `--` in a class were the `regex` crate's set operators. A range that
+  starts at an escaped `-`, as in `[\--9]`, is a range.
+  <!-- A1/S7/S7-8 -->
+- **`check --fix` no longer adds the same prefix to a JSON-LD `@context`
+  on every run** when a context of the document did not load (a remote
+  context, offline) or has an error. Each run added it 20 times. Such a
+  document now gets no `jsonld-undefined-prefix` warnings: the context
+  that is not applied may define the prefix. A fix whose problem is still
+  there after it is applied is not applied again in that run, and the run
+  counts it as left.
+  <!-- B1/S10/S10b-1 -->
+- **A quick fix needs the problem it was made for, in the text as it is
+  now.** A `label-whitespace` fix sent after an edit trimmed a literal that
+  was no longer a label. A SPARQL spelling fix sent after its `PREFIX` line
+  changed rewrote a term of the new namespace. Both now do nothing.
+  <!-- A1/A4/A4-13, A1/A1/A1-13 -->
+- **A JSON-LD spelling fix writes a name that reads back as the suggested
+  term.** It could write a key that its object already had, which hid one
+  of the two values, or a word that another term of the context defines.
+  Where the short name does not read back, the fix writes the full IRI;
+  where the key is taken, no fix is offered.
+  <!-- B2/T3/b2-T3-1, B2/T3/b2-T3-2 -->
+- **A spelling fix under a prefix whose namespace holds the start of the
+  local name** no longer writes that start again. With `f:` bound to
+  `…/foaf/0.1/na`, the fix of `f:mee` wrote `f:name`, another IRI; it now
+  writes `f:me`.
+  <!-- B2/T3/b2-T3-3 -->
+- **A fix never makes Turtle in a `.rdf` or `.owl` file read as RDF/XML.**
+  Removing the last unused prefix (the quick fix, Organise prefixes or
+  `check --fix`) could leave the file starting with `<`, which is read as
+  XML. Such a fix is not offered. In `check --fix`, two fixes that do it
+  together go in separate rounds, and the second is checked on the new
+  text.
+  <!-- B2/T3/b2-T3-6 -->
+- **Extract prefix does nothing when its IRIs are gone** by the time the
+  editor resolves it. It inserted a declaration that nothing used.
+  <!-- B2/T3/b2-T3-7 -->
+- **A SPARQL `PREFIX` line is never added after a use of its prefix.** In
+  a text with no operation, a prologue keyword can follow a use (`foaf:x`
+  then `VERSION "1.2"`). The fix put the line there, where it declares
+  nothing. `check --fix` added such lines and removed them as unused,
+  round after round, and left two of them.
+- **A new name `prefix:local` whose prefix this file does not declare is
+  refused** when the prefix is a well-known one or another file of the
+  workspace declares it; the message names the prefix. The rename wrote
+  `<foaf:name>` in every file. A name whose scheme no one binds
+  (`urn:x:a`) is still an absolute IRI.
+  <!-- A1/S8/S8-2 -->
+- **A new name with a `.` or `..` segment is refused.** Such an IRI reads
+  as another IRI where it is written.
+  <!-- A1/A4/A4-07 -->
+- **The name that prepareRename offers, sent back unchanged, changes
+  nothing**, also for a relative JSON-LD `@id` and for a shared prefix
+  that a query uses. For a relative JSON-LD name the rename doubled its
+  directory in every file.
+  <!-- B2/T1/b2-T1-14 -->
+- **A relative IRI stays relative after a rename.** `<#a>` and
+  `<other.ttl#b>` in Turtle and SPARQL, and `IRI="#A"` in an OWL/XML file
+  with no `xml:base`, became the `file:` URL of the file on this machine.
+  A relative use is now written relative to the base in force where it is
+  written: the `@base` or `BASE` before it, an `xml:base`, else the
+  document's URL. When the new IRI is not under that base, a Turtle or
+  SPARQL rename is refused ("write it in full first"), and OWL/XML writes
+  the IRI in full.
+  <!-- B1/S8/B1, A1/S6/S6-5 -->
+- **A renamed name keeps the prefix it was written with** when that prefix
+  covers the new IRI, in Turtle, TriG and SPARQL. It took the shortest
+  prefix of the namespace.
+  <!-- B1/S8/B8 -->
+- **A rename reaches the uses in a statement that error recovery
+  skipped.** It left them, and the file was half renamed.
+  <!-- B1/S8/B2 -->
+- **A rename reaches the SPARQL queries of SHACL shapes** (`sh:select`,
+  `sh:ask`, `sh:construct`, `sh:update`) in Turtle and TriG files, open or
+  closed, and references list those uses. A renamed property switched the
+  constraint off.
+  <!-- B1/S8/B3 -->
+- **A datatype that a JSON-LD term gives its literals** (`"@type"` in the
+  term definition) no longer keeps its old IRI after a rename: the rename
+  reaches the document or is refused, naming it.
+  <!-- B2/T1/b2-T1-1 -->
+- **A shared prefix of `prefixes.ttl` is not renamed to a name that a file
+  it serves already uses**: the rename is refused and names the file. The
+  IRIs of that file changed though the rename did not edit it.
+  <!-- A1/A4/A4-06 -->
+- **References and highlights of a prefix follow its binding**: for a
+  prefix the file declares, its uses in this file; for one from
+  `prefixes.ttl`, its uses in every file it serves, queries included. They
+  collected every use of the same spelling.
+  <!-- B2/T1/b2-T1-5 -->
+- **A rename of an undeclared SPARQL prefix renames the uses where it is
+  undeclared.** It renamed only a later operation that declares the name.
+  With two `PREFIX ex:` lines in one update, a rename edits the one that
+  binds the use at the cursor and its uses.
+  <!-- A1/A1/A1-05 -->
+- **prepareRename refuses a SPARQL prefix that comes from outside the
+  query**, as rename does, and names where to rename it: `prefixes.ttl`,
+  or the `turtle.prefixes` setting.
+  <!-- B2/T1/b2-T1-6 -->
+- **Renaming a SPARQL variable leaves a variable of the same name that is
+  private to a `SELECT *` subquery** (one used only in its `MINUS`,
+  `FILTER` or `EXISTS`).
+  <!-- A1/A1/A1-04 -->
+- **SPARQL rename and references keep apart the IRIs that a query keeps
+  apart**: `<http://e/a/../b>` and `<http://e/b>` are two IRIs.
+  <!-- A1/A1/A1-12 -->
+- **An `<!ATTLIST` example in an XML comment no longer blocks a rename of
+  an RDF/XML file.** Only an ATTLIST declaration of the DOCTYPE that gives
+  a default value does.
+  <!-- A1/A2/A2-13 -->
+- **A broken RDF/XML file that builds a name with an entity refuses a
+  rename of that name.** The file was left half renamed.
+  <!-- B2/T1/b2-T1-10 -->
+- **A use in a broken OWL/XML axiom refuses the rename**, also under a
+  relative `<Prefix IRI="…">`. The rename skipped it.
+  <!-- A1/A3/A3-2, A1/A3/A3-14 -->
+- **A syntax error in an OWL Functional file blocks only renames of the
+  names it may write.** A keyword, or a word of a comment or a string,
+  equal to the local name refused the rename of a Turtle term.
+  <!-- B1/S5/S5b-3 -->
+- **Renaming an alias of `@none` renames the map keys written with it**,
+  in language, index, id, type and graph maps. It left them, and a
+  language map entry got a language tag.
+  <!-- A1/S3/S3-06, A1/A2/A2-05, B1/S3/S3-K3 -->
+- **An IRI rename reaches the property of an `@index` map** at its
+  definition (`"@index": "ex:slot"`), in the document or in a context
+  file, or is refused. A key of the map is no longer read as a use of
+  that property by hover, references and rename.
+  <!-- A1/A2/A2-06, B1/S3/S3-K1 -->
+- **documentHighlight gives each range once** for a key of a `@type` map
+  that holds several nodes.
+  <!-- B1/S3/S3-N3 -->
+- **A prefix or a term of a JSON-LD context file whose own `@context`
+  names another context** is renamed everywhere. Only its key was renamed.
+  <!-- A1/S3/S3-01 -->
+- **A JSON-LD prefix rename leaves the terms of another context** that are
+  written with a prefix of the same name. It changed that context's
+  property and object type. A prefix rename started in a context file
+  reaches the compact keys of the documents that use the file.
+  <!-- A1/A2/A2-02, A1/S3/S3-05 -->
+- **An IRI rename also renames a JSON-LD term definition that no use goes
+  through.** It kept the old IRI. A definition that can serve as a prefix
+  (`"ex": "http://example.org/"`) is left as it is.
+  <!-- A1/S3/S3-03 -->
+- **A term of a protected scoped context that a second, identical context
+  defines again** is renamed in both copies. The rename edited one copy,
+  and the document then failed with "protected term redefinition".
+  <!-- B1/S3/S3-N1 -->
+- **An IRI rename through a JSON-LD term writes a form that the
+  definition's own context reads.** It checked the form in the context of
+  the first use: it wrote a prefix of a nested context into the outer one,
+  or refused for a wrong reason.
+  <!-- A1/A2/A2-03, A1/S3/S3-04 -->
+- **Renaming a namespace IRI leaves the JSON-LD terms that only share its
+  text.**
+  <!-- A1/A2/A2-04 -->
+- **No JSON-LD prefix is renamed to `_`**, used or not. A compact IRI
+  `_:x` is a blank node, so every triple of the prefix was lost.
+  <!-- A1/A2/A2-01 -->
+- **prepareRename refuses a JSON-LD term that no new name can rename**,
+  with the reason. It opened, and then every name failed.
+  <!-- B2/T1/b2-T1-4 -->
+- **References on a JSON-LD term definition list its uses in SPARQL
+  files**, as references on a use of the term do.
+  <!-- B2/T1/b2-T1-3 -->
+- **Definition and references find a context key written with a JSON
+  escape.** They dropped it.
+  <!-- B2/T1/b2-T1-13 -->
+- **References and highlights of a JSON-LD prefix list its uses inside
+  `@context`**, which rename edits.
+  <!-- B1/S3/S3-N2 -->
+- **References of an IRI list the JSON-LD context definitions of it**,
+  which an IRI rename edits.
+- **A rename in a workspace with a broken RDF/XML file takes linear
+  time.** The check of a broken file scanned the whole text once for each
+  quoted IRI that starts the old one. With 40,000 such quotes (5 MB) a
+  rename took 22.6 s, and every other request waited for it; it now takes
+  about 10 ms.
+  <!-- A1/S4/S4-1 -->
+- **A refused RDF/XML rename counts lines once.** It counted from the
+  start of the text for each use. With 40,000 refused uses the refusal
+  took 3.4 s and now takes 21 ms.
+  <!-- A1/A2/A2-18 -->
 
 ## 0.26.0 — 2026-12-13
 

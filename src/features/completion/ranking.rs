@@ -15,9 +15,9 @@
 //! inside `ex:p [ ... ]`.
 
 use crate::analysis::Analysis;
-use crate::knowledge::{DocId, Knowledge, PropertyConstraint, Shape, namespace_of};
+use crate::knowledge::{DocId, Knowledge, Shape, namespace_of};
 use crate::syntax::lexer::{Kind, Token};
-use crate::syntax::{Iri, Node, PrefixMap, RDF_TYPE, Role, Span, XSD};
+use crate::syntax::{Iri, Node, PrefixMap, RDF_TYPE, Role, Span, XSD, strings};
 use crate::vocab::{TermKind, VOCABS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{LazyLock, OnceLock};
@@ -44,6 +44,8 @@ const MAX_TOKENS_SCANNED: usize = 20_000;
 thread_local! {
     /// The `sh:in` literals this thread has checked for a repeat.
     static LITERAL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The path steps of property shapes read to rank predicates.
+    static PATH_STEPS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) struct Hit {
@@ -91,11 +93,6 @@ impl Ranking {
 struct Preds {
     rdf_type: Iri,
     domain: [Iri; 3],
-    sh_property: Iri,
-    sh_path: Iri,
-    rdf_first: Iri,
-    rdf_rest: Iri,
-    rdf_nil: Iri,
     rdfs_datatype: Iri,
 }
 
@@ -110,11 +107,6 @@ fn preds() -> &'static Preds {
                 i("https://schema.org/domainIncludes"),
                 i("http://schema.org/domainIncludes"),
             ],
-            sh_property: i("http://www.w3.org/ns/shacl#property"),
-            sh_path: i("http://www.w3.org/ns/shacl#path"),
-            rdf_first: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#first"),
-            rdf_rest: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#rest"),
-            rdf_nil: i("http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"),
             rdfs_datatype: i("http://www.w3.org/2000/01/rdf-schema#Datatype"),
         }
     })
@@ -165,10 +157,9 @@ pub(crate) fn predicates_for(k: &Knowledge, subjects: &[Subject], prefixes: &Pre
         for &c in &classes {
             for (doc, shape) in k.shapes_targeting(&c) {
                 for pc in &shape.properties {
-                    let Some(path) = constraint_path(k, doc, pc) else {
-                        continue;
-                    };
-                    let Some((&last, head)) = path.split_last() else {
+                    #[cfg(test)]
+                    PATH_STEPS_READ.with(|c| c.set(c.get() + pc.path.len()));
+                    let Some((&last, head)) = pc.path.split_last() else {
                         continue;
                     };
                     if head != level.path.as_slice() {
@@ -240,10 +231,7 @@ pub(crate) fn objects_for(
         for &c in &types {
             for (doc, shape) in k.shapes_targeting(&c) {
                 for pc in &shape.properties {
-                    let Some(path) = constraint_path(k, doc, pc) else {
-                        continue;
-                    };
-                    let Some((&last, head)) = path.split_last() else {
+                    let Some((&last, head)) = pc.path.split_last() else {
                         continue;
                     };
                     if last != pred || head != level.path.as_slice() {
@@ -254,14 +242,25 @@ pub(crate) fn objects_for(
                     for v in pc.in_values.iter().flatten() {
                         match v {
                             Node::Iri(i) => r.hit(*i, REQUIRED, Some(detail.clone()), true),
-                            Node::Literal { .. } => {
-                                if let Some(text) = turtle_literal(v, prefixes)
-                                    && {
-                                        #[cfg(test)]
-                                        LITERAL_CHECKS.with(|c| c.set(c.get() + 1));
-                                        literals.insert(text.clone())
-                                    }
-                                {
+                            Node::Literal {
+                                value,
+                                datatype,
+                                lang,
+                                dir,
+                            } => {
+                                let text = strings::literal(
+                                    value,
+                                    datatype,
+                                    lang.as_deref(),
+                                    dir.map(|d| d.as_str()),
+                                    &mut |dt| {
+                                        super::shorten(dt, prefixes)
+                                            .unwrap_or_else(|| format!("<{dt}>"))
+                                    },
+                                );
+                                #[cfg(test)]
+                                LITERAL_CHECKS.with(|c| c.set(c.get() + 1));
+                                if literals.insert(text.clone()) {
                                     r.literals.push((text, detail.clone()));
                                 }
                             }
@@ -509,16 +508,21 @@ fn walk(k: &Knowledge, start: Iri, next: impl Fn(&Knowledge, Iri) -> Vec<Iri>) -
     out
 }
 
-/// The classes and all their superclasses, without duplicates.
+/// The classes and all their superclasses, without duplicates: at most
+/// [`MAX_CLASSES`], direct or inherited.
 fn superclasses(k: &Knowledge, classes: &[Iri]) -> Vec<Iri> {
     let mut out: Vec<Iri> = Vec::new();
+    let mut seen: FxHashSet<Iri> = FxHashSet::default();
     for &c in classes {
-        if out.contains(&c) {
+        if !seen.insert(c) {
             continue;
         }
         out.push(c);
+        if out.len() >= MAX_CLASSES {
+            return out;
+        }
         for s in walk(k, c, |k, i| k.supers(&i)) {
-            if !out.contains(&s) {
+            if seen.insert(s) {
                 out.push(s);
             }
             if out.len() >= MAX_CLASSES {
@@ -724,48 +728,6 @@ fn vocab_domains(class: &str) -> Option<(&'static crate::vocab::Vocabulary, &'st
 
 // ---- shapes ----
 
-/// The constraint's path as a list of predicates: a single predicate, or a
-/// sequence path of predicates.
-fn constraint_path(k: &Knowledge, doc: DocId, pc: &PropertyConstraint) -> Option<Vec<Iri>> {
-    if let Some(p) = pc.path {
-        return Some(vec![p]);
-    }
-    let p = preds();
-    let a = k.doc(doc);
-    // The statement whose sh:property is the constraint (in JSON-LD the
-    // constraint is a node object nested in it).
-    let (triples, shape) = a.parsed.statements_around(pc.span).find_map(|st| {
-        let triples = statement_triples(a, st as u32);
-        let shape = triples
-            .iter()
-            .find(|t| t.p == p.sh_property && t.o_span == pc.span)
-            .map(|t| t.o.clone())?;
-        Some((triples, shape))
-    })?;
-    let mut node = triples
-        .iter()
-        .find(|t| t.s == shape && t.p == p.sh_path)
-        .map(|t| t.o.clone())?;
-    let mut out = Vec::new();
-    while node != Node::Iri(p.rdf_nil) {
-        if out.len() >= MAX_DEPTH || !matches!(node, Node::Blank(_)) {
-            return None;
-        }
-        let item = |pred: Iri| {
-            triples
-                .iter()
-                .find(|t| t.s == node && t.p == pred)
-                .map(|t| t.o.clone())
-        };
-        let Some(Node::Iri(step)) = item(p.rdf_first) else {
-            return None;
-        };
-        out.push(step);
-        node = item(p.rdf_rest)?;
-    }
-    Some(out)
-}
-
 fn shape_name(k: &Knowledge, doc: DocId, shape: &Shape, prefixes: &PrefixMap) -> String {
     match shape.node {
         Some(n) => super::shorten(&n, prefixes).unwrap_or_else(|| {
@@ -783,77 +745,9 @@ fn shape_name(k: &Knowledge, doc: DocId, shape: &Shape, prefixes: &PrefixMap) ->
     }
 }
 
-/// A literal written as Turtle, with its datatype shortened where possible.
-fn turtle_literal(n: &Node, prefixes: &PrefixMap) -> Option<String> {
-    let Node::Literal {
-        value,
-        datatype,
-        lang,
-        dir,
-    } = n
-    else {
-        return None;
-    };
-    let quoted = || crate::syntax::strings::quoted(value);
-    if let Some(l) = lang {
-        return Some(match dir {
-            Some(d) => format!("{}@{}--{d}", quoted(), &**l),
-            None => format!("{}@{}", quoted(), crate::syntax::strings::turtle_lang(l)),
-        });
-    }
-    let local = datatype.strip_prefix(XSD).unwrap_or("");
-    let bare = match local {
-        "string" => return Some(quoted()),
-        "boolean" => matches!(&**value, "true" | "false"),
-        "integer" => is_integer(value),
-        "decimal" => value.split_once('.').is_some_and(|(i, f)| {
-            (i.is_empty() || is_integer(i))
-                && !f.is_empty()
-                && f.bytes().all(|b| b.is_ascii_digit())
-        }),
-        _ => false,
-    };
-    if bare {
-        return Some(value.to_string());
-    }
-    let dt = super::shorten(datatype, prefixes).unwrap_or_else(|| format!("<{}>", &**datatype));
-    Some(format!("{}^^{dt}", quoted()))
-}
-
-fn is_integer(s: &str) -> bool {
-    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lit(value: &str, dt: &str, lang: Option<&str>) -> Node {
-        Node::Literal {
-            value: value.into(),
-            datatype: Iri::intern(dt),
-            lang: lang.map(Iri::intern),
-            dir: None,
-        }
-    }
-
-    #[test]
-    fn literals_are_written_as_turtle() {
-        let x = |l: &str| format!("{XSD}{l}");
-        let pm = PrefixMap::from_iter([("xsd".to_string(), XSD.to_string())]);
-        let t = |n: Node| turtle_literal(&n, &pm).unwrap();
-        assert_eq!(t(lit("a \"b\"\n", &x("string"), None)), r#""a \"b\"\n""#);
-        assert_eq!(t(lit("Mill", &x("langString"), Some("en"))), r#""Mill"@en"#);
-        assert_eq!(t(lit("-12", &x("integer"), None)), "-12");
-        assert_eq!(t(lit("1.5", &x("decimal"), None)), "1.5");
-        assert_eq!(t(lit("true", &x("boolean"), None)), "true");
-        assert_eq!(t(lit("1e3", &x("double"), None)), r#""1e3"^^xsd:double"#);
-        assert_eq!(
-            turtle_literal(&lit("2026", &x("gYear"), None), &PrefixMap::default()).unwrap(),
-            format!("\"2026\"^^<{XSD}gYear>")
-        );
-    }
 
     use crate::knowledge::Source;
     use crate::syntax::PrefixMap as Prefixes;
@@ -904,6 +798,63 @@ mod tests {
         assert_eq!(
             found,
             ["http://example.org/early", "http://example.org/late"]
+        );
+    }
+
+    /// The ranking of a predicate of `ex:s a ex:T0, … ex:T{n-1} ; ` with a
+    /// property `ex:p{i}` of domain `ex:T{i}` for each type.
+    fn predicate_ranking(n: usize) -> impl Fn() -> Ranking {
+        let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+        let mut text = format!("{HEAD}ex:s a {} ; ", types.join(", "));
+        let offset = text.len() as u32;
+        text.push_str(".\n");
+        for i in 0..n {
+            text.push_str(&format!("ex:p{i} rdfs:domain ex:T{i} .\n"));
+        }
+        let a = Arc::new(Analysis::new(
+            "file:///w/a.ttl".into(),
+            &text,
+            Arc::new(Prefixes::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/a.ttl", Source::Open, a.clone());
+        move || predicates(&a, &k, offset, &Prefixes::default())
+    }
+
+    /// MAX_CLASSES bounds the classes a subject's ranking reads, its direct
+    /// types as its inherited ones.
+    #[test]
+    fn direct_types_are_capped_as_inherited_ones_are() {
+        let r = predicate_ranking(MAX_CLASSES + 44)();
+        let hit = |i: usize| {
+            r.iris
+                .contains_key(&Iri::intern(&format!("http://example.org/p{i}")))
+        };
+        assert!(hit(0) && hit(MAX_CLASSES - 1));
+        assert!(!hit(MAX_CLASSES) && !hit(MAX_CLASSES + 43));
+        assert_eq!(r.iris.len(), MAX_CLASSES);
+    }
+
+    /// B2/T2/T2-15: predicate completion on a subject with N direct types
+    /// takes time linear in N: twice the types, at most 2.2 times the time
+    /// plus 5 ms, best of three.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_predicate_ranking_with_many_direct_types_is_linear() {
+        let time = |n: usize| {
+            let rank = predicate_ranking(n);
+            let run = || {
+                let start = std::time::Instant::now();
+                assert!(!rank().iris.is_empty());
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (time(5_000), time(10_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "5,000 types: {small:.4}s, 10,000: {big:.4}s"
         );
     }
 
@@ -999,5 +950,49 @@ mod tests {
         assert_eq!(texts[..2], ["\"v0\"", "\"v1\""]);
         assert_eq!(texts[9_989], "\"v9989\"");
         assert!(checks <= 10_000, "{checks} checks");
+    }
+
+    /// T2-13: the path of each property shape was looked for in the whole
+    /// statement at each request, so one shape with N sequence paths cost
+    /// N times N (N = 1,000, 2,000, 4,000: 19, 74 and 316 ms). The paths are
+    /// read once, when the document is indexed: twice the shapes, at most
+    /// 2.05 times the path steps read by a request.
+    #[test]
+    fn sequence_paths_rank_in_linear_work() {
+        let ex = |l: &str| Iri::intern(&format!("http://example.org/{l}"));
+        let rank = |n: usize| {
+            let mut shapes = format!(
+                "{HEAD}@prefix sh: <http://www.w3.org/ns/shacl#> .\nex:S sh:targetClass ex:C"
+            );
+            for i in 0..n {
+                shapes.push_str(&format!(
+                    " ;\n  sh:property [ sh:path ( ex:p ex:q{i} ) ; sh:minCount 1 ]"
+                ));
+            }
+            shapes.push_str(" .\n");
+            let k = knowledge_of(&[("file:///w/shapes.ttl", shapes)]);
+            // Inside the value of ex:p of an ex:C.
+            let subjects = [
+                Subject {
+                    types: vec![],
+                    path: vec![],
+                },
+                Subject {
+                    types: vec![ex("C")],
+                    path: vec![ex("p")],
+                },
+            ];
+            PATH_STEPS_READ.with(|c| c.set(0));
+            let r = predicates_for(&k, &subjects, &Prefixes::default());
+            assert_eq!(r.iris.len(), n);
+            assert_eq!(r.iris[&ex("q7")].detail.as_deref(), Some("required by S"));
+            PATH_STEPS_READ.with(|c| c.get())
+        };
+        let (small, large) = (rank(1_000), rank(2_000));
+        assert!(small >= 1_000, "{small}");
+        assert!(
+            large as f64 <= 2.05 * small as f64,
+            "1,000 paths {small}, 2,000 paths {large}"
+        );
     }
 }

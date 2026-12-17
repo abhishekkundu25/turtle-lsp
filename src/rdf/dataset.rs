@@ -11,8 +11,11 @@ use spareval::{InternalQuad, QueryableDataset};
 use spargebra::term::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use std::convert::Infallible;
 
-/// Blank nodes have no constant syntax: a query can name one as this prefix
-/// followed by its label, an IRI [`Index`] maps back to the node.
+/// Blank nodes have no constant syntax: a SHACL query can name one as this
+/// prefix followed by its label, an IRI an [`Index`] made
+/// [`with_blank_alias`](Index::with_blank_alias) maps back to the node.
+/// There, a data IRI `urn:x-shacl:blank:g<n>` is that node too; to any
+/// other query it is an ordinary IRI.
 pub(crate) const BLANK: &str = "urn:x-shacl:blank:";
 
 /// A term as the evaluator sees it: a graph term by id when the graph has it.
@@ -35,6 +38,8 @@ pub(crate) struct Index<'a> {
     g: &'a Graph<'a>,
     /// The IRI of the named graph that is the same graph.
     graph: Option<&'a str>,
+    /// Read a [`BLANK`] IRI as the blank node it names.
+    blank_alias: bool,
 }
 
 impl<'a> Index<'a> {
@@ -42,7 +47,19 @@ impl<'a> Index<'a> {
     /// value with [`Graph::literal`]: over an overlay, that walks the
     /// overlay's own terms, and the shared graph's once for all overlays.
     pub(crate) fn new(g: &'a Graph<'a>, graph: Option<&'a str>) -> Index<'a> {
-        Index { g, graph }
+        Index {
+            g,
+            graph,
+            blank_alias: false,
+        }
+    }
+
+    /// The index for SHACL's queries, which name blank nodes by [`BLANK`].
+    pub(crate) fn with_blank_alias(self) -> Index<'a> {
+        Index {
+            blank_alias: true,
+            ..self
+        }
     }
 
     pub(crate) fn term(&self, id: Id) -> Term {
@@ -65,13 +82,12 @@ impl<'a> Index<'a> {
     pub(crate) fn internal(&self, t: &Term) -> STerm {
         let found = match t {
             Term::NamedNode(n) if Some(n.as_str()) == self.graph => return STerm::Graph,
-            Term::NamedNode(n) if n.as_str().starts_with(BLANK) => n.as_str()[BLANK.len()..]
-                .strip_prefix('g')
-                .and_then(|n| n.parse().ok())
-                .and_then(|n| self.g.id(GTerm::Blank(n))),
-            Term::NamedNode(n) => match Iri::get(n.as_str()) {
-                Some(i) => return self.g.iri(i).map_or(STerm::Iri(i), STerm::Id),
-                None => None,
+            Term::NamedNode(n) => match self.blank_alias.then(|| aliased(n.as_str())) {
+                Some(Some(b)) => self.g.id(GTerm::Blank(b)),
+                _ => match Iri::get(n.as_str()) {
+                    Some(i) => return self.g.iri(i).map_or(STerm::Iri(i), STerm::Id),
+                    None => None,
+                },
             },
             Term::BlankNode(b) => b
                 .as_str()
@@ -191,6 +207,11 @@ fn graph_node(t: &Term) -> Option<Node> {
 /// The name of blank node number `n` of a graph ([`GTerm::Blank`]).
 pub(crate) fn blank_label(n: u32) -> String {
     format!("g{n}")
+}
+
+/// The number of the blank node that `iri` names by [`BLANK`], if it does.
+fn aliased(iri: &str) -> Option<u32> {
+    iri.strip_prefix(BLANK)?.strip_prefix('g')?.parse().ok()
 }
 
 /// A literal or triple term of the graph as an RDF term. `blank_base` is added

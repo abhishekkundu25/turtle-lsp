@@ -47,7 +47,7 @@ term	Resource	I		Hydra Resource	The class of dereferenceable resources by means 
 term	returns	P		returns	The information returned by the Web API on success		Operation	Class Resource rdfs:Class rdfs:Resource
 term	returnsHeader	P		returns header	Name of the header returned by the operation.		Operation	HeaderSpecification xsd:string
 term	Rfc3986	I		RFC 3986 based	States that the base Uri should be established using RFC 3986 reference resolution algorithm specified in section 5.
-term	Rfc6570Template	C		RFC6570 IRI template	An IRI template as defined by RFC6570.			xsd:string
+term	Rfc6570Template	D		RFC6570 IRI template	An IRI template as defined by RFC6570.			xsd:string
 term	search	P		search	A IRI template that can be used to query a collection.		Resource	IriTemplate
 term	Status	I		Status code description	Additional information about a status code that might be returned.
 term	statusCode	P		status code	The HTTP status code. Please note it may happen this value will be different to actual status code received.		Status	xsd:integer

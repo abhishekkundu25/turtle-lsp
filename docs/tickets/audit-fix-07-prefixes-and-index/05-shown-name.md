@@ -11,7 +11,7 @@ else the IRI is written `<…>`. The callers (`src/query/render.rs` ~:29-37,
 `src/sparql/features/display.rs` ~:64, `src/features/hierarchy.rs` ~:132,
 `src/extensions/graph.rs` ~:462) do not change.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (under 10 lines).
+**Blocked by:** none. **Status:** done. **Size:** S (under 10 lines).
 
 Files: `src/features/hover.rs` (~:258-269 and tests), `test/query-request.test.mjs`.
 

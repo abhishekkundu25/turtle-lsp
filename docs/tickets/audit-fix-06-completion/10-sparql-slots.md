@@ -16,7 +16,7 @@
   `GRAPH` or `SERVICE` and inside `( )` or `<<( )>>` it gives the term
   list alone.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/sparql/features/completion.rs`** (~:330-410, ~:473-537 and tests; ticket 09 edits ~:79-232), `test/sparql-completion.test.mjs`.
 

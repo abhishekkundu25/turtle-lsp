@@ -68,7 +68,9 @@ Options:
                         start at 1
   --output-file PATH    write the report to a file instead of stdout
   --fix                 apply the safe fixes, then report what is left
-  --unsafe-fixes        with --fix, also apply \"did you mean\" renames
+  --unsafe-fixes        with --fix, also apply the fixes that can change
+                        what the data says: \"did you mean\" renames, label
+                        trims and prefixes added to a JSON-LD @context
   --max-warnings N      exit 1 when there are more than N warnings
   --exit-zero           exit 0 when the run completes
   --select CODE,...     report only these diagnostic codes (an unknown code

@@ -24,6 +24,9 @@ test("codes: one line per code, with on or off, the same codes as --format json"
   assert.equal(byCode["undeclared-prefix"], "on")
   for (const c of OPT_IN) assert.equal(byCode[c], "off", c)
   assert.match(r.lines.find((l) => l.startsWith("undeclared-prefix ")), /A prefix is used but not declared$/)
+  // The reasoning codes: the note of a skipped run, and what --select takes.
+  for (const c of ["reasoning-skipped", "turbowl/more", "turbowl/internal"]) assert.equal(byCode[c], "on", c)
+  assert.equal(run(["check", "--select", "turbowl/cax-dw", "--help"]).code, 0)
 
   const j = run(["codes", "--format", "json"])
   assert.equal(j.code, 0, j.err)

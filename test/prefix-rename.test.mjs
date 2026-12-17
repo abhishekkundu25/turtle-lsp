@@ -257,3 +257,89 @@ test("a prefix is renamed only to a valid prefix name", async () => {
     assert.ok(edited(edit)["data.ttl"].every((e) => e.endsWith(` ${ok}`)), ok)
   }
 })
+
+// A1/A4/A4-06: y.ttl writes b: from the settings and no a:. Renaming the
+// shared a: to b would make its names read prefixes.ttl's namespace: the
+// rename is refused, naming y.ttl, and no file changes.
+test("a shared prefix is not renamed to a name another served file already uses", async () => {
+  const dir = tempDir("turtle-prefix-rename-taken-")
+  const files = {
+    "prefixes.ttl": "@prefix a: <http://a.example/> .\n",
+    "x.ttl": "a:s a:p a:o .\n",
+    "y.ttl": "b:s b:p b:o .\n",
+  }
+  for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body)
+  const server = await startServer({ cwd: dir, initializationOptions: { prefixes: { b: "http://settings.example/" } } })
+  try {
+    await server.request("workspace/symbol", { query: "" })
+    const u = uriOf(path.join(dir, "prefixes.ttl"))
+    server.open(u, files["prefixes.ttl"])
+    const rename = server.request("textDocument/rename", {
+      textDocument: { uri: u },
+      position: positionOf(files["prefixes.ttl"], "a:", 1),
+      newName: "b",
+    })
+    await assert.rejects(rename, /prefix 'b:' is already used in .*y\.ttl/)
+  } finally {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// B2/T1/b2-T1-5: a prefix is found by its binding. The ex: of prefixes.ttl
+// is used in every file it serves (b.ttl before its own declaration); the
+// ex: b.ttl declares is used in b.ttl after it, and only there.
+const where = (locs) => locs.map((l) => `${nameOf(l.uri)}@${l.range.start.line}:${l.range.start.character}`).sort()
+const sharedUses = [
+  "prefixes.ttl@0:8",
+  "data.ttl@0:0",
+  "data.ttl@0:5",
+  "data.ttl@0:10",
+  "sub/deep.ttl@0:0",
+  "sub/deep.ttl@0:5",
+  "sub/deep.ttl@0:10",
+  "clash/uses.ttl@1:0",
+  "clash/uses.ttl@1:5",
+  "b.ttl@0:0",
+  "b.ttl@0:5",
+  "b.ttl@0:10",
+  "q.rq@0:20",
+].sort()
+
+async function references(name, needle, offset = 1) {
+  s.open(uri(name), text(name))
+  try {
+    await s.request("workspace/symbol", { query: "" })
+    return await s.request("textDocument/references", {
+      textDocument: { uri: uri(name) },
+      position: positionOf(text(name), needle, offset),
+      context: { includeDeclaration: true },
+    })
+  } finally {
+    s.close(uri(name))
+  }
+}
+
+test("references of a shared prefix list the files it serves; of a local one, this file", async () => {
+  assert.deepEqual(where(await references("prefixes.ttl", "ex:")), sharedUses)
+  assert.deepEqual(where(await references("b.ttl", "ex:s")), sharedUses)
+  assert.deepEqual(where(await references("q.rq", "ex:p")), sharedUses)
+  assert.deepEqual(where(await references("b.ttl", "ex:t")), ["b.ttl@1:8", "b.ttl@2:0", "b.ttl@2:10", "b.ttl@2:5"])
+})
+
+test("highlights of a prefix are the uses of its binding", async () => {
+  const highlights = async (needle) => {
+    s.open(uri("b.ttl"), text("b.ttl"))
+    try {
+      const h = await s.request("textDocument/documentHighlight", {
+        textDocument: { uri: uri("b.ttl") },
+        position: positionOf(text("b.ttl"), needle, 1),
+      })
+      return h.map((x) => `${x.range.start.line}:${x.range.start.character}`).sort()
+    } finally {
+      s.close(uri("b.ttl"))
+    }
+  }
+  assert.deepEqual(await highlights("ex:s"), ["0:0", "0:10", "0:5"])
+  assert.deepEqual(await highlights("ex:t"), ["1:8", "2:0", "2:10", "2:5"])
+})

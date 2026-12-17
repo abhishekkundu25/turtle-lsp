@@ -12,7 +12,7 @@ takes the first run, which removes the `decls.iter().find` per prefix
 (`src/features/symbols.rs` ~:336-352) folds each run alone; the `prefixes`
 symbol in `document_symbols` (~:36-49) covers the first run.
 
-**Blocked by:** none. **Status:** todo. **Size:** M.
+**Blocked by:** none. **Status:** done. **Size:** M.
 
 Files: **`src/features/prefixes.rs`** (one new function after `declarations_edit` ~:456-495, and tests), **`src/features/refactor.rs`** (~:573-616; PR 08 edits ~:138-164, ~:311-325, ~:431-473), **`src/features/symbols.rs`** (~:36-49, ~:336-352), `test/display.test.mjs` (`test/refactor.test.mjs` is run, not edited: PR 08 adds tests there).
 

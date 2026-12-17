@@ -14,7 +14,7 @@ check mark. The status rule is one exported function, so that the test
 and the page use the same one. No Rust change.
 
 **Blocked by:** none. Builds on PR 02 (its tickets 09 and 10 edit
-`app.js`; line numbers move). **Status:** todo. **Size:** S.
+`app.js`; line numbers move). **Status:** done. **Size:** S.
 
 Files: `web/app/app.js` (~:355-391, ~:523-551), `web/test/browser.test.mjs`, `web/test/engine.test.mjs`.
 

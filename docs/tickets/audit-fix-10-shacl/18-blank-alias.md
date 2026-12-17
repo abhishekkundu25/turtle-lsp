@@ -11,7 +11,7 @@ builder `with_blank_alias`; only the SHACL run turns it on
 blank node number falls through to the ordinary IRI lookup.
 `src/query/mod.rs` is not edited.
 
-**Blocked by:** none. **Status:** todo. **Size:** S (about 15 lines).
+**Blocked by:** none. **Status:** done. **Size:** S (about 15 lines).
 
 Files: `src/rdf/dataset.rs` (~:34-86), **`src/shacl/validate.rs`** (~:2129, one line), `src/query/tests.rs`.
 

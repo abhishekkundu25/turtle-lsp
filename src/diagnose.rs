@@ -136,12 +136,17 @@ fn compose(
     }
     out.extend(inputs.shacl.iter().cloned());
     out.extend(inputs.reasoning.iter().cloned());
-    // `lint.ignore`, and the off-by-default checks not in `lint.enable`.
-    out.retain(|d| match &d.code {
-        Some(lsp_types::NumberOrString::String(c)) => inputs.settings.lint_on(c),
-        _ => true,
-    });
+    out.retain(|d| shown(inputs.settings, d));
     out
+}
+
+/// Whether `settings` show `d`: `lint.ignore`, and the off-by-default
+/// checks not in `lint.enable`, hide it.
+pub(crate) fn shown(settings: &Settings, d: &Diagnostic) -> bool {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(c)) => settings.lint_on(c),
+        _ => true,
+    }
 }
 
 /// The code of a document in an OWL syntax that is not read (the RDF/XML

@@ -70,6 +70,25 @@ test("completion after 'sd:' offers project terms, not SPARQL Service Descriptio
   assert.equal(labels[0], "sd:Asset", "classes first after 'a'") // Asset < MeasurementPoint < ... by rank, then length
 })
 
+// B1/S5/S5b-5 (decision D7c): an OWL Functional document is offered the
+// project's prefixes and their terms, and accepting one adds its line.
+test("completion in a .ofn file offers a project prefix's terms and declares the prefix on accept", async () => {
+  const uri = uriOf(path.join(dir, "data", "__scratch.ofn"))
+  const text = "Prefix(:=<http://example.org/o#>)\nOntology(<http://example.org/o>\nDeclaration(Class(sd:\n)\n"
+  s.open(uri, text)
+  await s.diagnosticsFor(uri)
+  const res = await s.request("textDocument/completion", { textDocument: { uri }, position: positionOf(text, "Class(sd:") })
+  const items = res.items ?? res
+  const asset = items.find((i) => i.label === "sd:Asset")
+  assert.ok(asset, items.map((i) => i.label).join(", "))
+  const sd = read("prefixes.ttl").match(/@prefix sd: <([^>]*)>/)[1]
+  assert.deepEqual(
+    asset.additionalTextEdits.map((e) => e.newText),
+    [`Prefix(sd:=<${sd}>)\n`],
+  )
+  s.close(uri)
+})
+
 test("implementation on a class lists its subclasses and instances", async () => {
   const { uri, text } = await open("core/vocab.ttl")
   const locs = await s.request("textDocument/implementation", { textDocument: { uri }, position: positionOf(text, "sd:PhysicalObj") })

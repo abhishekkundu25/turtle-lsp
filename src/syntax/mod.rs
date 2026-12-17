@@ -16,7 +16,7 @@ pub(crate) mod strings;
 
 pub use iri::Iri;
 pub(crate) use iri::{IriKey, IriMap};
-pub(crate) use parser::has_scheme;
+pub(crate) use parser::{has_scheme, token_iri};
 pub use parser::{parse, parse_with_base};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -259,11 +259,21 @@ pub enum Role {
     Predicate,
     Object,
     Datatype,
-    /// Inside a triple term or reified triple.
-    Quoted,
+    /// Inside a triple term or reified triple, at that triple's `Part`:
+    /// read for display; the quoted triple asserts nothing.
+    Quoted(Part),
     /// The name of a TriG graph block (`ex:g { ... }`, `GRAPH ex:g { ... }`)
     /// or the graph label of an N-Quads line.
     Graph,
+}
+
+/// Where a term of a quoted triple stands in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Subject,
+    Predicate,
+    Object,
+    Datatype,
 }
 
 impl Role {

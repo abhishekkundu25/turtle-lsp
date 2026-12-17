@@ -5,10 +5,10 @@
 //! ([`Curated`]), and the term kinds and states they feed.
 
 use super::counts::{ByIri, Counts, Ided, counted, summed};
-use super::{Index, Keyed, OWL_ONTOLOGY, Slot};
+use super::{Index, Keyed, Slot};
 use crate::analysis::Analysis;
-use crate::shacl::vocab;
-use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, Role, Span, Syntax};
+use crate::shacl::{SH, vocab};
+use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, RDF, Role, Span, Syntax};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// SHACL-SPARQL `sh:target`) name no class, and a shape without a target,
 /// such as one reached only through `sh:node` or `sh:property`, applies to
 /// no class. The shape's kind is not checked: a property shape with
-/// `sh:targetClass` counts too.
+/// `sh:targetClass` counts too. A shape or a property shape with
+/// `sh:deactivated true` checks nothing, and is left out.
 ///
 /// [`DocFacts`] finds these shapes in one pass over the parse at each edit,
 /// not through the model: a graph of the document plus its model costs two
@@ -45,8 +46,10 @@ pub(crate) struct Shape {
 /// written for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PropertyConstraint {
-    /// `sh:path` when it is a single predicate IRI (the last such one).
-    pub(crate) path: Option<Iri>,
+    /// The predicates of `sh:path` (the first one written, as the model
+    /// reads it): one for a predicate path, those of a sequence path of at
+    /// most [`MAX_PATH_STEPS`] predicates, none for any other path.
+    pub(crate) path: Vec<Iri>,
     pub(crate) min_count: Option<u32>,
     pub(crate) max_count: Option<u32>,
     pub(crate) class: Vec<Iri>,
@@ -56,6 +59,10 @@ pub(crate) struct PropertyConstraint {
     /// The property shape (the object of `sh:property`).
     pub(crate) span: Span,
 }
+
+/// The most predicates of a sequence path that [`PropertyConstraint::path`]
+/// keeps: more than the subjects completion looks at around the cursor.
+pub(crate) const MAX_PATH_STEPS: usize = 10;
 
 /// What one source contributes beyond its analysis' own indexes.
 #[derive(Default, Debug)]
@@ -162,15 +169,32 @@ impl Curated {
     }
 }
 
-/// The term kind bits of [`Knowledge::term_kind`]: a class (typed
-/// `owl:Class` or `rdfs:Class`, or the subject of `rdfs:subClassOf`), a
-/// property (one of the four property types, or the subject of
-/// `rdfs:subPropertyOf`), a concept (`skos:Concept`).
+/// The term kind bits of [`Knowledge::term_kind`] and [`type_kind`]: a
+/// class (typed `owl:Class`, `rdfs:Class`, `owl:Restriction` or
+/// `owl:DeprecatedClass`, or the subject of `rdfs:subClassOf`), a property
+/// (typed `rdf:Property` or one of the OWL property classes, or the subject
+/// of `rdfs:subPropertyOf`), a concept (`skos:Concept`).
 ///
 /// [`Knowledge::term_kind`]: super::Knowledge::term_kind
 pub(crate) const TERM_CLASS: u8 = 1;
 pub(crate) const TERM_PROPERTY: u8 = 2;
 pub(crate) const TERM_CONCEPT: u8 = 4;
+/// What only [`type_kind`] tells, for the outline's icons: a SHACL shape
+/// (`sh:NodeShape`, `sh:PropertyShape`, `sh:Shape`), an ontology
+/// (`owl:Ontology`).
+pub(crate) const TERM_SHAPE: u8 = 8;
+pub(crate) const TERM_ONTOLOGY: u8 = 16;
+
+/// The kind bits a subject typed `t` gets, from the meta-classes of RDF,
+/// RDFS, OWL, SKOS and SHACL; 0 for any other type, whatever its name.
+pub(crate) fn type_kind(t: Iri) -> u8 {
+    curation().kinds.get(&t).copied().unwrap_or(0)
+}
+
+/// [`type_kind`] of each of `types`, together.
+pub(crate) fn types_kind(types: &[Iri]) -> u8 {
+    types.iter().fold(0, |bits, t| bits | type_kind(*t))
+}
 
 /// What the curation checks of other documents read about a term or an
 /// ontology, from every workspace source: compared before and after a
@@ -235,11 +259,8 @@ struct Curation {
     definition: Iri,
     comment: Iri,
     deprecated: Iri,
-    /// The [`TERM_CLASS`], [`TERM_PROPERTY`] and [`TERM_CONCEPT`] types.
-    class_types: [Iri; 2],
-    property_types: [Iri; 4],
-    concept: Iri,
-    ontology: Iri,
+    /// The types that give their subject a kind: [`type_kind`].
+    kinds: FxHashMap<Iri, u8>,
     header: [[Iri; 3]; 3],
     /// `sh:path` and the SKOS properties that place a concept in a
     /// hierarchy or a scheme: with the types and the super terms, the
@@ -256,13 +277,21 @@ pub(crate) fn header_properties() -> &'static [[Iri; 3]; 3] {
     &curation().header
 }
 
+const OWL: &str = "http://www.w3.org/2002/07/owl#";
+const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+const SKOS: &str = "http://www.w3.org/2004/02/skos/core#";
+/// The OWL classes of properties.
+const OWL_PROPERTIES: &str = "ObjectProperty DatatypeProperty AnnotationProperty \
+    OntologyProperty DeprecatedProperty FunctionalProperty InverseFunctionalProperty \
+    TransitiveProperty SymmetricProperty AsymmetricProperty ReflexiveProperty IrreflexiveProperty";
+
 fn curation() -> &'static Curation {
     static C: OnceLock<Curation> = OnceLock::new();
     C.get_or_init(|| {
         let i = Iri::intern;
-        let owl = |l: &str| i(&format!("http://www.w3.org/2002/07/owl#{l}"));
-        let rdfs = |l: &str| i(&format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
-        let skos = |l: &str| i(&format!("http://www.w3.org/2004/02/skos/core#{l}"));
+        let owl = |l: &str| i(&format!("{OWL}{l}"));
+        let rdfs = |l: &str| i(&format!("{RDFS}{l}"));
+        let skos = |l: &str| i(&format!("{SKOS}{l}"));
         let dcterms = |l: &str| i(&format!("http://purl.org/dc/terms/{l}"));
         let dc = |l: &str| i(&format!("http://purl.org/dc/elements/1.1/{l}"));
         let mut c = Curation {
@@ -279,15 +308,23 @@ fn curation() -> &'static Curation {
             definition: skos("definition"),
             comment: rdfs("comment"),
             deprecated: owl("deprecated"),
-            class_types: [owl("Class"), rdfs("Class")],
-            property_types: [
-                owl("ObjectProperty"),
-                owl("DatatypeProperty"),
-                owl("AnnotationProperty"),
-                i("http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"),
-            ],
-            concept: skos("Concept"),
-            ontology: i(OWL_ONTOLOGY),
+            kinds: [
+                (OWL, "Class Restriction DeprecatedClass", TERM_CLASS),
+                (OWL, OWL_PROPERTIES, TERM_PROPERTY),
+                (OWL, "Ontology", TERM_ONTOLOGY),
+                (RDFS, "Class", TERM_CLASS),
+                (RDFS, "ContainerMembershipProperty", TERM_PROPERTY),
+                (RDF, "Property", TERM_PROPERTY),
+                (SKOS, "Concept", TERM_CONCEPT),
+                (SH, "NodeShape PropertyShape Shape", TERM_SHAPE),
+            ]
+            .into_iter()
+            .flat_map(|(ns, locals, bit)| {
+                locals
+                    .split(' ')
+                    .map(move |l| (i(&format!("{ns}{l}")), bit))
+            })
+            .collect(),
             header: [
                 [dcterms("title"), dc("title"), rdfs("label")],
                 [dcterms("description"), dc("description"), rdfs("comment")],
@@ -398,7 +435,7 @@ impl DocFacts {
         // One summary per run of triples about one IRI subject, in text
         // order: a subject's triples mostly come together.
         let mut curated: Vec<(Iri, Curated)> = Vec::with_capacity(a.defs.len());
-        let read = &curation().read;
+        let (read, linking) = (&curation().read, &curation().linking);
         let mut firsts = vec![u32::MAX; a.parsed.statements.len()];
         // (key, value) pairs of `instances`, `subs`, `domain` and `range`.
         let mut links: [Vec<(Iri, Iri)>; 4] = Default::default();
@@ -411,7 +448,9 @@ impl DocFacts {
             firsts[st] = firsts[st].min(i);
             let first = firsts[st];
             if let Node::Iri(s) = &t.s {
-                let reads = read.contains(&t.p);
+                // An undeclared prefix: the triple describes no IRI, as in
+                // the analysis and the graph; its subject's run stays.
+                let reads = !t.unresolved && read.contains(&t.p);
                 if reads {
                     f.curation(i - first, *s, t);
                 }
@@ -424,6 +463,10 @@ impl DocFacts {
                 };
                 if reads {
                     curate(c, t);
+                } else if t.unresolved && linking.contains(&t.p) {
+                    // Other documents' lints read a path or a SKOS link
+                    // from the triples as written: a change for them.
+                    c.links = c.links.wrapping_add(link_hash(t));
                 }
             }
             if t.p == v.target_class
@@ -435,11 +478,14 @@ impl DocFacts {
                 continue;
             };
             let (s, o) = (*s, *o);
+            if t.p == v.rdf_type && o == v.node_shape {
+                shape_nodes.push(Subj::Iri(s));
+            }
+            if t.unresolved {
+                continue;
+            }
             if t.p == v.rdf_type {
                 links[0].push((o, s));
-                if o == v.node_shape {
-                    shape_nodes.push(Subj::Iri(s));
-                }
             } else if t.p == v.sub_class_of || t.p == v.sub_property_of {
                 links[1].push((o, s));
             } else if l.domain.contains(&t.p) {
@@ -625,6 +671,14 @@ impl DocFacts {
             }
         }
         let of = |s: Subj| by_subject.get(&s).map(Vec::as_slice).unwrap_or(&[]);
+        // As the validator: only the literal `true`.
+        let deactivated = |s: Subj| {
+            of(s).iter().map(|&i| &triples[i as usize]).any(|t| {
+                t.p == v.deactivated
+                    && matches!(&t.o, Node::Literal { value, datatype, .. }
+                        if &**value == "true" && *datatype == v.xsd_boolean)
+            })
+        };
         let mut seen = FxHashSet::default();
         for node in nodes {
             if !seen.insert(node) {
@@ -648,7 +702,7 @@ impl DocFacts {
             if let (Subj::Iri(s), true, true) = (node, is_shape, is_class) {
                 targets.push(s);
             }
-            if targets.is_empty() {
+            if targets.is_empty() || deactivated(node) {
                 continue;
             }
             let properties = own
@@ -656,9 +710,10 @@ impl DocFacts {
                 .map(|&i| &triples[i as usize])
                 .filter(|t| t.p == v.property)
                 .filter_map(|t| {
-                    let ps = subj(&t.o)?;
+                    let ps = subj(&t.o).filter(|&ps| !deactivated(ps))?;
+                    let mut path = None;
                     let mut c = PropertyConstraint {
-                        path: None,
+                        path: Vec::new(),
                         min_count: None,
                         max_count: None,
                         class: Vec::new(),
@@ -673,7 +728,9 @@ impl DocFacts {
                             _ => None,
                         };
                         match &pt.o {
-                            Node::Iri(o) if pt.p == v.path => c.path = Some(*o),
+                            o if pt.p == v.path => {
+                                path.get_or_insert(o);
+                            }
                             Node::Iri(o) if pt.p == v.class => c.class.push(*o),
                             Node::Iri(o) if pt.p == v.datatype => c.datatype = Some(*o),
                             _ if pt.p == v.min_count => c.min_count = count(),
@@ -684,6 +741,7 @@ impl DocFacts {
                             _ => {}
                         }
                     }
+                    c.path = path.map(|p| steps(p, &of, triples)).unwrap_or_default();
                     Some(c)
                 })
                 .collect();
@@ -710,6 +768,47 @@ impl DocFacts {
                 targets,
                 properties,
             });
+        }
+
+        /// The predicates of the path at `node`, as the SHACL model reads
+        /// it ([`crate::shacl::model::path`]): the IRI itself, or the
+        /// members of a list of 2 to [`MAX_PATH_STEPS`] IRIs that ends at
+        /// `rdf:nil` (each cell's first `rdf:first` and `rdf:rest`). None
+        /// for any other path.
+        fn steps<'t>(
+            node: &Node,
+            of: &dyn Fn(Subj) -> &'t [u32],
+            triples: &[syntax::Triple],
+        ) -> Vec<Iri> {
+            let v = vocab::get();
+            let nil = Node::Iri(v.rdf_nil);
+            if let Node::Iri(p) = node {
+                return if *node == nil { Vec::new() } else { vec![*p] };
+            }
+            let mut out = Vec::new();
+            let mut cur = node;
+            while *cur != nil {
+                let cell = || subj(cur).into_iter().flat_map(of);
+                let object = |p: Iri| {
+                    cell()
+                        .map(|&i| &triples[i as usize])
+                        .find(|t| t.p == p)
+                        .map(|t| &t.o)
+                };
+                match (object(v.rdf_first), object(v.rdf_rest)) {
+                    (Some(Node::Iri(step)), Some(rest))
+                        if out.len() < MAX_PATH_STEPS && *step != v.rdf_nil =>
+                    {
+                        out.push(*step);
+                        cur = rest;
+                    }
+                    _ => return Vec::new(),
+                }
+            }
+            if out.len() < 2 {
+                out.clear();
+            }
+            out
         }
 
         /// The members of an RDF collection: every `rdf:first` of a cell,
@@ -809,15 +908,9 @@ fn curate(c: &mut Curated, t: &syntax::Triple) {
     }
     if t.p == v.rdf_type {
         if let Node::Iri(o) = &t.o {
-            if k.class_types.contains(o) {
-                c.kind |= TERM_CLASS;
-            } else if k.property_types.contains(o) {
-                c.kind |= TERM_PROPERTY;
-            } else if *o == k.concept {
-                c.kind |= TERM_CONCEPT;
-            } else if *o == k.ontology {
-                c.ontology = true;
-            }
+            let bits = type_kind(*o);
+            c.kind |= bits & (TERM_CLASS | TERM_PROPERTY | TERM_CONCEPT);
+            c.ontology |= bits & TERM_ONTOLOGY != 0;
         }
     } else if t.p == v.sub_class_of {
         c.kind |= TERM_CLASS;

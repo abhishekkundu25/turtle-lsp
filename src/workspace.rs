@@ -227,7 +227,7 @@ pub(crate) struct Workspace {
     /// Directory -> the prefixes.ttl that serves it (None = no file found).
     prefix_dirs: FxHashMap<PathBuf, Option<PathBuf>>,
     /// A prefixes.ttl -> its saved state: the file's prefixes over the
-    /// settings prefixes, with the file's stamp when they were read. Every
+    /// settings prefixes, as last read. Every
     /// directory the file serves shares the one map.
     prefix_files: FxHashMap<PathBuf, PrefixEntry>,
     /// The directory of an open prefixes.ttl -> its live state: the
@@ -283,6 +283,10 @@ thread_local! {
     /// How many times this thread has parsed files into the disk index
     /// ([`Workspace::index_paths`]), to tell a batch from one by one.
     pub(crate) static INDEX_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many open documents [`Workspace::knowledge`] has looked at on
+    /// this thread, to find those to analyze: the work of a call, which a
+    /// clock cannot tell from a slow machine.
+    pub(crate) static KNOWLEDGE_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Workspace {
@@ -725,6 +729,8 @@ impl Workspace {
         }
         // Analyzed on its own meanwhile, closed, or a query now: not stale.
         let stale: Vec<String> = self.stale_open.drain().collect();
+        #[cfg(test)]
+        KNOWLEDGE_LOOKS.with(|c| c.set(c.get() + stale.len()));
         let stale: Vec<(String, Syntax)> = stale
             .into_iter()
             .filter_map(|u| match self.open.get(&u)? {

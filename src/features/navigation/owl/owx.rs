@@ -5,18 +5,20 @@
 //!
 //! A full IRI is written as the new IRI, escaped for where it stands (an
 //! attribute value between its quotes, element text, a CDATA section); a
-//! relative one stays relative to the `xml:base` in scope when the new IRI
+//! relative one stays relative to the base in scope when the new IRI
 //! starts with the same text the old one adds the reference to, else it is
-//! written in full. The `xml:base` comes from the text: an `xml:base` the
-//! text does not resolve to an absolute IRI without the document's URL
-//! counts as none. An abbreviated IRI keeps its prefix, else takes another
+//! written in full. The base is the `xml:base` in scope, resolved as the
+//! reader resolves it, else the document's URL. An abbreviated IRI keeps
+//! its prefix, else takes another
 //! declared one (the longest namespace first), else becomes an `IRI`
 //! attribute; an `<AbbreviatedIRI>` element with no prefix that covers the
 //! new IRI is not rewritten.
 //!
 //! [`spells`] is the planner's check of a broken document for OWL/XML: a
-//! value or text that spells the old IRI only through a reference.
+//! value or text that spells the old IRI only through a reference, or in
+//! pieces.
 
+use crate::features::navigation::relative;
 use crate::rdfxml::rename::escaped;
 use crate::rdfxml::xml::{Event, Prolog, Refs, Scanner, XML_NS};
 use crate::syntax::names::is_pn_local;
@@ -60,42 +62,54 @@ impl Place {
     }
 }
 
-/// Whether OWL/XML `text` may spell `old` with references: an attribute
-/// value or a text that the scanner reads with a reference expanded (a
-/// character reference, a predefined or a declared entity) and that
-/// [`super::spells`] says may spell it.
+/// Whether OWL/XML `text` may spell `old` where no run of the text does:
+/// an attribute value that the scanner reads with a reference expanded (a
+/// character reference, a predefined or a declared entity), or the
+/// character data of one element, joined as the reader joins it (across a
+/// comment, a CDATA section or a processing instruction, with its
+/// references expanded), that [`super::spells`] says may spell it. The
+/// scanner reads on past the errors, so an axiom the reader dropped is read
+/// here too.
 pub(super) fn spells(text: &str, old: &str) -> bool {
-    if !text.contains('&') {
-        return false;
-    }
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
+    // The character data since the last tag, when it is not one run of the
+    // text as written.
+    let (mut data, mut pieces, mut as_written) = (String::new(), 0, true);
     loop {
-        match scanner.next() {
-            Event::Start(tag) => {
-                let spelled = |v: &crate::rdfxml::xml::Value| {
-                    v.refs != Refs::None && super::spells(&v.text, old)
-                };
-                if tag.attrs.iter().any(|a| spelled(&a.value)) {
-                    return true;
-                }
-            }
+        let tag = match scanner.next() {
             Event::Text { span, text: t } => {
-                if t != text[span.start as usize..span.end as usize] && super::spells(&t, old) {
-                    return true;
-                }
+                as_written &= *t == text[span.start as usize..span.end as usize];
+                data.push_str(&t);
+                pieces += 1;
+                continue;
             }
-            Event::Eof => return false,
-            Event::End(_) | Event::Pi(..) => {}
+            // No tag: the data goes on after it.
+            Event::Pi(..) => continue,
+            Event::Start(tag) => Some(tag),
+            Event::End(_) => None,
+            Event::Eof => return (pieces > 1 || !as_written) && super::spells(&data, old),
+        };
+        if (pieces > 1 || !as_written) && super::spells(&data, old) {
+            return true;
         }
+        let spelled =
+            |v: &crate::rdfxml::xml::Value| v.refs != Refs::None && super::spells(&v.text, old);
+        if tag.is_some_and(|tag| tag.attrs.iter().any(|a| spelled(&a.value))) {
+            return true;
+        }
+        data.clear();
+        (pieces, as_written) = (0, true);
     }
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of OWL/XML `text`, with the declared prefixes `prefixes`; `Err`
-/// with why no text names `new` there.
+/// `form`) of OWL/XML `text`, with the base in scope there ([`bases_at`])
+/// and the declared prefixes `prefixes`; `Err` with why no text names
+/// `new` there.
 pub(super) fn written(
     text: &str,
+    base: Option<&oxiri::Iri<String>>,
     span: Span,
     form: Form,
     new: &str,
@@ -106,10 +120,9 @@ pub(super) fn written(
     match form {
         Form::Iri => {
             let place = place()?;
-            let value = (!has_scheme(raw))
-                .then(|| base_at(text, span.start))
-                .flatten()
-                .and_then(|base| relative(&base, raw, new));
+            let value = base
+                .filter(|_| !has_scheme(raw))
+                .and_then(|base| relative(base, raw, new));
             Ok((span, place.written(value.as_deref().unwrap_or(new))))
         }
         Form::PName { prefix_len } => {
@@ -162,70 +175,74 @@ fn attribute_start(text: &str, span: Span) -> Option<u32> {
     name.ends_with(WHITE).then_some(name.len() as u32)
 }
 
-/// The relative reference to write for `new` where `raw` resolved against
-/// `base`: what `new` adds to the text the resolved `raw` adds `raw` to,
-/// when that is relative, not empty, and resolves to `new` from `base`.
-fn relative(base: &oxiri::Iri<String>, raw: &str, new: &str) -> Option<String> {
-    let old = base.resolve(&oxiri::IriRef::parse(raw).ok()?).ok()?;
-    let head = old.as_str().strip_suffix(raw)?;
-    let r = new
-        .strip_prefix(head)
-        .filter(|r| !r.is_empty() && !has_scheme(r))?;
-    let resolved = base.resolve(&oxiri::IriRef::parse(r).ok()?).ok()?;
-    (resolved.as_str() == new).then(|| r.to_string())
-}
-
-/// The base in scope at `offset` of OWL/XML `text` (the element whose tag
-/// or content holds it, and the elements around it): the nearest
-/// `xml:base`, resolved against the one outside it, when it resolves to
-/// an absolute IRI without the document's URL: a relative `xml:base` with
-/// no base outside it that the text gives counts as none.
-fn base_at(text: &str, offset: u32) -> Option<oxiri::Iri<String>> {
+/// The base in scope at each of `offsets` (sorted) of OWL/XML `text` (the
+/// element whose tag or content holds it, and the elements around it), as
+/// the reader resolves: the nearest `xml:base`, resolved against the one
+/// outside it, the outermost against the document's URL `document`; the
+/// URL where no `xml:base` is. One pass over the text for all of them.
+pub(super) fn bases_at(
+    text: &str,
+    offsets: &[u32],
+    document: Option<&str>,
+) -> Vec<Option<oxiri::Iri<String>>> {
+    let url = document.and_then(|d| oxiri::Iri::parse(d.to_string()).ok());
     if !text.contains("xml:base") {
-        return None;
+        return vec![url; offsets.len()];
     }
     let prolog = Prolog::read(text);
     let mut scanner = Scanner::new(text, &prolog);
     let mut depth = 0u32;
-    let mut scopes: Vec<(u32, Option<oxiri::Iri<String>>)> = Vec::new();
-    loop {
-        match scanner.next() {
-            Event::Start(tag) => {
-                if tag.span.start > offset {
+    let mut scopes: Vec<(u32, Option<oxiri::Iri<String>>)> = vec![(0, url)];
+    // An event read past the offset asked, and the end of the last tag read.
+    let (mut pending, mut inside) = (None, 0u32);
+    let mut out = Vec::with_capacity(offsets.len());
+    for &offset in offsets {
+        while offset >= inside {
+            let event = pending.take().unwrap_or_else(|| {
+                crate::features::navigation::walked(1);
+                scanner.next()
+            });
+            match event {
+                Event::Start(tag) if tag.span.start > offset => {
+                    pending = Some(Event::Start(tag));
                     break;
                 }
-                depth += 1;
-                let base = tag
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.ns() == Some(XML_NS) && a.name.local() == "base");
-                if let Some(a) = base {
-                    let outer = scopes.last().and_then(|(_, b)| b.as_ref());
-                    let value: &str = &a.value.text;
-                    let resolved = oxiri::IriRef::parse(value).ok().and_then(|r| match outer {
-                        Some(o) => o.resolve(&r).ok(),
-                        // An absolute IRI, its dot segments removed as
-                        // resolving it against the document's URL would.
-                        None => oxiri::Iri::parse(value).ok()?.resolve(&r).ok(),
-                    });
-                    scopes.push((depth, resolved));
+                Event::Start(tag) => {
+                    depth += 1;
+                    let base = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.ns() == Some(XML_NS) && a.name.local() == "base");
+                    if let Some(a) = base {
+                        let outer = scopes.last().and_then(|(_, b)| b.as_ref());
+                        let value: &str = &a.value.text;
+                        let resolved = oxiri::IriRef::parse(value).ok().and_then(|r| match outer {
+                            Some(o) => o.resolve(&r).ok(),
+                            // With no URL: an absolute IRI, its dot segments
+                            // removed as resolving it would.
+                            None => oxiri::Iri::parse(value).ok()?.resolve(&r).ok(),
+                        });
+                        scopes.push((depth, resolved));
+                    }
+                    inside = tag.span.end;
                 }
-                if tag.span.end > offset {
+                Event::End(_) => {
+                    depth = depth.saturating_sub(1);
+                    while scopes.last().is_some_and(|(d, _)| *d > depth) {
+                        scopes.pop();
+                    }
+                }
+                Event::Text { span, .. } if span.end <= offset => {}
+                event @ (Event::Text { .. } | Event::Eof) => {
+                    pending = Some(event);
                     break;
                 }
+                Event::Pi(..) => {}
             }
-            Event::End(_) => {
-                depth = depth.saturating_sub(1);
-                while scopes.last().is_some_and(|(d, _)| *d > depth) {
-                    scopes.pop();
-                }
-            }
-            Event::Text { span, .. } if span.end > offset => break,
-            Event::Eof => break,
-            Event::Text { .. } | Event::Pi(..) => {}
         }
+        out.push(scopes.last().and_then(|(_, b)| b.clone()));
     }
-    scopes.pop().and_then(|(_, b)| b)
+    out
 }
 
 #[cfg(test)]
@@ -289,6 +306,31 @@ mod tests {
 
     fn ex(local: &str) -> String {
         format!("{EX}{local}")
+    }
+
+    /// Review finding 10 (2): each relative use read the bases from the
+    /// start of the text: N uses under an `xml:base` cost N times N.
+    #[test]
+    fn relative_uses_under_an_xml_base_are_written_in_linear_time() {
+        use crate::features::navigation::WALKED;
+        let steps = |n: usize| {
+            let text = format!(
+                "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"{EX}o\" ontologyIRI=\"{EX}o\">\n{}</Ontology>\n",
+                "<Declaration><Class IRI=\"#A\"/></Declaration>\n".repeat(n)
+            );
+            let parsed = crate::owx::parse(&text, Some(URI));
+            let (old, new) = (Iri::intern(&format!("{EX}o#A")), format!("{EX}o#B"));
+            WALKED.with(|w| w.set(0));
+            let edits = plan(&text, &parsed, old, &new).unwrap();
+            assert_eq!(edits.len(), n);
+            WALKED.with(|w| w.get())
+        };
+        let (small, large) = (steps(500), steps(1_000));
+        eprintln!("relative uses under xml:base: 500 took {small} steps, 1,000 took {large}");
+        assert!(
+            large * 100 <= small * 205,
+            "500 uses took {small} steps, 1,000 took {large}"
+        );
     }
 
     #[test]
@@ -400,12 +442,21 @@ mod tests {
         );
     }
 
+    /// S6-5: with no `xml:base`, a relative IRI is read against the
+    /// document's URL, and stays relative to it: the file does not take
+    /// the path it has on this machine. A new IRI the URL does not cover is
+    /// written in full.
     #[test]
-    fn a_relative_iri_with_no_base_in_the_text_is_written_in_full() {
-        // The document's URL is the base: the text does not say it.
-        let text = doc("<Declaration><Class IRI=\"A\"/></Declaration>");
+    fn a_relative_iri_without_xml_base_stays_relative() {
+        let text = doc(
+            "<Declaration><Class IRI=\"#A\"/></Declaration>\n<Declaration><Class IRI=\"A\"/></Declaration>",
+        );
+        let out = renamed_ok(&text, "file:///w/onto.owx#A", "file:///w/onto.owx#Z");
+        assert_eq!(out, text.replace("\"#A\"", "\"#Z\""));
         let out = renamed_ok(&text, "file:///w/A", "file:///w/Z");
-        assert_eq!(out, text.replace("IRI=\"A\"", "IRI=\"file:///w/Z\""));
+        assert_eq!(out, text.replace("IRI=\"A\"", "IRI=\"Z\""));
+        let out = renamed_ok(&text, "file:///w/A", &ex("Z"));
+        assert_eq!(out, text.replace("IRI=\"A\"", &format!("IRI=\"{EX}Z\"")));
     }
 
     #[test]
@@ -549,6 +600,62 @@ mod tests {
         );
         // `IRI=""` names the document itself.
         syntax_error(&doc("<SubClassOf><Class IRI=\"\"/>"), URI);
+    }
+
+    /// The refusal of a rename of `old` in broken `text`, which must be
+    /// its syntax error.
+    fn blocked(text: &str, old: &str) {
+        let before = crate::owx::parse(text, Some(URI));
+        assert!(!errors(&before).is_empty(), "{text}");
+        match plan(text, &before, Iri::intern(old), &ex("Z")) {
+            Err(r) => assert!(
+                r.reason.starts_with("the document has a syntax error ("),
+                "{old}: {r:?}"
+            ),
+            Ok(edits) => panic!("{old} is not blocked: {edits:?}\n{text}"),
+        }
+    }
+
+    /// A3-2: the reader joins the character data of an IRI element across
+    /// a comment, a CDATA section or a processing instruction. In an axiom
+    /// it dropped, no use is recorded, and no run of the text spells the
+    /// IRI: the joined text does.
+    #[test]
+    fn a_use_in_a_broken_axiom_blocks_the_rename() {
+        for iri in [
+            "urn:Wid<!--c-->get",
+            "urn:Wid<![CDATA[get]]>",
+            "urn:Wid<?pi?>get",
+            "urn:<!--c-->Widget",
+        ] {
+            let text = doc(&format!(
+                "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"ex:p\"/><IRI>{iri}</IRI></AnnotationAssertion>"
+            ));
+            blocked(&text, "urn:Widget");
+            // Another IRI is not spelled, and the document is left alone.
+            let before = crate::owx::parse(&text, Some(URI));
+            let edits = plan(&text, &before, Iri::intern("urn:Gadget"), &ex("Z"));
+            assert_eq!(edits, Ok(Vec::new()), "{iri}");
+        }
+        // An abbreviated IRI in pieces.
+        let text = doc(
+            "<AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"ex:p\"/><AbbreviatedIRI>ex:Wid<!--c-->get</AbbreviatedIRI></AnnotationAssertion>",
+        );
+        blocked(&text, &ex("Widget"));
+    }
+
+    /// A3-14: a prefix declared with a relative IRI. No quoted text of the
+    /// document is the namespace, and the namespace ends inside the local
+    /// name: the rest of the IRI after the namespace the reader resolved
+    /// stands alone in the text.
+    #[test]
+    fn a_use_under_a_relative_prefix_blocks_the_rename() {
+        let text = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"http://example.org/\">\n\
+             <Prefix name=\"GO\" IRI=\"GO_\"/>\n<SubClassOf><Class abbreviatedIRI=\"GO:0001\"/></SubClassOf>\n</Ontology>\n";
+        blocked(text, &ex("GO_0001"));
+        let before = crate::owx::parse(text, Some(URI));
+        let edits = plan(text, &before, Iri::intern(&ex("GO_0002")), &ex("Z"));
+        assert_eq!(edits, Ok(Vec::new()));
     }
 
     #[test]

@@ -19,7 +19,7 @@ Only this ticket edits them.
 - The spec's status, this README's statuses, Departures and Follow-ups;
   the size of the largest source diff per ticket.
 
-**Blocked by:** 01-23. **Status:** todo. **Size:** docs only.
+**Blocked by:** 01-23. **Status:** done. **Size:** docs only.
 
 Files: `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, `docs/specs/audit-fix-10-shacl.md`, this README.
 

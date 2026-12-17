@@ -1,6 +1,13 @@
 # Audit fix 10: SHACL
 
-Status: planned. Tickets:
+Status: tickets 01-23 and the close-out (24) done on `fix/audit-10-shacl`,
+with the fixes of the review of the whole PR; all 43 findings closed. User
+story 15 is only partly met: the shared shapes are compiled once, but a
+recursive or SPARQL shape is still validated again for each dataset (N
+focus nodes and N datasets cost N x N, as on the base). Three timing tests
+(tickets 04, 06 and 23) need one run on a quiet machine; at load 4 the
+test of 04 failed 2 runs of 19. Tickets,
+departures, follow-ups, open points and validation:
 [../tickets/audit-fix-10-shacl/](../tickets/audit-fix-10-shacl/README.md).
 PR 10 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation F9

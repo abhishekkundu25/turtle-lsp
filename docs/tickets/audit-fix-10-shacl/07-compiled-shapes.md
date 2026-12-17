@@ -23,7 +23,7 @@ every root shape again for each dataset.
 `report_known`), 18 (lock: ~:2129). Builds on PR 04 (ticket 17
 reshapes `shacl_validate.rs` first, and ticket 19 too if it was built there;
 line numbers move. If PR 04's ticket 19 moved to PR 12, it is built after
-this PR is merged, and this ticket does not wait for it). **Status:** todo.
+this PR is merged, and this ticket does not wait for it). **Status:** done.
 **Size:** M.
 
 Files: **`src/shacl/validate.rs`** (`report_known` ~:2098-2160, `validate_dataset` ~:2064-2083), `src/shacl/validate/scope.rs` (~:36-55), **`src/features/shacl_validate.rs`** (`Shared` ~:424-455, `validate_unit` ~:485-536), **`src/shacl/validate/tests.rs`**.

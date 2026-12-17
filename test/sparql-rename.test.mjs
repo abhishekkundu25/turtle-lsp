@@ -142,6 +142,16 @@ test("a prefix from the folder's prefixes.ttl cannot be renamed in a query", asy
   })
 })
 
+// B2/T1/b2-T1-6: prepareRename on a prefix the query takes from
+// prefixes.ttl is refused with the message rename gives, before a new name
+// is asked for.
+test("prepareRename on a prefix from prefixes.ttl is refused", async () => {
+  await q.withFile("shared/shared.rq", async ({ uri, text }) => {
+    const prepare = q.s.request("textDocument/prepareRename", { textDocument: { uri }, position: positionOf(text, "ex:Person", 1) })
+    await assert.rejects(prepare, /prefixes\.ttl; rename it there/)
+  })
+})
+
 // --- terms across files -------------------------------------------------------------
 
 test("renaming a term in a query renames it in the query, the ontology and the dataset", async () => {

@@ -25,22 +25,22 @@ class test the ticket or the oracle ticket names.
 
 | # | Ticket | Findings | Status | Blocked by | Files |
 |---|---|---|---|---|---|
-| 01 | [A rename is returned only when the workspace reads back as the renamed graph](01-verified-rename.md) | `B2/T1/b2-T1-8`, `B2/T1/b2-T1-9`, `B2/T1/b2-T1-2`, `B1/S3/S3-N1` | todo | — (cross-file barrier of PR 03) | part a: `tests/support/rename.rs` (new), **`tests/rename_oracle.rs`** (new), **`tests/rename_oracle_jsonld.rs`** (new); part b: **`src/ide/navigation.rs`** (~:147-168, new function), **`src/features/navigation.rs`** (new `verified` after ~:706), **`src/rdfxml/rename.rs`** (~:330-372, beside ~:445), **`src/features/navigation/owl.rs`** (~:91-131), `src/workspace/contexts.rs` (~:158), **`test/jsonld.test.mjs`** |
-| 02 | X: [The broken-file guards of RDF/XML run in linear time](02-guards-linear.md) | `A1/S4/S4-1`, `A1/A2/A2-18` | todo | — | **`src/rdfxml/rename.rs`** (~:32-48, ~:100-107, ~:187-228, ~:291-320) |
-| 03 | X: [The RDF/XML guards read what the scanner reads](03-rdfxml-guards.md) | `A1/A2/A2-13`, `B2/T1/b2-T1-10` | todo | 02, 01a, 01b | **`src/rdfxml/rename.rs`** (~:115-182, ~:239-290), **`src/rdfxml/xml.rs`** (~:243-256, ~:1360-1375), `test/resolve-rename.test.mjs` |
-| 04 | X: [The OWL guards read tokens and joined text](04-owl-guards.md) | `A1/A3/A3-2`, `A1/A3/A3-14`, `B1/S5/S5b-3` | todo | 01a | **`src/features/navigation/owl.rs`** (~:312-359), `src/features/navigation/owl/owx.rs` (~:67-91), `test/ofn-editor.test.mjs`, `test/owx-editor.test.mjs` |
-| 05 | X: [The new name is read as one IRI, and the prepared name reads back](05-new-name.md) | `A1/S8/S8-2`, `A1/A4/A4-07`, `B2/T1/b2-T1-14` | todo | 01a | **`src/features/navigation.rs`** (~:505-540, ~:784-830), **`src/sparql/features/rename.rs`** (~:21-34, IRI branch), `test/resolve-rename.test.mjs`, **`test/jsonld.test.mjs`** |
-| 06 | X: [A renamed use keeps the form and the prefix it was written with](06-written-form.md) | `B1/S8/B1`, `B1/S8/B8`, `A1/S6/S6-5` | todo | 07 | **`src/features/navigation.rs`** (~:764-783, ~:936-964), `src/features/navigation/owl/owx.rs` (~:97-114, ~:183-228), `test/resolve-rename.test.mjs`, `test/owx-editor.test.mjs` |
-| 07 | X: [A term rename reaches every use, or is refused](07-every-use.md) | `B1/S8/B2`, `B1/S8/B3`, `B1/S8/B7`, `B2/T1/b2-T1-1` | todo | 01 | **`src/features/navigation.rs`** (~:852-950), **`src/features/prefixes.rs`** (~:269-296), **`src/ide/navigation.rs`** (~:250-300), `test/resolve-rename.test.mjs`, `test/shacl-sparql-editor.test.mjs` |
-| 08 | X: [A shared prefix is renamed, and found, by its binding](08-shared-prefix.md) | `A1/A4/A4-06`, `B2/T1/b2-T1-5` | todo | 01 | **`src/features/navigation.rs`** (~:280-328, ~:387-443, ~:600-706), `src/sparql/features/navigation.rs` (~:108-125, ~:198-215), **`src/ide/navigation.rs`** (~:62-110), `test/prefix-rename.test.mjs`, `test/sparql-navigation.test.mjs` |
-| 09 | X: [A SPARQL prefix rename follows the source of the prefix at the cursor](09-sparql-prefix.md) | `A1/A1/A1-05`, `B2/T1/b2-T1-6` | todo | 05 | **`src/sparql/features/rename.rs`** (~:21-34 prefix branch, ~:163-232), `test/sparql-rename.test.mjs` |
-| 10 | X: [SPARQL scopes and IRIs as the evaluator has them](10-sparql-scopes.md) | `A1/A1/A1-04`, `A1/A1/A1-12` | todo | 01a | `src/sparql/structure.rs` (~:397-404, ~:648-660, ~:1865-1881), `src/sparql/tests.rs` |
-| 11 | J: [The JSON-LD index records every place a term is written](11-jsonld-uses.md) | `A1/S3/S3-06`, `A1/A2/A2-05`, `B1/S3/S3-K3`, `A1/A2/A2-06`, `B1/S3/S3-K1`, `B1/S3/S3-N3` | todo | 01 | `src/jsonld/expand.rs` (~:1015-1019, ~:1108-1212), `src/jsonld/source.rs`, **`src/jsonld/to_rdf.rs`** (~:269-284), **`test/jsonld.test.mjs`** |
-| 12 | J: [A JSON-LD rename works on the definition that governs the use](12-jsonld-definitions.md) | `A1/S3/S3-01`, `A1/A2/A2-02`, `A1/S3/S3-05`, `A1/S3/S3-03` | todo | 01 | **`src/jsonld/rename.rs`** (~:97-160, ~:539-650), **`src/features/navigation/jsonld.rs`** (~:254-273), **`test/jsonld.test.mjs`** |
-| 13 | J: [References and definition find JSON-LD terms where rename does](13-jsonld-targets.md) | `B2/T1/b2-T1-3`, `B2/T1/b2-T1-13`, `B1/S3/S3-N2` | todo | — | **`src/features/navigation/jsonld.rs`** (~:58-100), **`src/ide/navigation.rs`** (~:333-345), **`test/jsonld.test.mjs`** |
-| 14 | J: [The new JSON-LD form is checked in the context where it is written](14-jsonld-new-form.md) | `A1/A2/A2-03`, `A1/S3/S3-04`, `A1/A2/A2-04`, `A1/A2/A2-01`, `B2/T1/b2-T1-4` | todo | 01 | **`src/jsonld/rename.rs`** (~:327-430, ~:480-510), **`src/features/navigation/jsonld.rs`** (~:215-229), **`test/jsonld.test.mjs`** |
-| 15 | [The rename oracle over a workspace of every syntax](15-rename-oracle.md) | — | todo | 01-14 | **`tests/rename_oracle.rs`**, `tests/support/rename.rs` |
-| 16 | [Close-out, PR 09](16-close-out.md) | — | todo | 01-15 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
+| 01 | [A rename is returned only when the workspace reads back as the renamed graph](01-verified-rename.md) | `B2/T1/b2-T1-8`, `B2/T1/b2-T1-9`, `B2/T1/b2-T1-2`, `B1/S3/S3-N1` | done | — (cross-file barrier of PR 03) | part a: `tests/support/rename.rs` (new), **`tests/rename_oracle.rs`** (new), **`tests/rename_oracle_jsonld.rs`** (new); part b: **`src/ide/navigation.rs`** (~:147-168, new function), **`src/features/navigation.rs`** (new `verified` after ~:706), **`src/rdfxml/rename.rs`** (~:330-372, beside ~:445), **`src/features/navigation/owl.rs`** (~:91-131), `src/workspace/contexts.rs` (~:158), **`test/jsonld.test.mjs`** |
+| 02 | X: [The broken-file guards of RDF/XML run in linear time](02-guards-linear.md) | `A1/S4/S4-1`, `A1/A2/A2-18` | done | — | **`src/rdfxml/rename.rs`** (~:32-48, ~:100-107, ~:187-228, ~:291-320) |
+| 03 | X: [The RDF/XML guards read what the scanner reads](03-rdfxml-guards.md) | `A1/A2/A2-13`, `B2/T1/b2-T1-10` | done | 02, 01a, 01b | **`src/rdfxml/rename.rs`** (~:115-182, ~:239-290), **`src/rdfxml/xml.rs`** (~:243-256, ~:1360-1375), `test/resolve-rename.test.mjs` |
+| 04 | X: [The OWL guards read tokens and joined text](04-owl-guards.md) | `A1/A3/A3-2`, `A1/A3/A3-14`, `B1/S5/S5b-3` | done | 01a | **`src/features/navigation/owl.rs`** (~:312-359), `src/features/navigation/owl/owx.rs` (~:67-91), `test/ofn-editor.test.mjs`, `test/owx-editor.test.mjs` |
+| 05 | X: [The new name is read as one IRI, and the prepared name reads back](05-new-name.md) | `A1/S8/S8-2`, `A1/A4/A4-07`, `B2/T1/b2-T1-14` | done | 01a | **`src/features/navigation.rs`** (~:505-540, ~:784-830), **`src/sparql/features/rename.rs`** (~:21-34, IRI branch), `test/resolve-rename.test.mjs`, **`test/jsonld.test.mjs`** |
+| 06 | X: [A renamed use keeps the form and the prefix it was written with](06-written-form.md) | `B1/S8/B1`, `B1/S8/B8`, `A1/S6/S6-5` | done | 07 | **`src/features/navigation.rs`** (~:764-783, ~:936-964), `src/features/navigation/owl/owx.rs` (~:97-114, ~:183-228), `test/resolve-rename.test.mjs`, `test/owx-editor.test.mjs` |
+| 07 | X: [A term rename reaches every use, or is refused](07-every-use.md) | `B1/S8/B2`, `B1/S8/B3`, `B1/S8/B7`, `B2/T1/b2-T1-1` | done | 01 | **`src/features/navigation.rs`** (~:852-950), **`src/features/prefixes.rs`** (~:269-296), **`src/ide/navigation.rs`** (~:250-300), `test/resolve-rename.test.mjs`, `test/shacl-sparql-editor.test.mjs` |
+| 08 | X: [A shared prefix is renamed, and found, by its binding](08-shared-prefix.md) | `A1/A4/A4-06`, `B2/T1/b2-T1-5` | done | 01 | **`src/features/navigation.rs`** (~:280-328, ~:387-443, ~:600-706), `src/sparql/features/navigation.rs` (~:108-125, ~:198-215), **`src/ide/navigation.rs`** (~:62-110), `test/prefix-rename.test.mjs`, `test/sparql-navigation.test.mjs` |
+| 09 | X: [A SPARQL prefix rename follows the source of the prefix at the cursor](09-sparql-prefix.md) | `A1/A1/A1-05`, `B2/T1/b2-T1-6` | done | 05 | **`src/sparql/features/rename.rs`** (~:21-34 prefix branch, ~:163-232), `test/sparql-rename.test.mjs` |
+| 10 | X: [SPARQL scopes and IRIs as the evaluator has them](10-sparql-scopes.md) | `A1/A1/A1-04`, `A1/A1/A1-12` | done | 01a | `src/sparql/structure.rs` (~:397-404, ~:648-660, ~:1865-1881), `src/sparql/tests.rs` |
+| 11 | J: [The JSON-LD index records every place a term is written](11-jsonld-uses.md) | `A1/S3/S3-06`, `A1/A2/A2-05`, `B1/S3/S3-K3`, `A1/A2/A2-06`, `B1/S3/S3-K1`, `B1/S3/S3-N3` | done | 01 | `src/jsonld/expand.rs` (~:1015-1019, ~:1108-1212), `src/jsonld/source.rs`, **`src/jsonld/to_rdf.rs`** (~:269-284), **`test/jsonld.test.mjs`** |
+| 12 | J: [A JSON-LD rename works on the definition that governs the use](12-jsonld-definitions.md) | `A1/S3/S3-01`, `A1/A2/A2-02`, `A1/S3/S3-05`, `A1/S3/S3-03` | done | 01 | **`src/jsonld/rename.rs`** (~:97-160, ~:539-650), **`src/features/navigation/jsonld.rs`** (~:254-273), **`test/jsonld.test.mjs`** |
+| 13 | J: [References and definition find JSON-LD terms where rename does](13-jsonld-targets.md) | `B2/T1/b2-T1-3`, `B2/T1/b2-T1-13`, `B1/S3/S3-N2` | done | — | **`src/features/navigation/jsonld.rs`** (~:58-100), **`src/ide/navigation.rs`** (~:333-345), **`test/jsonld.test.mjs`** |
+| 14 | J: [The new JSON-LD form is checked in the context where it is written](14-jsonld-new-form.md) | `A1/A2/A2-03`, `A1/S3/S3-04`, `A1/A2/A2-04`, `A1/A2/A2-01`, `B2/T1/b2-T1-4` | done | 01 | **`src/jsonld/rename.rs`** (~:327-430, ~:480-510), **`src/features/navigation/jsonld.rs`** (~:215-229), **`test/jsonld.test.mjs`** |
+| 15 | [The rename oracle over a workspace of every syntax](15-rename-oracle.md) | — | done | 01-14 | **`tests/rename_oracle.rs`**, `tests/support/rename.rs` |
+| 16 | [Close-out, PR 09](16-close-out.md) | — | done | 01-15 | `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, the spec, this README |
 
 Sizes (changed source lines, tests not counted): 01a tests only, 01b M
 (about 180 lines, 60 of them moved), 02 S, 03 M (net
@@ -199,3 +199,196 @@ scratchpad, the script goes with the PR description).
 The whole plan (all 12 PRs, each open bug in exactly one ticket) is checked by
 `python3 -I docs/audits/2026-12-15/coverage.py`; its last output, the PR waves
 and the files shared between PRs are in [the map](../audit-fix/README.md).
+
+## Departures
+
+- **Known gaps, kept as follow-ups:** an `@index` property is renamed in
+  the context file that defines it; when that cannot be done the rename is
+  refused, not done: the context is remote, or an inner `@context` gives
+  the `@index` value's prefix another IRI at the map (`ctx.json` defines
+  `items` with `"@index": "ex:slot"`, and `doc.jsonld` nests a child with
+  `"@context": {"ex": "http://other.example/"}` and an `items` map; a
+  rename of `http://other.example/slot` from `a.ttl` is refused, test
+  `an_index_property_read_in_an_inner_context_is_renamed_or_refused`).
+  Renaming it there would need the `@index` read in the map's context. A
+  rename started inside a SHACL
+  query literal answers "nothing to rename here" (references and renames
+  started elsewhere reach the query since 07).
+- **Ticket 15:** property 5 also asks that every edit of a rename lie in a
+  range the references listed before it. "The same ranges, moved" alone
+  passes when references and rename miss the same places. The oracle
+  found one bug, fixed in its own commit: references did not list a
+  JSON-LD context file's definition of an IRI, which an IRI rename edits.
+  Reverts tried: 01 (property 1 fails on `k.jsonld`, the `@vocab` key
+  capture), 06 (property 3 fails on the relative individual), 08 (property
+  5 fails on the shared prefix). The 05 revert for property 4 was not
+  tried; the stricter property 4 of the review fixes (the prepared name
+  sent back must change no file) was red on 8 cases before its fix.
+- **Files outside the lane list:** `tests/chaos.rs` (07: the oracle reads
+  a SHACL query literal as SPARQL tokens), `src/features/embedded.rs` (07),
+  `src/syntax/parser.rs` and `mod.rs` (07, `token_iri`), `src/ide/mod.rs`
+  (`Session::find_key`, review fixes).
+- **Shared with PR 07:** the review fixes rewrite `sparql_term_edits`
+  (`src/sparql/features/rename.rs`), the hunk PR 07 edits: the two PRs
+  merge in sequence.
+- **Behaviour beyond the findings:** references with declarations list
+  the term definitions JSON-LD documents write; the no-text rule is for
+  RDF's and XSD's IRIs only, so it refuses a rename of `xsd:integer` in a
+  workspace whose queries hold a number (`LIMIT 10` too) and of
+  `rdf:first` in one whose queries hold a parenthesis.
+- **Close-out:** the `editing` scenario of `bench/perf.mjs` has no
+  rename row, so the ticket's "rename row beside the parse time" comes
+  from the rename scripts of the lanes (below). `test/refactor.test.mjs`
+  still asserted that a renamed `<#me>` becomes the `file:` URL of its
+  document (the behaviour B1 removes); the close-out updated it in its own
+  commit (`3442dc20`).
+
+## Validation (17 December 2026)
+
+The checks ran on `04514ff3`, the merge of `main` (`7d408706`, with PR 03
+and PR 04) into the branch, which had no conflict (PR 07, #236, is not on
+`main` yet); `test/refactor.test.mjs` ran again on `3442dc20`, its fix.
+The close-out commit changes documents only; the coverage scripts and the
+tests that read them (`versions`, the VS Code `settings-schema`) ran
+again on its text. Each test run was
+under `timeout 120`, one file at a time. Native builds for the tests were
+release builds without LTO and with 16 codegen units, as in CI's test
+jobs. Other agents worked on the machine: the load average was 4 to 43
+during the test runs.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, Clippy on all targets with warnings denied | Passed |
+| Library unit tests (`--skip timing_`) | 1,817 passed |
+| `timing_` tests, one thread | 75 passed |
+| Public interface (`--doc`) | 1 passed |
+| The 26 files of `tests/`, one at a time | 198 passed, 1 failed: `vocabulary`'s `three_corpus_files_get_only_the_listed_unknown_terms` (`brick.ttl` gives `unit:Kilo-FT3`, `unit:CentiM_H20_4DEG_C` and `rdf:Class` that the list does not have). It fails the same way on `main` with the same corpus, so it is not this PR's; the likely cause (not checked) is that the linked `test/corpus` is not the version the list was made for. `rename_oracle` 19 and `rename_oracle_jsonld` 21 passed, `chaos` 71 |
+| 69 Node files (`test/*.test.mjs` but `latency`), one at a time | 1,022 passed, 3 skipped (a Windows-only `nvim-plugin` case, `versions` without `RELEASE_TAG`, `real` without the private fixtures), 1 pending (`invalid-literal:xml-literal`, still failing, so not to promote; the file is the same as on `main`). `refactor` failed once, see Departures; it passes after its fix |
+| `npm run test:latency` | 13 passed |
+| `node web/build.mjs` | Passed |
+| `web/test/*.test.mjs`, one file at a time, `editor.test.mjs` in four parts by test name (11, 11, 11 and 12 of its 45 tests) | 23 files, 369 passed |
+| VS Code: `npm run build` and the 18 Node test files | 194 passed |
+| VS Code for the Web (`npm run test:web`, Google Chrome) | 17 of 17 checks passed. VS Code for the Web was copied from another worktree's `.vscode-test/web`, not downloaded |
+| `python3 -I docs/audits/2026-12-15/coverage.py`, and the coverage script of this PR | Both passed: 40 bugs (9 high, 25 medium, 6 low) and 5 duplicates, each in one ticket. Each of the 45 IDs is under Unreleased in `CHANGELOG.md` once |
+| Processes and temporary files after the runs | No `turtle-lsp` or browser process of these runs left. The first run of `editor.test.mjs`, stopped by `timeout`, left its Chrome profile in the system temp folder; it was removed. No other test folder of these runs was left |
+
+### Benchmark
+
+`main` (`7d408706`) and the branch (`04514ff3`) were built with the
+shipped profile (fat LTO), each in its own target folder, and a copy of
+the `main` binary served as a control. No build or test ran beside the
+benchmark, but the machine was not quiet as AGENTS.md means it (load
+average 4 to 9, other agents' work); the control measures that noise.
+Twelve rounds, the order of the three binaries
+rotated in each round: the rename scripts of the lanes (`ab.mjs`: "one",
+a file of 20,000 triples with 20 uses; "many", 200 files of 1,000 triples
+with one use each; 30 renames and 30 references per binary and round),
+six rounds of `ab2.mjs` ("shapes", 300 SHACL queries that name the term
+beside 50 files; "broken", 20,000 triples with one syntax error), and
+`node bench/perf.mjs --only editing` against each binary. Each cell is
+the median of the rounds' p50 in ms, with the range of the rounds.
+
+| Row | `main` | Branch | Control | Verdict |
+|---|---|---|---|---|
+| rename, one | 1.27 (1.26-1.35) | 1.29 (1.26-2.94) | 1.27 (1.26-2.09) | Same work, slower by about 0.8%: small but repeatable (see below) |
+| rename, many | 6.14 (6.08-6.37) | 6.19 (6.10-6.66) | 6.13 (6.08-6.35) | Same work, slower by about 0.5%: small but repeatable (see below) |
+| references, one and many | 0.08 and 0.27 | 0.09 and 0.27 | 0.09 and 0.27 | Parity |
+| rename, shapes | 0.10 (0.09-0.13) | 1.02 (1.01-1.03) | 0.09 (0.09-0.14) | New work: the branch renames the 300 queries and checks them, about 3 µs a use. `main` left them |
+| references, shapes | 0.08 (0.08-0.10) | 0.30 (0.30-0.32) | 0.09 (0.08-0.10) | New work: the 300 query uses are listed, about 0.7 µs a use |
+| rename, broken | 1.25 (1.24-1.36) | 1.44 (1.43-1.61) | 1.27 (1.24-1.27) | New work, +0.19 ms: the names of the statements that error recovery skipped are read (B2) |
+| references, broken | 0.08 | 0.08 | 0.08 | Parity |
+| `editing`: initialize, index-ready, open, keystroke, the four completions, definition, document-symbol, semantic-tokens, inlay-hint, format, run-query, the two RSS rows | | | | Parity: each branch-to-`main` ratio is within 0.93 to 1.02, and the control's within 0.96 to 1.07. Index-ready: 22.50, 22.85 and 22.75 ms (one sample a run) |
+
+The "one" and "many" renames make the same edits as on `main`. In the
+twelve rounds the branch was slower in 9 and 10 of 12 paired rounds, the
+control in none. To settle it, 24 more rotated rounds of `ab.mjs` ran
+with 60 renames per binary and round (load average 4 to 8):
+
+| Row | `main` p50 (min) | Branch p50 (min) | Control p50 (min) | Branch minus `main`, paired | Control minus `main`, paired |
+|---|---|---|---|---|---|
+| rename, one | 1.26 (1.24) | 1.27 (1.25) | 1.26 (1.24) | +0.01 ms; p50 higher in 17 of 24 rounds, min in 15 | 0.00 ms; 6 and 7 of 24 |
+| rename, many | 6.09 (6.05) | 6.12 (6.08) | 6.09 (6.05) | +0.03 ms; p50 higher in 18 of 24 rounds, min in 21 | +0.01 and 0.00 ms; 13 and 10 of 24 |
+
+The gap is small (0.5% to 0.8%, far below the 6.4 ms parse of a
+30,005-line file in the `open` row) but repeatable, and the control's is
+not: by the maintainer's rule of no regression, this is a regression of
+about 0.01 to 0.03 ms. Its cause was not measured. The lane's profile
+(no LTO) put a 0.3 ms gap of the 200-file rename in the lexer's code
+generation, and found everything the check adds under 0.05 samples a
+rename; it did not look at the shipped profile at this resolution.
+
+The S4-1 input (`blocked-quadratic.mjs` of the audit), one rename each,
+shipped profile: at 10,000, 20,000 and 40,000 quotes of the shorter IRI
+(1.2, 2.5 and 5 MB), `main` took 1,324, 5,509 and 22,615 ms (quadratic),
+the branch 13, 4 and 12 ms. A2-18, a refused RDF/XML rename with 10,000,
+20,000 and 40,000 uses (median of 5): `main` 215, 827 and 3,413 ms, the
+branch 7.4, 10.6 and 21.5 ms.
+
+The figures of the lanes (rename across SHACL queries 0.5 to 3.7 ms,
+about 10 µs a use; references about 2 µs a use; a broken file +0.5 ms)
+were measured without LTO on a loaded machine. On the shipped profile on
+a quiet machine the same rows are 0.10 to 1.02 ms (3 µs a use), 0.7 µs a
+use and +0.19 ms.
+
+## Open points for the maintainer
+
+- **Same-work rename, shipped build (decided: a separate PR after the audit
+  series).** After 7a84b086 the server CPU per 200-file rename is equal to
+  `main` in the profile (4.54 against 4.57 ms), but the round trip is still
+  about 0.9% slower (6.155 against 6.100 ms p50, slower in 20 of 24 rounds;
+  the one-file row is one 0.01 ms step). The planned follow-up: lex only the
+  statements around each edit in a closed file, not the whole file (about
+  4.3 of the 4.5 ms), which makes a rename clearly faster than `main`. The
+  final benchmark of all PRs checks this row again.
+
+1. **Rows that do new, correct work.** A rename now reaches the queries
+   of SHACL shapes and checks them: on 300 queries, 0.10 to 1.02 ms
+   (about 3 µs a use); their references 0.08 to 0.30 ms (about 0.7 µs a
+   use). A Turtle file with a syntax error reads the statements error
+   recovery skipped: +0.19 ms on 20,000 triples. Accept these, or ask for
+   a cheaper form.
+2. **A same-work rename row is slower.** A term rename that `main` makes
+   the same way is 0.01 ms (one file of 20,000 triples, 0.8%) and 0.03 ms
+   (200 files, 0.5%) slower, in most of 24 paired rounds; the control is
+   not. The cause was not measured. Decide whether to profile it on the
+   shipped profile before the merge, or to accept it.
+3. **New refusals for RDF's and XSD's IRIs.** The rule "a document that
+   says the IRI with no text refuses the rename" reads a query's tokens:
+   a rename of `xsd:integer` is refused while any query of the workspace
+   holds a number (`LIMIT 10` too), of `xsd:string` while one holds a
+   plain string, and of `rdf:first`, `rdf:rest` or `rdf:nil` while one
+   holds a parenthesis (`FILTER (…)` too). The refusal names the file and
+   line. A finer rule would read the query's algebra; renaming these IRIs
+   is rare.
+4. **Follow-ups the lanes listed:**
+   - An `@index` property defined in a remote context is refused, not
+     renamed.
+   - A rename started inside a SHACL query literal answers "nothing to
+     rename here"; references and renames started elsewhere reach the
+     query.
+   - A term rename that the tokens do not prove parses each edited file
+     again. Parsing only the statements an edit touches (the splice that
+     keystrokes use) would make it cheaper.
+   - The 200-file rename spends its time in the lexer of
+     `refactor::text_edits`, on `main` too. In the CI profile (no LTO)
+     the branch is 0.3 ms slower there, a codegen difference
+     (`Syntax::tokens` is not inlined); the shipped profile is at
+     parity.
+   - The check compares triples in order: a JSON-LD rename that changes
+     the order of the triples a document gives would be refused. None of
+     the tests does so.
+   - `Prolog::expanded` leaves a reference over the expansion budget as
+     written, so a broken RDF/XML file that builds a name through an
+     entity after an entity bomb does not block the rename. Very rare;
+     not fixed.
+   - `timing_a_refused_rename_counts_lines_once` failed under load 50 and
+     more in the lanes, on the base too; it passed here.
+   - `bench/perf.mjs` has no rename row. The scripts used here are
+     `$SP/wt/tmp09x/ab.mjs` and `ab2.mjs`; a rename scenario in the
+     benchmark would keep these rows.
+5. **PR 07 (#236).** It changes `sparql_term_edits` in
+   `src/sparql/features/rename.rs`, which this PR also rewrites. Whichever
+   lands second merges the other: keep PR 07's indexed scope and
+   shortener, and this PR's own-prefix, relative-IRI and no-text rules,
+   then run the rename tests. When this README was written, `main` had
+   one more commit (#237, CI only), not merged here.

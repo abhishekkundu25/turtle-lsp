@@ -94,7 +94,7 @@ test("the editor shows the first 1,000 syntax errors and one note", async () => 
   )
   assert.ok(shown.slice(0, 1000).every((d) => d.message === "Expected an object, found '.'"), fmt(shown.slice(0, 3)))
   const note = shown[1000]
-  assert.equal(note.message, "More than 1000 syntax errors; the rest are not shown")
+  assert.equal(note.message, "500 more syntax problems are not shown")
   assert.equal(note.severity, 1)
   assert.deepEqual(note.range, { start: shown[999].range.end, end: shown[999].range.end })
 
@@ -102,7 +102,23 @@ test("the editor shows the first 1,000 syntax errors and one note", async () => 
   s.close(atCap.uri)
   const all = syntax(atCap.diags)
   assert.equal(all.length, 1000)
-  assert.ok(all.every((d) => !d.message.startsWith("More than")))
+  assert.ok(all.every((d) => !/ more syntax problems? (is|are) not shown$/.test(d.message)))
+})
+
+test("a document with only warnings past the cap gets a warning note", async () => {
+  const uri = uriOf(path.join(ws, "__warnings-only.ofn"))
+  const line = 'AnnotationAssertion(rdfs:label :A "x"^^rdf:PlainLiteral)\n'
+  const text =
+    "Prefix(:=<http://example.org/>)\nPrefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)\n" +
+    "Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\nOntology(<http://example.org/o>\n" +
+    line.repeat(1001) +
+    ")\n"
+  s.open(uri, text, "ofn")
+  const diags = await s.diagnosticsFor(uri)
+  s.close(uri)
+  assert.equal(diags.length, 1001, fmt(diags.slice(-2)))
+  assert.ok(diags.every((d) => d.severity === 2), fmt(diags.filter((d) => d.severity !== 2)))
+  assert.equal(diags[1000].message, "1 more syntax problem is not shown")
 })
 
 test("undeclared prefix is warned once, on the use", async () => {

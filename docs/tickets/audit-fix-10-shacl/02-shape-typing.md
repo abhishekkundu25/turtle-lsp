@@ -13,7 +13,7 @@ them and its own exact-IRI closure goes. `focus_nodes` gives the implicit
 class target only when `typed_node_shape || typed_property_shape` holds
 too.
 
-**Blocked by:** 01 (lock: `validate.rs`, `model.rs`). **Status:** todo.
+**Blocked by:** 01 (lock: `validate.rs`, `model.rs`). **Status:** done.
 **Size:** S (about 50 lines; the inline walk and the `shape_class` closure
 go).
 

@@ -398,6 +398,21 @@ pub(super) fn skipped(docs: &[(Source, Arc<Analysis>)], total: u64, max: u64) ->
     })
 }
 
+/// The note on each open document that the run stopped at its time limit,
+/// `limit`, before it found anything.
+pub(super) fn stopped(docs: &[(Source, Arc<Analysis>)], limit: std::time::Duration) -> ByUri {
+    on_open(docs, || Diagnostic {
+        severity: Some(DiagnosticSeverity::INFORMATION),
+        code: Some(NumberOrString::String(SKIPPED_CODE.into())),
+        source: Some(SOURCE.into()),
+        message: format!(
+            "Reasoning stopped at its time limit of {} s: no findings are shown",
+            limit.as_secs_f64()
+        ),
+        ..Default::default()
+    })
+}
+
 /// The error on each open document that a run panicked.
 pub(super) fn crashed(
     docs: &[(Source, Arc<Analysis>)],

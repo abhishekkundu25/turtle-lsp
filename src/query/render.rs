@@ -44,42 +44,11 @@ fn subject_term(s: &NamedOrBlankNode, prefixes: &PrefixMap) -> String {
     term(&s.clone().into(), prefixes)
 }
 
-/// A literal in Turtle: strings quoted, integers, decimals and booleans bare,
-/// other datatypes written by `datatype`.
+/// A literal in Turtle, other datatypes written by `datatype`.
 fn literal(l: &Literal, datatype: &mut dyn FnMut(&str) -> String) -> String {
-    let quoted = strings::quoted(l.value());
-    if let Some(lang) = l.language() {
-        return match l.direction() {
-            Some(d) => format!("{quoted}@{lang}--{d}"),
-            None => format!("{quoted}@{}", strings::turtle_lang(lang)),
-        };
-    }
+    let dir = l.direction().map(|d| d.to_string());
     let dt = l.datatype().as_str();
-    let bare = match dt.strip_prefix(XSD).unwrap_or("") {
-        "string" => return quoted,
-        "boolean" => matches!(l.value(), "true" | "false"),
-        "integer" => is_integer(l.value()),
-        "decimal" => is_decimal(l.value()),
-        _ => false,
-    };
-    if bare {
-        l.value().to_owned()
-    } else {
-        format!("{quoted}^^{}", datatype(dt))
-    }
-}
-
-fn is_integer(s: &str) -> bool {
-    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
-    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn is_decimal(s: &str) -> bool {
-    s.split_once('.').is_some_and(|(i, f)| {
-        (matches!(i, "" | "+" | "-") || is_integer(i))
-            && !f.is_empty()
-            && f.bytes().all(|b| b.is_ascii_digit())
-    })
+    strings::literal(l.value(), dt, l.language(), dir.as_deref(), datatype)
 }
 
 /// "N row(s)" / "N triple(s)".
@@ -389,20 +358,7 @@ fn full_term(t: &Term) -> String {
     match t {
         Term::NamedNode(n) => format!("<{}>", n.as_str()),
         Term::BlankNode(b) => format!("_:{}", b.as_str()),
-        Term::Literal(l) => {
-            let dt = l.datatype().as_str();
-            let numeric = l.language().is_none()
-                && match dt.strip_prefix(XSD) {
-                    Some("integer") => is_integer(l.value()),
-                    Some("decimal") => is_decimal(l.value()),
-                    _ => false,
-                };
-            if numeric {
-                l.value().to_owned()
-            } else {
-                literal(l, &mut |dt| format!("<{dt}>"))
-            }
-        }
+        Term::Literal(l) => literal(l, &mut |dt| format!("<{dt}>")),
         Term::Triple(t) => format!(
             "<<( {} <{}> {} )>>",
             full_term(&t.subject.clone().into()),
@@ -429,19 +385,22 @@ pub fn turtle(triples: &[Triple], prefixes: &PrefixMap) -> String {
         }
         None => format!("<{i}>"),
     };
-    // Subjects in first-seen order, each with its predicates and objects.
+    // Subjects in first-seen order, each with its predicates and objects;
+    // each predicate's place found by (subject, predicate).
     let mut subjects: Vec<(&NamedOrBlankNode, Vec<Objects>)> = Vec::new();
     let mut index = rustc_hash::FxHashMap::default();
+    let mut placed = rustc_hash::FxHashMap::default();
     for t in triples {
         let i = *index.entry(&t.subject).or_insert_with(|| {
             subjects.push((&t.subject, Vec::new()));
             subjects.len() - 1
         });
         let preds = &mut subjects[i].1;
-        match preds.iter_mut().find(|p| p.0 == t.predicate.as_str()) {
-            Some(p) => p.1.push(&t.object),
-            None => preds.push((t.predicate.as_str(), vec![&t.object])),
-        }
+        let j = *placed.entry((i, t.predicate.as_str())).or_insert_with(|| {
+            preds.push((t.predicate.as_str(), Vec::new()));
+            preds.len() - 1
+        });
+        preds[j].1.push(&t.object);
     }
     let mut body = String::new();
     for (s, preds) in &subjects {
@@ -495,4 +454,62 @@ fn turtle_name<'p>(iri: &str, prefixes: &'p PrefixMap) -> Option<(&'p str, &'p s
     let (p, _) = name.split_once(':')?;
     let (p, ns) = prefixes.get_key_value(p)?;
     Some((p.as_str(), ns.as_str(), name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spargebra::term::NamedNode;
+
+    /// A1/A1/A1-15: the predicates of a subject are grouped by lookup, not
+    /// by a search of the subject's earlier ones: N and 2N predicates on
+    /// one subject (N = 4,000) take about twice the time. Short runs, the
+    /// best of 15 each; at most 2.2 times plus 5 ms, as the other scaling tests.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_construct_with_many_predicates_on_one_subject_is_linear() {
+        let time = |n: usize| {
+            let s = NamedNode::new_unchecked("http://example.org/s");
+            let triples: Vec<Triple> = (0..n)
+                .flat_map(|i| {
+                    let p = NamedNode::new_unchecked(format!("http://example.org/p{i}"));
+                    let o = |j: usize| Term::from(Literal::new_simple_literal(format!("{i}-{j}")));
+                    [
+                        Triple::new(s.clone(), p.clone(), o(0)),
+                        Triple::new(s.clone(), p, o(1)),
+                    ]
+                })
+                .collect();
+            let prefixes = PrefixMap::default();
+            let run = || {
+                let start = std::time::Instant::now();
+                let out = turtle(&triples, &prefixes);
+                (start.elapsed(), out.len())
+            };
+            let (took, len) = (0..15).map(|_| run()).min().unwrap();
+            assert!(len > 0);
+            took.as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(4_000), time(8_000));
+        assert!(
+            large <= 2.2 * small + 5.0,
+            "4,000 predicates {small:.2} ms, 8,000 {large:.2} ms"
+        );
+    }
+
+    /// The objects of a predicate stay together after it, in the order
+    /// read, whichever predicates come between.
+    #[test]
+    fn a_predicate_written_twice_keeps_its_objects_together() {
+        let n = |s: &str| NamedNode::new_unchecked(format!("http://example.org/{s}"));
+        let t = |p: &str, o: &str| Triple::new(n("s"), n(p), Term::from(n(o)));
+        let out = turtle(
+            &[t("p", "a"), t("q", "b"), t("p", "c"), t("q", "d")],
+            &PrefixMap::from_iter([("ex".to_string(), "http://example.org/".to_string())]),
+        );
+        assert_eq!(
+            out,
+            "@prefix ex: <http://example.org/> .\n\nex:s ex:p ex:a , ex:c ;\n    ex:q ex:b , ex:d .\n"
+        );
+    }
 }

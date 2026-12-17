@@ -189,22 +189,24 @@ pub(super) fn request(
             "files is empty: omit it to query every RDF document".into(),
         ));
     }
-    // The documents asked for, each once, in the order given.
-    let wanted: Option<Vec<String>> = p.files.map(|v| {
+    // The documents asked for, each once, in the order given, and as a set.
+    let wanted: Option<(Vec<String>, FxHashSet<String>)> = p.files.map(|v| {
         let mut seen = FxHashSet::default();
-        v.iter()
+        let order = v
+            .iter()
             .map(|u| crate::workspace::normalize_uri(u))
             .filter(|u| seen.insert(u.clone()))
-            .collect()
+            .collect();
+        (order, seen)
     });
     let rules = p
         .reasoning
         .map_or(s.settings().query_reasoning, Reasoning::from);
     let max_triples = s.settings().reasoning_max_triples;
     let docs = sources(s.knowledge().0, rules, |a| {
-        wanted.as_ref().is_none_or(|w| w.contains(&a.uri))
+        wanted.as_ref().is_none_or(|(_, w)| w.contains(&a.uri))
     });
-    if let Some(w) = &wanted {
+    if let Some((w, _)) = &wanted {
         // What `files` may name: the workspace documents.
         let k = s.knowledge().0;
         let missing: Vec<&str> = w
@@ -226,7 +228,7 @@ pub(super) fn request(
     // parent.
     let at = wanted
         .as_ref()
-        .and_then(|w| w.first())
+        .and_then(|(w, _)| w.first())
         .and_then(|u| url::Url::parse(u).ok()?.join(QUERY_FILE).ok())
         .map(String::from)
         .or_else(|| {
@@ -393,5 +395,80 @@ pub(super) fn answer_json(a: &Answer) -> Value {
                 .collect();
             json!({ "kind": "construct", "triples": triples, "omitted": t.omitted })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::Encoding;
+    use crate::settings::Settings;
+    use crate::workspace::Workspace;
+
+    /// B2/T6/b2-T6-15: the documents `files` names are found by lookup,
+    /// not by a search of the list for each workspace document: N and 2N
+    /// files (N = 1,500), a quarter of them named twice, take about twice
+    /// the time to accept and run. Short runs, the best of seven each; at
+    /// most 2.2 times plus a millisecond.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_a_request_over_many_files_is_linear() {
+        let time = |n: usize| {
+            let mut ws = Workspace::new(Vec::new(), Default::default());
+            let uris: Vec<String> = (0..n).map(|i| format!("file:///w/f{i:05}.ttl")).collect();
+            for u in &uris {
+                ws.open_doc(u.clone(), "# empty\n".into(), 1);
+            }
+            let settings = Settings::default();
+            let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+            let files: Vec<&String> = uris.iter().chain(&uris[..n / 4]).collect();
+            let params = json!({ "query": "ASK {}", "files": files });
+            let runs = Runs::default();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut run = || {
+                let req = Request::new(1.into(), METHOD.into(), params.clone());
+                let start = std::time::Instant::now();
+                let answer = request(req, &runs, &[], Spawn::Inline, tx.clone(), &mut s);
+                let took = start.elapsed();
+                assert!(answer.is_ok(), "{:?}", answer.err());
+                took
+            };
+            (0..7).map(|_| run()).min().unwrap().as_secs_f64() * 1e3
+        };
+        let (small, large) = (time(1_500), time(3_000));
+        assert!(
+            large <= 2.2 * small + 1.0,
+            "1,500 files {small:.2} ms, 3,000 {large:.2} ms"
+        );
+    }
+
+    /// A file named twice is read once; the files that are no workspace
+    /// documents are named in the order given.
+    #[test]
+    fn a_file_named_twice_is_read_once_and_errors_keep_the_order() {
+        let mut ws = Workspace::new(Vec::new(), Default::default());
+        let a = "file:///w/a.ttl";
+        ws.open_doc(a.into(), "<urn:s> <urn:p> 1 .\n".into(), 1);
+        let settings = Settings::default();
+        let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
+        let runs = Runs::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut ask = |files: Vec<&str>| {
+            let params =
+                json!({ "query": "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }", "files": files });
+            let req = Request::new(1.into(), METHOD.into(), params);
+            request(req, &runs, &[], Spawn::Inline, tx.clone(), &mut s)
+        };
+        let counted: Value = serde_json::from_str(&ask(vec![a, a]).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            counted["results"]["bindings"][0]["n"]["value"],
+            json!("1"),
+            "{counted}"
+        );
+        let missing = ask(vec!["file:///w/z.ttl", a, "file:///w/b.ttl"]).unwrap_err();
+        assert_eq!(
+            missing.1,
+            "not a workspace document: file:///w/z.ttl, file:///w/b.ttl"
+        );
     }
 }

@@ -835,11 +835,27 @@ fn xml_completions_keep_the_parse(
         let end_tag = span.is_some_and(|(s, _)| text[..s as usize].ends_with("</"));
         let complete =
             name && span.is_some_and(|(s, e)| complete_start_tag(text, s as usize, e as usize));
-        // An attribute-name edit without snippets writes `attr=""`, leaving
-        // the value empty until the user fills it (like an unclosed `<Class`).
-        let attr_name = item.kind == Some(lsp_types::CompletionItemKind::FIELD);
+        // An attribute-name edit without snippets writes `attr=""`: it is
+        // checked with a value written in, as the user goes on to type one.
+        let mut main = main;
+        let attribute = item.kind == Some(lsp_types::CompletionItemKind::FIELD);
+        if attribute {
+            main.new_text = with_value(&main.new_text);
+        }
+        // In a tag still being typed (a `<` or the end of the text cuts it),
+        // what follows is not its content yet (ticket 04): both sides are
+        // read with the tag closed empty where it is cut.
+        let close = span
+            .map(|(_, e)| e as usize)
+            .filter(|&e| attribute && !complete_start_tag(text, 0, e))
+            .map(|e| {
+                let cut = text[e..].find('<').map_or(text.len(), |i| e + i);
+                let at = a.position(enc, cut as u32);
+                TextEdit::new(lsp_types::Range::new(at, at), "/>".into())
+            });
         let mut edits = vec![main.clone()];
         edits.extend(added.into_iter().flatten().cloned());
+        edits.extend(close.clone());
         let after = applied(a, text, enc, &edits)
             .unwrap_or_else(|m| panic!("completion '{label}' {m}: {edits:?}"));
         // Fixing a broken closing tag in an already-broken document can let
@@ -850,10 +866,14 @@ fn xml_completions_keep_the_parse(
             let _ = read(&after);
             continue;
         }
-        let (was, original) = match (name, complete, attr_name, added) {
-            (false, _, false, _) | (true, true, _, _) => (before.clone(), true),
-            (true, false, _, None) | (false, _, true, None) => continue,
-            (true, false, _, Some(_)) | (false, _, true, Some(_)) => (
+        let (was, original) = match (name, complete, added) {
+            _ if close.is_some() => {
+                let closed = applied(a, text, enc, close.as_slice()).unwrap();
+                (errors(&read(&closed)), false)
+            }
+            (false, _, _) | (true, true, _) => (before.clone(), true),
+            (true, false, None) => continue,
+            (true, false, Some(_)) => (
                 errors(&read(&applied(a, text, enc, &[main]).unwrap())),
                 false,
             ),
@@ -918,6 +938,28 @@ fn xml_completions_keep_the_parse(
             );
         }
     }
+}
+
+/// `written`, an attribute-name item's `attr=""`, with a value the
+/// attribute takes: an IRI, a name, a `parseType`, a language tag, or a
+/// literal.
+fn with_value(written: &str) -> String {
+    let empty = |q: &'static str| written.strip_suffix(q).map(|n| (n, &q[..1]));
+    let Some((name, quote)) = empty("\"\"").or_else(|| empty("''")) else {
+        return written.to_string();
+    };
+    let attr = name.trim_end_matches('=');
+    let value = match attr.rsplit(':').next().unwrap_or(attr) {
+        "about" | "resource" | "datatype" | "type" | "IRI" | "datatypeIRI" | "ontologyIRI"
+        | "versionIRI" | "base" | "facet" => "http://example.org/x",
+        "abbreviatedIRI" => "owl:Thing",
+        "ID" | "nodeID" | "name" => "zz",
+        "parseType" => "Resource",
+        "lang" => "en",
+        "cardinality" => "1",
+        _ => "x",
+    };
+    format!("{name}{quote}{value}{quote}")
 }
 
 /// Whether `before`, the text up to a value, ends in `parseType`, `=` and
@@ -1339,8 +1381,8 @@ fn fixed_keeps_the_tokens(
 
 /// `batch::fix_all` on `text` alone as file `name`, for one input in four,
 /// with unsafe fixes too or safe ones only: no token outside a directive
-/// changes, and a text without syntax errors (`clean` then tells whether a
-/// fixed text has one) gets none. (Around garbage a fix leaves as it was,
+/// changes, a text without syntax errors (`clean` then tells whether a
+/// fixed text has one) gets none, and a second run applies nothing. (Around garbage a fix leaves as it was,
 /// the parser's recovery can count differently.) A JSON-LD fix adds
 /// `@context` members, not directives: those are only checked for syntax
 /// errors.
@@ -1366,6 +1408,15 @@ fn fix_all_keeps_the_tokens(
         !clean.is_some_and(|f| f(after)),
         "fix all ({which}) added a syntax error: {}",
         first_difference(text, after)
+    );
+    // Fix twice equals fix once, for a run that ended by itself: one stopped
+    // by the round cap leaves fixes for the next.
+    let again = batch::fix_all(&out.files, &Settings::default(), unsafe_too);
+    assert!(
+        again.applied == 0 || out.capped,
+        "fix all ({which}) applied {} more fixes on its own output: {}",
+        again.applied,
+        first_difference(after, &again.files[0].text)
     );
     if lex != Lexer::Json
         && let Err(m) = fixed_keeps_the_tokens(text, after, lex, unsafe_too)
@@ -1427,6 +1478,30 @@ fn merged(n: &Node, (from, to): (Iri, Iri)) -> Node {
 fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
     let node = |n: &Node| merge.map_or_else(|| n.clone(), |m| merged(n, m));
     let iri = |i: Iri| merge.map_or(i, |(from, to)| if i == from { to } else { i });
+    // A term rename renames a SHACL query inside its string. The oracle
+    // reads such a value as SPARQL tokens with every IRI and prefixed name
+    // as one placeholder: the rename may change those and nothing else (the
+    // server checks the IRIs they name).
+    let query = |p: Iri| {
+        let local = p.as_str().strip_prefix("http://www.w3.org/ns/shacl#");
+        merge.is_some()
+            && local.is_some_and(|l| ["select", "ask", "construct", "update"].contains(&l))
+    };
+    let shape = |value: &str| -> String {
+        let term = |k: sparql::lexer::TokenKind| {
+            matches!(
+                k,
+                sparql::lexer::TokenKind::Iri | sparql::lexer::TokenKind::PName
+            )
+        };
+        (sparql::lexer::tokenize(value).iter())
+            .map(|t| match term(t.kind) {
+                true => "TERM",
+                false => &value[t.span.start as usize..t.span.end as usize],
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut v: Vec<String> = p
         .triples
         .iter()
@@ -1435,7 +1510,18 @@ fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
                 GraphName::Iri(i) => GraphName::Iri(iri(i)),
                 g => g,
             });
-            format!("{:?} {:?} {:?} {:?}", node(&t.s), iri(t.p), node(&t.o), g)
+            let o = match &t.o {
+                Node::Literal {
+                    value,
+                    datatype,
+                    lang,
+                    ..
+                } if query(iri(t.p)) => {
+                    format!("query {:?} {datatype:?} {lang:?}", shape(value))
+                }
+                o => format!("{:?}", node(o)),
+            };
+            format!("{:?} {:?} {o} {:?}", node(&t.s), iri(t.p), g)
         })
         .collect();
     v.sort();

@@ -21,7 +21,7 @@ with known, uncached answers, and the CLI has no cancel
 (`src/batch.rs` ~:688).
 
 **Blocked by:** 05 (same lines of `check` and `report_known`).
-**Status:** todo. **Size:** M.
+**Status:** done. **Size:** M.
 
 Files: **`src/shacl/validate.rs`** (`check` ~:1274-1280, `Budget` ~:894-915, root loop ~:2186-2229), `src/shacl/validate/meter.rs` (~:136-152), **`src/shacl/validate/tests.rs`**.
 

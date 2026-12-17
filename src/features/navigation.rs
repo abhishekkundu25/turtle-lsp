@@ -2,16 +2,22 @@
 //! Cursor on the prefix part of `ex:a` (or a prefix declaration) works on the
 //! prefix instead.
 
-use super::prefixes::{Binding, Scope, Sweep, binding, uses_of};
-use crate::analysis::{Analysis, Encoding};
+use super::embedded;
+use super::prefixes::{Binding, Scope, Sweep, binding, recovered_names, uses_of};
+use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::refactor::text_edits;
 use crate::knowledge::{Knowledge, Source};
 use crate::rdfxml::rename as rdfxml_rename;
-use crate::syntax::names::is_pn_prefix;
-use crate::syntax::{Form, Iri, IriKey, Node, PrefixMap, Span, Syntax};
+use crate::syntax::lexer::Kind as LexKind;
+use crate::syntax::names::{is_pn_local, is_pn_prefix};
+use crate::syntax::{
+    Form, Iri, IriKey, Node, Parsed, PrefixMap, Severity, Span, Syntax, SyntaxError, has_scheme,
+    token_iri,
+};
 use crate::workspace::{PREFIX_FILE, as_uri, uri_to_path};
 use lsp_types::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -290,38 +296,73 @@ pub fn references(
     if let Some(t) = jsonld::term_at(a, offset) {
         return jsonld_references(a, k, enc, t, include_decl);
     }
-    let mut out = Vec::new();
     match target_at(a, offset) {
-        Some((Target::Prefix(name), _)) => {
-            let Some(here) = DocLocs::new(a) else {
-                return out;
-            };
-            if include_decl {
-                out.extend(
-                    a.parsed
-                        .prefixes
-                        .iter()
-                        .filter(|p| p.name == name)
-                        .map(|p| here.at(enc, p.name_span)),
-                );
-            }
-            out.extend(
-                a.parsed
-                    .prefix_uses
-                    .iter()
-                    .filter(|u| u.name == name)
-                    .map(|u| {
-                        here.at(
-                            enc,
-                            Span::new(u.span.start, u.span.start + name.len() as u32),
-                        )
-                    }),
-            );
+        Some((Target::Prefix(_), _)) => {
+            prefix_references(a, k, enc, offset, include_decl, None, &mut |_| None).0
         }
-        Some((Target::Iri(iri), _)) => out = term_references(k, enc, &iri, include_decl),
-        None => {}
+        Some((Target::Iri(iri), _)) => term_references(k, enc, &iri, include_decl),
+        None => Vec::new(),
     }
-    out
+}
+
+/// The references of the prefix at `offset` of `a`, by its binding there
+/// ([`prefix_plan`], with the prefixes.ttl `file` and `file_of` as a
+/// rename has them): the binding's declarations (with `include_decl`) and
+/// the prefix of each use it binds, in each document it reaches. With the
+/// prefixes.ttl that declares it, when that file's declaration binds it.
+pub(crate) fn prefix_references<'a>(
+    a: &'a Analysis,
+    k: &'a Knowledge,
+    enc: Encoding,
+    offset: u32,
+    include_decl: bool,
+    file: Option<&'a Analysis>,
+    file_of: &mut dyn FnMut(&str) -> Option<std::path::PathBuf>,
+) -> (Vec<Location>, Option<&'a Analysis>) {
+    let Some((Target::Prefix(name), _)) = target_at(a, offset) else {
+        return (Vec::new(), None);
+    };
+    let (plan, source) = match prefix_plan(a, k, &name, offset, file, file_of) {
+        Ok((plan, Some(source))) => (plan, Some(source)),
+        // Bound here, by the setting or nowhere: the uses of that binding.
+        _ => {
+            let declared = declared_at(a, &name, offset);
+            (vec![(a, declared, own_uses(a, &name, declared))], None)
+        }
+    };
+    let mut out = Vec::new();
+    for (d, own, uses) in plan {
+        let Some(here) = DocLocs::new(d) else {
+            continue;
+        };
+        if include_decl && own {
+            let decls = d.parsed.prefixes.iter().filter(|p| p.name == name);
+            out.extend(decls.map(|p| here.at(enc, p.name_span)));
+        }
+        let prefix = |u: Span| Span::new(u.start, u.start + name.len() as u32);
+        out.extend(uses.into_iter().map(|u| here.at(enc, prefix(u))));
+    }
+    (out, source)
+}
+
+/// Whether a declaration of `a` binds prefix `name` at `offset`, or is
+/// there.
+fn declared_at(a: &Analysis, name: &str, offset: u32) -> bool {
+    a.parsed
+        .prefixes
+        .iter()
+        .any(|p| p.name_span.contains(offset))
+        || matches!(binding(a, name, offset, None), Some(Binding::Declared(_)))
+}
+
+/// The uses of prefix `name` in `a` that a declaration of `a` binds
+/// (`declared`), or those it takes from outside.
+fn own_uses(a: &Analysis, name: &str, declared: bool) -> Vec<Span> {
+    let mut uses = uses_of(a, name);
+    uses.retain(|u| {
+        matches!(binding(a, name, u.start, None), Some(Binding::Declared(_))) == declared
+    });
+    uses
 }
 
 /// A JSON-LD term's references: its definition's key (with `include_decl`),
@@ -342,7 +383,7 @@ fn jsonld_references(
         out.extend(jsonld::use_spans(a, t.definition).map(|s| here.at(enc, s)));
     }
     if let Some(iri) = d.iri.as_deref() {
-        out.extend(term_references(k, enc, iri, include_decl));
+        out.extend(term_uses(k, enc, iri, include_decl));
     }
     let mut seen = FxHashSet::default();
     out.retain(|l| {
@@ -358,9 +399,47 @@ fn jsonld_references(
     out
 }
 
+/// Where the workspace's RDF documents (imports left out) use `iri` and,
+/// with `include_decl`, describe it and write a JSON-LD term definition of
+/// it ([`term_uses`], [`written_definitions`]).
+pub(crate) fn term_references<K: IriKey + AsRef<str> + ?Sized>(
+    k: &Knowledge,
+    enc: Encoding,
+    iri: &K,
+    include_decl: bool,
+) -> Vec<Location> {
+    let mut out = term_uses(k, enc, iri, include_decl);
+    if include_decl {
+        let written = written_definitions(k, enc, iri.as_ref());
+        let new: Vec<Location> = written.into_iter().filter(|l| !out.contains(l)).collect();
+        out.extend(new);
+    }
+    out
+}
+
+/// The term definitions of IRI `iri` the workspace's JSON-LD documents
+/// write: the IRI's string, or the key where the key spells it. A context
+/// file read as its own document records no reference for them, but an
+/// IRI rename edits them there.
+fn written_definitions(k: &Knowledge, enc: Encoding, iri: &str) -> Vec<Location> {
+    let mut out = Vec::new();
+    let jsonld = (k.docs())
+        .filter(|(_, src, d)| *src != Source::External && d.parsed.syntax == Syntax::JsonLd);
+    for (_, _, d) in jsonld {
+        let written = d.source_index.definitions.iter().filter(|def| {
+            def.origin == crate::jsonld::source::Origin::Document && def.iri.as_deref() == Some(iri)
+        });
+        let spans: Vec<Span> = written.map(|def| def.iri_span.unwrap_or(def.key)).collect();
+        if let Some(here) = DocLocs::new(d).filter(|_| !spans.is_empty()) {
+            out.extend(spans.into_iter().map(|s| here.at(enc, s)));
+        }
+    }
+    out
+}
+
 /// Where the workspace's RDF documents (imports left out) use `iri`; its
 /// descriptions too with `include_decl`.
-pub(crate) fn term_references<K: IriKey + ?Sized>(
+fn term_uses<K: IriKey + ?Sized>(
     k: &Knowledge,
     enc: Encoding,
     iri: &K,
@@ -379,6 +458,22 @@ pub(crate) fn term_references<K: IriKey + ?Sized>(
             if (include_decl || !r.role.is_definition()) && seen.insert(r.span) {
                 out.push(here.at(enc, r.span));
             }
+        }
+    }
+    // The uses in the queries of the shapes, which no reference records.
+    let Some(iri) = iri.iri_key() else {
+        return out;
+    };
+    let shapes = k
+        .docs()
+        .filter(|(_, src, d)| *src != Source::External && embedded::has_queries(d));
+    for (_, _, d) in shapes {
+        if let Some(here) = DocLocs::new(d) {
+            out.extend(
+                embedded::uses(d, k, &iri)
+                    .into_iter()
+                    .map(|s| here.at(enc, s)),
+            );
         }
     }
     out
@@ -414,25 +509,25 @@ pub fn highlights(a: &Analysis, enc: Encoding, pos: Position) -> Vec<DocumentHig
             .refs_of(&iri)
             .map(|r| mk(r.span, r.role.is_definition()))
             .collect(),
-        Target::Prefix(name) => a
-            .parsed
-            .prefixes
-            .iter()
-            .filter(|p| p.name == name)
-            .map(|p| mk(p.name_span, true))
-            .chain(
-                a.parsed
-                    .prefix_uses
-                    .iter()
-                    .filter(|u| u.name == name)
-                    .map(|u| {
-                        mk(
-                            Span::new(u.span.start, u.span.start + name.len() as u32),
-                            false,
-                        )
-                    }),
-            )
-            .collect(),
+        // The uses of the binding there: the document's declarations, or
+        // the prefix from outside.
+        Target::Prefix(name) => {
+            let declared = declared_at(a, &name, offset);
+            let decls = a
+                .parsed
+                .prefixes
+                .iter()
+                .filter(|p| declared && p.name == name);
+            let prefix = |u: Span| Span::new(u.start, u.start + name.len() as u32);
+            decls
+                .map(|p| mk(p.name_span, true))
+                .chain(
+                    own_uses(a, &name, declared)
+                        .into_iter()
+                        .map(|u| mk(prefix(u), false)),
+                )
+                .collect()
+        }
     }
 }
 
@@ -501,7 +596,7 @@ fn written_at(a: &Analysis, offset: u32) -> Result<Option<owl::Use>, String> {
 /// value without its quotes, a name with its prefix, `<…>` with its
 /// brackets), and, where the user would type another form to keep the IRI
 /// (a relative value, an entity, an `rdf:ID`), that form as the
-/// placeholder.
+/// placeholder ([`placeholder`]).
 fn prepare_written(
     a: &Analysis,
     enc: Encoding,
@@ -512,19 +607,32 @@ fn prepare_written(
     }: owl::Use,
 ) -> PrepareRenameResponse {
     let range = a.range(enc, span);
-    let keeps = |name: &str| renamed_iri(&iri, name, &prefixes).as_deref() == Ok(&*iri);
     let written = &a.text[span.start as usize..span.end as usize];
+    match placeholder(&iri, written, &prefixes) {
+        None => PrepareRenameResponse::Range(range),
+        Some(placeholder) => PrepareRenameResponse::RangeWithPlaceholder { range, placeholder },
+    }
+}
+
+/// The name to show for a rename that starts on `written`, which names
+/// `iri` where the prefixes `prefixes` are in scope: one that
+/// [`renamed_iri`] reads back as `iri`, so that the name sent back
+/// unchanged renames nothing. `None` when `written` is such a name; else
+/// the local name of `iri` when that is; else `<iri>`. A relative
+/// reference (`people/A`) is no such name: rename would read it as a local
+/// name.
+pub(crate) fn placeholder(iri: &str, written: &str, prefixes: &PrefixMap) -> Option<String> {
+    let keeps = |name: &str| renamed_iri(iri, name, prefixes).as_deref() == Ok(iri);
     if keeps(written) {
-        return PrepareRenameResponse::Range(range);
+        return None;
     }
     let cut = iri.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     let local = &iri[cut..];
-    let placeholder = if !local.is_empty() && keeps(local) {
+    Some(if !local.is_empty() && keeps(local) {
         local.to_string()
     } else {
         format!("<{iri}>")
-    };
-    PrepareRenameResponse::RangeWithPlaceholder { range, placeholder }
+    })
 }
 
 fn prepare_iri_rename(a: &Analysis, enc: Encoding, offset: u32) -> Option<PrepareRenameResponse> {
@@ -533,8 +641,21 @@ fn prepare_iri_rename(a: &Analysis, enc: Encoding, offset: u32) -> Option<Prepar
     if r.is_some_and(|r| matches!(r.form, Form::A | Form::Anchor)) {
         return None;
     }
-    let (_, span) = target_at(a, offset)?;
-    Some(PrepareRenameResponse::Range(a.range(enc, span)))
+    Some(match target_at(a, offset)? {
+        (Target::Prefix(_), span) => PrepareRenameResponse::Range(a.range(enc, span)),
+        (Target::Iri(iri), span) => {
+            let prefixes = (*Scope::at(a, offset)).clone();
+            prepare_written(
+                a,
+                enc,
+                owl::Use {
+                    span,
+                    iri,
+                    prefixes,
+                },
+            )
+        }
+    })
 }
 
 /// Where the prefixes of a document come from, for renaming one.
@@ -575,7 +696,7 @@ pub fn rename(
         Syntax::RdfXml if rdfxml == RdfXml::Refuse => return Err(not_edited(a)),
         Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => {
             let u = written_at(a, offset)?.ok_or("nothing to rename here")?;
-            let new_iri = renamed_iri(&u.iri, new_name, &u.prefixes)?;
+            let new_iri = renamed_iri_in(&u.iri, new_name, &u.prefixes, Some(k))?;
             let mut changes = HashMap::new();
             rename_term(k, enc, &u.iri, &new_iri, rdfxml, &mut changes)?;
             return Ok(WorkspaceEdit {
@@ -599,54 +720,19 @@ pub fn rename(
             if !is_pn_prefix(new) {
                 return Err(format!("'{new_name}' is not a valid prefix name"));
             }
-            let source = shared_source(a, &old, offset, scope.file.as_deref())?;
-            // Each document the rename edits: whether it renames its own
-            // declarations of `old` (else it takes `old` from `source`), and
-            // the uses it renames, those its own declarations bind or those
-            // `source` binds. A document `source` serves takes `old` from it
-            // where no declaration of its own binds it, though its analysis
-            // may be older than `source`'s.
-            let mut plan: Vec<(&Analysis, bool, Vec<Span>)> = Vec::new();
-            let bound = |d: &Analysis, by: Option<&Analysis>| -> Vec<Span> {
-                let mut uses = uses_of(d, &old);
-                uses.retain(|u| {
-                    let own = matches!(binding(d, &old, u.start, by), Some(Binding::Declared(_)));
-                    own == by.is_none()
+            // The same name: nothing to write, though it is declared.
+            if new == old {
+                return Ok(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
                 });
-                uses
-            };
-            match source {
-                None => plan.push((a, true, bound(a, None))),
-                Some(source) => {
-                    plan.push((source, true, bound(source, None)));
-                    if !std::ptr::eq(source, a) {
-                        plan.push((a, false, bound(a, Some(source))));
-                    }
-                    let source_path = uri_to_path(&source.uri);
-                    for (_, src, d) in k.docs() {
-                        if src == Source::External
-                            || !super::writes(d.parsed.syntax)
-                            || d.uri == a.uri
-                            || d.uri == source.uri
-                            || is_prefix_file(d)
-                        {
-                            continue;
-                        }
-                        let uses = bound(d, Some(source));
-                        // A file that does not use it is not renamed, so its
-                        // own prefixes cannot clash with the new name.
-                        if !uses.is_empty()
-                            && source_path.is_some()
-                            && (scope.file_of)(&d.uri) == source_path
-                        {
-                            plan.push((d, false, uses));
-                        }
-                    }
-                }
             }
+            let file = scope.file.as_deref();
+            let (plan, _) = prefix_plan(a, k, &old, offset, file, scope.file_of)?;
             // Every document is checked before any is edited.
             for (d, own, uses) in &plan {
                 let taken = uses_of(d, new);
+                walked(1 + uses.len() + taken.len());
                 let (declared, used) = if *own {
                     let declared = d.parsed.prefixes.iter().any(|p| p.name == new);
                     (declared, !taken.is_empty())
@@ -693,7 +779,7 @@ pub fn rename(
             }
         }
         Target::Iri(old) => {
-            let new_iri = renamed_iri_at(a, offset, &old, new_name)?;
+            let new_iri = renamed_iri_at(a, k, offset, &old, new_name)?;
             rename_term(k, enc, &old, &new_iri, rdfxml, &mut changes)?;
         }
     }
@@ -701,6 +787,438 @@ pub fn rename(
         changes: Some(changes),
         ..Default::default()
     })
+}
+
+/// The documents where prefix `old`, as bound at `offset` of `a`, is
+/// written, each with whether its own declarations of `old` are that
+/// binding's (else it takes `old` from the prefixes.ttl), and the uses the
+/// binding binds there. A prefix a declaration of `a` binds is `a`'s alone;
+/// one the prefixes.ttl `file` declares ([`shared_source`], also given as
+/// the second value) is that file's and every document's that takes its
+/// prefixes from it (`file_of`), where no declaration of its own binds it.
+/// Each document the file serves is listed, with no use too: a rename
+/// checks the new name in each. A served document's analysis may be older
+/// than the file's. `Err` for a prefix the `prefixes` setting binds.
+fn prefix_plan<'a>(
+    a: &'a Analysis,
+    k: &'a Knowledge,
+    old: &str,
+    offset: u32,
+    file: Option<&'a Analysis>,
+    file_of: &mut dyn FnMut(&str) -> Option<std::path::PathBuf>,
+) -> Result<(PrefixPlan<'a>, Option<&'a Analysis>), String> {
+    let source = shared_source(a, old, offset, file)?;
+    let mut plan: PrefixPlan = Vec::new();
+    match source {
+        None => plan.push((a, true, own_uses(a, old, true))),
+        Some(source) => {
+            plan.push((source, true, own_uses(source, old, true)));
+            if !std::ptr::eq(source, a) {
+                plan.push((a, false, own_uses(a, old, false)));
+            }
+            let source_path = uri_to_path(&source.uri);
+            for (_, src, d) in k.docs() {
+                if src == Source::External
+                    || !super::writes(d.parsed.syntax)
+                    || d.uri == a.uri
+                    || d.uri == source.uri
+                    || is_prefix_file(d)
+                {
+                    continue;
+                }
+                if source_path.is_some() && file_of(&d.uri) == source_path {
+                    plan.push((d, false, own_uses(d, old, false)));
+                }
+            }
+        }
+    }
+    Ok((plan, source))
+}
+
+/// [`prefix_plan`]: each document, whether its own declarations are the
+/// binding's, the uses.
+type PrefixPlan<'a> = Vec<(&'a Analysis, bool, Vec<Span>)>;
+
+/// A document as a rename leaves it, for [`verified`]: its analysis before,
+/// its text after, the prefixes it then takes from outside (its
+/// prefixes.ttl and the settings). An RDF document has the edits that make
+/// its text ([`edit_spans`]; none for one the rename reads again unedited),
+/// and the text after when the caller has made it.
+pub(crate) enum Renamed<'a> {
+    Rdf(&'a Analysis, Option<&'a str>, Arc<PrefixMap>, &'a [Cut<'a>]),
+    Sparql(&'a SparqlAnalysis, &'a str, Arc<PrefixMap>),
+}
+
+/// An edit of a text, in bytes: `.0..1` becomes `.2`.
+pub(crate) type Cut<'e> = (usize, usize, &'e str);
+
+/// The `edits` of a rename in bytes of the text, which `at` gives for a
+/// position, sorted, an edit written twice once. `Err` when two of them
+/// overlap, which no client applies, or one is not in the text.
+pub(crate) fn edit_spans<'e>(
+    edits: &'e [TextEdit],
+    mut at: impl FnMut(Position) -> Option<u32>,
+) -> Result<Vec<Cut<'e>>, String> {
+    let mut at = |p| {
+        at(p)
+            .map(|o| o as usize)
+            .ok_or("can't rename: an edit is not in the text")
+    };
+    let mut spans: Vec<Cut> = Vec::with_capacity(edits.len());
+    for e in edits {
+        spans.push((at(e.range.start)?, at(e.range.end)?, e.new_text.as_str()));
+    }
+    spans.sort_unstable();
+    spans.dedup();
+    let overlap = |w: &[Cut]| w[1].0 < w[0].1;
+    if spans.iter().any(|(start, end, _)| end < start) || spans.windows(2).any(overlap) {
+        return Err("can't rename: two edits of the rename overlap".into());
+    }
+    Ok(spans)
+}
+
+/// `text` with `spans` ([`edit_spans`]) made.
+pub(crate) fn edited(text: &str, spans: &[Cut]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for &(start, end, new) in spans {
+        out.push_str(&text[done..start]);
+        out.push_str(new);
+        done = end;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Whether a rename keeps its promise: each of `docs` (the documents it
+/// edits, and those that read a prefix or a context through one it edits)
+/// must read after it as before, under `effect`, with no syntax error it
+/// did not have. An RDF document is parsed again, with the JSON-LD contexts
+/// `loader` gives (the edited ones among them), and its triples compared
+/// ([`rdfxml_rename::kept`]; a query literal of a shape as a query,
+/// [`embedded::query_kept`]); a query by its terms and variables
+/// ([`crate::sparql::features::kept_query`]). The documents are read at the
+/// same time. `Err` refuses the whole rename, with the file, the line and
+/// the reason of the first document (in the order of `docs`) that would say
+/// something else. An RDF/XML or OWL document is not read again: its
+/// planner made this check on the same texts ([`rdfxml_rename::plan`],
+/// [`owl::plan`]).
+pub(crate) fn verified(
+    docs: &[Renamed],
+    effect: rdfxml_rename::Effect,
+    loader: &dyn crate::jsonld::ContextLoader,
+) -> Result<(), String> {
+    // A document its tokens prove needs no parse; the others are parsed at
+    // the same time.
+    let proved = |d: &&Renamed| match (d, effect) {
+        (Renamed::Rdf(a, _, external, spans), rdfxml_rename::Effect::Maps(old, new)) => {
+            proved_by_tokens(a, spans, external, old, new)
+        }
+        _ => false,
+    };
+    #[cfg(test)]
+    CHECKED.with(|c| c.set(c.get() + docs.len()));
+    let docs: Vec<&Renamed> = docs.iter().filter(|d| !proved(d)).collect();
+    let wrong = |d: &&Renamed| -> Option<String> {
+        let (uri, kept) = match d {
+            Renamed::Rdf(a, after, external, spans) => {
+                #[cfg(test)]
+                REPARSED.with(|c| c.set(c.get() + 1));
+                let made;
+                let after = match after {
+                    Some(after) => *after,
+                    None => {
+                        made = edited(&a.text, spans);
+                        made.as_str()
+                    }
+                };
+                let reparsed = match a.parsed.syntax {
+                    Syntax::RdfXml | Syntax::OwlFunctional | Syntax::OwlXml => return None,
+                    Syntax::JsonLd => {
+                        let cache = crate::jsonld::context::ContextCache::global();
+                        crate::jsonld::parse_document_with(after, Some(&a.uri), loader, cache)
+                            .parsed
+                    }
+                    // The graph and the errors, as the full parse has them.
+                    syntax
+                    @ (Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads) => {
+                        let n = a.parsed.triples.len();
+                        Parsed::graph_only(after, external, syntax, Some(&a.uri), n).0
+                    }
+                };
+                let error = new_error(&a.parsed, &reparsed).map(|e| rdfxml_rename::Refusal {
+                    line: rdfxml_rename::line(after, e.span.start),
+                    column: None,
+                    reason: format!(
+                        "the new name would make the document wrong here ({})",
+                        e.message()
+                    ),
+                });
+                // A query of a shape is renamed inside its string.
+                let query = |i, now: &str| embedded::query_kept(a, i, now, effect);
+                let kept =
+                    || rdfxml_rename::kept(&a.text, &a.parsed, after, &reparsed, effect, &query);
+                (&a.uri, error.map_or_else(kept, Err))
+            }
+            Renamed::Sparql(q, after, external) => (
+                &q.uri,
+                crate::sparql::features::kept_query(q, after, external, effect),
+            ),
+        };
+        kept.err().map(|r| refused(uri, r))
+    };
+    match docs.as_slice() {
+        [] => None,
+        [one] => wrong(one),
+        many => many.par_iter().find_map_first(wrong),
+    }
+    .map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// RDF documents this thread's [`verified`] has parsed again.
+    static REPARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Documents this thread's [`verified`] has read, proved or parsed.
+    pub(crate) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Steps this thread's rename guards have taken: a triple or a token
+    /// read, a lookup (a binary search is one), a use or a scanner event:
+    /// a cost without a clock, for the tests that it grows with the input.
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` steps in [`WALKED`] (tests only).
+#[inline]
+pub(crate) fn walked(_n: usize) {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + _n));
+}
+
+/// Whether the term rename of `old` to `new` that made `spans` in `a` (a
+/// Turtle or TriG document, its prefixes from outside now `external`) is
+/// proved by its tokens: `a` then reads as before with `new` for `old`, and
+/// needs no second parse. It is when the prefixes from outside are as they
+/// were and the edits in each token they touch turn one token that reads
+/// `old` (a reference of the parse, or a name of a statement error
+/// recovery skipped, [`recovered_uses`]) into one IRI or prefixed-name
+/// token that reads `new` with the prefixes in force there, an absolute
+/// IRI or a prefixed name, which the text around it leaves one token
+/// ([`one_token`]); and every reference of `old`, all of them IRIs or
+/// prefixed names, is edited. The
+/// tokens are then those of before but these, of the same kinds: the same
+/// statements, with `new` where `old` was. The vocabulary a production
+/// implies with no token of its own (`a`, a collection, a literal's
+/// datatype) is RDF's or XSD's: a rename of these is not proved.
+fn proved_by_tokens(a: &Analysis, spans: &[Cut], external: &PrefixMap, old: Iri, new: Iri) -> bool {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    let outside = |i: Iri| i.starts_with(RDF) || i.starts_with(XSD);
+    if !matches!(a.parsed.syntax, Syntax::Turtle | Syntax::TriG)
+        || spans.is_empty()
+        || *external != *a.external
+        || outside(old)
+        || outside(new)
+    {
+        return false;
+    }
+    // The tokens that read `old`: each reference (true), and with a syntax
+    // error the names of the skipped statements.
+    let mut names: Vec<(usize, usize, bool)> = Vec::new();
+    for r in a.refs_of(&old) {
+        if !matches!(r.form, Form::Iri | Form::PName { .. }) {
+            return false;
+        }
+        names.push((r.span.start as usize, r.span.end as usize, true));
+    }
+    // An edit no reference holds: with a syntax error, it may be in a name
+    // of a skipped statement.
+    names.sort_unstable();
+    let held = |c: &Cut| {
+        let k = names.partition_point(|n| n.0 <= c.0);
+        k.checked_sub(1).is_some_and(|k| c.1 <= names[k].1)
+    };
+    let errors = a
+        .parsed
+        .errors
+        .iter()
+        .any(|e| e.severity == Severity::Error);
+    let base = a
+        .parsed
+        .base
+        .as_deref()
+        .or(a.parsed.document_base.as_deref());
+    if errors && !spans.iter().all(held) {
+        // The token of each: a name, no declaration's, that reads `old`
+        // and has no reference, so no statement the parse kept holds it
+        // ([`recovered_names`] reads the same).
+        let tokens = a.tokens_or_lexed();
+        let mut skipped = Vec::new();
+        for c in spans.iter().filter(|c| !held(c)) {
+            let k = tokens.partition_point(|t| t.start as usize <= c.0);
+            let Some(k) = k.checked_sub(1) else {
+                return false;
+            };
+            let t = tokens[k];
+            let (from, to) = (t.start as usize, t.end as usize);
+            let name = matches!(t.kind, LexKind::Iri | LexKind::PName);
+            if c.1 > to || !name || declares(&tokens[..k]) {
+                return false;
+            }
+            let text = &a.text[from..to];
+            let relative = text.strip_prefix('<').is_some_and(|r| !has_scheme(r));
+            if relative || !reads(a, t.start, text, &old, base) {
+                return false;
+            }
+            skipped.push((from, to, false));
+        }
+        names.extend(skipped);
+        names.sort_unstable();
+        names.dedup_by_key(|&mut (start, end, _)| (start, end));
+    }
+    let references = names.iter().filter(|n| n.2).count();
+    let (mut edited, mut i) = (0, 0);
+    while let Some(&(start, end, _)) = spans.get(i) {
+        // The token the edit is in, and its text with every edit in it made
+        // (a rename writes only what differs).
+        let k = names.partition_point(|n| n.0 <= start);
+        let Some(&(from, to, reference)) = k.checked_sub(1).map(|k| &names[k]) else {
+            return false;
+        };
+        if end > to {
+            return false;
+        }
+        let mut token = String::new();
+        let mut at = from;
+        while let Some(&(s, e, text)) = spans.get(i).filter(|c| c.0 >= from && c.1 <= to) {
+            token.push_str(&a.text[at..s]);
+            token.push_str(text);
+            (at, i) = (e, i + 1);
+        }
+        token.push_str(&a.text[at..to]);
+        edited += usize::from(reference);
+        // A relative IRI reads with the base in force there, which the
+        // last `@base` may not be.
+        let absolute = token.strip_prefix('<').is_none_or(has_scheme);
+        if !absolute || !one_token(a, from, to, &token) {
+            return false;
+        }
+        if !reads(a, from as u32, &token, &new, base) {
+            return false;
+        }
+    }
+    edited == references
+}
+
+/// Whether Turtle-family token `token`, written at `offset` of `a`, reads
+/// `iri` as the parse reads it ([`token_iri`], with the prefixes in scope
+/// there): an IRI or a prefixed name with no escape is compared in place,
+/// with no copy of the prefixes.
+fn reads(a: &Analysis, offset: u32, token: &str, iri: &str, base: Option<&str>) -> bool {
+    if !token.contains('\\') {
+        let bracketed = token.strip_prefix('<').and_then(|t| t.strip_suffix('>'));
+        match bracketed {
+            Some(raw) if has_scheme(raw) && !raw.contains("/.") && !raw.contains(":.") => {
+                return raw == iri;
+            }
+            Some(_) => {}
+            None => {
+                let Some((prefix, local)) = token.split_once(':') else {
+                    return false;
+                };
+                let declared = (a.parsed.prefixes.iter().rev())
+                    .find(|p| p.name == prefix && p.span.end <= offset);
+                let ns = match declared {
+                    Some(p) => Some(p.iri.as_str()),
+                    None => a.external.get(prefix).map(String::as_str),
+                };
+                return ns.is_some_and(|ns| iri.strip_prefix(ns) == Some(local));
+            }
+        }
+    }
+    token_iri(token, &Scope::at(a, offset), base).as_deref() == Some(iri)
+}
+
+/// Whether the token after `before` is a declaration's prefix name or
+/// IRI, or a base IRI.
+fn declares(before: &[crate::syntax::lexer::Token]) -> bool {
+    use LexKind::{BaseDirective, Comment, PName, PrefixDirective, SparqlBase, SparqlPrefix};
+    let mut kinds = before
+        .iter()
+        .rev()
+        .map(|t| t.kind)
+        .filter(|k| *k != Comment);
+    matches!(
+        (kinds.next(), kinds.next()),
+        (
+            Some(PrefixDirective | SparqlPrefix | BaseDirective | SparqlBase),
+            _
+        ) | (Some(PName), Some(PrefixDirective | SparqlPrefix))
+    )
+}
+
+/// Whether `text`, written for the token at bytes `start..end` of `a`, is
+/// one IRI or prefixed-name token there, and the tokens around it are as
+/// they were. The lexer reads no state from one token to the next, and
+/// none reads past a blank; so the text must lex alone as that one token,
+/// and stand where a token ends before it (a blank; `(`, `[`, `{`, `,` or
+/// `;` that no backslash escapes; `^^`; or an IRI for an IRI) and where one
+/// starts after it (a blank, `;`, `,`, `)`, `]`, `}`, a `.` before a blank,
+/// or anything after `>`).
+fn one_token(a: &Analysis, start: usize, end: usize, text: &str) -> bool {
+    // A plain prefixed name (ASCII letters, digits, `_` and `-`) is one
+    // name token as written; anything else is lexed.
+    let word = |w: &str| {
+        w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let plain = text.split_once(':').is_some_and(|(prefix, local)| {
+        let starts = |w: &str, f: fn(&u8) -> bool| w.as_bytes().first().is_some_and(f);
+        (prefix.is_empty() || (starts(prefix, u8::is_ascii_alphabetic) && word(prefix)))
+            && starts(local, |b| b.is_ascii_alphanumeric() || *b == b'_')
+            && word(local)
+    });
+    let iri = if plain {
+        false
+    } else {
+        let tokens = a.parsed.syntax.tokens(text);
+        let [t] = tokens.as_slice() else {
+            return false;
+        };
+        let whole = t.start == 0 && t.end as usize == text.len() && t.error().is_none();
+        if !whole || !matches!(t.kind, LexKind::Iri | LexKind::PName) {
+            return false;
+        }
+        t.kind == LexKind::Iri
+    };
+    let blank = |c: Option<char>| c.is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let (before, rest) = (&a.text[..start], &a.text[end..]);
+    let opens = (iri && a.text[start..].starts_with('<'))
+        || blank(before.chars().next_back())
+        || (before.ends_with(['(', '[', '{', ',', ';'])
+            && !before[..before.len() - 1].ends_with('\\'))
+        || before.ends_with("^^");
+    let next = rest.chars().next();
+    let closes = iri
+        || blank(next)
+        || matches!(next, Some(';' | ',' | ')' | ']' | '}'))
+        || (next == Some('.') && blank(rest[1..].chars().next()));
+    opens && closes
+}
+
+/// An error of `after` that `before` does not have, when it has more
+/// errors: the first with a message `before` has no error of, else the
+/// first. A document that had syntax errors is still renamed.
+fn new_error<'a>(before: &Parsed, after: &'a Parsed) -> Option<&'a SyntaxError> {
+    fn errors(p: &Parsed) -> impl Iterator<Item = &SyntaxError> {
+        p.errors.iter().filter(|e| e.severity == Severity::Error)
+    }
+    if errors(after).count() <= errors(before).count() {
+        return None;
+    }
+    let had = |e: &&SyntaxError| errors(before).any(|b| b.message() == e.message());
+    errors(after)
+        .find(|e| !had(e))
+        .or_else(|| errors(after).next())
 }
 
 /// Whether `d` is a prefixes.ttl.
@@ -757,12 +1275,13 @@ pub(crate) fn shared_prefix_at<'a>(
     Some((name, source))
 }
 
-/// [`renamed_iri`] for a rename started at `offset` of `a`, with the
+/// [`renamed_iri_in`] for a rename started at `offset` of `a`, with the
 /// prefixes in scope there ([`Scope::at`]: in JSON-LD, the prefix terms of
 /// the context there); in RDF/XML, the namespaces in scope (`""` the
 /// default one); in an OWL document, its prefixes ([`written_at`]).
 pub(crate) fn renamed_iri_at(
     a: &Analysis,
+    k: &Knowledge,
     offset: u32,
     old: &str,
     new_name: &str,
@@ -773,10 +1292,19 @@ pub(crate) fn renamed_iri_at(
                 Ok(Some(u)) => u.prefixes,
                 Ok(None) | Err(_) => PrefixMap::default(),
             };
-            renamed_iri(old, new_name, &prefixes)
+            renamed_iri_in(old, new_name, &prefixes, Some(k))
         }
-        Syntax::JsonLd | Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-            renamed_iri(old, new_name, &Scope::at(a, offset))
+        Syntax::JsonLd => renamed_iri_in(old, new_name, &Scope::at(a, offset), Some(k)),
+        // A relative `<…>`, as prepareRename shows a relative use, is read
+        // against the document's base.
+        Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+            let bases = Bases::of(a);
+            let base = bases.at(offset).map(|b| b.as_str());
+            let relative = new_name.strip_prefix('<').and_then(|n| n.strip_suffix('>'));
+            let relative = relative.filter(|n| !n.trim().is_empty() && !has_scheme(n));
+            let resolved = relative.and_then(|_| token_iri(new_name, &PrefixMap::default(), base));
+            let new_name = resolved.map_or_else(|| new_name.to_string(), |iri| format!("<{iri}>"));
+            renamed_iri_in(old, &new_name, &Scope::at(a, offset), Some(k))
         }
     }
 }
@@ -785,18 +1313,36 @@ pub(crate) fn renamed_iri_at(
 /// read the same from every document: `<full IRI>`; a bare absolute IRI
 /// (one with `://`, or whose scheme is no prefix in `prefixes`);
 /// `prefix:local`; or a local name that replaces `old`'s after its last
-/// `#`, `/` or `:`. `Err` for an empty name, an undeclared prefix that is
-/// no scheme, and a result that is no valid absolute IRI (`foo bar`), which
-/// no document could hold.
+/// `#`, `/` or `:`. `Err` for an empty name, for `prefix:local` whose
+/// prefix is not in `prefixes` and is no scheme, or is the prefix of a
+/// well-known vocabulary (`foaf:name` is no IRI with the scheme `foaf`),
+/// and for a result that no document could hold as written
+/// ([`checked_iri`]).
 pub(crate) fn renamed_iri(
     old: &str,
     new_name: &str,
     prefixes: &PrefixMap,
 ) -> Result<String, String> {
+    renamed_iri_in(old, new_name, prefixes, None)
+}
+
+/// [`renamed_iri`] for a rename over the workspace `k`: a prefix that a
+/// document of the workspace declares, and that is not in `prefixes`, is
+/// no scheme either.
+pub(crate) fn renamed_iri_in(
+    old: &str,
+    new_name: &str,
+    prefixes: &PrefixMap,
+    k: Option<&Knowledge>,
+) -> Result<String, String> {
     let bracketed = new_name.strip_prefix('<').and_then(|s| s.strip_suffix('>'));
     if bracketed.unwrap_or(new_name).trim().is_empty() {
         return Err("the new name is empty".into());
     }
+    // A prefix someone binds: a prefixed name was meant.
+    let bound = |p: &str| {
+        crate::vocab::VOCABS.by_prefix(p).is_some() || k.is_some_and(|k| !k.bindings(p).is_empty())
+    };
     let iri = if let Some(i) = bracketed {
         i.to_string()
     } else if new_name.contains("://") {
@@ -804,13 +1350,22 @@ pub(crate) fn renamed_iri(
     } else if let Some((p, l)) = new_name.split_once(':') {
         match prefixes.get(p) {
             Some(ns) => format!("{ns}{l}"),
-            None if is_scheme(p) => new_name.to_string(),
+            None if is_scheme(p) && !bound(p) => new_name.to_string(),
+            None if is_scheme(p) => {
+                return Err(format!(
+                    "prefix '{p}:' is not declared here: declare it, or write <{new_name}> for an IRI with this scheme"
+                ));
+            }
             None => return Err(format!("prefix '{p}:' is not declared")),
         }
     } else {
         let cut = old.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
         format!("{}{new_name}", &old[..cut])
     };
+    // The name it has: nothing to check, as nothing is written.
+    if iri == old {
+        return Ok(iri);
+    }
     checked_iri(iri)
 }
 
@@ -822,33 +1377,50 @@ fn is_scheme(s: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// `iri` when every document reads it as written: a valid absolute IRI
+/// with no `.` or `..` segment in its path, which a reader that resolves
+/// IRIs removes (`<http://example.org/a/../b>` is `<http://example.org/b>`).
 fn checked_iri(iri: String) -> Result<String, String> {
-    match oxiri::Iri::parse(iri.as_str()) {
-        Ok(_) => Ok(iri),
-        Err(e) => Err(format!("'{iri}' is not a valid IRI: {e}")),
+    if let Err(e) = oxiri::Iri::parse(iri.as_str()) {
+        return Err(format!("'{iri}' is not a valid IRI: {e}"));
     }
+    let path = iri.split(['?', '#']).next().unwrap_or(&iri);
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(format!(
+            "'{iri}' has a '.' or '..' segment, which is removed where the IRI is read: write the IRI it stands for"
+        ));
+    }
+    Ok(iri)
 }
 
 /// Adds to `changes` the edits that rename IRI `old` to `new_iri` in the
-/// workspace's RDF documents (imports left out): each use keeps its form, a
-/// prefixed name when a prefix of its document shortens the new IRI. A
-/// JSON-LD document writes each use in its own form, never in angle
-/// brackets ([`jsonld::iri_rename`]). An RDF/XML document that uses `old`
-/// is edited by [`crate::rdfxml::rename::plan`]: with [`RdfXml::Edit`],
-/// every use there or none. Such a document uses every IRI its triples
-/// name, including the vocabulary a production implies (`rdf:type`,
-/// `rdf:first`, `xsd:string`) and the names read from an entity reference,
-/// which share its span and have no reference of their own
-/// ([`rdfxml_names`]). Every OWL Functional and OWL/XML document is
-/// planned by [`owl::plan`], every use there or none, which refuses one
+/// workspace's RDF documents (imports left out), those [`Visited`] lists:
+/// each use keeps its form, a prefixed name when a prefix of its document
+/// shortens the new IRI. A JSON-LD document writes each use in its own
+/// form, never in angle brackets ([`jsonld::iri_rename`]). An RDF/XML
+/// document that uses `old` is edited by [`crate::rdfxml::rename::plan`]:
+/// with [`RdfXml::Edit`], every use there or none. Such a document uses
+/// every IRI its triples name, including the vocabulary a production
+/// implies (`rdf:type`, `rdf:first`, `xsd:string`) and the names read from
+/// an entity reference, which share its span and have no reference of
+/// their own ([`rdfxml_names`]). Every OWL Functional and OWL/XML document
+/// is planned by [`owl::plan`], every use there or none, which refuses one
 /// whose triples name `old` with no text of their own and one with a
-/// syntax error whose text may spell it. `Err` (the whole rename refused,
-/// with nothing added to `changes`) when one RDF/XML or OWL document cannot
-/// be edited so (the first, by URI, with the line and the reason), when an
-/// RDF/XML one uses `old` at all with [`RdfXml::Refuse`], and when a
-/// JSON-LD use cannot be rewritten: renaming the other uses would leave a
-/// workspace that disagrees with itself. An anchored use ([`Form::Anchor`]) of a Turtle-family document
-/// is left as it is: its text is not the IRI.
+/// syntax error whose text may spell it. A Turtle-family document renames
+/// the uses of the statements error recovery skipped too
+/// ([`recovered_uses`]), and a Turtle or TriG document those of the
+/// queries of its shapes ([`embedded::term_rename`]). `Err` (the whole
+/// rename refused) when one RDF/XML or OWL document cannot be edited so
+/// (the first, by URI, with the line and the reason), when an RDF/XML one
+/// uses `old` at all with [`RdfXml::Refuse`], when a JSON-LD use cannot be
+/// rewritten, when a Turtle-family document names `old` with no text
+/// ([`textless`]), and when a query cannot take its edits: renaming the
+/// other uses would leave a workspace that disagrees with itself. An
+/// anchored use ([`Form::Anchor`]) of a Turtle-family document is left as
+/// it is: its text is not the IRI.
 pub(crate) fn rename_term(
     k: &Knowledge,
     enc: Encoding,
@@ -857,69 +1429,35 @@ pub(crate) fn rename_term(
     rdfxml: RdfXml,
     changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) -> Result<(), String> {
-    let (mut jsonld_docs, mut turtle_docs, mut rdfxml_docs) = (Vec::new(), Vec::new(), Vec::new());
-    for (_, _, other) in k
-        .docs_referencing(old)
-        .filter(|(_, src, _)| *src != Source::External)
-    {
-        match other.parsed.syntax {
-            Syntax::RdfXml => rdfxml_docs.push(other),
-            // Every OWL document is planned, below.
-            Syntax::OwlFunctional | Syntax::OwlXml => {}
-            Syntax::JsonLd => jsonld_docs.push(other),
-            Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
-                turtle_docs.push(other)
-            }
-        }
+    // The name it has, as prepareRename shows it: no document changes.
+    if old == new_iri {
+        return Ok(());
     }
-    if let Some(old) = Iri::get(old) {
-        rdfxml_docs.extend(
-            k.docs()
-                .filter(|(_, src, d)| *src != Source::External && rdfxml_names(d, old))
-                .map(|(_, _, d)| &**d),
-        );
-    }
-    // A document the grammar may not read in full refuses a rename of an
-    // IRI its text may spell, though no use of it is read there.
-    let mut blocked = FxHashMap::default();
-    for (_, _, d) in k
-        .docs()
-        .filter(|(_, src, d)| *src != Source::External && d.parsed.syntax == Syntax::RdfXml)
-    {
-        if let Some(r) = rdfxml_rename::blocked(&d.text, &d.parsed, old) {
-            blocked.insert(d.uri.as_str(), r);
-            rdfxml_docs.push(&**d);
-        }
-    }
-    rdfxml_docs.sort_by(|x, y| x.uri.cmp(&y.uri));
-    rdfxml_docs.dedup_by(|x, y| x.uri == y.uri);
+    let Visited {
+        turtle,
+        jsonld,
+        rdfxml: rdfxml_docs,
+        owl,
+    } = visited(k, old);
     if rdfxml == RdfXml::Refuse
-        && let Some(d) = rdfxml_docs.first()
+        && let Some((d, _)) = rdfxml_docs.first()
     {
         return Err(not_edited(d));
     }
     // Every RDF/XML and OWL document is planned before anything is
     // written.
-    let mut planned = rdfxml_docs;
-    planned.extend(
-        k.docs()
-            .filter(|(_, src, d)| {
-                *src != Source::External
-                    && matches!(d.parsed.syntax, Syntax::OwlFunctional | Syntax::OwlXml)
-            })
-            .map(|(_, _, d)| &**d),
-    );
-    planned.sort_by(|x, y| x.uri.cmp(&y.uri));
+    let mut planned: Vec<(&Analysis, Option<rdfxml_rename::Refusal>)> = rdfxml_docs;
+    planned.extend(owl.into_iter().map(|d| (d, None)));
+    planned.sort_by(|x, y| x.0.uri.cmp(&y.0.uri));
     let mut planned_changes = Vec::new();
-    for d in planned {
-        let edits = if d.parsed.syntax == Syntax::RdfXml {
-            match (blocked.remove(d.uri.as_str()), Iri::get(old)) {
-                (Some(r), _) => Err(r),
-                (None, Some(old)) => rdfxml_rename::plan(&d.text, &d.parsed, old, new_iri),
-                (None, None) => Ok(Vec::new()),
+    for (d, blocked) in planned {
+        let edits = match (d.parsed.syntax, blocked, Iri::get(old)) {
+            (Syntax::RdfXml, Some(r), _) => Err(r),
+            (Syntax::RdfXml, None, Some(old)) => {
+                rdfxml_rename::plan(&d.text, &d.parsed, old, new_iri)
             }
-        } else {
-            owl::plan(&d.text, &d.parsed, Iri::intern(old), new_iri)
+            (Syntax::RdfXml, None, None) => Ok(Vec::new()),
+            _ => owl::plan(&d.text, &d.parsed, Iri::intern(old), new_iri),
         }
         .map_err(|r| refused(&d.uri, r))?;
         if !edits.is_empty() {
@@ -933,38 +1471,332 @@ pub(crate) fn rename_term(
             planned_changes.push((edited_uri(&d.uri)?, edits));
         }
     }
+    // A document that says `old` with no text for it refuses the rename.
+    for other in turtle.iter().chain(&jsonld) {
+        if let Some(r) = textless(other, old) {
+            return Err(refused(&other.uri, r));
+        }
+    }
     let mut jsonld_changes = jsonld::Changes {
         by_uri: std::mem::take(changes),
     };
-    let refused = jsonld_docs
+    let refused_here = jsonld
         .into_iter()
         .try_for_each(|other| jsonld::iri_rename(other, k, enc, old, new_iri, &mut jsonld_changes));
     *changes = jsonld_changes.by_uri;
-    refused?;
-    for other in turtle_docs {
+    refused_here?;
+    for other in turtle {
         let mut uses: Vec<(Span, Form)> = other
             .refs_of(old)
-            .filter(|r| !matches!(r.form, Form::A | Form::Anchor))
+            .filter(|r| r.form != Form::Anchor)
             .map(|r| (r.span, r.form))
+            .chain(recovered_uses(other, old))
             .collect();
         uses.sort_by_key(|(s, _)| s.start);
         uses.dedup_by_key(|(s, _)| *s);
-        // Each prefixed name is written with the prefixes in scope at it.
+        // Each use as it is written: a prefixed name with its own prefix
+        // when that still covers the new IRI, else with the prefixes in
+        // scope at it; a relative IRI relative to the document's base.
         let mut scope = Sweep::new(other);
+        // Read when a relative IRI is renamed.
+        let mut bases = None;
         let mut reps = Vec::new();
         for (span, form) in uses {
+            let written = &other.text[span.start as usize..span.end as usize];
             let text = match form {
-                Form::Iri => format!("<{new_iri}>"),
-                _ => scope.at(span.start).write(new_iri),
+                Form::PName { prefix_len } => {
+                    let own = &written[..prefix_len as usize];
+                    let scope = scope.at(span.start);
+                    let local =
+                        |ns: &String| new_iri.strip_prefix(ns.as_str()).filter(|l| is_pn_local(l));
+                    match scope.get(own).filter(|ns| !ns.is_empty()).and_then(local) {
+                        Some(local) => format!("{own}:{local}"),
+                        None => scope.write(new_iri),
+                    }
+                }
+                _ => {
+                    let raw = written.trim_start_matches('<').trim_end_matches('>');
+                    if has_scheme(raw) {
+                        format!("<{new_iri}>")
+                    } else {
+                        let base = bases.get_or_insert_with(|| Bases::of(other)).at(span.start);
+                        let relative = base.and_then(|b| relative(b, raw, new_iri));
+                        let Some(r) = relative else {
+                            return Err(refused(
+                                &other.uri,
+                                rdfxml_rename::Refusal {
+                                    line: rdfxml_rename::line(&other.text, span.start),
+                                    column: None,
+                                    reason: format!(
+                                        "<{raw}> is written relative to the document's base, which <{new_iri}> is not under: write it in full first"
+                                    ),
+                                },
+                            ));
+                        };
+                        format!("<{r}>")
+                    }
+                }
             };
             reps.push((span, text));
         }
         if !reps.is_empty() {
-            changes.insert(edited_uri(&other.uri)?, text_edits(other, enc, reps));
+            let uri = edited_uri(&other.uri)?;
+            // The edits as they are, unless a JSON-LD rename gave some.
+            match changes.entry(uri) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(text_edits(other, enc, reps));
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    e.get_mut().extend(text_edits(other, enc, reps));
+                }
+            }
         }
+        embedded::term_rename(other, k, enc, old, new_iri, changes)?;
     }
     changes.extend(planned_changes);
     Ok(())
+}
+
+/// The relative reference to write for `new` where `raw` resolved against
+/// `base`: what `new` adds to the text the resolved `raw` adds `raw` to,
+/// when that is relative, not empty, and resolves to `new` from `base`.
+pub(crate) fn relative(base: &oxiri::Iri<String>, raw: &str, new: &str) -> Option<String> {
+    let old = base.resolve(&oxiri::IriRef::parse(raw).ok()?).ok()?;
+    let head = old.as_str().strip_suffix(raw)?;
+    let r = new
+        .strip_prefix(head)
+        .filter(|r| !r.is_empty() && !has_scheme(r))?;
+    let resolved = base.resolve(&oxiri::IriRef::parse(r).ok()?).ok()?;
+    (resolved.as_str() == new).then(|| r.to_string())
+}
+
+/// The documents a term rename of `old` reads (imports left out), each
+/// once, by how they are edited.
+struct Visited<'k> {
+    /// Turtle, TriG, N-Triples and N-Quads, by URI.
+    turtle: Vec<&'k Analysis>,
+    /// JSON-LD, by URI.
+    jsonld: Vec<&'k Analysis>,
+    /// RDF/XML, by URI, with why one a syntax error may hide a use of
+    /// `old` in is refused ([`rdfxml_rename::blocked`]).
+    rdfxml: Vec<(&'k Analysis, Option<rdfxml_rename::Refusal>)>,
+    /// Every OWL Functional and OWL/XML document, planned by [`owl::plan`].
+    owl: Vec<&'k Analysis>,
+}
+
+/// The one selection of the documents a term rename of `old` reads: those
+/// that reference it, and those that name it where no reference is
+/// recorded. These are an RDF/XML document whose triples name it
+/// ([`rdfxml_names`]) or whose broken text may spell it, every OWL
+/// document, a JSON-LD document with a literal of datatype `old` (which a
+/// term's `@type` gives without a reference) or a term definition of it
+/// ([`jsonld::names`]), a Turtle-family document
+/// whose skipped statements name it ([`recovered_uses`]), a Turtle-family
+/// or JSON-LD document that says it with no text ([`textless`]), and a
+/// Turtle or TriG document whose shapes hold queries
+/// ([`embedded::term_rename`]).
+fn visited<'k>(k: &'k Knowledge, old: &str) -> Visited<'k> {
+    let iri = Iri::get(old);
+    let referencing: FxHashSet<&str> = k
+        .docs_referencing(old)
+        .map(|(_, _, d)| d.uri.as_str())
+        .collect();
+    let typed = |d: &Analysis| iri.is_some_and(|i| has_datatype(d, i));
+    let mut v = Visited {
+        turtle: Vec::new(),
+        jsonld: Vec::new(),
+        rdfxml: Vec::new(),
+        owl: Vec::new(),
+    };
+    for (_, src, d) in k.docs() {
+        if src == Source::External {
+            continue;
+        }
+        let d = &**d;
+        let referenced = referencing.contains(d.uri.as_str());
+        match d.parsed.syntax {
+            Syntax::Turtle | Syntax::TriG | Syntax::NTriples | Syntax::NQuads => {
+                if referenced
+                    || (said_without_text(old) && iri.is_some_and(|i| triples_name(d, i)))
+                    || !recovered_uses(d, old).is_empty()
+                    || embedded::has_queries(d)
+                {
+                    v.turtle.push(d);
+                }
+            }
+            Syntax::JsonLd => {
+                let said = said_without_text(old) && iri.is_some_and(|i| triples_name(d, i));
+                if referenced || typed(d) || said || jsonld::names(d, old) {
+                    v.jsonld.push(d);
+                }
+            }
+            Syntax::RdfXml => {
+                let blocked = rdfxml_rename::blocked(&d.text, &d.parsed, old);
+                if referenced || blocked.is_some() || iri.is_some_and(|i| rdfxml_names(d, i)) {
+                    v.rdfxml.push((d, blocked));
+                }
+            }
+            Syntax::OwlFunctional | Syntax::OwlXml => v.owl.push(d),
+        }
+    }
+    v.turtle.sort_by(|x, y| x.uri.cmp(&y.uri));
+    v.jsonld.sort_by(|x, y| x.uri.cmp(&y.uri));
+    v.rdfxml.sort_by(|x, y| x.0.uri.cmp(&y.0.uri));
+    v
+}
+
+/// Whether a triple of `a` has a literal of datatype `iri`.
+fn has_datatype(a: &Analysis, iri: Iri) -> bool {
+    let typed = |n: &Node| matches!(n, Node::Literal { datatype, .. } if *datatype == iri);
+    a.parsed.triples.iter().any(|t| typed(&t.o))
+}
+
+/// Whether a syntax can say `iri` with no text for it: RDF's and XSD's
+/// vocabulary (`a`, a collection, a reified triple, the implied datatype
+/// of a literal, JSON-LD's `@type` and native values).
+pub(crate) fn said_without_text(iri: &str) -> bool {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    iri.starts_with(RDF) || iri.starts_with(XSD)
+}
+
+/// Why a rename of `old` cannot edit RDF document `a` (Turtle family or
+/// JSON-LD): a triple of it says `old` with no text a rename could change,
+/// no IRI or prefixed name of it written in the predicate, in the object,
+/// or for the subject in its statement ([`said_without_text`]). The first
+/// such place.
+fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
+    if !said_without_text(old) {
+        return None;
+    }
+    let iri = Iri::get(old)?;
+    let written = a
+        .refs_of(old)
+        .filter(|r| matches!(r.form, Form::Iri | Form::PName { .. }));
+    let mut written: Vec<u32> = written.map(|r| r.span.start).collect();
+    written.sort_unstable();
+    let within = |s: Span| {
+        walked(1);
+        let k = written.partition_point(|&w| w < s.start);
+        written.get(k).is_some_and(|&w| w < s.end)
+    };
+    fn names(n: &Node, iri: Iri) -> bool {
+        match n {
+            Node::Iri(i) => *i == iri,
+            Node::Literal { datatype, .. } => *datatype == iri,
+            Node::Triple(t) => names(&t.0, iri) || t.1 == iri || names(&t.2, iri),
+            Node::Blank(_) => false,
+        }
+    }
+    // A JSON-LD map whose `@index` gives `old` says it at the map, and its
+    // text is the definition's, which the rename edits.
+    let indexed = a.parsed.syntax == Syntax::JsonLd && {
+        use crate::jsonld::source::ContextRole;
+        let ix = &a.source_index;
+        let index = |c: &&crate::jsonld::source::ContextString| c.role == ContextRole::Index;
+        let gives = |c: &crate::jsonld::source::ContextString| {
+            ix.use_at(c.span.start)
+                .is_some_and(|u| u.iri.as_deref() == Some(old))
+        };
+        ix.context_strings.iter().filter(index).any(gives)
+            || !crate::jsonld::rename::index_definitions(ix, old).is_empty()
+    };
+    // A subject has no span of its own: its statement's (`()` is rdf:nil).
+    let statement = |t: &crate::syntax::Triple| a.parsed.statements.get(t.statement as usize);
+    let at = (a.parsed.triples.iter())
+        .inspect(|_| walked(1))
+        .filter_map(|t| match statement(t).map(|s| s.span) {
+            _ if t.p == iri && !indexed && !within(t.p_span) => Some(t.p_span.start),
+            _ if names(&t.o, iri) && !within(t.o_span) => Some(t.o_span.start),
+            Some(span) if names(&t.s, iri) && !within(span) => Some(span.start),
+            _ => None,
+        })
+        .min()?;
+    Some(rdfxml_rename::Refusal {
+        line: rdfxml_rename::line(&a.text, at),
+        column: None,
+        reason: format!("<{old}> is said here with no text a rename could change"),
+    })
+}
+
+/// The uses of IRI `old` in the statements of `a` that error recovery
+/// skipped, which record no reference ([`recovered_names`]): each
+/// prefixed name read with the prefixes in scope at it, each IRI with the
+/// base of the document.
+fn recovered_uses(a: &Analysis, old: &str) -> Vec<(Span, Form)> {
+    let mut out = Vec::new();
+    // Without a syntax error, no statement is skipped: nothing is read.
+    if !a
+        .parsed
+        .errors
+        .iter()
+        .any(|e| e.severity == Severity::Error)
+    {
+        return out;
+    }
+    let mut scope = Sweep::new(a);
+    let bases = Bases::of(a);
+    recovered_names(a, |span, prefix| {
+        let text = &a.text[span.start as usize..span.end as usize];
+        // A cheap test first: the local part of `old` ends the token.
+        let local = old.rsplit(['#', '/', ':']).next().unwrap_or(old);
+        let tail = text.trim_end_matches('>');
+        if !local.is_empty() && !tail.ends_with(local) && !tail.contains('\\') {
+            return;
+        }
+        let form = match prefix {
+            Some(p) => Form::PName {
+                prefix_len: p.len() as u32,
+            },
+            None => Form::Iri,
+        };
+        let base = bases.at(span.start).map(|b| b.as_str());
+        if token_iri(text, scope.at(span.start), base).as_deref() == Some(old) {
+            out.push((span, form));
+        }
+    });
+    out
+}
+
+/// The bases of a Turtle-family document, as its parse reads them: the
+/// document's URL, then each `@base` or `BASE` from where it ends, read
+/// against the one before.
+struct Bases(Vec<(u32, Option<oxiri::Iri<String>>)>);
+
+impl Bases {
+    fn of(a: &Analysis) -> Bases {
+        let url = a.parsed.document_base.clone();
+        let mut bases = vec![(0, url.and_then(|u| oxiri::Iri::parse(u).ok()))];
+        // No directive: nothing to look for.
+        if a.parsed.base.is_none() {
+            return Bases(bases);
+        }
+        let mut directive = false;
+        for t in a.tokens_or_lexed().iter() {
+            match t.kind {
+                LexKind::Comment => continue,
+                LexKind::Iri if directive => {
+                    // As the parser reads it: escapes, a broken end.
+                    let token = &a.text[t.start as usize..t.end as usize];
+                    let last = bases.last().and_then(|(_, b)| b.clone());
+                    let before = last.as_ref().map(|b| b.as_str());
+                    let read = token_iri(token, &PrefixMap::default(), before)
+                        .and_then(|i| oxiri::Iri::parse(i).ok());
+                    // A base the parse cannot read leaves the one before.
+                    bases.push((t.end, read.or(last)));
+                }
+                _ => {}
+            }
+            directive = matches!(t.kind, LexKind::BaseDirective | LexKind::SparqlBase);
+        }
+        Bases(bases)
+    }
+
+    /// The base in force at `offset`.
+    fn at(&self, offset: u32) -> Option<&oxiri::Iri<String>> {
+        let k = self.0.partition_point(|(from, _)| *from <= offset);
+        self.0[k.saturating_sub(1)].1.as_ref()
+    }
 }
 
 /// Whether `a` is an RDF/XML document whose triples name `iri`
@@ -1034,9 +1866,24 @@ mod tests {
             ("urn:ex:x", "urn:ex:x"),
             ("http://example.org/v#Thing", "http://example.org/v#Thing"),
             ("ex://host/x", "ex://host/x"),
+            ("<foaf:name>", "foaf:name"),
         ] {
             assert_eq!(renamed_iri(old, name, &prefixes).as_deref(), Ok(iri));
         }
+        // Unless it is the prefix of a well-known vocabulary, or one that a
+        // document of the workspace declares: a prefixed name was meant.
+        let mut k = Knowledge::default();
+        let other = "@prefix mine: <http://example.org/mine#> .\nmine:a a mine:B .\n";
+        let other = Analysis::new("file:///w/other.ttl".into(), other, Arc::default(), false);
+        k.set("file:///w/other.ttl", Source::Open, Arc::new(other));
+        for (name, k) in [("foaf:name", None), ("mine:x", Some(&k))] {
+            let err = renamed_iri_in(old, name, &prefixes, k).unwrap_err();
+            assert!(err.contains("is not declared"), "{name}: {err}");
+        }
+        assert_eq!(
+            renamed_iri(old, "mine:x", &prefixes).as_deref(),
+            Ok("mine:x")
+        );
         assert!(
             renamed_iri(old, "_x:y", &prefixes)
                 .unwrap_err()
@@ -1051,6 +1898,341 @@ mod tests {
 
     /// A new name is read with the declarations above the cursor, not with
     /// one that comes later in the file.
+    /// A4-07: a document reads `<http://example.org/a/../b>` as
+    /// `<http://example.org/b>`, another term than the one typed.
+    #[test]
+    fn a_new_iri_that_dot_segments_change_is_refused() {
+        let prefixes: PrefixMap =
+            PrefixMap::from_iter([("ex".to_string(), "http://example.org/".to_string())]);
+        let old = "http://example.org/a";
+        for name in [
+            "<http://example.org/a/../b>",
+            "http://example.org/./b",
+            "ex:a/../b",
+            "<http://example.org/a/..>",
+        ] {
+            let err = renamed_iri(old, name, &prefixes).unwrap_err();
+            assert!(err.contains("segment"), "{name}: {err}");
+        }
+        // Dots that are no segment of the path stay.
+        for name in [
+            "<http://example.org/a..b>",
+            "<http://example.org/a?x=../b#../c>",
+            "ex:.b",
+        ] {
+            assert!(renamed_iri(old, name, &prefixes).is_ok(), "{name}");
+        }
+    }
+
+    /// The read-back check of `text` (file:///w/a.ttl) after the term
+    /// rename of `old` to `new` made `edits` (each the first `needle` after
+    /// the one before, and its new text): its answer, whether the tokens
+    /// proved it, and how many parses it made.
+    fn read_back(
+        text: &str,
+        edits: &[(&str, &str)],
+        old: &str,
+        new: &str,
+    ) -> (Result<(), String>, bool, usize) {
+        let a = Analysis::new("file:///w/a.ttl".into(), text, Arc::default(), true);
+        let mut spans = Vec::new();
+        let mut from = 0;
+        for (needle, written) in edits {
+            let at = from + text[from..].find(needle).unwrap();
+            spans.push((at, at + needle.len(), *written));
+            from = at + needle.len();
+        }
+        let (old, new) = (Iri::intern(old), Iri::intern(new));
+        let proved = proved_by_tokens(&a, &spans, &a.external, old, new);
+        let before = REPARSED.with(|c| c.get());
+        let docs = [Renamed::Rdf(&a, None, a.external.clone(), &spans)];
+        let effect = rdfxml_rename::Effect::Maps(old, new);
+        let got = verified(&docs, effect, &crate::jsonld::NoNetwork::default());
+        (got, proved, REPARSED.with(|c| c.get()) - before)
+    }
+
+    /// A term rename whose edits each replace one token by one token that
+    /// reads the new IRI is read back with no parse; one the tokens do not
+    /// prove is parsed again and answered as before: refused where the
+    /// graph changes. The cases the proof must not take: a new name that
+    /// lexes as two tokens, a prefix not declared there, an edit in a
+    /// string, in a comment or in a prefix declaration, a name glued to the
+    /// next one by a `.`, a use left as it was, a relative IRI.
+    #[test]
+    fn a_term_rename_proved_by_its_tokens_is_not_parsed_again() {
+        const HEAD: &str = "@prefix ex: <http://example.org/> .\n";
+        let (old, new) = ("http://example.org/old", "http://example.org/new");
+        let text = format!(
+            "{HEAD}ex:old ex:p <http://example.org/old>, ex:o ;\n  ex:q (ex:old) .\nex:s ex:p \"1\"^^ex:old .\n"
+        );
+        let all = [
+            ("ex:old", "ex:new"),
+            ("<http://example.org/old>", "ex:new"),
+            ("ex:old", "<http://example.org/new>"),
+            ("ex:old", "ex:new"),
+        ];
+        assert_eq!(read_back(&text, &all, old, new), (Ok(()), true, 0));
+        // A rename writes only what differs, inside the token.
+        let short = format!("{HEAD}ex:old ex:p ex:old .\n");
+        let inside = [("old", "new"), ("old", "new")];
+        assert_eq!(read_back(&short, &inside, old, new), (Ok(()), true, 0));
+        // An edit past the token: parsed, and kept.
+        let past = [("old ex:p", "new ex:p"), ("old", "new")];
+        assert_eq!(read_back(&short, &past, old, new), (Ok(()), false, 1));
+        let refused = |text: &str, edits: &[(&str, &str)], why: &str| {
+            let (got, proved, parses) = read_back(text, edits, old, new);
+            assert!(!proved, "{why}: proved");
+            assert_eq!(parses, 1, "{why}");
+            assert!(got.is_err(), "{why}: {got:?}");
+        };
+        let mut two = all;
+        two[0].1 = "ex:new ex:o";
+        refused(&text, &two, "two tokens");
+        let mut undeclared = all;
+        undeclared[1].1 = "nope:new";
+        refused(&text, &undeclared, "an undeclared prefix");
+        refused(
+            &text,
+            &[("ex:old", "ex:new"), ("<http://example.org/old>", "ex:new")],
+            "a use left",
+        );
+        let string = format!("{HEAD}ex:old ex:p \"ex:old\" .\n");
+        refused(
+            &string,
+            &[("ex:old", "ex:new"), ("ex:old", "ex:new")],
+            "in a string",
+        );
+        let declared = format!("{HEAD}ex:old ex:p ex:o .\n");
+        refused(
+            &declared,
+            &[
+                ("<http://example.org/>", "<http://other.org/>"),
+                ("ex:old", "ex:new"),
+            ],
+            "a prefix declaration",
+        );
+        // A delimiter a backslash escapes is part of the name before it.
+        let escaped = format!("{HEAD}ex:s ex:p\\;<http://example.org/old> .\n");
+        refused(
+            &escaped,
+            &[("<http://example.org/old>", "ex:new")],
+            "after an escaped delimiter",
+        );
+        let glued = format!("{HEAD}ex:s ex:p <http://example.org/old>.ex:t ex:p ex:o .\n");
+        refused(
+            &glued,
+            &[("<http://example.org/old>", "ex:new")],
+            "glued by a dot",
+        );
+        // A comment changes no graph: parsed, and kept.
+        let comment = format!("{HEAD}ex:old ex:p ex:o . # ex:old\n");
+        let edits = [("ex:old", "ex:new"), ("ex:old", "ex:new")];
+        assert_eq!(read_back(&comment, &edits, old, new), (Ok(()), false, 1));
+        // With a syntax error: a name of a skipped statement is proved as a
+        // reference is; the IRI of a declaration is no name.
+        let broken = format!("{HEAD}ex:old ex:p ex:o .\nex:x ex:p ex:o ,, ex:old .\n");
+        let edits = [("ex:old", "ex:new"), ("ex:old", "ex:new")];
+        assert_eq!(read_back(&broken, &edits, old, new), (Ok(()), true, 0));
+        let declaring =
+            format!("{HEAD}@prefix o: <http://example.org/old> .\nex:old ex:p ex:o ,, .\n");
+        let edits = [
+            ("<http://example.org/old>", "<http://example.org/new>"),
+            ("ex:old", "ex:new"),
+        ];
+        assert!(!read_back(&declaring, &edits, old, new).1);
+        // A relative IRI reads with the base in force, which the proof
+        // does not know: parsed.
+        let relative = "<old> <p> <o> .\n";
+        let edits = [("<old>", "<new>")];
+        let got = read_back(relative, &edits, "file:///w/old", "file:///w/new");
+        assert_eq!(got, (Ok(()), false, 1));
+    }
+
+    /// Ticket 15: a JSON-LD document that writes a term definition for an
+    /// IRI (a context file read as its own document has no data, so no
+    /// reference) is where a rename edits it: references list the IRI's
+    /// string, or the key where the key spells the IRI.
+    #[test]
+    fn references_list_the_definitions_a_json_ld_document_writes() {
+        let text = r#"{"@context":{"@vocab":"http://example.org/","Pump":"http://example.org/Pump","flow":{"@type":"@id"}}}"#;
+        let mut k = Knowledge::default();
+        let a = Analysis::new("file:///w/ctx.jsonld".into(), text, Arc::default(), true);
+        k.set("file:///w/ctx.jsonld", Source::Open, Arc::new(a));
+        let at = |iri: &str| -> Vec<String> {
+            let locs = term_references(&k, Encoding::Utf8, iri, true);
+            let range = |l: &Location| (l.range.start.character, l.range.end.character);
+            let spans = locs.iter().map(range);
+            spans
+                .map(|(s, e)| text[s as usize..e as usize].to_string())
+                .collect()
+        };
+        assert_eq!(at("http://example.org/Pump"), ["http://example.org/Pump"]);
+        assert_eq!(at("http://example.org/flow"), ["flow"]);
+    }
+
+    /// Review finding 10 (1): the check for a use with no text looked each
+    /// triple up in every written use (N times N); it searches them sorted.
+    #[test]
+    fn the_check_for_uses_with_no_text_is_linear() {
+        let steps = |n: usize| {
+            let head = "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+            let body: String = (0..n)
+                .map(|i| format!("ex:s{i} ex:p \"{i}\"^^xsd:string .\n"))
+                .collect();
+            let a = Analysis::new(
+                "file:///w/a.ttl".into(),
+                &format!("{head}{body}"),
+                Arc::default(),
+                true,
+            );
+            let old = "http://www.w3.org/2001/XMLSchema#string";
+            WALKED.with(|w| w.set(0));
+            assert_eq!(textless(&a, old), None);
+            WALKED.with(|w| w.get())
+        };
+        let (small, large) = (steps(2_000), steps(4_000));
+        eprintln!("uses with no text: 2,000 took {small} steps, 4,000 took {large}");
+        assert!(
+            large * 100 <= small * 205,
+            "2,000 uses took {small} steps, 4,000 took {large}"
+        );
+    }
+
+    /// The bases of a file with a broken `@base` are read without a panic:
+    /// the IRI that does not close (and ends in a wide character) leaves the
+    /// base before it.
+    #[test]
+    fn a_broken_base_leaves_the_base_before_it() {
+        for broken in [
+            "<http://b.example/\u{e9}",
+            "<http://b.example/\u{e9} .",
+            "<\u{e9}>",
+        ] {
+            let text =
+                format!("@base <http://a.example/> .\n<x> a <C> .\n@base {broken}\n<y> a <C> .\n");
+            let a = Analysis::new("file:///w/a.ttl".into(), &text, Arc::default(), true);
+            let bases = Bases::of(&a);
+            let at = |needle: &str| {
+                bases
+                    .at(text.find(needle).unwrap() as u32)
+                    .map(|b| b.to_string())
+            };
+            assert_eq!(at("<x>").as_deref(), Some("http://a.example/"), "{broken}");
+            let _ = at("<y>");
+        }
+    }
+
+    /// Re-check 3: a term rename lexes the documents it edits, and no
+    /// other: a valid closed file beside them, with an `@base`, is not read
+    /// again for names a syntax error may hide.
+    #[test]
+    fn a_term_rename_lexes_only_the_documents_it_edits() {
+        let head = "@base <http://example.org/> .\n@prefix ex: <http://example.org/> .\n";
+        let edited = format!("{head}ex:old ex:p ex:o .\n");
+        let other = format!("{head}ex:a ex:p ex:o .\n");
+        let mut k = Knowledge::default();
+        for (i, text) in [&edited, &edited]
+            .into_iter()
+            .chain([&other; 10])
+            .enumerate()
+        {
+            let uri = format!("file:///w/f{i}.ttl");
+            k.set(
+                &uri,
+                Source::Disk,
+                Arc::new(Analysis::new(uri.clone(), text, Arc::default(), false)),
+            );
+        }
+        let lexed = || crate::syntax::lexer::LEXED.with(|c| c.get());
+        let before = lexed();
+        let mut changes = HashMap::new();
+        let (old, new) = ("http://example.org/old", "http://example.org/new");
+        rename_term(&k, Encoding::Utf8, old, new, RdfXml::Edit, &mut changes).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(
+            lexed() - before <= 2 * edited.len() + 64,
+            "lexed {} bytes",
+            lexed() - before
+        );
+    }
+
+    /// B1/S8/B7: `a` names `rdf:type`, a plain string `xsd:string` and a
+    /// number its datatype, with no text a rename could change. Renaming
+    /// such an IRI from a use written out is refused at the first place
+    /// that names it so, in a file that writes it too and in one that does
+    /// not.
+    #[test]
+    fn a_term_named_without_text_refuses_the_rename() {
+        const HEAD: &str = "@prefix ex: <http://example.org/> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+        let rdf_type = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+        let xsd = |l: &str| format!("http://www.w3.org/2001/XMLSchema#{l}");
+        let cases = [
+            (
+                rdf_type.to_string(),
+                "ex:t rdf:type ex:C .",
+                "ex:s a ex:C .",
+            ),
+            (
+                xsd("string"),
+                "ex:t ex:p \"x\"^^xsd:string .",
+                "ex:s ex:p \"1\" .",
+            ),
+            (
+                xsd("integer"),
+                "ex:t ex:p \"1\"^^xsd:integer .",
+                "ex:s ex:p 1 .",
+            ),
+        ];
+        for (old, written, implied) in &cases {
+            for (a_text, b_text) in [
+                (format!("{HEAD}{written}\n"), format!("{HEAD}{implied}\n")),
+                (
+                    format!("{HEAD}{written}\n{implied}\n"),
+                    format!("{HEAD}ex:z ex:q ex:r .\n"),
+                ),
+            ] {
+                let mut k = Knowledge::default();
+                for (name, text) in [("a.ttl", &a_text), ("b.ttl", &b_text)] {
+                    let uri = format!("file:///w/{name}");
+                    let a = Analysis::new(uri.clone(), text, Arc::default(), true);
+                    k.set(&uri, Source::Open, Arc::new(a));
+                }
+                let mut changes = HashMap::new();
+                let new = "http://example.org/new";
+                let got = rename_term(&k, Encoding::Utf8, old, new, RdfXml::Edit, &mut changes);
+                let err = got.expect_err(&format!("{old} renamed:\n{a_text}{b_text}"));
+                let file = if b_text.contains(implied) {
+                    "b.ttl"
+                } else {
+                    "a.ttl"
+                };
+                let line = if file == "b.ttl" { "line 4" } else { "line 5" };
+                assert!(err.contains(file) && err.contains(line), "{old}: {err}");
+            }
+        }
+    }
+
+    /// B1/S8/B8: a use keeps the prefix it is written with when that
+    /// prefix still covers the new IRI: of two names for one namespace,
+    /// and of two nested namespaces, the one the use has.
+    #[test]
+    fn a_renamed_name_keeps_its_prefix() {
+        let text = "@prefix o: <http://www.w3.org/ns/org#> .\n@prefix org: <http://www.w3.org/ns/org#> .\norg:Role a o:Class .\n";
+        let iri = "http://www.w3.org/ns/org#";
+        let role = (&*format!("{iri}Role"), &*format!("{iri}Position"));
+        assert_eq!(
+            renamed(text, "", "", role),
+            text.replace("org:Role", "org:Position")
+        );
+        let text = "@prefix e: <http://e.example/> .\n@prefix et: <http://e.example/Th> .\ne:Thing e:p et:ing .\n";
+        let thing = ("http://e.example/Thing", "http://e.example/Thingy");
+        // Both uses name it: each keeps its own prefix.
+        let both = text
+            .replace("e:Thing ", "e:Thingy ")
+            .replace("et:ing ", "et:ingy ");
+        assert_eq!(renamed(text, "", "", thing), both);
+    }
+
     #[test]
     fn a_new_name_reads_with_the_prefixes_in_scope_at_the_cursor() {
         let text = "@prefix p: <http://one/> .\np:s p:l p:old .\n@prefix p: <http://two/> .\n";
@@ -1160,7 +2342,7 @@ mod tests {
         ] {
             let got: Vec<Result<String, String>> = docs
                 .iter()
-                .map(|(a, at)| renamed_iri_at(a, *at, old, name))
+                .map(|(a, at)| renamed_iri_at(a, &Knowledge::default(), *at, old, name))
                 .collect();
             assert!(got.iter().all(|g| *g == got[0]), "{name:?}: {got:?}");
         }
@@ -2105,6 +3287,51 @@ mod tests {
             .collect();
         uris.sort();
         assert_eq!(uris, [a_uri, prefixes_uri]);
+    }
+
+    /// A4-06: a shared rename checks the new name in every file the
+    /// prefixes.ttl serves, those that do not use the prefix too: the time
+    /// grows with the files, no faster.
+    #[test]
+    fn a_shared_prefix_rename_scales_with_the_files_that_use_the_name() {
+        let (prefixes_path, prefixes_uri) = in_w("prefixes.ttl");
+        let decl = "@prefix ex: <http://example.org/> .\n";
+        let prefixes = turtle_doc(&prefixes_uri, decl);
+        let external: Arc<PrefixMap> = Arc::new(PrefixMap::from_iter([(
+            "ex".to_string(),
+            "http://example.org/".to_string(),
+        )]));
+        let body: String = (0..20)
+            .map(|i| format!("ex:s{i} ex:p ex:o{i} .\n"))
+            .collect();
+        let workspace = |n: usize| {
+            let mut k = Knowledge::default();
+            k.set(&prefixes_uri, Source::Open, prefixes.clone());
+            for i in 0..n {
+                let uri = in_w(&format!("f{i}.ttl")).1;
+                let d = Analysis::new(uri.clone(), &body, external.clone(), true);
+                k.set(&uri, Source::Disk, Arc::new(d));
+            }
+            (n, k)
+        };
+        let at = prefixes.position(Encoding::Utf8, offset_of(decl, "ex:", 0));
+        let steps = |(n, k): &(usize, Knowledge)| {
+            let mut file_of = |_: &str| Some(prefixes_path.clone());
+            let scope = PrefixScope {
+                file: Some(prefixes.clone()),
+                file_of: &mut file_of,
+            };
+            WALKED.with(|w| w.set(0));
+            let edit = rename(&prefixes, k, Encoding::Utf8, at, "eg", scope, RdfXml::Edit);
+            assert_eq!(edit.unwrap().changes.unwrap().len(), n + 1);
+            WALKED.with(|w| w.get())
+        };
+        let (small, large) = (steps(&workspace(150)), steps(&workspace(300)));
+        eprintln!("shared prefix: 150 files took {small} steps, 300 took {large}");
+        assert!(
+            large * 100 <= small * 205,
+            "150 files took {small} steps, 300 took {large}"
+        );
     }
 
     /// A shared rename renames the prefixed names of a statement that error

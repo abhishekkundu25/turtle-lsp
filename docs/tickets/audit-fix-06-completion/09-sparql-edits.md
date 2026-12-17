@@ -19,7 +19,7 @@ Findings: `B2/T2/T2-19`, `B2/T2/T2-06`, `A1/A1/A1-06`. In
   `?` and `$` after `)`, `>` or a name character. `$` always starts a
   variable; `?` does unless the slot there is a predicate's path modifier.
 
-**Blocked by:** none. **Status:** todo. **Size:** M.
+**Blocked by:** none. **Status:** done. **Size:** M.
 
 Files: **`src/sparql/features/completion.rs`** (~:79-232 and tests; ticket 10 edits ~:330-410 and ~:473-537), `src/features/embedded.rs` (~:557-604, only if the builder's signature changes), `test/sparql-completion.test.mjs`, `test/shacl-sparql-editor.test.mjs`.
 

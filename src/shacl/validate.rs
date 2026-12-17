@@ -16,20 +16,26 @@
 //! is unknown, when something it needs could not be checked (a [`Failure`]
 //! says what). `sh:not`, `sh:node`, `sh:and`, `sh:or`, `sh:xone` and the
 //! qualified counts read an unknown answer three ways and report nothing
-//! it leaves open; only a known answer is cached.
+//! it leaves open; a known answer is kept, an unknown one only for the root
+//! focus node being validated.
 //!
 //! Choices where the spec leaves room:
 //! - a recursive shape reference (the same shape on the same focus node
-//!   while it is being checked) conforms; a nesting deeper than 64 shapes is
-//!   cut short and reported as a [`Failure`], and is unknown;
+//!   while it is being checked) conforms. An answer that rested on one is
+//!   provisional: when the check it took to conform does not, the answer is
+//!   dropped, and where that check's results are the root focus node's, the
+//!   root focus node is checked again, so the results do not depend on the
+//!   order of the shapes. A nesting deeper than 64
+//!   shapes is cut short and reported as a [`Failure`], and is unknown;
 //! - a shape whose `sh:path` is ill-formed (including one nested deeper than
 //!   64 levels, one that contains itself, and one too large: see
 //!   [`model::path`]) checks nothing and is unknown, with a [`Failure`] that
 //!   is an error;
 //! - a validation has a [`Budget`]: past its result cap it stops with
-//!   [`Report::capped`] set, past its steps (of path evaluation, one per
-//!   shape check, and of the constraints [`meter`] names) with a
-//!   [`Failure`];
+//!   [`Report::capped`] set, past its steps (of path evaluation and of the
+//!   constraints [`meter`] names) with a [`Failure`]. Each root focus node
+//!   has its own allowance of shape checks: one that uses it up stops its
+//!   root shape, with a [`Failure`], and the next root shape is validated;
 //! - an implicit class target is also taken from `owl:Class` (common in
 //!   ontologies that type their shapes' classes with OWL);
 //! - `sh:pattern` uses the `regex` crate (linear time); XPath's `x` flag
@@ -66,14 +72,17 @@ pub struct ValidationResult {
     /// predicate that is not allowed.
     pub path: Option<Path>,
     pub value: Option<Id>,
+    /// A SPARQL solution's `?value` that is not a term of the graph (a
+    /// count, a string the query built); `value` is then None.
+    pub(crate) computed_value: Option<RdfTerm>,
     /// `sh:sourceShape`.
     pub shape: Id,
     /// `sh:sourceConstraintComponent`.
     pub component: Iri,
     /// `sh:resultSeverity`: the shape's `sh:severity`, else `sh:Violation`.
     pub severity: Iri,
-    /// The shape's `sh:message` values (for SPARQL, the constraint's or
-    /// validator's).
+    /// The `sh:message` values (`fn messages`): the shape's, else for SPARQL
+    /// the constraint's or the validator's, else the component's.
     pub messages: Vec<Id>,
     /// Messages computed for this result: a SPARQL solution's `?message`, or
     /// `messages` with their `{?var}` / `{$var}` templates filled, as (text,
@@ -110,7 +119,8 @@ pub(crate) enum FailureKind {
     /// A shape that checks nothing for its `sh:path`, which is not a
     /// well-formed path.
     Path,
-    /// A constraint that cannot be checked: an `sh:pattern` the regex engine
+    /// A constraint that cannot be checked: a parameter whose value cannot
+    /// be read (not a count, not a list), an `sh:pattern` the regex engine
     /// does not take.
     Constraint,
 }
@@ -180,7 +190,9 @@ enum C {
     Property(ShapeIx),
     Qualified {
         shape: ShapeIx,
-        siblings: Rc<Vec<ShapeIx>>,
+        /// The qualified value shapes of the parents' property shapes,
+        /// `shape` among them.
+        siblings: Rc<[ShapeIx]>,
         count: u64,
         max: bool,
     },
@@ -216,6 +228,23 @@ struct Component {
     node_validator: Option<Id>,
     property_validator: Option<Id>,
     validator: Option<Id>,
+    /// Its `sh:message` values.
+    messages: Vec<Id>,
+}
+
+/// The messages of a result (decision 10-A, SHACL 2.1.5): the shape's,
+/// else those of `node` (the SPARQL constraint or the validator), else
+/// `fallback` (the component's).
+fn messages(g: &Graph, shape: &Shape, node: Id, fallback: &[Id]) -> Vec<Id> {
+    if !shape.messages.is_empty() {
+        return shape.messages.clone();
+    }
+    let own: Vec<Id> = g.objects(node, vocab::get().message).collect();
+    if own.is_empty() {
+        fallback.to_vec()
+    } else {
+        own
+    }
 }
 
 /// The local name of `iri`: after its last `#`, `/` or `:`.
@@ -289,25 +318,19 @@ fn prepare(
 
 /// The SPARQL-based constraint components declared in `g`: instances of
 /// `sh:ConstraintComponent` (or a subclass) with an IRI and parameters.
+/// Those of SHACL Core, which `shacl.ttl` declares and DASH gives
+/// validators, are left out: the validator implements them.
 fn components(g: &Graph) -> Vec<Component> {
     let v = vocab::get();
-    let Some(cc) = g.iri(v.constraint_component) else {
-        return Vec::new();
-    };
-    let mut classes = FxHashSet::default();
-    let mut todo = vec![cc];
-    let mut nodes = Vec::new();
-    while let Some(c) = todo.pop() {
-        if classes.insert(c) {
-            todo.extend(g.subjects(v.sub_class_of, c));
-            nodes.extend(g.subjects(v.rdf_type, c));
-        }
-    }
+    let mut nodes: Vec<Id> = model::subclasses(g, v.constraint_component)
+        .into_iter()
+        .flat_map(|c| g.subjects(v.rdf_type, c))
+        .collect();
     dedup(&mut nodes);
     nodes
         .into_iter()
         .filter_map(|n| {
-            let iri = g.as_iri(n)?;
+            let iri = g.as_iri(n).filter(|i| !i.starts_with(super::SH))?;
             let params: Vec<(Iri, String, bool)> = g
                 .objects(n, v.parameter)
                 .filter_map(|p| {
@@ -324,6 +347,7 @@ fn components(g: &Graph) -> Vec<Component> {
                 node_validator: g.object(n, v.node_validator),
                 property_validator: g.object(n, v.property_validator),
                 validator: g.object(n, v.validator),
+                messages: g.objects(n, v.message).collect(),
             })
         })
         .collect()
@@ -476,7 +500,7 @@ fn well_formed(p: &Path) -> bool {
     match p {
         Path::Predicate(_) => true,
         Path::Invalid => false,
-        Path::Sequence(ps) | Path::Alternative(ps) => !ps.is_empty() && ps.iter().all(well_formed),
+        Path::Sequence(ps) | Path::Alternative(ps) => ps.iter().all(well_formed),
         Path::Inverse(q) | Path::ZeroOrMore(q) | Path::OneOrMore(q) | Path::ZeroOrOne(q) => {
             well_formed(q)
         }
@@ -488,24 +512,8 @@ fn well_formed(p: &Path) -> bool {
 fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
     let pat = if flags.contains('q') {
         regex::escape(pattern)
-    } else if flags.contains('x') {
-        let mut out = String::with_capacity(pattern.len());
-        let mut class = 0u32;
-        let mut escaped = false;
-        for c in pattern.chars() {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '[' => class += 1,
-                ']' => class = class.saturating_sub(1),
-                ' ' | '\t' | '\n' | '\r' if class == 0 => continue,
-                _ => {}
-            }
-            out.push(c);
-        }
-        out
     } else {
-        pattern.to_string()
+        xsd_pattern(pattern, flags.contains('x'))
     };
     RegexBuilder::new(&pat)
         .case_insensitive(flags.contains('i'))
@@ -527,9 +535,52 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, String> {
         })
 }
 
-fn number(g: &Graph, id: Id) -> Option<u64> {
-    let (lex, _, _) = g.term(id).literal()?;
-    lex.parse().ok()
+/// An XSD regular expression in the `regex` crate's syntax. In a character
+/// class, an XSD subtraction `-[` is the crate's `--[`, and `&`, `~` and a
+/// `-` beside another `-` are characters, not the crate's set operators.
+/// With `x`, the whitespace outside classes goes.
+fn xsd_pattern(pattern: &str, x: bool) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut class = 0u32;
+    let mut escaped = false;
+    let mut prev = None;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match c {
+            // An escaped character is no `-` of a `--`: `[\--9]` is a range.
+            _ if escaped => {
+                escaped = false;
+                out.push(c);
+                prev = None;
+                continue;
+            }
+            '\\' => escaped = true,
+            '[' => class += 1,
+            ']' => class = class.saturating_sub(1),
+            ' ' | '\t' | '\n' | '\r' if x && class == 0 => continue,
+            '-' if class > 0 && next == Some('[') => out.push('-'),
+            '-' if class > 0 && (next == Some('-') || prev == Some('-')) => out.push('\\'),
+            '&' | '~' if class > 0 => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
+}
+
+/// The count `id` states: an integer in the lexical form of `xsd:integer`
+/// (`-0` is 0) that is not negative. One past `u64::MAX` is that: more than
+/// any number of values.
+fn number(g: &Graph, id: Id) -> Result<u64, String> {
+    let lex = g.term(id).literal().map_or("", |l| l.0);
+    let digits = lex.strip_prefix('+').unwrap_or(lex);
+    match literal::integer(lex) {
+        Some(n) if n >= 0 => Ok(u64::try_from(n).unwrap_or(u64::MAX)),
+        None if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(u64::MAX),
+        _ => Err("its value must be an integer that is not negative".into()),
+    }
 }
 
 /// Compiles the shapes of a [`Shapes`] model into constraints, lazily: a
@@ -545,6 +596,8 @@ struct Compiler<'g, 'a> {
     pending: Vec<(Id, ShapeIx)>,
     components: Vec<Component>,
     failures: Vec<Failure>,
+    /// The qualified value shapes of each parent's property shapes.
+    qualified: FxHashMap<Id, Rc<[ShapeIx]>>,
 }
 
 impl Compiler<'_, '_> {
@@ -579,11 +632,42 @@ impl Compiler<'_, '_> {
 
     /// The literal `true` (the spec names only that one, not `"1"^^xsd:boolean`).
     fn is_true(&self, id: Id) -> bool {
-        matches!(self.g.term(id).literal(), Some(("true", dt, _)) if dt == vocab::get().xsd_boolean)
+        self.boolean(id) == Ok(true)
+    }
+
+    /// Whether `id` is the literal `true`, of the `xsd:boolean` literals:
+    /// `"1"` is not (the W3C case `uniqueLang-002`). A term that is no
+    /// `xsd:boolean` is an error.
+    fn boolean(&self, id: Id) -> Result<bool, String> {
+        match self.g.term(id).literal() {
+            Some((lex @ ("true" | "false" | "1" | "0"), dt, _))
+                if dt == vocab::get().xsd_boolean =>
+            {
+                Ok(lex == "true")
+            }
+            _ => Err("its value must be true or false".into()),
+        }
+    }
+
+    /// The failure for the parameter triple `ti` of shape `node`, whose
+    /// value cannot be read as a constraint for `why`.
+    fn unread(&self, node: Id, ti: u32, why: &str) -> Failure {
+        let p = self.g.triple_at(ti).p;
+        Failure {
+            node,
+            triple: Some(ti),
+            message: format!(
+                "sh:{} cannot be checked ({why}): no value is checked against it",
+                local_name(p.as_str())
+            ),
+            kind: FailureKind::Constraint,
+        }
     }
 
     /// The constraints of model shape `s`.
     fn build(&mut self, s: &model::Shape) -> Shape {
+        #[cfg(test)]
+        SHAPES_BUILT.with(|c| c.set(c.get() + 1));
         let g = self.g;
         let model = self.model;
         let v = vocab::get();
@@ -608,7 +692,7 @@ impl Compiler<'_, '_> {
                 node,
                 triple: s.path.as_ref().map(|p| p.1),
                 message: format!(
-                    "sh:path is not a well-formed property path (empty, not a path, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
+                    "sh:path is not a well-formed property path (empty, not a path, a list of fewer than two members or one that does not end at rdf:nil, a node with more than one path operator, too large, or nested deeper than {MAX_DEPTH} levels): this shape is not validated"
                 ),
                 kind: FailureKind::Path,
             });
@@ -640,88 +724,103 @@ impl Compiler<'_, '_> {
             let Some(param) = v.param(p) else {
                 if (p == v.qualified_value_shape) && property_shape && !qualified_done {
                     qualified_done = true;
-                    self.qualified(node, o, &own, &mut shape);
+                    self.qualified(node, (ti, o), &own, &mut shape);
                 }
                 continue;
             };
-            let iri = || g.as_iri(o);
-            let list = || g.list(o);
-            let c = match param {
-                Param::Class => Some(C::Class(o)),
-                Param::Datatype => iri().map(C::Datatype),
-                Param::NodeKind => iri().and_then(|k| {
-                    let bits = match k.as_str().strip_prefix(super::SH)? {
-                        "IRI" => 1,
-                        "BlankNode" => 2,
-                        "Literal" => 4,
-                        "BlankNodeOrIRI" => 3,
-                        "BlankNodeOrLiteral" => 6,
-                        "IRIOrLiteral" => 5,
-                        _ => return None,
-                    };
-                    Some(C::NodeKind(bits))
-                }),
-                Param::MinCount if property_shape => number(g, o).map(C::MinCount),
-                Param::MaxCount if property_shape => number(g, o).map(C::MaxCount),
-                Param::MinExclusive => Some(C::Range(Bound::MinExclusive, o)),
-                Param::MinInclusive => Some(C::Range(Bound::MinInclusive, o)),
-                Param::MaxExclusive => Some(C::Range(Bound::MaxExclusive, o)),
-                Param::MaxInclusive => Some(C::Range(Bound::MaxInclusive, o)),
-                Param::MinLength => number(g, o).map(C::MinLength),
-                Param::MaxLength => number(g, o).map(C::MaxLength),
-                Param::Pattern => g.term(o).literal().and_then(|l| match regex(l.0, flags) {
-                    Ok(re) => Some(C::Pattern(re)),
-                    Err(why) => {
-                        shape.left_out(
-                            Failure {
-                                node,
-                                triple: Some(ti),
-                                message: format!(
-                                    "sh:pattern cannot be checked ({why}): no value is checked against it"
-                                ),
-                                kind: FailureKind::Constraint,
-                            },
-                            &mut self.failures,
-                        );
-                        None
-                    }
-                }),
-                Param::LanguageIn => Some(C::LanguageIn(
-                    list()
-                        .into_iter()
-                        .filter_map(|m| g.term(m).literal().map(|l| l.0.to_ascii_lowercase()))
-                        .collect(),
-                )),
-                Param::UniqueLang if property_shape => self.is_true(o).then_some(C::UniqueLang),
-                Param::Equals => iri().map(C::Equals),
-                Param::Disjoint => iri().map(C::Disjoint),
-                Param::LessThan if property_shape => iri().map(|p| C::LessThan(p, false)),
-                Param::LessThanOrEquals if property_shape => iri().map(|p| C::LessThan(p, true)),
-                Param::Not => Some(C::Not(self.shape(o))),
-                Param::And => Some(C::And(self.shapes(list()))),
-                Param::Or => Some(C::Or(self.shapes(list()))),
-                Param::Xone => Some(C::Xone(self.shapes(list()))),
-                Param::Node => Some(C::Node(self.shape(o))),
-                Param::Property => Some(C::Property(self.shape(o))),
-                Param::Closed => self.is_true(o).then(|| {
-                    // The property shapes' paths that are a single IRI.
-                    let mut allowed: FxHashSet<Iri> = own
-                        .iter()
-                        .filter(|t| t.1 == v.property)
-                        .filter_map(|t| model.get(t.2)?.path.as_ref())
-                        .filter_map(|&(_, i)| g.as_iri(g.triple_at(i).o))
-                        .collect();
-                    for t in own.iter().filter(|t| t.1 == v.ignored_properties) {
-                        allowed.extend(g.list(t.2).into_iter().filter_map(|m| g.as_iri(m)));
-                    }
-                    C::Closed(allowed)
-                }),
-                Param::HasValue => Some(C::HasValue(o)),
-                Param::In => Some(C::In(list().into_iter().collect())),
-                _ => None,
+            let iri = || g.as_iri(o).ok_or("its value must be an IRI");
+            let literal = || {
+                let lexical = g.term(o).literal().map(|l| l.0);
+                lexical.ok_or("its value must be a literal")
             };
-            if let Some(c) = c {
-                shape.constraints.push((c, ti));
+            let shape_node = || match g.term(o) {
+                Term::Value(_) => Err("its value must be a shape, not a literal"),
+                _ => Ok(o),
+            };
+            let members = |head: Id| -> Result<Vec<Id>, &str> {
+                let cells = model::well_formed_list(g, head)
+                    .ok_or("its value must be an RDF list that ends at rdf:nil")?;
+                Ok(cells.into_iter().map(|m| g.triple_at(m).o).collect())
+            };
+            let shape_members = |head: Id| -> Result<Vec<Id>, &str> {
+                let shapes = members(head)?;
+                match shapes.iter().any(|&m| matches!(g.term(m), Term::Value(_))) {
+                    true => Err("its members must be shapes, not literals"),
+                    false => Ok(shapes),
+                }
+            };
+            // A constraint, nothing to check (`sh:closed false`, a count on
+            // a node shape), or why the value cannot be read.
+            let c: Result<Option<C>, String> = (|| {
+                Ok(Some(match param {
+                    Param::Class => iri().map(|_| C::Class(o))?,
+                    Param::Datatype => C::Datatype(iri()?),
+                    Param::NodeKind => C::NodeKind(match iri()?.as_str().strip_prefix(super::SH) {
+                        Some("IRI") => 1,
+                        Some("BlankNode") => 2,
+                        Some("Literal") => 4,
+                        Some("BlankNodeOrIRI") => 3,
+                        Some("BlankNodeOrLiteral") => 6,
+                        Some("IRIOrLiteral") => 5,
+                        _ => return Err("its value is not one of the six node kinds".into()),
+                    }),
+                    Param::MinCount if property_shape => C::MinCount(number(g, o)?),
+                    Param::MaxCount if property_shape => C::MaxCount(number(g, o)?),
+                    Param::MinExclusive => literal().map(|_| C::Range(Bound::MinExclusive, o))?,
+                    Param::MinInclusive => literal().map(|_| C::Range(Bound::MinInclusive, o))?,
+                    Param::MaxExclusive => literal().map(|_| C::Range(Bound::MaxExclusive, o))?,
+                    Param::MaxInclusive => literal().map(|_| C::Range(Bound::MaxInclusive, o))?,
+                    Param::MinLength => C::MinLength(number(g, o)?),
+                    Param::MaxLength => C::MaxLength(number(g, o)?),
+                    Param::Pattern => C::Pattern(regex(literal()?, flags)?),
+                    Param::LanguageIn => C::LanguageIn(
+                        members(o)?
+                            .into_iter()
+                            .filter_map(|m| g.term(m).literal().map(|l| l.0.to_ascii_lowercase()))
+                            .collect(),
+                    ),
+                    Param::UniqueLang if property_shape => match self.boolean(o)? {
+                        true => C::UniqueLang,
+                        false => return Ok(None),
+                    },
+                    Param::Equals => C::Equals(iri()?),
+                    Param::Disjoint => C::Disjoint(iri()?),
+                    Param::LessThan if property_shape => C::LessThan(iri()?, false),
+                    Param::LessThanOrEquals if property_shape => C::LessThan(iri()?, true),
+                    Param::Not => C::Not(self.shape(shape_node()?)),
+                    Param::And => C::And(self.shapes(shape_members(o)?)),
+                    Param::Or => C::Or(self.shapes(shape_members(o)?)),
+                    Param::Xone => C::Xone(self.shapes(shape_members(o)?)),
+                    Param::Node => C::Node(self.shape(shape_node()?)),
+                    Param::Property => C::Property(self.shape(shape_node()?)),
+                    Param::Closed => {
+                        if !self.boolean(o)? {
+                            return Ok(None);
+                        }
+                        // The property shapes' paths that are a single IRI.
+                        let mut allowed: FxHashSet<Iri> = own
+                            .iter()
+                            .filter(|t| t.1 == v.property)
+                            .filter_map(|t| model.get(t.2)?.path.as_ref())
+                            .filter_map(|&(_, i)| g.as_iri(g.triple_at(i).o))
+                            .collect();
+                        for t in own.iter().filter(|t| t.1 == v.ignored_properties) {
+                            let ignored = members(t.2).map_err(
+                                |_| "sh:ignoredProperties must be an RDF list that ends at rdf:nil",
+                            )?;
+                            allowed.extend(ignored.into_iter().filter_map(|m| g.as_iri(m)));
+                        }
+                        C::Closed(allowed)
+                    }
+                    Param::HasValue => C::HasValue(o),
+                    Param::In => C::In(members(o)?.into_iter().collect()),
+                    _ => return Ok(None),
+                }))
+            })();
+            match c {
+                Ok(Some(c)) => shape.constraints.push((c, ti)),
+                Ok(None) => {}
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
             }
         }
         for &(ti, p, o) in &own {
@@ -752,43 +851,57 @@ impl Compiler<'_, '_> {
             ask: false,
             constraint: Some(c),
             component: component("SPARQL"),
-            messages: g.objects(c, v.message).collect(),
+            messages: messages(g, shape, c, &[]),
             bindings: Vec::new(),
             source: c,
         };
         shape.constraints.push((C::Sparql(Rc::new(check)), ti));
     }
 
-    /// The SPARQL-based components whose mandatory parameters `shape` has.
-    /// Their parameters may be any predicate, so all of the shape's triples
-    /// are looked at.
+    /// The SPARQL-based components whose mandatory parameters `shape` has,
+    /// one check per value of a sole parameter. Their parameters may be any
+    /// predicate, so all of the shape's triples are looked at.
     fn component_uses(&mut self, shape: &mut Shape) {
         if self.components.is_empty() {
             return;
         }
         let g = self.g;
-        let v = vocab::get();
         let own: Vec<(u32, Iri, Id)> = g
             .out(shape.node)
             .filter(|t| !g.is_repeat(t.0))
             .map(|(i, t)| (i, t.p, t.o))
             .collect();
         for comp in &self.components {
-            let mut bindings = Vec::new();
-            let mut first = None;
-            let complete = comp.params.iter().all(|(path, name, optional)| {
-                match own.iter().find(|t| t.1 == *path) {
-                    Some(&(ti, _, o)) => {
-                        first.get_or_insert(ti);
-                        bindings.push((Variable::new_unchecked(name.as_str()), o));
-                        true
+            // A check for each value of a sole parameter, each from its own
+            // triple; with several, one for the first value of each.
+            let mut uses: Vec<(u32, Vec<(Variable, Id)>)> = Vec::new();
+            if let [(path, name, _)] = comp.params.as_slice() {
+                let mut seen = FxHashSet::default();
+                for &(ti, _, o) in own.iter().filter(|t| t.1 == *path) {
+                    if seen.insert(o) {
+                        uses.push((ti, vec![(Variable::new_unchecked(name.as_str()), o)]));
                     }
-                    None => *optional,
                 }
-            });
-            let Some(param) = first.filter(|_| complete) else {
+            } else {
+                let mut bindings = Vec::new();
+                let mut first = None;
+                let complete = comp.params.iter().all(|(path, name, optional)| {
+                    match own.iter().find(|t| t.1 == *path) {
+                        Some(&(ti, _, o)) => {
+                            first.get_or_insert(ti);
+                            bindings.push((Variable::new_unchecked(name.as_str()), o));
+                            true
+                        }
+                        None => *optional,
+                    }
+                });
+                if let Some(param) = first.filter(|_| complete) {
+                    uses.push((param, bindings));
+                }
+            }
+            if uses.is_empty() {
                 continue;
-            };
+            }
             let property = shape.path.is_some();
             let specific = if property {
                 comp.property_validator
@@ -825,48 +938,84 @@ impl Compiler<'_, '_> {
                 }
                 Some(Ok(q)) => q,
             };
-            let messages = if shape.messages.is_empty() {
-                g.objects(validator, v.message).collect()
-            } else {
-                shape.messages.clone()
-            };
-            let check = Check {
-                batch: !is_ask && sparql::batchable(&query),
-                query,
-                ask: is_ask,
-                constraint: None,
-                component: comp.iri,
-                messages,
-                bindings,
-                source: validator,
-            };
-            shape.constraints.push((C::Sparql(Rc::new(check)), param));
+            let messages = messages(g, shape, validator, &comp.messages);
+            let batch = !is_ask && sparql::batchable(&query);
+            for (param, bindings) in uses {
+                let check = Check {
+                    batch,
+                    query: query.clone(),
+                    ask: is_ask,
+                    constraint: None,
+                    component: comp.iri,
+                    messages: messages.clone(),
+                    bindings,
+                    source: validator,
+                };
+                shape.constraints.push((C::Sparql(Rc::new(check)), param));
+            }
         }
+    }
+
+    /// The qualified value shapes of the property shapes of `parent`, found
+    /// once for all its children.
+    fn qualified_of(&mut self, parent: Id) -> Rc<[ShapeIx]> {
+        if let Some(found) = self.qualified.get(&parent) {
+            return found.clone();
+        }
+        let (g, v) = (self.g, vocab::get());
+        let mut nodes: Vec<Id> = g
+            .objects(parent, v.property)
+            .flat_map(|ps| g.objects(ps, v.qualified_value_shape))
+            .collect();
+        #[cfg(test)]
+        SIBLINGS_READ.with(|c| c.set(c.get() + nodes.len()));
+        dedup(&mut nodes);
+        let found: Rc<[ShapeIx]> = self.shapes(nodes).into();
+        self.qualified.insert(parent, found.clone());
+        found
     }
 
     /// `sh:qualifiedValueShape` with its counts and, when asked, the sibling
     /// shapes its conforming values must not conform to.
-    fn qualified(&mut self, node: Id, q: Id, own: &[(u32, Iri, Id)], shape: &mut Shape) {
+    fn qualified(
+        &mut self,
+        node: Id,
+        (qi, q): (u32, Id),
+        own: &[(u32, Iri, Id)],
+        shape: &mut Shape,
+    ) {
         let g = self.g;
         let v = vocab::get();
-        let disjoint = own
-            .iter()
-            .any(|t| t.1 == v.qualified_disjoint && self.is_true(t.2));
-        let mut siblings = Vec::new();
-        if disjoint {
-            let parents: Vec<Id> = g.subjects(v.property, node).collect();
-            for parent in parents {
-                let props: Vec<Id> = g.objects(parent, v.property).collect();
-                for ps in props {
-                    for sib in g.objects(ps, v.qualified_value_shape).collect::<Vec<_>>() {
-                        if sib != q && !siblings.contains(&sib) {
-                            siblings.push(sib);
-                        }
-                    }
-                }
+        if let Term::Value(_) = g.term(q) {
+            let why = "its value must be a shape, not a literal";
+            return shape.left_out(self.unread(node, qi, why), &mut self.failures);
+        }
+        let mut disjoint = false;
+        for &(ti, _, o) in own.iter().filter(|t| t.1 == v.qualified_disjoint) {
+            match self.boolean(o) {
+                Ok(yes) => disjoint |= yes,
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
             }
         }
-        let siblings = Rc::new(self.shapes(siblings));
+        let siblings: Rc<[ShapeIx]> = if !disjoint {
+            Rc::from([])
+        } else {
+            let parents: Vec<Id> = g.subjects(v.property, node).collect();
+            match parents.as_slice() {
+                &[parent] => self.qualified_of(parent),
+                _ => {
+                    let mut all: Vec<ShapeIx> = Vec::new();
+                    for parent in parents {
+                        all.extend(self.qualified_of(parent).iter());
+                    }
+                    #[cfg(test)]
+                    SIBLINGS_READ.with(|c| c.set(c.get() + all.len()));
+                    all.sort_unstable();
+                    all.dedup();
+                    all.into()
+                }
+            }
+        };
         let qs = self.shape(q);
         for &(ti, p, o) in own {
             let max = if p == v.qualified_min_count {
@@ -876,8 +1025,8 @@ impl Compiler<'_, '_> {
             } else {
                 continue;
             };
-            if let Some(count) = number(g, o) {
-                shape.constraints.push((
+            match number(g, o) {
+                Ok(count) => shape.constraints.push((
                     C::Qualified {
                         shape: qs,
                         siblings: siblings.clone(),
@@ -885,7 +1034,8 @@ impl Compiler<'_, '_> {
                         max,
                     },
                     ti,
-                ));
+                )),
+                Err(why) => shape.left_out(self.unread(node, ti, &why), &mut self.failures),
             }
         }
     }
@@ -893,13 +1043,15 @@ impl Compiler<'_, '_> {
 
 /// What one validation may spend before it stops: results kept, and steps:
 /// those of path evaluation (closure and sequence work, which a graph can
-/// make quadratic or worse), one per shape check (shape-valued constraints
-/// past the depth limit, never cached, can make those exponential), and
-/// those of constraints whose work can exceed their values (see [`meter`]).
+/// make quadratic or worse) and those of constraints whose work can exceed
+/// their values (see [`meter`]). Shape checks are counted per root focus
+/// node, as `checks`: shape-valued constraints that keep no answer can
+/// make those exponential, and a linear number of them is never cut.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Budget {
     pub(crate) results: usize,
     pub(crate) steps: u64,
+    pub(crate) checks: u64,
 }
 
 impl Default for Budget {
@@ -910,6 +1062,7 @@ impl Default for Budget {
         Budget {
             results,
             steps: 40_000_000,
+            checks: 40_000_000,
         }
     }
 }
@@ -935,18 +1088,44 @@ thread_local! {
     static ROWS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Nodes looked at to find the subclasses of a class.
     static CLASS_NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Checks whose answers [`Run::settle`] looked at.
+    static SETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Sibling shapes read to make the sibling lists of qualified shapes.
+    static SIBLINGS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Shape checks made, and shapes compiled.
+    pub(crate) static SHAPE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SHAPES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Run<'r, 'g, 'a> {
     g: &'g Graph<'a>,
     shapes: &'r [Shape],
     stack: Vec<(ShapeIx, Id)>,
+    /// The checks on `stack` (a bit each, by depth) that a recursive
+    /// reference was answered "conforms" for while they run.
+    relied: u128,
+    /// Times an answer rested on such a reference, or on a provisional one.
+    assumed: u64,
+    /// The [`Run::conforms`] calls running: at 0, a check's results are
+    /// the root focus node's.
+    asked: u32,
+    /// A check whose results are the root focus node's violated after it
+    /// was relied on: what was found while it was taken to conform is not
+    /// all.
+    again: bool,
     /// The root shape being validated: steps spent outside its checks
     /// (finding its focus nodes) count for it.
     root: ShapeIx,
     /// A class and its subclasses, by class.
     subclasses: FxHashMap<Id, Rc<FxHashSet<Id>>>,
-    conforms: FxHashMap<(ShapeIx, Id), bool>,
+    /// The known answers, each with whether it is provisional: it rested
+    /// on a check still running, and leaves when that check does not
+    /// conform. `provisional` lists those, in the order found.
+    conforms: FxHashMap<(ShapeIx, Id), (bool, bool)>,
+    provisional: Vec<(ShapeIx, Id)>,
+    /// The pairs whose answer was unknown, for one root focus node: asked
+    /// again there, they are unknown at once.
+    unknown: FxHashSet<(ShapeIx, Id)>,
     /// The values along a path from a node, by path (the address of the
     /// [`Path`] in its shape), node and direction. Closures and sequences
     /// nested in other paths ask for the same ones over and over.
@@ -960,9 +1139,15 @@ struct Run<'r, 'g, 'a> {
     stopped: bool,
     budget: Budget,
     steps: u64,
+    /// Shape checks the root focus node being validated may still make.
+    checks: u64,
     since_poll: u64,
     /// The step budget ran out.
     exhausted: bool,
+    /// The root focus node being validated ran out of shape checks.
+    cut: bool,
+    /// `stopped`, `exhausted` or `cut`: read on every step, so one flag.
+    halt: bool,
     /// Unknown answers met so far: each failure, depth cut and check of an
     /// incomplete shape. A check during which it moved is unknown, unless a
     /// logical constraint settled it ([`Run::settled`]).
@@ -1182,23 +1367,42 @@ impl Run<'_, '_, '_> {
     }
 
     /// Whether `focus` conforms to shape `si`, `None` when that is unknown.
-    /// Only a known answer is kept.
+    /// A known answer is kept; an unknown one only for the root focus node
+    /// being validated, where it counts as unknown each time.
     fn conforms(&mut self, si: ShapeIx, focus: Id) -> Option<bool> {
-        if let Some(&c) = self.conforms.get(&(si, focus)) {
+        let key = (si, focus);
+        if let Some(&(c, provisional)) = self.conforms.get(&key) {
+            self.assumed += u64::from(provisional);
             return Some(c);
         }
+        if self.unknown.contains(&key) {
+            self.unknowns += 1;
+            return None;
+        }
         let mut tmp = Vec::new();
-        let recursive = self.stack.contains(&(si, focus));
-        let answer = match self.check(si, focus, &mut Sink::new(&mut tmp, 1)) {
+        let recursive = self.stack.contains(&key);
+        let assumed = self.assumed;
+        self.asked += 1;
+        let verdict = self.check(si, focus, &mut Sink::new(&mut tmp, 1));
+        self.asked -= 1;
+        let answer = match verdict {
             Verdict::Conforms => Some(true),
             Verdict::Violates => Some(false),
             Verdict::Unknown => None,
         };
-        // A recursive reference conforms only while the outer check runs.
-        if let Some(ok) = answer
-            && !recursive
-        {
-            self.conforms.insert((si, focus), ok);
+        match answer {
+            // A recursive reference conforms only while the outer check runs.
+            Some(_) if recursive => {}
+            Some(ok) => {
+                let provisional = self.assumed != assumed;
+                self.conforms.insert(key, (ok, provisional));
+                if provisional {
+                    self.provisional.push(key);
+                }
+            }
+            None => {
+                self.unknown.insert(key);
+            }
         }
         answer
     }
@@ -1228,10 +1432,11 @@ impl Run<'_, '_, '_> {
         answer
     }
 
-    /// Whether `x` conforms to any of `shapes`; stops at one it conforms to.
-    fn conforms_to_any(&mut self, shapes: &[ShapeIx], x: Id) -> Option<bool> {
+    /// Whether `x` conforms to any of `shapes` but `but`; stops at one it
+    /// conforms to.
+    fn conforms_to_any(&mut self, shapes: &[ShapeIx], but: Option<ShapeIx>, x: Id) -> Option<bool> {
         let mut answer = Some(false);
-        for &s in shapes {
+        for &s in shapes.iter().filter(|&&s| Some(s) != but) {
             match self.conforms(s, x) {
                 Some(true) => return Some(true),
                 Some(false) => {}
@@ -1271,14 +1476,18 @@ impl Run<'_, '_, '_> {
         if self.halted() {
             return Verdict::Unknown;
         }
-        // Checks the depth limit cut are never cached, so shape-valued
-        // constraints met again and again can make checks exponential
-        // without a path step: each check is a step.
-        self.spend(1, si);
+        self.spend_check();
+        #[cfg(test)]
+        SHAPE_CHECKS.with(|c| c.set(c.get() + 1));
         if self.halted() {
             return Verdict::Unknown;
         }
-        if shape.deactivated || self.stack.contains(&(si, focus)) {
+        if shape.deactivated {
+            return Verdict::Conforms;
+        }
+        if let Some(outer) = self.stack.iter().position(|&at| at == (si, focus)) {
+            self.relied |= 1 << outer;
+            self.assumed += 1;
             return Verdict::Conforms;
         }
         if self.stack.len() > MAX_DEPTH {
@@ -1297,6 +1506,7 @@ impl Run<'_, '_, '_> {
             self.unknowns += 1;
         }
         let taken = sink.taken();
+        let logged = self.provisional.len();
         self.stack.push((si, focus));
         let values = Values::new(match &shape.path {
             None => Rc::from([focus]),
@@ -1309,7 +1519,7 @@ impl Run<'_, '_, '_> {
             }
         }
         self.stack.pop();
-        if self.halted() {
+        let verdict = if self.halted() {
             Verdict::Unknown
         } else if sink.taken() > taken {
             // Known, whatever else was unknown.
@@ -1319,6 +1529,89 @@ impl Run<'_, '_, '_> {
             Verdict::Unknown
         } else {
             Verdict::Conforms
+        };
+        // With no check relied on and no answer logged, there is nothing to
+        // settle: a shape graph without recursion never pays for it.
+        if self.relied != 0 || !self.provisional.is_empty() {
+            self.settle(si, focus, logged, verdict);
+        }
+        verdict
+    }
+
+    /// After the check of `si` on `focus` gave `verdict`: when it was relied
+    /// on and does not conform, the answers logged since `logged` took it to
+    /// conform and are dropped; at the root, the answers still logged stay.
+    fn settle(&mut self, si: ShapeIx, focus: Id, logged: usize, verdict: Verdict) {
+        #[cfg(test)]
+        SETTLED.with(|c| c.set(c.get() + 1));
+        let depth = 1 << self.stack.len();
+        let relied = self.relied & depth != 0;
+        self.relied &= !depth;
+        // The answers found since then took it to conform.
+        if relied && verdict != Verdict::Conforms {
+            for key in self.provisional.drain(logged..) {
+                self.conforms.remove(&key);
+            }
+            // It does not conform, whoever asks. Where that is new, the
+            // root focus node is checked again with it known. When it
+            // rested on an outer check still running, that check's failure
+            // withdraws it, as any answer logged since: it is known only
+            // once the root check ends with it still there.
+            let key = (si, focus);
+            if verdict == Verdict::Violates
+                && self.asked == 0
+                && !matches!(self.conforms.get(&key), Some((false, _)))
+            {
+                let outer = self.relied & (depth - 1) != 0;
+                self.conforms.insert(key, (false, outer));
+                if outer {
+                    self.provisional.push(key);
+                } else {
+                    self.again = true;
+                }
+            }
+        }
+        if self.stack.is_empty() {
+            // The checks the others rested on conform: they stay. A failure
+            // among them is now known: each pass that learns one is
+            // followed by another, and a pass that learns none is the last.
+            for key in std::mem::take(&mut self.provisional) {
+                if let Some(answer) = self.conforms.get_mut(&key) {
+                    self.again |= answer.1 && !answer.0;
+                    answer.1 = false;
+                }
+            }
+        }
+    }
+
+    /// Validate root focus node `focus` against root shape `si`: its
+    /// results go to `out`, at most `room` of them, without those `known`
+    /// names. Whether there are more.
+    fn validate(
+        &mut self,
+        si: ShapeIx,
+        focus: Id,
+        out: &mut Vec<ValidationResult>,
+        room: usize,
+        known: Option<&dyn Fn(&ValidationResult) -> bool>,
+    ) -> bool {
+        self.checks = self.budget.checks;
+        let before = out.len();
+        loop {
+            // An unknown answer may have rested on a check that has failed
+            // since: each pass asks again.
+            crate::rdf::graph::clear_small(&mut self.unknown);
+            self.again = false;
+            let mut sink = Sink::new(out, room).known(known);
+            self.check(si, focus, &mut sink);
+            let full = sink.full();
+            // A check that was relied on does not conform: with that known,
+            // the checks that asked give their true answers. Each pass
+            // knows one more such check, so the passes end.
+            if !self.again || self.halted() {
+                return full;
+            }
+            out.truncate(before);
         }
     }
 
@@ -1342,6 +1635,7 @@ impl Run<'_, '_, '_> {
             messages: shape.messages.clone(),
             computed_messages: Vec::new(),
             constraint: None,
+            computed_value: None,
             param,
         };
         // A result for each value that `bad` says fails.
@@ -1471,7 +1765,9 @@ impl Run<'_, '_, '_> {
                 }
             }),
             C::And(ss) => combined(self, sink, ss, Self::conforms_to_all),
-            C::Or(ss) => combined(self, sink, ss, Self::conforms_to_any),
+            C::Or(ss) => combined(self, sink, ss, |run, ss, x| {
+                run.conforms_to_any(ss, None, x)
+            }),
             C::Xone(ss) => combined(self, sink, ss, Self::conforms_to_one),
             C::Node(s) => self.each(values, sink, |run, x, sink| {
                 if let Some(false) = run.conforms(*s, x) {
@@ -1497,7 +1793,7 @@ impl Run<'_, '_, '_> {
                         if shape == Some(false) {
                             return shape;
                         }
-                        match run.conforms_to_any(siblings, x) {
+                        match run.conforms_to_any(siblings, Some(*q), x) {
                             Some(true) => Some(false),
                             Some(false) => shape,
                             None => None,
@@ -1570,7 +1866,7 @@ impl Run<'_, '_, '_> {
     /// What a query that gave no answer means for `node`'s validation.
     fn query_failed(&mut self, node: Id, why: Fail) {
         match why {
-            Fail::Cancelled => self.stopped = true,
+            Fail::Cancelled => self.stop(),
             Fail::TooMany => {}
             Fail::Failed(message) => self.fail(node, message),
         }
@@ -1618,6 +1914,7 @@ impl Run<'_, '_, '_> {
             focus,
             path,
             value,
+            computed_value: None,
             shape: shape.node,
             component: check.component,
             severity: shape.severity,
@@ -1628,7 +1925,7 @@ impl Run<'_, '_, '_> {
         };
         let query = |run: &mut Self, value: Option<Id>, sink: &mut Sink| {
             if (run.cancel)() {
-                run.stopped = true;
+                run.stop();
                 return;
             }
             if run.halted() || sink.full() {
@@ -1665,13 +1962,20 @@ impl Run<'_, '_, '_> {
                 if run.halted() {
                     return ControlFlow::Break(());
                 }
-                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l)) if l.value() == "true") {
+                // The boolean true, in either of its forms.
+                if matches!(sol.get("failure"), Some(RdfTerm::Literal(l))
+                    if matches!(l.value(), "true" | "1")
+                        && l.datatype().as_str() == vocab::get().xsd_boolean.as_str())
+                {
                     failed = true;
                     return ControlFlow::Continue(());
                 }
-                let value = match sol.get("value") {
-                    Some(t) => ix.id(t),
-                    None => shape.path.is_none().then_some(focus),
+                let (value, computed_value) = match sol.get("value") {
+                    Some(t) => match ix.id(t) {
+                        Some(id) => (Some(id), None),
+                        None => (None, Some(t.clone())),
+                    },
+                    None => (shape.path.is_none().then_some(focus), None),
                 };
                 let path = match sol.get("path") {
                     Some(RdfTerm::NamedNode(n)) => Some(Path::Predicate(Iri::intern(n.as_str()))),
@@ -1683,7 +1987,10 @@ impl Run<'_, '_, '_> {
                     }
                     _ => fill(&|n: &str| sol.get(n).cloned().or_else(|| lookup_base(n))),
                 };
-                let r = result(value, path, computed);
+                let r = ValidationResult {
+                    computed_value,
+                    ..result(value, path, computed)
+                };
                 if sink.is_known(&r) {
                     known += 1;
                     return ControlFlow::Continue(());
@@ -1779,7 +2086,9 @@ impl Run<'_, '_, '_> {
             {
                 Some(Ok(map)) => Some(map),
                 Some(Err(Fail::Cancelled)) => {
+                    // Fields, not `stop`: `batched` is borrowed.
                     self.stopped = true;
+                    self.halt = true;
                     None
                 }
                 // Too many solutions, a failure, or a query that cannot be
@@ -1791,9 +2100,10 @@ impl Run<'_, '_, '_> {
         found.as_mut()?.remove(&focus)
     }
 
-    /// The focus nodes a SPARQL-based target (`sh:target` with `sh:select`)
-    /// selects: the values of `?this`.
-    fn sparql_target(&mut self, target: Id, out: &mut Vec<Id>) {
+    /// The focus nodes a SPARQL-based target (`sh:target` with `sh:select`,
+    /// stated by triple `i`) selects: the values of `?this`. A target with
+    /// no query, and nodes the data graph does not hold, are failures.
+    fn sparql_target(&mut self, i: u32, target: Id, out: &mut Vec<Id>) {
         let Some(ix) = self.ix else { return };
         let g = self.g;
         if g.objects(target, vocab::get().deactivated)
@@ -1802,7 +2112,18 @@ impl Run<'_, '_, '_> {
             return;
         }
         let query = match prepare(g, target, false, None, &Role::Target) {
-            None => return,
+            None => {
+                let f = Failure {
+                    node: target,
+                    triple: Some(i),
+                    message: "sh:target has no sh:select (SPARQL target types are not supported): it selects no focus nodes".into(),
+                    kind: FailureKind::Cut,
+                };
+                if !self.failures.contains(&f) {
+                    self.failures.push(f);
+                }
+                return;
+            }
             Some(Err(f)) => return self.failures.push(f),
             Some(Ok((query, _))) => query,
         };
@@ -1810,6 +2131,7 @@ impl Run<'_, '_, '_> {
         let before = out.len();
         let mut count = 0;
         let mut more = false;
+        let mut absent: FxHashSet<RdfTerm> = FxHashSet::default();
         let ev = self.ev;
         match ev.run(
             ix,
@@ -1821,8 +2143,12 @@ impl Run<'_, '_, '_> {
                     return ControlFlow::Break(());
                 }
                 count += 1;
-                if let Some(id) = sol.get("this").and_then(|t| ix.id(t)) {
-                    out.push(id);
+                match sol.get("this").map(|t| (t, ix.id(t))) {
+                    Some((_, Some(id))) => out.push(id),
+                    Some((t, None)) => {
+                        absent.insert(t.clone());
+                    }
+                    None => {}
                 }
                 ControlFlow::Continue(())
             },
@@ -1835,6 +2161,15 @@ impl Run<'_, '_, '_> {
                 ),
                 FailureKind::Cut,
             ),
+            Ok(_) if !absent.is_empty() => self.fail_with(
+                target,
+                None,
+                format!(
+                    "the target selects {} node(s) not in the data graph: they are not validated",
+                    absent.len()
+                ),
+                FailureKind::Cut,
+            ),
             Ok(_) => {}
             Err(why) => {
                 out.truncate(before);
@@ -1844,13 +2179,13 @@ impl Run<'_, '_, '_> {
     }
 
     /// The focus nodes of shape `s`: its explicit targets, and itself as a
-    /// class when it is one.
+    /// class when it is one and is typed as a shape.
     fn focus_nodes(&mut self, s: &model::Shape) -> Vec<Id> {
         let g = self.g;
         let v = vocab::get();
         let node = s.node;
         let mut out = Vec::new();
-        if self.is_class(node) {
+        if (s.typed_node_shape || s.typed_property_shape) && self.is_class(node) {
             out.extend(self.instances(node));
         }
         // Its targets of every kind, in the order it states them.
@@ -1886,7 +2221,7 @@ impl Run<'_, '_, '_> {
                     ),
                 }
             } else if p == v.target {
-                self.sparql_target(o, &mut out);
+                self.sparql_target(i, o, &mut out);
             }
         }
         dedup(&mut out);
@@ -1971,14 +2306,14 @@ fn roots<'m>(g: &Graph, model: &'m Shapes) -> Vec<&'m model::Shape> {
                 keyed.push((k, t < own_from, t, si));
             }
         }
-        if s.typed_node_shape || s.typed_property_shape {
-            for (t, tr) in g.out(s.node) {
-                let shape_class = |c: &Iri| *c == v.node_shape || *c == v.property_shape;
-                if tr.p == v.rdf_type
-                    && let Some(k) = g.as_iri(tr.o).filter(shape_class).and_then(kind)
-                {
-                    keyed.push((k, t < own_from, t, si));
-                }
+        for &(t, property) in &s.typed {
+            let class = if property {
+                v.property_shape
+            } else {
+                v.node_shape
+            };
+            if let Some(k) = kind(class) {
+                keyed.push((k, t < own_from, t, si));
             }
         }
     }
@@ -2047,32 +2382,145 @@ enum Focus<'a> {
     /// Only these nodes (sorted); the targets are found among them
     /// ([`validate_report`]).
     Only(&'a [Id]),
-    /// A dataset read over a shared graph ([`Graph::overlay`]) and the nodes
-    /// its own triples mention (sorted): the results the dataset can change.
-    /// A shape's focus nodes are those nodes and the ones a walk back along
-    /// its paths from them reaches ([`Report::reached_from`]); a shape that
+    /// A dataset read over a shared graph ([`Graph::overlay`]), and what it
+    /// adds: the results the dataset can change. A shape's focus nodes are
+    /// the nodes its own triples mention and the ones a walk back along its
+    /// paths from them reaches ([`Report::reached_from`]); a shape that
     /// reads the graph without such a bound, or one the dataset changes
     /// everywhere, validates every focus node (the `scope` module says
     /// which).
-    Dataset(&'a [Id]),
+    Dataset(Added<'a>),
+}
+
+/// The shapes of a graph compiled: the model, the compiled shapes, the
+/// roots and what could not be compiled. Compiled once for a shared graph,
+/// it serves each dataset read over it that adds no shape triple
+/// ([`validate_dataset`]).
+pub(crate) struct Compiled {
+    model: Shapes,
+    shapes: Vec<Shape>,
+    /// The root shapes, in order: compiled, and their node.
+    roots: Vec<(ShapeIx, Id)>,
+    /// The nodes compiled as shapes.
+    index: FxHashMap<Id, ShapeIx>,
+    failures: Vec<Failure>,
+    uses_sparql: bool,
+    /// `sh:NodeShape`, `sh:PropertyShape`, `sh:ConstraintComponent` and
+    /// their subclasses: a node typed with one is a shape or a component.
+    shape_classes: FxHashSet<Id>,
+    /// What each shape reads, as runs over datasets found it.
+    reach: std::cell::RefCell<scope::Known>,
+}
+
+impl Compiled {
+    /// Whether `node` is a shape: of the model, or compiled as one.
+    fn is_shape(&self, node: Id) -> bool {
+        self.model.get(node).is_some() || self.index.contains_key(&node)
+    }
+
+    /// Whether the shapes have a query, prepared or not.
+    fn has_queries(&self) -> bool {
+        self.uses_sparql || self.failures.iter().any(|f| f.kind == FailureKind::Query)
+    }
+}
+
+/// The shapes of `g`, compiled.
+pub(crate) fn compile(g: &Graph) -> Compiled {
+    let model = Shapes::new(g);
+    let mut comp = Compiler {
+        g,
+        model: &model,
+        shapes: Vec::new(),
+        index: FxHashMap::default(),
+        pending: Vec::new(),
+        components: components(g),
+        failures: Vec::new(),
+        qualified: FxHashMap::default(),
+    };
+    let roots: Vec<(ShapeIx, Id)> = roots(g, &model)
+        .into_iter()
+        .map(|s| (comp.shape(s.node), s.node))
+        .collect();
+    comp.build_pending();
+    let Compiler {
+        shapes,
+        index,
+        failures,
+        ..
+    } = comp;
+    let uses_sparql = model.shapes.iter().any(|s| !s.sparql_targets.is_empty())
+        || shapes
+            .iter()
+            .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
+    let v = vocab::get();
+    let shape_classes = [v.node_shape, v.property_shape, v.constraint_component]
+        .into_iter()
+        .flat_map(|c| model::subclasses(g, c))
+        .collect();
+    Compiled {
+        model,
+        shapes,
+        roots,
+        index,
+        failures,
+        uses_sparql,
+        shape_classes,
+        reach: std::cell::RefCell::default(),
+    }
+}
+
+/// [`validate_report`] of every focus node, with the shapes of `g`
+/// compiled already.
+pub(crate) fn validate_compiled(
+    g: &Graph,
+    compiled: &Compiled,
+    cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
+    json: fn(&str) -> bool,
+    now: fn() -> Duration,
+) -> Option<Report> {
+    report_known(
+        g,
+        compiled,
+        Arc::new(cancelled.clone()),
+        Focus::All,
+        MIN_BATCH,
+        Budget::default(),
+        None,
+        json,
+        now,
+    )
 }
 
 /// The results a dataset read over a shared graph ([`Graph::overlay`]) can
 /// change ([`Focus::Dataset`]), `among` being the nodes it mentions, leaving
 /// out the results `known` names (those the shared graph's run found): they
-/// do not count toward the result limit.
+/// do not count toward the result limit. The shapes are those `shared`
+/// compiled from the shared graph, unless the dataset adds a shape triple
+/// or a subclass (or there is no `shared`): then they are compiled again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_dataset(
     g: &Graph,
+    shared: Option<&Compiled>,
     cancelled: &(impl Fn() -> bool + Send + Sync + Clone + 'static),
     among: &[Id],
     known: Option<&dyn Fn(&ValidationResult) -> bool>,
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
+    let fresh;
+    let (compiled, added) = match shared.map(|c| (c, Added::new(g, c, among))) {
+        Some((c, added)) if !added.changes_shapes() => (c, added),
+        _ => {
+            fresh = compile(g);
+            let added = Added::new(g, &fresh, among);
+            (&fresh, added)
+        }
+    };
     report_known(
         g,
+        compiled,
         Arc::new(cancelled.clone()),
-        Focus::Dataset(among),
+        Focus::Dataset(added),
         MIN_BATCH,
         Budget::default(),
         known,
@@ -2092,12 +2540,23 @@ fn report_over(
     now: fn() -> Duration,
 ) -> Option<Report> {
     let focus = among.map_or(Focus::All, Focus::Only);
-    report_known(g, cancel, focus, min_batch, budget, None, json, now)
+    report_known(
+        g,
+        &compile(g),
+        cancel,
+        focus,
+        min_batch,
+        budget,
+        None,
+        json,
+        now,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report_known(
     g: &Graph,
+    compiled: &Compiled,
     cancel: Cancel,
     focus: Focus<'_>,
     min_batch: usize,
@@ -2106,35 +2565,23 @@ fn report_known(
     json: fn(&str) -> bool,
     now: fn() -> Duration,
 ) -> Option<Report> {
-    let model = Shapes::new(g);
-    let mut comp = Compiler {
-        g,
-        model: &model,
-        shapes: Vec::new(),
-        index: FxHashMap::default(),
-        pending: Vec::new(),
-        components: components(g),
-        failures: Vec::new(),
-    };
-    let roots: Vec<(ShapeIx, &model::Shape)> = roots(g, &model)
-        .into_iter()
-        .map(|s| (comp.shape(s.node), s))
-        .collect();
-    comp.build_pending();
-    let shapes = comp.shapes;
-    let uses_sparql = model.shapes.iter().any(|s| !s.sparql_targets.is_empty())
-        || shapes
-            .iter()
-            .any(|s| s.constraints.iter().any(|c| matches!(c.0, C::Sparql(_))));
-    let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)));
+    let shapes = &compiled.shapes;
+    let uses_sparql = compiled.uses_sparql;
+    let ix = uses_sparql.then(|| Index::new(g, Some(sparql::SHAPES_GRAPH)).with_blank_alias());
     let ev = sparql::Engine::new(cancel.clone(), now);
     let mut run = Run {
         g,
-        shapes: &shapes,
+        shapes,
         stack: Vec::new(),
+        relied: 0,
+        assumed: 0,
+        asked: 0,
+        again: false,
         root: 0,
         subclasses: FxHashMap::default(),
         conforms: FxHashMap::default(),
+        provisional: Vec::new(),
+        unknown: FxHashSet::default(),
         memo: FxHashMap::default(),
         memo_ids: 0,
         ix: ix.as_ref(),
@@ -2143,10 +2590,13 @@ fn report_known(
         stopped: false,
         budget,
         steps: budget.steps,
+        checks: budget.checks,
         since_poll: 0,
         exhausted: false,
+        cut: false,
+        halt: false,
         unknowns: 0,
-        failures: comp.failures,
+        failures: compiled.failures.clone(),
         min_batch,
         among: None,
         batch: Vec::new(),
@@ -2155,7 +2605,7 @@ fn report_known(
         json,
     };
     let added = match focus {
-        Focus::Dataset(nodes) => Some(Added::new(g, &model, nodes)),
+        Focus::Dataset(added) => Some(added),
         Focus::All | Focus::Only(_) => None,
     };
     let only: Option<Rc<[Id]>> = match focus {
@@ -2163,10 +2613,12 @@ fn report_known(
         Focus::All | Focus::Dataset(_) => None,
     };
     let mut reaches = Reaches::default();
+    reaches.known = compiled.reach.take();
     let mut reached_from = FxHashMap::default();
     let mut out = Vec::new();
     let mut capped = false;
-    'shapes: for (si, root) in roots {
+    'shapes: for &(si, node) in &compiled.roots {
+        let root = compiled.model.get(node).expect("a root is a shape");
         // Every node conforms, or every check is unknown (and the failure
         // that says why is already recorded): no focus node is looked for.
         let shape = &shapes[si as usize];
@@ -2207,17 +2659,23 @@ fn report_known(
             let before = out.len();
             // Room for one more result than the budget keeps, to tell that
             // there are more. A known result takes none.
-            let mut sink = Sink::new(&mut out, budget.results + 1 - before).known(known);
-            run.check(si, focus, &mut sink);
-            capped = sink.full();
+            capped = run.validate(si, focus, &mut out, budget.results + 1 - before, known);
             if run.stopped {
                 return None;
             }
-            if run.exhausted {
+            if run.exhausted || run.cut {
                 // The check ran out of steps part way: its values and the
                 // shapes it asked about are partial, so what it found may be
                 // false. The Cut failure says the rest is not validated.
                 out.truncate(before);
+            }
+            if run.cut {
+                // Its other focus nodes would likely cost as much: the next
+                // root shape is validated.
+                run.cut = false;
+                run.halt = run.exhausted;
+                capped = false;
+                continue 'shapes;
             }
             if out.len() > before
                 && let Some(&from) = scope.as_ref().and_then(|s| s.reached_from.get(&focus))
@@ -2232,6 +2690,7 @@ fn report_known(
     if run.stopped {
         return None;
     }
+    compiled.reach.replace(reaches.known);
     out.truncate(budget.results);
     let mut failures = run.failures;
     failures.dedup();

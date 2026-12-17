@@ -35,6 +35,7 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::clock::elapsed;
+use crate::features::curation::prefixes_of;
 use crate::features::diagnostics::SOURCE;
 use crate::features::hover::short;
 use crate::features::navigation;
@@ -42,9 +43,9 @@ use crate::jsonld::json;
 use crate::knowledge::Source;
 use crate::rdf::graph::{Graph, Id, Term};
 use crate::shacl::sparql::{Cancel, TIMED_OUT};
-use crate::shacl::validate::validate_dataset;
-use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult, validate_report};
-use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, XSD};
+use crate::shacl::validate::{Compiled, compile, validate_compiled, validate_dataset};
+use crate::shacl::{Failure, FailureKind, Path, SH, ValidationResult};
+use crate::syntax::{Iri, PrefixMap, RDF, Role, Span, Syntax, strings};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -241,6 +242,13 @@ fn crashed(job: &Job, panic: &(dyn std::any::Any + Send)) -> ByUri {
         .collect()
 }
 
+/// Whether `d` is a workspace document that declares shapes.
+fn shaped(d: &&(Source, Arc<Analysis>)) -> bool {
+    #[cfg(test)]
+    SHAPED_ASKS.with(|c| c.set(c.get() + 1));
+    d.0 != Source::External && has_shapes(&d.1)
+}
+
 /// Whether `a` declares shapes validation would act on (a target, or a
 /// typed shape; see [`crate::shacl::validate::acts_on`]). A few hash lookups.
 pub(crate) fn has_shapes(a: &Analysis) -> bool {
@@ -276,10 +284,12 @@ where
     // The shared graph, its results placed in the Turtle documents.
     let mut shared_results = SharedResults::default();
     let mut spent = 0;
+    let mut unit = Vec::with_capacity(shared.docs.len() + 1);
     validate_unit(
         job,
         &shared,
         None,
+        &mut unit,
         &mut spent,
         soften,
         cancelled,
@@ -293,6 +303,7 @@ where
             job,
             &shared,
             Some(d),
+            &mut unit,
             &mut spent,
             soften,
             cancelled,
@@ -389,6 +400,8 @@ struct ResultKey<'j> {
     /// The constraint: its parameter triple as (document URI, index).
     param: (&'j str, u32),
     focus: TermKey<'j>,
+    /// The value, a graph term or a computed `?value`
+    /// ([`ValidationResult::computed_value`]): the same key either way.
     value: Option<TermKey<'j>>,
     path: String,
     component: Iri,
@@ -401,6 +414,26 @@ enum TermKey<'j> {
     /// (document URI, the blank node's number in it)
     Blank(&'j str, u32),
     Value(crate::syntax::Node),
+    /// A computed blank node or triple term, which no graph holds.
+    Computed(String),
+}
+
+/// The key of a term a query computed: the key the term has when a graph
+/// holds it.
+fn computed_key<'j>(t: &spargebra::term::Term) -> TermKey<'j> {
+    use spargebra::term::Term as T;
+    match t {
+        T::NamedNode(n) => TermKey::Iri(Iri::intern(n.as_str())),
+        T::Literal(l) => TermKey::Value(crate::syntax::Node::Literal {
+            value: l.value().into(),
+            datatype: Iri::intern(l.datatype().as_str()),
+            lang: l.language().map(|t| Iri::intern(&t.to_ascii_lowercase())),
+            dir: l
+                .direction()
+                .and_then(|d| crate::syntax::Direction::parse(&d.to_string())),
+        }),
+        T::BlankNode(_) | T::Triple(_) => TermKey::Computed(t.to_string()),
+    }
 }
 
 fn result_key<'j>(
@@ -421,7 +454,10 @@ fn result_key<'j>(
     ResultKey {
         param: (uri(d), i),
         focus: term(r.focus),
-        value: r.value.map(term),
+        value: r
+            .value
+            .map(term)
+            .or_else(|| r.computed_value.as_ref().map(computed_key)),
         path: format!("{:?}", r.path),
         component: r.component,
         messages: r.computed_messages.clone(),
@@ -434,17 +470,28 @@ struct Shared<'j> {
     docs: Vec<&'j (Source, Arc<Analysis>)>,
     /// Their triples.
     total: u64,
+    /// A workspace document among them declares shapes.
+    shaped: bool,
     graph: std::cell::OnceCell<Arc<Graph<'j>>>,
+    /// The shapes of the graph, compiled once for every unit.
+    compiled: std::cell::OnceCell<Compiled>,
 }
 
 impl<'j> Shared<'j> {
     fn new(docs: Vec<&'j (Source, Arc<Analysis>)>) -> Shared<'j> {
         let total = docs.iter().map(|d| d.1.parsed.triples.len() as u64).sum();
+        let shaped = docs.iter().any(shaped);
         Shared {
             docs,
             total,
+            shaped,
             graph: std::cell::OnceCell::new(),
+            compiled: std::cell::OnceCell::new(),
         }
+    }
+
+    fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| compile(self.graph()))
     }
 
     fn graph(&self) -> &Arc<Graph<'j>> {
@@ -477,26 +524,30 @@ struct SharedResults<'j> {
 /// node can have a result on a shared node it does not reach: that one is
 /// placed on the focus node); without, results are added to `shared_results`. The run reads at most [`Job::max_triples`] triples in
 /// all: the shared ones, and each dataset validated, counted in `spent`.
+/// `unit` is room for the unit's documents, kept from one unit to the next.
 /// `None` when cancelled.
 #[allow(clippy::too_many_arguments)]
 fn validate_unit<'j>(
     job: &Job,
     shared: &Shared<'j>,
     dataset: Option<&'j (Source, Arc<Analysis>)>,
+    unit: &mut Vec<&'j (Source, Arc<Analysis>)>,
     spent: &mut u64,
     soften: Option<&Soften>,
     cancelled: &Cancel,
     shared_results: &mut SharedResults<'j>,
     out: &mut ByUri,
 ) -> Option<()> {
-    let workspace = |s: Source| s != Source::External;
-    let shaped = |(s, a): &&&(Source, Arc<Analysis>)| workspace(*s) && has_shapes(a);
-    // The dataset is the last document, as in the graph.
-    let mut docs = shared.docs.clone();
-    docs.extend(dataset);
-    if !docs.iter().any(|d| shaped(&d)) {
+    if !shared.shaped && !dataset.is_some_and(|d| shaped(&d)) {
         return Some(());
     }
+    // The dataset is the last document, as in the graph.
+    if unit.len() < shared.docs.len() {
+        unit.clone_from(&shared.docs);
+    }
+    unit.truncate(shared.docs.len());
+    unit.extend(dataset);
+    let docs: &[_] = unit;
     let own = dataset.map_or(0, |d| d.1.parsed.triples.len() as u64);
     let total = shared.total + *spent + own;
     if total > job.max_triples {
@@ -530,13 +581,27 @@ fn validate_unit<'j>(
             mine.sort_unstable();
             mine.dedup();
             let known =
-                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, &docs, r));
+                |r: &ValidationResult| shared_results.keys.contains(&result_key(g, docs, r));
             let known: Option<&dyn Fn(&ValidationResult) -> bool> =
                 shared_results.complete.then_some(&known);
-            validate_dataset(g, &forward(cancelled), &mine, known, json::valid, elapsed)?
+            validate_dataset(
+                g,
+                Some(shared.compiled()),
+                &forward(cancelled),
+                &mine,
+                known,
+                json::valid,
+                elapsed,
+            )?
         }
         None => {
-            let report = validate_report(g, &forward(cancelled), None, json::valid, elapsed)?;
+            let report = validate_compiled(
+                g,
+                shared.compiled(),
+                &forward(cancelled),
+                json::valid,
+                elapsed,
+            )?;
             shared_results.complete =
                 !report.capped && !report.failures.iter().any(|f| f.kind == FailureKind::Cut);
             report
@@ -544,7 +609,7 @@ fn validate_unit<'j>(
     };
     let mut place = Placer {
         g,
-        docs: &docs,
+        docs,
         enc: job.enc,
         prefixes: FxHashMap::default(),
         rows: FxHashMap::default(),
@@ -556,7 +621,7 @@ fn validate_unit<'j>(
         if i % PLACED_PER_POLL == 0 && cancelled() {
             return None;
         }
-        let key = result_key(g, &docs, r);
+        let key = result_key(g, docs, r);
         if dataset.is_some() {
             if shared_results.keys.contains(&key) {
                 continue;
@@ -625,6 +690,10 @@ const PLACED_PER_POLL: usize = 256;
 thread_local! {
     /// Triples of a row read to place results on it.
     static ROW_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Documents asked whether they declare shapes.
+    static SHAPED_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Triples that state a literal read to place a result on it.
+    static LITERAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The workspace triples of one row of the graph: a node's triples with one
@@ -857,6 +926,7 @@ impl Placer<'_, '_, '_> {
 
     /// The first place a document `docs` accepts describes `node`.
     fn described(&self, node: Id, docs: &dyn Fn(u32) -> bool) -> Option<(u32, Span)> {
+        let ws = |t: &(u32, &crate::rdf::graph::GTriple)| docs(self.g.origin(t.0).0);
         match self.g.term(node) {
             Term::Iri(i) => self
                 .order()
@@ -871,7 +941,6 @@ impl Placer<'_, '_, '_> {
                     })
                 }),
             Term::Blank(b) => {
-                let ws = |t: &(u32, &crate::rdf::graph::GTriple)| docs(self.g.origin(t.0).0);
                 // A JSON-LD node object without an `@id`: its opening brace,
                 // that of its own object even when it is nested. List nodes
                 // have none (their triples are the enclosing object's).
@@ -896,20 +965,44 @@ impl Placer<'_, '_, '_> {
                 let (d, tr) = self.origin(t);
                 Some((d, tr.p_span))
             }
-            Term::Value(_) => None,
+            // A literal has no description: the first data triple that
+            // states it. A SHACL parameter with the same value
+            // (`sh:hasValue "x"`) is not its place, and a list cell comes
+            // last: a shape's list (`sh:in ( "x" )`) may hold it too.
+            Term::Value(_) => {
+                let data = |t: &(u32, &crate::rdf::graph::GTriple)| !t.1.p.starts_with(SH);
+                let cell = |t: &(u32, &crate::rdf::graph::GTriple)| {
+                    t.1.p.strip_prefix(RDF) == Some("first")
+                };
+                let stated = || {
+                    let read = self.g.incoming(node);
+                    #[cfg(test)]
+                    let read = read.inspect(|_| LITERAL_READS.with(|c| c.set(c.get() + 1)));
+                    read.filter(ws).filter(data)
+                };
+                let (t, _) = stated()
+                    .find(|t| !cell(t))
+                    .or_else(|| stated().find(cell))?;
+                let (d, tr) = self.origin(t);
+                Some((d, tr.o_span))
+            }
         }
     }
 
-    fn name(&mut self, d: u32, id: Id) -> String {
+    /// The prefixes IRIs in document `d` are named with: those it
+    /// declares, or in JSON-LD those it writes.
+    fn prefixes(&mut self, d: u32) -> &PrefixMap {
         let a = self.doc(d).clone();
-        let prefixes = self.prefixes.entry(d).or_insert_with(|| a.prefix_map());
-        term_name(self.g, prefixes, id)
+        self.prefixes.entry(d).or_insert_with(|| prefixes_of(&a))
+    }
+
+    fn name(&mut self, d: u32, id: Id) -> String {
+        let g = self.g;
+        term_name(g, self.prefixes(d), id)
     }
 
     fn path_name(&mut self, d: u32, p: &Path) -> String {
-        let a = self.doc(d).clone();
-        let prefixes = self.prefixes.entry(d).or_insert_with(|| a.prefix_map());
-        path_name(prefixes, p)
+        path_name(self.prefixes(d), p)
     }
 
     fn diagnostic(&mut self, r: &ValidationResult) -> Option<(String, Diagnostic)> {
@@ -978,7 +1071,11 @@ impl Placer<'_, '_, '_> {
         let g = self.g;
         let param = g.triple_at(r.param).o;
         let p = self.name(d, param);
-        let value = r.value.map(|v| self.name(d, v)).unwrap_or_default();
+        let value = match (r.value, &r.computed_value) {
+            (Some(v), _) => self.name(d, v),
+            (None, Some(t)) => computed_name(self.prefixes(d), t),
+            (None, None) => String::new(),
+        };
         let focus = self.name(d, r.focus);
         let path = r.path.as_ref().map(|p| self.path_name(d, p));
         let of = path
@@ -1061,27 +1158,35 @@ fn term_name(g: &Graph, prefixes: &PrefixMap, id: Id) -> String {
         Term::Iri(i) => short(&i, prefixes),
         Term::Blank(_) => "a blank node".into(),
         t => match t.literal() {
-            Some((lex, dt, lang)) => {
-                if let Some(l) = lang {
-                    match t.direction() {
-                        Some(d) => format!("{lex:?}@{}--{d}", l.as_str()),
-                        None => format!("{lex:?}@{}", l.as_str()),
-                    }
-                } else if dt.as_str() == format!("{XSD}string") {
-                    format!("{lex:?}")
-                } else if ["integer", "decimal", "double", "boolean"]
-                    .iter()
-                    .any(|l| dt.strip_prefix(XSD) == Some(l))
-                    && crate::shacl::literal::well_formed(&dt, lex, json::valid)
-                {
-                    // As Turtle writes them.
-                    lex.to_string()
-                } else {
-                    format!("{lex:?}^^{}", short(&dt, prefixes))
-                }
-            }
+            Some((lex, dt, lang)) => strings::literal(
+                lex,
+                &dt,
+                lang.as_ref().map(|l| l.as_str()),
+                t.direction().map(|d| d.as_str()),
+                &mut |dt| short(dt, prefixes),
+            ),
             None => "a triple term".into(),
         },
+    }
+}
+
+/// A term a query computed, written as [`term_name`] writes a graph term.
+fn computed_name(prefixes: &PrefixMap, t: &spargebra::term::Term) -> String {
+    use spargebra::term::Term as T;
+    match t {
+        T::NamedNode(n) => short(n.as_str(), prefixes),
+        T::BlankNode(_) => "a blank node".into(),
+        T::Literal(l) => {
+            let dir = l.direction().map(|d| d.to_string());
+            strings::literal(
+                l.value(),
+                l.datatype().as_str(),
+                l.language(),
+                dir.as_deref(),
+                &mut |dt| short(dt, prefixes),
+            )
+        }
+        T::Triple(_) => "a triple term".into(),
     }
 }
 
@@ -1427,6 +1532,177 @@ mod tests {
         assert!(!out.contains_key("file:///w/shapes.ttl"));
     }
 
+    /// S7-13: a literal focus node has no description, so its result went
+    /// to the constraint in the shapes file, where `check data.ttl` does
+    /// not show it. It goes on the literal, in the document that states it.
+    #[test]
+    fn a_literal_focus_node_is_placed_on_its_data_triple() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:CodeShape a sh:NodeShape ; sh:targetObjectsOf ex:code ; sh:pattern \"^[a-z]+$\" ; sh:hasValue \"BAD1\" .\n"
+            ),
+        );
+        let data = format!("{HEAD}ex:a ex:code \"ok\" , \"BAD1\" .\n");
+        let dataset = "<http://example.com/b> <http://example.com/code> \"BAD2\" .\n";
+        let out = run(
+            &job(
+                vec![
+                    shapes,
+                    analysis("file:///w/data.ttl", &data),
+                    analysis("file:///w/d.nt", dataset),
+                ],
+                1000,
+            ),
+            &|| false,
+        )
+        .unwrap();
+        // "ok" and "BAD2" are not the value sh:hasValue asks for; "BAD1" and
+        // "BAD2" do not match the pattern.
+        assert_eq!(
+            covered(&out, "file:///w/data.ttl", &data),
+            ["\"BAD1\"", "\"ok\""]
+        );
+        assert_eq!(
+            covered(&out, "file:///w/d.nt", dataset),
+            ["\"BAD2\"", "\"BAD2\""]
+        );
+        assert!(!out.contains_key("file:///w/shapes.ttl"), "{out:#?}");
+    }
+
+    /// Neon review item 5: a shape's list that holds the same literal
+    /// (`sh:in ( "BAD1" )`) is no place for it either, even in a file met
+    /// before the data.
+    #[test]
+    fn a_literal_focus_node_is_not_placed_on_a_shape_list() {
+        let shapes = analysis(
+            "file:///w/a-shapes.ttl",
+            &format!(
+                "{HEAD}ex:Other sh:targetNode ex:z ; sh:in ( \"BAD1\" ) .\nex:CodeShape a sh:NodeShape ; sh:targetObjectsOf ex:code ; sh:pattern \"^[a-z]+$\" .\n"
+            ),
+        );
+        let data = format!("{HEAD}ex:a ex:code \"ok\" , \"BAD1\" .\n");
+        let out = run(
+            &job(vec![shapes, analysis("file:///w/data.ttl", &data)], 1000),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(covered(&out, "file:///w/data.ttl", &data), ["\"BAD1\""]);
+    }
+
+    /// Neon re-check of review fix 5: a result on a literal reads the
+    /// triples that state it up to the first data triple, not all of them.
+    /// N shapes each fail on "x", which N triples state: twice of both, at
+    /// most 2.05 times the triples read; reading all of them is N times N.
+    #[test]
+    fn a_literal_result_reads_the_first_triple_that_states_it() {
+        let docs = |n: usize| {
+            let mut shapes = HEAD.to_string();
+            for k in 0..n {
+                shapes.push_str(&format!(
+                    "ex:S{k} sh:targetNode \"x\" ; sh:pattern \"^y{k}$\" .\n"
+                ));
+            }
+            let data: String = (0..n)
+                .map(|i| format!("<http://example.com/n{i}> <http://example.com/p> \"x\" .\n"))
+                .collect();
+            vec![
+                analysis("file:///w/shapes.ttl", &shapes),
+                analysis("file:///w/data.ttl", &data),
+            ]
+        };
+        let read = |n: usize| {
+            LITERAL_READS.with(|c| c.set(0));
+            let out = run(&job(docs(n), 100_000_000), &|| false).unwrap();
+            assert!(!out.contains_key("file:///w/shapes.ttl"));
+            LITERAL_READS.with(|c| c.get())
+        };
+        let (small, large) = (read(2_000), read(4_000));
+        assert!(small >= 2_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
+    }
+
+    /// The class of S7-13, over the fixture workspaces: with a shape that
+    /// targets the objects of every predicate that has a literal object,
+    /// each result is on a triple that states the literal, in a data
+    /// document, never on the shape. The literals `1` and `true` are
+    /// parameter values of the fixture shapes too.
+    #[test]
+    fn literal_focus_nodes_of_the_fixtures_are_placed_in_data_documents() {
+        use crate::syntax::Node;
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut paths: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            paths.sort();
+            for p in paths {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|e| e == "ttl") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/fixtures");
+        let mut files = Vec::new();
+        walk(&root.join("project"), &mut files);
+        walk(&root.join("workspace"), &mut files);
+        let mut prefixes = PrefixMap::default();
+        let project = std::fs::read_to_string(root.join("project/prefixes.ttl")).unwrap();
+        for p in crate::syntax::parse(&project, &PrefixMap::default(), Syntax::Turtle).prefixes {
+            prefixes.insert(p.name, p.iri.to_string());
+        }
+        let prefixes = Arc::new(prefixes);
+        let mut docs: Vec<(Source, Arc<Analysis>)> = files
+            .iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(f).unwrap();
+                let uri = format!("file://{}", f.display());
+                (
+                    Source::Disk,
+                    Arc::new(Analysis::new(uri, &text, prefixes.clone(), true)),
+                )
+            })
+            .collect();
+        let mut predicates: Vec<Iri> = docs
+            .iter()
+            .flat_map(|d| d.1.parsed.triples.iter())
+            .filter(|t| matches!(t.o, Node::Literal { .. }) && !t.p.starts_with(SH))
+            .map(|t| t.p)
+            .collect();
+        predicates.sort_unstable();
+        predicates.dedup();
+        assert!(predicates.len() >= 5, "{predicates:?}");
+        let targets: Vec<String> = predicates.iter().map(|p| format!("<{p}>")).collect();
+        const SHAPE: &str = "file:///w/literal-shape.ttl";
+        docs.push(analysis(
+            SHAPE,
+            &format!(
+                "{HEAD}ex:Literals sh:targetObjectsOf {} ; sh:nodeKind sh:IRI ; sh:message \"a literal\" .\n",
+                targets.join(" , ")
+            ),
+        ));
+        let out = run(&job(docs.clone(), u64::MAX), &|| false).unwrap();
+        assert!(!out.contains_key(SHAPE), "{:#?}", out[SHAPE]);
+        let mut placed = 0;
+        for (uri, list) in &out {
+            let a = &docs.iter().find(|d| d.1.uri == *uri).unwrap().1;
+            for d in list.iter().filter(|d| d.message == "a literal") {
+                // On the object of a data triple with a literal.
+                let on_literal = a.parsed.triples.iter().any(|t| {
+                    matches!(t.o, Node::Literal { .. })
+                        && !t.p.starts_with(SH)
+                        && a.range(Encoding::Utf16, t.o_span) == d.range
+                });
+                assert!(on_literal, "{uri}: {:?}", d.range);
+                placed += 1;
+            }
+        }
+        assert!(placed >= 20, "{placed}");
+    }
+
     /// A shape triple two files have, or a dataset repeats, is one
     /// constraint: one result, in the file of the first copy.
     #[test]
@@ -1558,6 +1834,37 @@ mod tests {
         assert_eq!(rel.location.uri.as_str(), "file:///w/dump.trig");
     }
 
+    /// A result whose `?value` the query computed is the same result in a
+    /// dataset whose data holds that value as a term: shown once, in the
+    /// shared file.
+    #[test]
+    fn a_computed_value_a_dataset_holds_is_still_the_shared_result() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this\" ] .\n\
+                 ex:T sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) }}\" ] .\n\
+                 ex:U sh:targetNode ex:a ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(IRI(CONCAT(\\\"http://example.com/\\\", ?n)) AS ?value) }}\" ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.ttl",
+            &format!("{HEAD}ex:a ex:p 1, 2, 4 ; ex:name \"alice\" .\n"),
+        );
+        let trig = analysis(
+            "file:///w/g.trig",
+            &format!("{HEAD}ex:g {{ ex:a ex:q 3, \"ALICE\", ex:alice . }}\n"),
+        );
+        assert_eq!(
+            found(vec![shapes, data, trig]),
+            [
+                "file:///w/data.ttl: \"ALICE\" (ex:a) violates SPARQL",
+                "file:///w/data.ttl: 3 (ex:a) violates SPARQL",
+                "file:///w/data.ttl: ex:alice (ex:a) violates SPARQL",
+            ]
+        );
+    }
+
     #[test]
     fn a_dataset_shows_only_the_results_its_data_changes() {
         let shapes = analysis(
@@ -1624,6 +1931,33 @@ mod tests {
             "\"y\" (ex:age of ex:b) is not a valid xsd:integer literal"
         );
         assert_eq!(d[0].range.start.line, 2);
+    }
+
+    /// A shared shape that cannot be compiled is told once, in its file,
+    /// however many datasets reuse the compile.
+    #[test]
+    fn a_shared_compile_failure_is_shown_once() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:P ; sh:pattern \"^\\\\i$\" ; sh:nodeKind sh:IRI .\n"
+            ),
+        );
+        let mut docs = vec![shapes];
+        for d in 0..3 {
+            docs.push(analysis(
+                &format!("file:///w/d{d}.trig"),
+                &format!("{HEAD}ex:g {{ ex:d{d} a ex:P ; ex:q 1 . }}\n"),
+            ));
+        }
+        let out = run(&job(docs, 1000), &|| false).unwrap();
+        let told: Vec<&Diagnostic> = out
+            .values()
+            .flatten()
+            .filter(|d| d.message.contains("sh:pattern"))
+            .collect();
+        assert_eq!(told.len(), 1, "{out:#?}");
+        assert!(out["file:///w/shapes.ttl"].contains(told[0]));
     }
 
     /// A7-2: a dataset that changes a shared node's values two steps away
@@ -1696,6 +2030,91 @@ mod tests {
             messages("file:///w/g.trig"),
             ["ex:age of ex:c: expected at most 0 value(s)"]
         );
+    }
+
+    /// A1/S7/S7-10, B1/S7/B1-S7-4: a value in a message is written as
+    /// Turtle reads it back: a decimal `1` keeps its datatype, and text is
+    /// written as it is, combining marks included.
+    #[test]
+    fn result_messages_write_literals_as_turtle_reads_them() {
+        let doc = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+                 ex:S sh:targetNode ex:x ; sh:property [ sh:path ex:d ; sh:datatype xsd:integer ] .\n\
+                 ex:x ex:d \"1\"^^xsd:decimal .\n\
+                 ex:T sh:targetNode ex:a ; sh:property [ sh:path ex:r ; sh:maxLength 2 ] .\n\
+                 ex:a ex:r \"กำลัง\" .\n"
+            ),
+        );
+        let got = found(vec![doc]);
+        assert_eq!(
+            got,
+            [
+                "file:///w/a.ttl: \"1\"^^xsd:decimal (ex:d of ex:x) is not a valid xsd:integer literal",
+                "file:///w/a.ttl: \"กำลัง\" (ex:r of ex:a) is longer than 2 characters",
+            ]
+        );
+    }
+
+    /// B1/S7/B1-S7-7: a `?value` the query computed is named in the
+    /// message, and two results with different values stay two.
+    #[test]
+    fn a_computed_sparql_value_is_named_in_the_message() {
+        let doc = analysis(
+            "file:///w/a.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this HAVING (COUNT(?x) > 1)\" ] .\n\
+                 ex:T sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) }}\" ] .\n\
+                 ex:a a ex:C ; ex:p \"u\", \"v\", \"w\" ; ex:name \"alice\" .\n"
+            ),
+        );
+        assert_eq!(
+            found(vec![doc]),
+            [
+                "file:///w/a.ttl: \"ALICE\" (ex:a) violates SPARQL",
+                "file:///w/a.ttl: 3 (ex:a) violates SPARQL",
+            ]
+        );
+    }
+
+    /// The class of B1/S7/B1-S7-7 and A1/A4/A4-10: whether the data graph
+    /// also holds a term a query computed changes no message.
+    #[test]
+    fn mentioning_a_computed_term_elsewhere_changes_no_result() {
+        let shapes = format!(
+            "{HEAD}ex:S sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this (COUNT(?x) AS ?value) WHERE {{ $this <http://example.com/p> ?x }} GROUP BY $this HAVING (COUNT(?x) > 1)\" ] .\n\
+             ex:T sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(UCASE(?n) AS ?value) BIND(<http://example.com/made> AS ?iri) }}\" ] .\n\
+             ex:U sh:targetClass ex:C ; sh:sparql [ sh:select \"SELECT $this ?value WHERE {{ $this <http://example.com/name> ?n . BIND(IRI(CONCAT(STR(ex:), ?n)) AS ?value) }}\" ; sh:prefixes ex:P ] .\n\
+             ex:P sh:declare [ sh:prefix \"ex\" ; sh:namespace \"http://example.com/\" ] .\n\
+             ex:a a ex:C ; ex:p \"u\", \"v\", \"w\" ; ex:name \"alice\" .\n"
+        );
+        let base = found(vec![analysis("file:///w/a.ttl", &shapes)]);
+        assert_eq!(base.len(), 3, "{base:?}");
+        let mentioned = format!("{shapes}ex:z ex:q 3, \"ALICE\", ex:alice .\n");
+        assert_eq!(found(vec![analysis("file:///w/a.ttl", &mentioned)]), base);
+    }
+
+    /// A1/S7/S7-14: a target with no query of its own is one failure on
+    /// the shapes, however many datasets are validated.
+    #[test]
+    fn a_target_without_a_query_fails_once_with_datasets() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:TaggedTarget a sh:SPARQLTargetType ; sh:parameter [ sh:path ex:tag ] ;\n  sh:select \"SELECT ?this WHERE {{ ?this <http://example.com/tagged> $tag }}\" .\n\
+                 ex:S a sh:NodeShape ; sh:target [ a ex:TaggedTarget ; ex:tag true ] ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n"
+            ),
+        );
+        let dump = |n: usize| {
+            analysis(
+                &format!("file:///w/dump{n}.trig"),
+                &format!("{HEAD}ex:d{n} ex:tagged true .\n"),
+            )
+        };
+        let got = found(vec![shapes, dump(1), dump(2)]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("file:///w/shapes.ttl: sh:target has no sh:select"));
     }
 
     #[test]
@@ -1808,6 +2227,67 @@ mod tests {
     }
 
     const PERSON_SHAPES: &str = "ex:S a sh:NodeShape ; sh:targetClass ex:P ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:age ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] ;\n  sh:property [ sh:path ex:knows ; sh:class ex:P ] ;\n  sh:property [ sh:path ex:nick ; sh:maxCount 1 ] .\n";
+
+    /// B1/S7/B1-S7-8: a result in a JSON-LD file names IRIs with the
+    /// prefixes the file writes.
+    #[test]
+    fn jsonld_results_name_iris_with_the_documents_prefixes() {
+        let shapes = analysis(
+            "file:///w/shapes.ttl",
+            &format!(
+                "{HEAD}ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:maxCount 1 ] .\n"
+            ),
+        );
+        let data = analysis(
+            "file:///w/data.jsonld",
+            r#"{ "@context": { "ex": "http://example.com/" }, "@id": "ex:b", "@type": "ex:C", "ex:p": [ {"@id": "ex:y"}, 5 ] }"#,
+        );
+        assert_eq!(
+            found(vec![shapes, data]),
+            ["file:///w/data.jsonld: ex:p of ex:b: expected at most 1 value(s)"]
+        );
+    }
+
+    /// The class of B1/S7/B1-S7-8: the same data in Turtle, JSON-LD and
+    /// OWL Functional syntax gets the same message.
+    #[test]
+    fn a_message_reads_the_same_in_every_syntax() {
+        let shapes = || {
+            analysis(
+                "file:///w/shapes.ttl",
+                &format!(
+                    "{HEAD}ex:S sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:maxCount 1 ] , [ sh:path ex:p ; sh:class ex:D ] .\n"
+                ),
+            )
+        };
+        let data = [
+            (
+                "file:///w/data.ttl",
+                "@prefix ex: <http://example.com/> .\nex:b a ex:C ; ex:p ex:y, ex:z .\n",
+            ),
+            (
+                "file:///w/data.jsonld",
+                r#"{ "@context": { "ex": "http://example.com/" }, "@id": "ex:b", "@type": "ex:C", "ex:p": [ {"@id": "ex:y"}, {"@id": "ex:z"} ] }"#,
+            ),
+            (
+                "file:///w/data.ofn",
+                "Prefix(ex:=<http://example.com/>)\nOntology(\nClassAssertion(ex:C ex:b)\nObjectPropertyAssertion(ex:p ex:b ex:y)\nObjectPropertyAssertion(ex:p ex:b ex:z)\n)\n",
+            ),
+        ];
+        let messages: Vec<Vec<String>> = data
+            .iter()
+            .map(|(uri, text)| {
+                found(vec![shapes(), analysis(uri, text)])
+                    .into_iter()
+                    .map(|m| m.trim_start_matches(&format!("{uri}: ")).to_string())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(messages[0].len(), 3, "{messages:?}");
+        assert!(messages[0].iter().all(|m| !m.contains('<')), "{messages:?}");
+        assert_eq!(messages[1], messages[0]);
+        assert_eq!(messages[2], messages[0]);
+    }
 
     #[test]
     fn jsonld_results_on_the_key_value_id_or_brace() {
@@ -2037,6 +2517,189 @@ mod tests {
         assert_eq!(out.len(), 200);
     }
 
+    /// Neon review item 9: the subclasses of the shape classes are found
+    /// once for the shared shapes, not again for each dataset that types a
+    /// node (2,000 subclasses of sh:NodeShape, 200 datasets).
+    #[test]
+    fn the_shape_classes_are_walked_once_for_all_datasets() {
+        let mut shared = format!(
+            "{HEAD}ex:S sh:targetClass ex:P ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .\n"
+        );
+        for k in 0..2000 {
+            shared.push_str(&format!(
+                "ex:K{k} <http://www.w3.org/2000/01/rdf-schema#subClassOf> sh:NodeShape .\n"
+            ));
+        }
+        let mut docs = vec![analysis("file:///w/shared.ttl", &shared)];
+        for d in 0..200 {
+            docs.push(analysis(
+                &format!("file:///w/d{d:03}.trig"),
+                &format!("{HEAD}ex:g{d} {{ ex:d{d} a ex:P . }}\n"),
+            ));
+        }
+        crate::shacl::model::SUBCLASSES_WALKED.with(|c| c.set(0));
+        let out = run(&job(docs, 10_000_000), &|| false).unwrap();
+        assert_eq!(out.len(), 200);
+        let walked = crate::shacl::model::SUBCLASSES_WALKED.with(|c| c.get());
+        assert!(walked <= 4 * 2_001 + 200 * 10, "{walked}");
+    }
+
+    /// The value of test counter `counter` over a run of `docs`.
+    fn counted(
+        counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>,
+        docs: Vec<(Source, Arc<Analysis>)>,
+    ) -> usize {
+        counter.with(|c| c.set(0));
+        run(&job(docs, 100_000_000), &|| false).unwrap();
+        counter.with(|c| c.get())
+    }
+
+    /// S7-12: each dataset compiled every shared shape again: N datasets
+    /// and N node shapes under one root cost N times N shape compiles (a
+    /// compile per dataset: 25 ms for 200, 143 ms for 400). Twice of both,
+    /// at most 2.05 times the shapes compiled. The shapes hang under one
+    /// root: each dataset still visits every root (a follow-up).
+    #[test]
+    fn datasets_do_not_recompile_the_shared_shapes() {
+        let docs = |n: usize| {
+            let mut shapes = format!("{HEAD}ex:R sh:targetClass ex:C .\n");
+            for k in 0..n {
+                shapes.push_str(&format!(
+                    "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:p{k} ; sh:minCount 1 ] .\n"
+                ));
+            }
+            let mut docs = vec![analysis("file:///w/shapes.ttl", &shapes)];
+            for d in 0..n {
+                docs.push(analysis(
+                    &format!("file:///w/d{d:04}.nt"),
+                    &format!("<http://example.com/d{d}> <http://example.com/q> \"x\" .\n"),
+                ));
+            }
+            docs
+        };
+        use crate::shacl::validate::SHAPES_BUILT;
+        let (small, large) = (
+            counted(&SHAPES_BUILT, docs(200)),
+            counted(&SHAPES_BUILT, docs(400)),
+        );
+        assert!(small >= 200, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
+    }
+
+    /// S7-11: each dataset asked every shared document whether it has
+    /// shapes, and the only one that has sorts last: N documents and N
+    /// datasets cost N times N lookups (base: 64 ms for 2,000, 458 ms for
+    /// 4,000). Twice of both, at most 2.05 times the documents asked.
+    #[test]
+    fn datasets_do_not_ask_every_shared_document_for_shapes() {
+        let docs = |n: usize| {
+            let mut docs = vec![analysis(
+                "file:///w/z-shapes.ttl",
+                &format!(
+                    "{HEAD}ex:A sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .\nex:B sh:targetNode ex:b ; sh:nodeKind sh:IRI .\nex:D sh:targetSubjectsOf ex:r ; sh:property [ sh:path ex:r ; sh:maxCount 1 ] .\n"
+                ),
+            )];
+            for i in 0..n {
+                docs.push(analysis(
+                    &format!("file:///w/a{i:05}.ttl"),
+                    &format!("{HEAD}ex:a{i} ex:q {i} .\n"),
+                ));
+                docs.push(analysis(
+                    &format!("file:///w/d{i:05}.nt"),
+                    &format!("<http://example.com/d{i}> <http://example.com/q> \"x\" .\n"),
+                ));
+            }
+            docs
+        };
+        let (small, large) = (
+            counted(&SHAPED_ASKS, docs(2_000)),
+            counted(&SHAPED_ASKS, docs(4_000)),
+        );
+        assert!(small >= 2_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
+    }
+
+    /// The input of the cost oracle at `n`: 20 persons under a recursive
+    /// shape and a custom component (a fixed part: a shape whose reads have
+    /// no bound makes each dataset validate all its focus nodes again), `n`
+    /// documents of items under a bounded shape, `n` datasets that each add
+    /// an item, and a root with `n` nested shapes (compile work that grows,
+    /// which a compile per dataset would make `n` times `n`).
+    fn cost_input(n: usize) -> Vec<(Source, Arc<Analysis>)> {
+        let mut shapes = format!(
+            "{HEAD}ex:Limit a sh:ConstraintComponent ; sh:parameter [ sh:path ex:limit ] ;\n  sh:validator [ sh:ask \"ASK {{ FILTER ($value < $limit) }}\" ] .\n\
+             ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;\n  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;\n  sh:property [ sh:path ex:knows ; sh:node ex:PersonShape ] ;\n  sh:property [ sh:path ex:age ; ex:limit 8 ] .\n\
+             ex:ItemShape a sh:NodeShape ; sh:targetClass ex:Item ;\n  sh:property [ sh:path ex:part ; sh:class ex:Item ] ;\n  sh:property [ sh:path ex:code ; sh:maxCount 1 ] .\n\
+             ex:R sh:targetClass ex:Rare .\n"
+        );
+        // Each nested shape costs a regular expression and a list to
+        // compile; ex:r has no value for them to check.
+        let list: String = (0..50).map(|v| format!(" {v}")).collect();
+        for k in 0..n {
+            shapes.push_str(&format!(
+                "ex:R sh:node ex:N{k} .\nex:N{k} sh:property [ sh:path ex:c{k} ; sh:maxCount 1 ; sh:pattern \"^C{k}[a-z]+$\" ; sh:in ({list} ) ] .\n"
+            ));
+        }
+        let mut persons = format!("{HEAD}ex:r a ex:Rare .\n");
+        for i in 0..20 {
+            persons.push_str(&format!(
+                "ex:p{i} a ex:Person ; ex:name \"P{i}\" ; ex:knows ex:p{} ; ex:age {} .\n",
+                (i + 1) % 20,
+                i % 7
+            ));
+        }
+        let mut docs = vec![
+            analysis("file:///w/shapes.ttl", &shapes),
+            analysis("file:///w/persons.ttl", &persons),
+        ];
+        for i in 0..n {
+            docs.push(analysis(
+                &format!("file:///w/i{i:05}.ttl"),
+                &format!(
+                    "{HEAD}ex:i{i} a ex:Item ; ex:part ex:i{} ; ex:code \"C{i}\" .\n",
+                    (i + 1) % n
+                ),
+            ));
+            docs.push(analysis(
+                &format!("file:///w/d{i:05}.trig"),
+                &format!(
+                    "{HEAD}ex:g{i} {{ ex:j{i} a ex:Item ; ex:part ex:i{i} ; ex:code \"A\" , \"B\" . }}\n"
+                ),
+            ));
+        }
+        docs
+    }
+
+    /// The cost oracle (tickets 04 to 07): the whole run over N documents
+    /// and N datasets, with a recursive shape, a custom component and N
+    /// nested shapes, grows with N: twice the documents, datasets and shapes
+    /// make at most 2.05 times the shape checks and compiles. Each dataset
+    /// has one result of its own, and the shared documents none.
+    #[test]
+    fn a_run_grows_with_the_documents_and_datasets() {
+        let out = run(&job(cost_input(10), 100_000_000), &|| false).unwrap();
+        let shown: Vec<(&String, usize)> = out
+            .iter()
+            .map(|(uri, ds)| (uri, ds.len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(shown.len(), 10, "{out:#?}");
+        assert!(
+            shown
+                .iter()
+                .all(|(uri, n)| uri.ends_with(".trig") && *n == 1),
+            "{out:#?}"
+        );
+        use crate::shacl::validate::{SHAPE_CHECKS, SHAPES_BUILT};
+        let work = |n: usize| {
+            SHAPES_BUILT.with(|c| c.set(0));
+            counted(&SHAPE_CHECKS, cost_input(n)) + SHAPES_BUILT.with(|c| c.get())
+        };
+        let (small, large) = (work(200), work(400));
+        assert!(small >= 400, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
+    }
+
     /// A dataset's focus nodes are found among the nodes it mentions, not by
     /// walking the shared graph's (25,000 instances for each of 200 datasets).
     #[test]
@@ -2046,6 +2709,25 @@ mod tests {
         let out = run(&job(docs, 10_000_000), &|| false).unwrap();
         let looked = crate::shacl::validate::TARGETS_LOOKED_AT.with(|c| c.get()) - before;
         // The shared run walks its 2,000 people; each dataset its few nodes.
+        assert!(looked <= 2000 + 200 * 20, "{looked} nodes looked at");
+        assert_eq!(out.len(), 200);
+    }
+
+    /// The same with `owl:imports` in each dataset: SHACL-SPARQL prefixes
+    /// follow it, but these shapes have no query, so the datasets keep the
+    /// shared compile and their own nodes.
+    #[test]
+    fn a_dataset_that_imports_looks_for_its_targets_among_its_own_nodes() {
+        let mut docs = many_datasets(2000, 200);
+        for (d, doc) in docs.iter_mut().enumerate().skip(1) {
+            let text = format!(
+                "{HEAD}ex:g{d} {{ ex:d{d}a a ex:P ; ex:name \"A\" ; <http://www.w3.org/2002/07/owl#imports> ex:o . ex:d{d}b a ex:P ; ex:name \"B\" . ex:d{d}c a ex:P . }}\n"
+            );
+            *doc = analysis(&doc.1.uri.clone(), &text);
+        }
+        let before = crate::shacl::validate::TARGETS_LOOKED_AT.with(|c| c.get());
+        let out = run(&job(docs, 10_000_000), &|| false).unwrap();
+        let looked = crate::shacl::validate::TARGETS_LOOKED_AT.with(|c| c.get()) - before;
         assert!(looked <= 2000 + 200 * 20, "{looked} nodes looked at");
         assert_eq!(out.len(), 200);
     }

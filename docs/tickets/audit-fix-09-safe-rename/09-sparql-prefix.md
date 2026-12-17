@@ -14,7 +14,7 @@
   external one for which `rename_prefix` always refuses (~:176-192). It
   refuses `PrefixSource::External` with the same message.
 
-**Blocked by:** 05 (same function `prepare_rename`). **Status:** todo.
+**Blocked by:** 05 (same function `prepare_rename`). **Status:** done.
 **Size:** S.
 
 Files: **`src/sparql/features/rename.rs`** (~:21-34 prefix branch, ~:163-232 and tests; PR 07 edits `sparql_term_edits` ~:299-322), `test/sparql-rename.test.mjs`.

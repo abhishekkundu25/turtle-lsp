@@ -120,7 +120,11 @@ mod gates {
             _ => String::new(),
         };
         assert!(d.iter().all(|d| code(d) == CODE), "{:?}", d.last());
-        assert!(d.last().unwrap().message.starts_with("More than"));
+        let more = diagnostics::MAX_SYNTAX_ERRORS;
+        assert_eq!(
+            d.last().unwrap().message,
+            format!("{more} more syntax problems are not shown")
+        );
     }
 
     #[test]
@@ -183,7 +187,8 @@ mod gates {
         // is formatted, coloured or spliced.
         assert!(!crate::features::writes(Syntax::OwlXml));
         assert!(crate::features::completes(Syntax::OwlXml));
-        let got = completion::complete(&a, &k, Encoding::Utf8, Position::new(4, 39));
+        // In the `:A` of an axiom in error: the declaration names it.
+        let got = completion::complete(&a, &k, Encoding::Utf8, Position::new(5, 38));
         let CompletionResponse::List(list) = got else {
             panic!("{got:?}")
         };

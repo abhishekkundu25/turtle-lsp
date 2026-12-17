@@ -12,9 +12,9 @@ say the rest.
 
 | Module | Owns | Called by |
 |---|---|---|
-| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
+| `syntax` | Turtle, TriG, N-Triples and N-Quads lexer and parser; `syntax::names`, the rules for writing an IRI in Turtle, and `Shortener`, which finds the prefix that writes an IRI by looking up its namespace; `syntax::strings`, the rules for reading and writing a Turtle or SPARQL string, and the one writer of a literal in Turtle form; `syntax::sniff`, which syntax a text's start is in; `syntax::lines`, where a line ends | most modules: all but `clock`, `commands`, `diagnose`, `fetch`, `server` and `worker` |
 | `sparql` | SPARQL documents: tokens, structure, checks, formatting; the SPARQL language features in `sparql::features` | `analysis`, `batch`, `diagnose`, `features`, `ide`, `layout`, `query`, `shacl` |
-| `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `features`, `server`, `workspace` |
+| `jsonld` | JSON-LD 1.1: a fault-tolerant JSON parser, context processing, expansion and conversion to the same parse as Turtle | `analysis`, `batch`, `features`, `server`, `workspace` |
 | `rdfxml` | RDF/XML 1.1: a fault-tolerant XML scanner (`rdfxml::xml`), with its limits on what the XML may ask for, and the RDF/XML grammar over it, into the same parse as Turtle with the exact span of every term; the rename planner (`rdfxml::rename`) over the same grammar; the XML cursor (`rdfxml::xml::cursor`), what is open and typed at an offset, and what may come there in RDF/XML (`rdfxml::expected`), for completion | `analysis`, `features` (rename, completion), `imports`; `owx` (the scanner and the cursor) |
 | `ofn` | OWL 2 Functional-Style Syntax: a lexer, the grammar of the OWL 2 specification into a flat tree with the exact span of every construct, read on past each error to the next axiom, the signature table of the constructs' operands, and the W3C mapping of the tree to RDF, which asks a source for each term, into the same parse as Turtle with the exact span of every IRI | `analysis`, `features`, `imports`, `owx` |
 | `owx` | The OWL 2 XML Serialization (OWL/XML): a reader over the `rdfxml` scanner that checks the Recommendation's schema and prose and builds the `ofn` tree, mapped by the `ofn` mapping through a source of its own; what may come at an offset (`owx::expected`), for completion | `analysis`, `features`, `imports` |
@@ -26,8 +26,8 @@ say the rest.
 | `fetch` | Web requests: redirects, the address rule, size, time and request budgets, the cache file layout (not in the browser build) | `imports`, `jsonld` |
 | `features` | Completion, hover, diagnostics, formatting and the other editor features of RDF documents | `batch`, `diagnose`, `extensions`, `ide`, `imports`, `oracle`, `query`, `reasoning`, `server`, `settings`, `sparql`, `workspace` |
 | `diagnose` | The diagnostics composer: one document's diagnostics, the same for the editor and `check` | `batch`, `ide`, `oracle`, `server`, `workspace` |
-| `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation | `extensions`, `features`, `knowledge` |
-| `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`) | `features`, `ide`, `query`, `server` |
+| `shacl` | The shape model, the SHACL vocabulary, SHACL Core and SHACL-SPARQL validation. `shacl::validate::compile` compiles the shapes of a graph once (`Compiled`); a run over TriG and N-Triples datasets compiles the shared graph once, and each dataset reuses that compile unless it adds a shape triple | `extensions`, `features`, `knowledge` |
+| `reasoning` | Reasoning with TurbOWL (`turtle.reasoning.rules`): the base it reads and where each triple is written, the state runs write and hovers read, the reasoning thread, findings as diagnostics, proofs as hover markdown, and TurbOWL's inferred triples for the query graph (`reasoning::infer`), and the project prefixes a run reads (`reasoning::project_prefixes`) | `batch`, `features`, `ide`, `query`, `server` |
 | `rdf` | The union of documents' triples as a graph and as a SPARQL dataset | `analysis`, `features`, `imports`, `query`, `reasoning`, `shacl` |
 | `query` | Running SPARQL queries and rendering the results; with `query.reasoning` on, a query reads one list of documents and external imports, reasons over it (`reasoning::infer`) and queries all its triples and inferred triples without a filter | `batch`, `cli`, `extensions`, the browser engine |
 | `settings` | Client settings and their layers | `batch`, `cli`, `diagnose`, `extensions`, `features`, `ide`, `oracle`, `query`, `reasoning`, `server`, `sparql`, the browser engine |
@@ -71,32 +71,33 @@ Inside the larger modules, these files hold one part each:
 
 | Path | What it holds |
 |---|---|
-| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename; what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics). Symbols are flattened (`SymbolInformation`) here for a client that takes no tree |
+| `src/ide/{navigation,display,edit}.rs` | `ide::Session`'s requests in three groups: navigation and rename (with `Session::verify`, the one exit of every rename: it collects the documents to read again, those the rename edits and, for an edited `prefixes.ttl` or JSON-LD context file, the documents that read a prefix or a context through it, and calls `features::navigation::verified`); what the editor shows (hover, symbols, folding, type hierarchy, semantic tokens, inlay hints, lenses); what it changes and reports (completion, code actions, formatting, diagnostics). Symbols are flattened (`SymbolInformation`) here for a client that takes no tree |
 | `src/ide/plain.rs` | Markdown as plain text, for a client that does not read Markdown: the session removes the marks the hover and completion builders write where it hands their documentation out; the builders write Markdown only |
 | `src/layout/doc.rs` | The token document: the tokens a formatter lays out, and each comment attached to a token |
 | `src/layout/terms.rs` | The triple terms (`Term`, `Obj`, `Po`) and their widths on one line |
 | `src/layout/printer.rs` | `Printer`, which both formatters write through; `Style` holds the two places where their triple layouts differ |
 | `src/syntax/lines.rs` | Where a line ends: at `\n`, at `\r\n` (one break) or at a lone `\r`, as the lexers and `analysis::LineStarts` read it. Every reader that asks which line a byte is on, or where that line starts or ends, asks here: the N-Triples line rule, the sniffer, the formatters' token documents, the folds, quick fixes and error positions |
 | `src/syntax/splice.rs` | The statement splice: the parse after one edit, from the parse before it and the statements around the edit, or a `Fallback` that says why the caller parses in full |
-| `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it |
+| `src/syntax/strings.rs` | Turtle and SPARQL strings: the delimiter (`Quote`), a string's value, the escaping of text for a delimiter, and `StringMap` between value and source offsets. Every edit written into a string goes through it. `literal` is the one writer of a literal in Turtle form, bare only when Turtle reads the bare form back with the same datatype: SHACL messages, query results and completion use it |
 | `src/jsonld/json.rs` | The JSON reader, and the one escape reader that its decoder, `value` and `source_offset` share; `escape` and `quoted` for text written into a JSON string or key; `path_to`, where an offset is (the objects around it, the members it is in, the key or value it is in), the one cursor of the JSON-LD features; `parse_skipping`, a parse that passes the closed objects its reader does not need |
-| `src/features/prefixes.rs` | The prefix scope: which binding governs a prefix at an offset (`Scope::at`, `binding`, `effective`, `used_names`, `Sweep`) for every document kind. Rename, go-to-definition, hover, organise prefixes, the unused-prefix check and completion ask it |
-| `src/shacl/validate/meter.rs` | What a validation spends and where it stops: the `Sink` for results and `Run::poll`, `Run::charge` and `Run::each`, the only loop over a focus node's values |
+| `src/features/prefixes.rs` | The prefix scope: which binding governs a prefix at an offset (`Scope::at`, `binding`, `effective`, `used_names`) for every document kind. A pass over a document or a query keeps one scope (`Sweep`, and `Sweep::query` for a query's `PREFIX` lines), and a scope writes an IRI through its own `Shortener`. `directive_runs` finds the runs of directives of a Turtle-family document, for the imports fold, the `prefixes` symbol and Organise prefixes; `declaration_keyword` says which keyword the document declares with; `vocabulary_name` writes an IRI with a well-known vocabulary's prefix only where no prefix of the document takes that name. Rename, go-to-definition, hover, organise prefixes, the unused-prefix check and completion ask it |
+| `src/shacl/validate/meter.rs` | What a validation spends and where it stops: the `Sink` for results and `Run::poll`, `Run::charge` and `Run::each`, the only loop over a focus node's values. Path steps and the constraints it names spend the validation's one step budget (`Run::spend`); shape checks spend the allowance of the root focus node being validated (`Run::spend_check`, `Budget::checks`), so one costly focus node stops only its root shape |
+| `web/app/shacl.js` | The SHACL status of a Toolbox run, read from the codes of its results: "does not conform" with a `shacl-violation`, else "incomplete" with any of the four codes of what was not checked, else "conforms". The Toolbox page and `web/test/engine.test.mjs` use it |
 | `src/shacl/validate/scope.rs` | The focus nodes of a dataset overlay: the shared nodes its triples reach through each shape's paths, or all of them when a shape cannot be bounded |
 | `src/features/kept.rs` | `Kept`: the findings an open document keeps between edits, for the checks that keep them, and what each update checks again |
 | `src/oracle.rs` | The incremental oracle: a document edited through the workspace must give what a fresh workspace opened on the final text gives (public, hidden from the docs, for the tests) |
 | `src/workspace/{uri,contexts,sparql_files,prefixes,disk,document}.rs` | The workspace in parts: `file:` URIs and the paths they name; the JSON-LD contexts each document asked for and the documents a context change reaches; the SPARQL files under the roots; the prefixes a document gets from the settings and the nearest `prefixes.ttl`; the disk index (the scan of the roots and the files that change on disk); an open document and its analysis through the statement splice |
-| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder; the per-item counts and the sorted walks that diff them; the sources and their update, which records the change set (`Changes`) and moves the described and display generations; the read side, what the index says about an IRI |
+| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder, and `type_kind`, the one table of the kinds a type gives its subject (class, property, concept, shape, ontology), which `Knowledge::term_kind` and every feature that shows a kind read; the per-item counts and the sorted walks that diff them; the sources and their update, which records the change set (`Changes`) and moves the described and display generations; the read side, what the index says about an IRI, and the terms of one namespace or of several in one pass (`terms_in`, `terms_by_namespace`) |
 | `src/knowledge/mirror.rs` | `Mirror`: the one way to copy the index for a thread. The main loop hands over the sources, whose analyses are shared, not copied; the workspace-diagnostics worker keeps one mirror and sets only the sources that changed since it last looked, and the graph request syncs a new one |
 | `src/imports/ntriples.rs` | A fetched RDF/XML, OWL Functional or OWL/XML import as N-Triples text, for the import cache |
 | `src/workspace/kinds.rs` | The file-kind table (`ROWS`): which extensions and file names are RDF (`.ofn` among them, OWL Functional syntax, and `.owx`, OWL/XML), RDF whose syntax its content gives (`.owl`, `.rdf`), SPARQL, catalogs or JSON, and in which letter case |
 | `src/ofn/{lexer,grammar,signature,tree,rdf,expected}.rs` | OWL Functional syntax: the tokens and their spans; the productions, the checks the specification states, and recovery at the next axiom; the signature table (each construct's argument slots, the kind of entity an IRI slot names, which keywords are axioms, the kinds the reserved vocabulary and an `rdf:type` give an IRI), which the grammar and the OWL/XML reader both read; the flat tree in preorder, each node's span and the index past its subtree, and the items not read whole; the mapping to RDF (the operator T of OWL 2 Mapping to RDF Graphs, section 2), with references, statements and definitions, which asks a `Source` (one per syntax) for each term's value, form and span; what completion reads at the cursor (the keywords and the kinds of IRI the grammar takes there, from the tokens before it) and where a new `Prefix( … )` declaration goes, and the slot machine behind it, which `owx::expected` drives with child elements |
 | `src/owx/{reader,source}.rs` | OWL/XML: the reader, one walk over the scanner's events that fills each construct's signature from its child elements, resolves `xml:base` and checks the schema, into the `ofn` tree and the terms it does not hold; the source that answers the mapping from the text and those terms |
 | `src/owx/expected.rs` | What may come at an offset of an OWL/XML text: the element names after a `<` (the root's children in the schema's order, a construct's next operand through the slot machine of `ofn::expected`), or the IRIs of an `IRI`, `abbreviatedIRI` or `datatypeIRI` value or an `IRI` element's text; and where a new `<Prefix>` element goes |
-| `src/rdfxml/xml.rs` | The XML scanner: spans, namespaces, entities and their limits, and the count of every fault (`Scanner::faults`: each error, reported or past the cap, each reference left unexpanded, each element skipped for its depth), which the OWL/XML reader reads to know whether an axiom was read whole |
+| `src/rdfxml/xml.rs` | The XML scanner: spans, namespaces, entities and their limits, and the count of every fault (`Scanner::faults`: each error, reported or past the cap, each reference left unexpanded, each element skipped for its depth), which the OWL/XML reader reads to know whether an axiom was read whole; and the one start-tag scan of completion (`raw_attrs`: each attribute's white space, name and value as written, and how the tag ends), which the XML cursor, `rdfxml::expected` and `owx::expected` read. A test holds `raw_attrs` to `Scanner` |
 | `src/rdfxml/xml/cursor.rs` | The XML cursor, the seam of completion in both XML syntaxes: the elements open at an offset (each with its children closed before it), where the offset is (a name, an attribute value, text, a comment) and the namespaces in scope, read with the scanner up to the construct the offset is in |
 | `src/rdfxml/expected.rs` | What may come at an offset of an RDF/XML text: a node or a property element's name, by the striping of RDF/XML from the root (`rdf:parseType` included), or an `rdf:about`, `rdf:resource` or `rdf:datatype` value; the end tags a new element would take; and where a new `xmlns:p` declaration goes |
-| `src/features/completion/{owx,rdfxml}.rs` | Completion in OWL/XML and RDF/XML, over `owx::expected` and `rdfxml::expected`: the element names (in OWL/XML with snippets), the terms of the slot's kind as full IRIs, `prefix:local` names or qualified names, ranked as Turtle ranks them, and the declaration a term of an undeclared well-known namespace adds |
+| `src/features/completion/{owx,rdfxml}.rs` | Completion in OWL/XML and RDF/XML, over `owx::expected` and `rdfxml::expected`: the element names (in OWL/XML with snippets), the terms of the slot's kind as full IRIs, `prefix:local` names or qualified names, ranked as Turtle ranks them, and the declaration a term of an undeclared well-known namespace adds. A typed IRI value is read as the scanner reads it, a relative reference resolved against the `xml:base` in scope or the document's URL (`completion::rdfxml::Typed`, which both read), and the item keeps the text as typed |
 | `tests.rs` and `review_tests.rs` beside a module | The module's unit tests in a file of their own (`#[cfg(test)] mod tests;`): `src/{knowledge,server,workspace}/tests.rs`, `src/{server,workspace}/review_tests.rs`, `src/workspace/replay_tests.rs` (the replay oracle, below), `src/syntax/parser/{tests,review_tests}.rs`, `src/jsonld/{context,json}/tests.rs`, `src/rdfxml/grammar/tests.rs`, `src/shacl/validate/tests.rs` |
 | `src/shacl/model.rs` | The shapes in a graph, with their paths, targets and parameters |
 | `src/shacl/vocab.rs` | The SHACL, RDF, RDFS and OWL IRIs the SHACL code compares against, interned once |
@@ -113,8 +114,11 @@ Inside the larger modules, these files hold one part each:
 | `src/server/timers.rs` | The server's one-shot timers, keyed by what they are for |
 | `src/server/workspace_diagnostics.rs` | The diagnostics of files that are not open |
 | `src/server/registrations.rs` | Formatting, rename, completion and code actions (only for a client that takes code-action literals): static capabilities, or, for a client that opts in (`registerOutsideRdfXml` in `initializationOptions`, as VS Code does) and registers them itself, registered for a selector that leaves `.owl`, `.rdf`, `.owx` (all three in the editor's XML language) and the `ofn` language (`.ofn`) out; completion's and rename's selectors take all four in |
-| `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason) |
-| `src/features/navigation/owl.rs` | The same for an OWL Functional or OWL/XML document, from the shared parse and the text: the edits at the spans its frontend records for each use (`Parsed::refs`), written by the Functional writer or the OWL/XML one (`navigation/owl/owx.rs`), checked by parsing the edited text again with the same frontend, or why the rename is refused; what a rename started at an offset renames (`owl::at`) |
+| `src/sparql/features/actions.rs` | The code actions of a SPARQL document. `Fixer` is made once per query and request: it keeps what the query's checks flag now and the replacements its lints propose, and offers a fix for a diagnostic only when that finding is still there. The code-action request and `batch::fix_all` both use it. The refactorings (organise prefixes, shorten and expand IRIs) are here too |
+| `src/rdfxml/rename.rs` | The edits that rename an IRI in an RDF/XML document, placed at the spans the grammar records for each use (`grammar::uses`), checked by parsing the edited text again, or why the rename is refused (file, line, reason); `blocked`, whether a broken text may spell the IRI, as written or with its references expanded as the scanner expands them, in time linear in the text; and `kept`, the one comparison of every rename's check: a document read again after a rename says what it said before, triple for triple, under the rename's effect (`Effect::Maps(old, new)`, or `Same` for a prefix, a JSON-LD term or a variable) |
+| `src/features/navigation.rs` | Navigation and rename of RDF documents. `visited`, the one selection of the documents a term rename reads: those that reference the IRI, and those that say it with no reference (RDF/XML, OWL, a JSON-LD datatype or term definition, a statement error recovery skipped, a use with no text, a SHACL shape's query). `verified`, the check of a rename: each document read again with the edits and compared (`rdfxml::rename::kept`, `embedded::query_kept`, `sparql::features::kept_query`); a Turtle or TriG term rename whose edits each turn one token that reads the old IRI into one that reads the new one (`proved_by_tokens`) needs no second parse |
+| `src/jsonld/source.rs` | The JSON-LD source index: every place expansion reads a term (keys, `@type` and `@id` values, map keys, an alias of `@none` as a map key, the `@index` value of a term definition), the definitions and the context strings. Rename, references and highlights read the same uses |
+| `src/features/navigation/owl.rs` | The same for an OWL Functional or OWL/XML document, from the shared parse and the text: the edits at the spans its frontend records for each use (`Parsed::refs`), written by the Functional writer or the OWL/XML one (`navigation/owl/owx.rs`), checked by parsing the edited text again with the same frontend (`rdfxml::rename::kept`), or why the rename is refused; a broken Functional text read as tokens, a broken OWL/XML text as the reader reads it; what a rename started at an offset renames (`owl::at`) |
 
 ## One parse per document version
 
@@ -161,10 +165,12 @@ again with the grammar recording each use (an IRI attribute value with its
 base and entity, `rdf:ID`, an element name with its end tag, a property
 attribute name, with the namespaces in scope), writes each in its form,
 then parses the edited text and requires the same graph with the new IRI
-and no error. Anything else (a use from an entity, character references,
+and no error (`rdfxml::rename::kept`, the comparison every rename's check
+uses). Anything else (a use from an entity, character references,
 an IRI a production implies) refuses the whole rename before anything is
-written. A document with a syntax error or `<!ATTLIST>` defaults is not
-edited at all, and `rdfxml::rename::blocked` makes it refuse any rename
+written. A document with a syntax error, or an `<!ATTLIST>` declaration
+with a default value in its DOCTYPE (the scanner records it; an example in
+a comment does not count), is not edited at all, and `rdfxml::rename::blocked` makes it refuse any rename
 of an IRI its text may spell: the grammar may not read every use there.
 The grammar records an end tag's name as a reference of its element's IRI
 (`Analysis::is_end_tag`), so navigation and rename find it; the checks of
@@ -320,7 +326,12 @@ and in the browser:
   names a document by URI, and the session routes it by kind: RDF documents
   to `features`, SPARQL documents to `sparql::features`. Where one family
   reaches the other's documents, the session composes the answers:
-  references and rename of an RDF term include its uses in SPARQL files. The
+  references and rename of an RDF term include its uses in SPARQL files
+  and in the queries of SHACL shapes. Every rename leaves through
+  `Session::verify`: the documents it edits, and those that read a prefix
+  or a context through one of them, are read again, and the rename is
+  refused, with the file and the line, when one would say something else.
+  The
   server builds a session per request and only decodes the params and
   encodes the answer.
 - **`batch`**: a set of files analysed as one workspace, without the event
@@ -328,7 +339,15 @@ and in the browser:
   load imports as the editor does) back `turtle-lsp check`, `format`,
   `query` and the browser toolbox. `Options` names what a caller reads:
   `check` asks for no formatter verdict, `format` for no diagnostics (and
-  so no imports); the browser asks for both.
+  so no imports); the browser asks for both. `fix_all` applies fixes in
+  rounds. Each round analyses the files again, asks one fixer per document
+  (`quickfix::Fixer`, `sparql::features::actions::Fixer`) for the fixes of
+  the diagnostics the caller keeps, and puts their edits in one
+  `EditTransaction`: a fix goes in whole or waits for the next round, and
+  each changed text is built once. A fix offered again at the place of its
+  diagnostic did not remove it and is not taken again. The run ends when a
+  round takes nothing, or after `MAX_FIX_ROUNDS`, and `FixOutcome::left`
+  counts the fixes still offered.
 - **`server::Embedded`**: the language server driven by its host instead of
   its own loop: the host hands over messages, and calls `tick` when a timer
   is due. The browser editor runs the server this way in a Web Worker; SHACL
@@ -343,11 +362,12 @@ and in the browser:
   `tests/w3c_sparql_eval.rs` checks it against the W3C evaluation tests.
 
 `diagnose::document` composes what a document shows (its own diagnostics,
-then unresolved imports, then SHACL results) for the server, for workspace
-diagnostics and for `batch`, so the editor and `check` cannot disagree
-(`tests/diagnostics_agree.rs`). The one difference is the number of syntax
-errors. The editor and the browser toolbox show the first 1,000 of a
-Turtle-family document and one error that says there are more
+then unresolved imports, then SHACL results, then reasoning findings) for
+the server, for workspace diagnostics and for `batch`, so the editor and
+`check` cannot disagree (`tests/diagnostics_agree.rs`). The one difference
+is the number of syntax problems. The editor and the browser toolbox show
+the first 1,000 of a Turtle-family document and one note that says how
+many more there are, as severe as the most severe one it hides
 (`features::diagnostics::MAX_SYNTAX_ERRORS`); `check` reports all of them.
 An OWL Functional or OWL/XML document has a limit of its own, in its
 frontend: at most 10,000 errors (`ofn::MAX_ERRORS`, which `owx` takes
@@ -369,8 +389,10 @@ was read with prefixes or a context that changed since.
 return nothing.
 
 A `prefixes.ttl` has two states. The saved one is the file's
-(`PrefixEntry`, with its stamp): the closed files read it, and a save or a
-change on disk updates it. The live one is the open buffer's
+(`PrefixEntry`): the closed files read it, and a save or a change on disk
+updates it. Whether an event is a change is told by what the file says,
+not by its modification time and length: two writes within one tick of
+the file system's clock have one stamp. The live one is the open buffer's
 (`Workspace::live_prefixes`, by directory): the open documents below it
 read it as you type. An edit outdates only the open documents whose
 prefixes it changes. The name is `prefixes.ttl` exactly
@@ -424,7 +446,7 @@ that target classes and builds no graph per edit.
 |---|---|---|
 | Diagnostics and lints | `features::diagnostics`, `features::lint`, `features::literals`, `features::shacl_lint` | `sparql::features::diagnostics` |
 | Quick fixes and refactorings | `features::quickfix`, `features::refactor` | `sparql::features::actions` |
-| Completion | `features::completion` (ranking in `completion/ranking.rs`, JSON-LD in `completion/jsonld.rs` over `jsonld::json::path_to`, OWL Functional syntax in `completion/ofn.rs` over `ofn::expected`, OWL/XML in `completion/owx.rs` over `owx::expected`, RDF/XML in `completion/rdfxml.rs` over `rdfxml::expected`) | `sparql::features::completion` |
+| Completion | `features::completion` (the Turtle and TriG slot from one walk of the statement at the cursor, `place_at`, with a level for each open bracket; `finish`, which every syntax's list goes through, drops the reference being typed; ranking in `completion/ranking.rs`, JSON-LD in `completion/jsonld.rs` over `jsonld::json::path_to`, OWL Functional syntax in `completion/ofn.rs` over `ofn::expected`, OWL/XML in `completion/owx.rs` over `owx::expected`, RDF/XML in `completion/rdfxml.rs` over `rdfxml::expected`) | `sparql::features::completion` |
 | Hover, inlay hints | `features::hover`, `features::inlay` | `sparql::features::display` |
 | Navigation, rename | `features::navigation` (JSON-LD in `navigation/jsonld.rs`, OWL Functional syntax and OWL/XML in `navigation/owl.rs`) | `sparql::features::navigation`, `sparql::features::rename` |
 | Formatting | `features::format` over `layout`, `jsonld::format` | `sparql::format` over `layout` |
