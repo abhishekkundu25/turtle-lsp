@@ -208,6 +208,13 @@ released and PR 04 has moved it, or it is closed.
   Reduced input:
   `a_parse_type_on_a_property_element_with_content_is_checked_with_literal`
   in `tests/chaos.rs`. No product change (ecb00524).
+- **CI-size chaos, default seed** (`mutated_turtle_never_panics`,
+  iterations 2271, 9259 and 23111 at `CHAOS_ITERS=30000`): removing an
+  unused prefix line turned the `@prefix` after it into a language tag,
+  as the string before it was one the line end cut (`'s TriG` on a
+  comment's broken line). A regression of ticket 08: a string that is
+  not closed takes no tag (`syntax::lexer::tag_follows`). Reduced input in
+  `a_directive_word_after_a_string_is_a_language_tag`.
 - The request sweep (`every_request_is_answered_on_mutated_documents_*`)
   and the companion edits of the oracle found nothing in a run of
   `CHAOS_ITERS=200000` with the new seed 777017 (20,000 sessions of every

@@ -143,12 +143,18 @@ pub fn tokenize(src: &str) -> Vec<Token> {
 }
 
 /// Whether `@base`, `@prefix` and `@version` after `toks` are language
-/// tags: the last token that is not a comment is a string, and no
+/// tags: the last token that is not a comment is a string that ends with
+/// its quotes (one the line or the text cuts takes no tag), and no
 /// directive follows a string, except the one a `VERSION` directive (with
 /// no dot) names.
 pub(crate) fn tag_follows<'t>(toks: impl DoubleEndedIterator<Item = &'t Token>) -> bool {
+    let cut = [
+        Fault::UnterminatedString as u8,
+        Fault::UnterminatedLongString as u8,
+    ];
     let mut back = toks.rev().filter(|t| t.kind != Kind::Comment);
-    back.next().is_some_and(|t| t.kind == Kind::String)
+    back.next()
+        .is_some_and(|t| t.kind == Kind::String && !cut.contains(&t.error))
         && back.next().is_none_or(|t| t.kind != Kind::SparqlVersion)
 }
 
@@ -695,6 +701,17 @@ mod tests {
             ("\"x\" # a comment\n @base", "@base"),
         ] {
             assert_eq!(kinds(text).last(), Some(&(Kind::LangTag, tag)), "{text}");
+        }
+        // CI chaos (seed 1592590343, turtle iterations 2271, 9259, 23111):
+        // a string the line end cuts takes no tag, so removing a line
+        // between it and a directive leaves the directive one.
+        for text in ["'s TriG\n@prefix xsd: <x> .", "\"x\n @base <x> ."] {
+            assert!(
+                kinds(text)
+                    .iter()
+                    .any(|t| matches!(t.0, Kind::PrefixDirective | Kind::BaseDirective)),
+                "{text:?}"
+            );
         }
         // Anywhere else they are directives, also after the version a
         // `VERSION` directive names.
