@@ -273,8 +273,11 @@ mod tests {
         let mut s = Session::new(&mut ws, Encoding::Utf16, &settings, false);
         let status = Status::Unresolved("not loaded".into());
         let lookup = |iri: &str| (iri == "http://example.org/missing").then_some(&status);
+        // As the resolver says: with no catalog, Fetch can load a web IRI.
+        let fetchable = |iri: &str| iri == "http://example.org/missing";
         let inputs = DiagnosticInputs {
             import_status: &lookup,
+            import_fetchable: &fetchable,
             ..DiagnosticInputs::new(&settings)
         };
         let diagnostics = s.diagnostics(TTL, &inputs).unwrap();
