@@ -102,6 +102,23 @@ describe("editor", () => {
     s.close(uri)
   })
 
+  // B1/S7/B1-S7-9: a duration's seconds have digits on both sides of the point.
+  test("a duration whose seconds lack a digit beside the point is ill typed", async () => {
+    const uri = uriOf(path.join(ws, "duration.ttl"))
+    const text = `@prefix ex: <http://example.org/> .\n@prefix xsd: <${XSD}> .\nex:a ex:d "PT1.S"^^xsd:duration , "PT.5S"^^xsd:duration , "PT1.5S"^^xsd:duration .\n`
+    s.open(uri, text)
+    const diags = invalid(await s.diagnosticsFor(uri))
+    assert.deepEqual(
+      diags.map((d) => [d.message, d.range]),
+      [
+        ["'PT1.S' is not a valid xsd:duration", at(2, 10, 31)],
+        ["'PT.5S' is not a valid xsd:duration", at(2, 34, 55)],
+      ],
+      JSON.stringify(diags),
+    )
+    s.close(uri)
+  })
+
   test("rdf:XMLLiteral that is not well-balanced XML", { todo: "invalid-literal:xml-literal" }, async () => {
     const uri = uriOf(path.join(ws, "xml.ttl"))
     s.open(

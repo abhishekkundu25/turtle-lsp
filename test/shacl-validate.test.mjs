@@ -746,3 +746,67 @@ test("an .owl file's data is validated against the shapes: closed, in workspace 
     await w.end()
   }
 })
+
+// The message oracle (tickets 15, 16 and 19): the same data in Turtle,
+// JSON-LD and OWL Functional syntax gets the same message text for a
+// literal with a combining mark, typed literals and a computed SPARQL value.
+test("a message reads the same in Turtle, JSON-LD and OWL Functional syntax", async () => {
+  const SHAPES = `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+  sh:property [ sh:path ex:label ; sh:in ( "x" ) ] ;
+  sh:property [ sh:path ex:size ; sh:maxInclusive 5 ] ;
+  sh:property [ sh:path ex:code ; sh:datatype xsd:string ] ;
+  sh:sparql [ sh:select "SELECT $this ?value WHERE { $this <http://example.org/label> ?l . BIND (CONCAT(STR(?l), \\"!\\") AS ?value) }" ] .
+`
+  const label = "été"
+  const data = {
+    "data.ttl": `@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:b a ex:C ; ex:label "${label}" ; ex:size "7.50"^^xsd:decimal ; ex:code "A1"^^ex:Code .
+`,
+    "data.jsonld": JSON.stringify({
+      "@context": { ex: "http://example.org/", xsd: "http://www.w3.org/2001/XMLSchema#" },
+      "@id": "ex:b",
+      "@type": "ex:C",
+      "ex:label": label,
+      "ex:size": { "@value": "7.50", "@type": "xsd:decimal" },
+      "ex:code": { "@value": "A1", "@type": "ex:Code" },
+    }),
+    "data.ofn": `Prefix(ex:=<http://example.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(
+ClassAssertion(ex:C ex:b)
+DataPropertyAssertion(ex:label ex:b "${label}")
+DataPropertyAssertion(ex:size ex:b "7.50"^^xsd:decimal)
+DataPropertyAssertion(ex:code ex:b "A1"^^ex:Code)
+)
+`,
+  }
+  const messages = {}
+  for (const [name, text] of Object.entries(data)) {
+    const dir = tempDir("turtle-shacl-message-")
+    fs.writeFileSync(path.join(dir, "shapes.ttl"), SHAPES)
+    fs.writeFileSync(path.join(dir, name), text)
+    const s = await startServer({ cwd: dir, initializationOptions: { diagnostics: { workspace: true } } })
+    try {
+      const uri = uriOf(path.join(dir, name))
+      const found = shacl(await until(s, uri, (d) => shacl(d).length >= 4, 10000))
+      messages[name] = found.map((d) => d.message).sort()
+    } finally {
+      await s.stop()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const turtle = messages["data.ttl"]
+  assert.equal(turtle.length, 4, JSON.stringify(messages, null, 1))
+  const all = turtle.join("\n")
+  // Written as Turtle reads it: the text as it is, a typed literal with its datatype.
+  assert.ok(all.includes(`"${label}"`), all)
+  assert.ok(all.includes(`"${label}!"`), all)
+  assert.ok(all.includes('"A1"^^ex:Code'), all)
+  assert.ok(!all.includes("\\u"), all)
+  assert.deepEqual(messages["data.jsonld"], turtle)
+  assert.deepEqual(messages["data.ofn"], turtle)
+})

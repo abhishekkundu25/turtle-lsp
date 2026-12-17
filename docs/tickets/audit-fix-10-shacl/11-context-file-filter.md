@@ -13,7 +13,7 @@ it. (`DiagnosticInputs::new` already exists; the plan's "one constructor"
 is not the fault.)
 
 **Blocked by:** none. Builds on PR 08 (tickets 01-03 edit `fix_all_in`
-and other functions of `batch.rs`). **Status:** todo. **Size:** S (about
+and other functions of `batch.rs`). **Status:** done. **Size:** S (about
 8 lines).
 
 Files: `src/diagnose.rs` (`compose` ~:98-139), **`src/batch.rs`** (`analyse_in` ~:278-292), **`test/cli.test.mjs`**.

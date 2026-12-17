@@ -31,7 +31,7 @@ g.list(o)`, ~:648), a one-member or cyclic path as a sequence
   Otherwise `Path::Invalid`, which is already a `FailureKind::Path`; the
   message at ~:610-612 names the three new reasons.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (about 150 changed
+**Blocked by:** none. **Status:** done. **Size:** M (about 150 changed
 lines; the `Pattern` special case goes).
 
 Files: **`src/shacl/validate.rs`** (`number` ~:530-533, `Compiler::build` ~:645-726, `qualified` ~:879 one call), `src/shacl/model.rs` (~:221-324), **`src/shacl/literal.rs`** (visibility of `integer` only), **`src/shacl/validate/tests.rs`**.

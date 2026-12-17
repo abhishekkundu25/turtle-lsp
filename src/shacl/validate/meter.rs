@@ -108,9 +108,16 @@ impl<'o> Sink<'o> {
 }
 
 impl Run<'_, '_, '_> {
-    /// Whether validation must stop: cancelled, or out of steps.
+    /// Whether validation must stop: cancelled, out of steps, or the root
+    /// focus node out of shape checks.
     pub(super) fn halted(&self) -> bool {
-        self.stopped || self.exhausted
+        self.halt
+    }
+
+    /// `cancel` said so: everything stops.
+    pub(super) fn stop(&mut self) {
+        self.stopped = true;
+        self.halt = true;
     }
 
     /// Counts `n` units of work toward the next poll of the cancel check.
@@ -119,7 +126,7 @@ impl Run<'_, '_, '_> {
         if self.since_poll >= POLL_EVERY {
             self.since_poll = 0;
             if (self.cancel)() {
-                self.stopped = true;
+                self.stop();
             }
         }
     }
@@ -138,13 +145,38 @@ impl Run<'_, '_, '_> {
         self.poll(n);
         if self.steps == 0 && !self.exhausted {
             self.exhausted = true;
+            self.halt = true;
             let node = self.shapes[at as usize].node;
             self.fail_with(
                 node,
                 None,
                 format!(
-                    "validation took more than {} steps (of property paths and shape checks), the limit for one validation: this shape and the ones after it are not fully validated",
+                    "validation took more than {} steps (of property paths and constraints), the limit for one validation: this shape and the ones after it are not fully validated",
                     self.budget.steps
+                ),
+                FailureKind::Cut,
+            );
+        }
+    }
+
+    /// Counts one shape check of the root focus node being validated, and
+    /// polls; once its allowance is spent that focus node is cut, with a
+    /// failure on its root shape. Shape-valued constraints that check a
+    /// shape directly (`sh:property`) keep no answer, so checks can grow
+    /// exponentially without a path step.
+    pub(super) fn spend_check(&mut self) {
+        self.checks = self.checks.saturating_sub(1);
+        self.poll(1);
+        if self.checks == 0 && !self.cut {
+            self.cut = true;
+            self.halt = true;
+            let node = self.shapes[self.root as usize].node;
+            self.fail_with(
+                node,
+                None,
+                format!(
+                    "validating one focus node took more than {} shape checks (sh:node, sh:property, sh:and ... through the data), the limit for one focus node: this shape is not fully validated",
+                    self.budget.checks
                 ),
                 FailureKind::Cut,
             );

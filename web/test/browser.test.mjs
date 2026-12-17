@@ -170,6 +170,41 @@ test("the SHACL tab follows the shapes in the input", async () => {
   }
 })
 
+// The class of B2/T10/b2-T10-1: a shape the run could not check makes the
+// tab say "Incomplete", never "conforms", for each such code a page can
+// reach; a violation beside it shows both.
+test("the SHACL tab says validation is incomplete when a shape could not be checked", async () => {
+  const shape = (property) =>
+    `@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:S> a sh:NodeShape; sh:targetNode <urn:s>; sh:property [ ${property} ] .\n`
+  const cases = [
+    { code: "shacl-invalid-path", text: shape('sh:path "bad"; sh:minCount 1') },
+    { code: "shacl-failure", text: shape('sh:path <urn:p>; sh:pattern "("') },
+    { code: "shacl-invalid-path", text: shape('sh:path "bad"; sh:minCount 1') + "<urn:T> a sh:NodeShape; sh:targetNode <urn:s>; sh:property [ sh:path <urn:q>; sh:minCount 1 ] .\n", violation: true },
+  ]
+  for (const { code, text, violation } of cases) {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole("combobox", { name: "Sample input" }).selectOption("queries")
+      await settled(page)
+      await page.getByRole("button", { name: "Paste" }).click()
+      await page.getByRole("textbox", { name: "Pasted text" }).fill(text)
+      await page.getByRole("button", { name: "Add to input" }).click()
+      await settled(page)
+      await tab(page, "SHACL").click()
+      const body = page.locator("#tool")
+      await body.getByText(/^Incomplete: 1 shape could not be checked$/).waitFor()
+      assert.ok((await body.locator(".code", { hasText: code }).count()) > 0, code)
+      assert.equal(await body.getByText("The data conforms to the shapes.").count(), 0, code)
+      assert.notEqual((await tab(page, "SHACL").locator(".count").textContent()).trim(), "✓", code)
+      assert.equal(await body.getByText(/^\d+ violations?$/).count(), violation ? 1 : 0, code)
+      if (violation) assert.equal(await body.locator(".code", { hasText: "shacl-violation" }).count(), 1)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  }
+})
+
 test("SPARQL shows the query's problems and fixes, and its formatted text", async () => {
   const { page, close } = await open()
   try {

@@ -15,8 +15,9 @@ use crate::features::embedded::{self, Lit, Queries};
 use crate::knowledge::Knowledge;
 use crate::shacl::sparql::{Role, restrictions};
 use crate::shacl::vocab;
+use crate::sparql::lexer::{self, Token, TokenKind};
+use crate::sparql::spargebra_input::text_for_spargebra;
 use crate::sparql::validate::{self, ErrorAt, ErrorKind};
-use crate::sparql::{lexer, spargebra_input::text_for_spargebra};
 use crate::syntax::{Node, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use spargebra::{Query, SparqlParser};
@@ -68,7 +69,7 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
         };
         let value = lit.value;
         let mut parser = SparqlParser::new();
-        for (name, ns) in qs.prefixes(&t.s) {
+        for (name, ns) in qs.prefixes(&t.s, t.o_span.start) {
             if let Ok(next) = parser.clone().with_prefix(&name, &ns) {
                 parser = next;
             }
@@ -110,7 +111,7 @@ pub(super) fn lint(a: &Analysis, k: &Knowledge, out: &mut Vec<Finding>) {
             }
             Role::PreBound(vars)
         };
-        unsupported(&lit, &query, &role, out);
+        unsupported(&lit, &tokens, &query, &role, out);
     }
 }
 
@@ -159,12 +160,22 @@ fn syntax_error(lit: &Lit, parser: SparqlParser, out: &mut Vec<Finding>) {
     push(out, span, SYNTAX, format!("SPARQL syntax error{what}"));
 }
 
-fn unsupported(lit: &Lit, q: &Query, role: &Role, out: &mut Vec<Finding>) {
+/// The constructs the restrictions forbid, each on its keyword token (on
+/// the literal when none is found).
+fn unsupported(lit: &Lit, tokens: &[Token], q: &Query, role: &Role, out: &mut Vec<Finding>) {
     let f = restrictions(q, role);
-    let select = matches!(q, Query::Select { .. });
     let v = lit.value;
-    let at_word =
-        |w: &str, nth: usize| find_word(v, w, nth).map_or(lit.span, |s| lit.span(s, s + w.len()));
+    let code: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| t.kind != TokenKind::Comment)
+        .collect();
+    let is = |t: &Token, w: &str| t.kind == TokenKind::Keyword && t.text(v).eq_ignore_ascii_case(w);
+    let on = |from: &Token, to: &Token| lit.span(from.span.start as usize, to.span.end as usize);
+    let at_word = |w: &str| {
+        code.iter()
+            .find(|t| is(t, w))
+            .map_or(lit.span, |t| on(t, t))
+    };
     for (on, word) in [
         (f.minus, "MINUS"),
         (f.values, "VALUES"),
@@ -173,7 +184,7 @@ fn unsupported(lit: &Lit, q: &Query, role: &Role, out: &mut Vec<Finding>) {
         if on {
             push(
                 out,
-                at_word(word, 0),
+                at_word(word),
                 UNSUPPORTED,
                 format!("SHACL-SPARQL does not allow {word} in a query with pre-bound variables"),
             );
@@ -182,13 +193,16 @@ fn unsupported(lit: &Lit, q: &Query, role: &Role, out: &mut Vec<Finding>) {
     if f.lateral {
         push(
             out,
-            at_word("LATERAL", 0),
+            at_word("LATERAL"),
             UNSUPPORTED,
             "LATERAL is not standard SPARQL".to_owned(),
         );
     }
     for var in &f.assigned {
-        let span = find_assignment(v, var).map_or(lit.span, |(s, e)| lit.span(s, e));
+        let span = code
+            .windows(2)
+            .find(|w| is(w[0], "AS") && w[1].kind == TokenKind::Var && &w[1].text(v)[1..] == var)
+            .map_or(lit.span, |w| on(w[0], w[1]));
         push(
             out,
             span,
@@ -196,70 +210,59 @@ fn unsupported(lit: &Lit, q: &Query, role: &Role, out: &mut Vec<Finding>) {
             format!("SHACL-SPARQL does not allow assigning the pre-bound variable ?{var} with AS"),
         );
     }
-    for (n, var) in f.dropped {
-        let at = find_word(v, "SELECT", n + usize::from(select));
+    if f.dropped.is_empty() {
+        return;
+    }
+    let Role::PreBound(vars) = role else {
+        return;
+    };
+    // Each subquery's SELECT: every one but a SELECT query's own.
+    let own = usize::from(matches!(q, Query::Select { .. }));
+    let selects = code.iter().enumerate().filter(|(_, t)| is(t, "SELECT"));
+    for (i, select) in selects.skip(own) {
         // `SELECT *` returns the pre-bound variables once they are bound.
-        if at.is_some_and(|i| selects_all(&v[i + 6..])) {
+        let Some(returned) = projection(v, &code[i + 1..]) else {
             continue;
-        }
-        push(
-            out,
-            at.map_or(lit.span, |s| lit.span(s, s + 6)),
-            UNSUPPORTED,
-            format!("A subquery must return the pre-bound variable ?{var}"),
-        );
-    }
-}
-
-/// Whether the text after a `SELECT` keyword projects `*`.
-fn selects_all(rest: &str) -> bool {
-    let mut rest = rest.trim_start();
-    for m in ["DISTINCT", "REDUCED"] {
-        if rest
-            .get(..m.len())
-            .is_some_and(|x| x.eq_ignore_ascii_case(m))
+        };
+        let required = vars
+            .iter()
+            .filter(|x| *x != "shapesGraph" && *x != "currentShape");
+        if let Some(var) = required
+            .into_iter()
+            .find(|x| !returned.contains(&x.as_str()))
         {
-            rest = rest[m.len()..].trim_start();
+            push(
+                out,
+                on(select, select),
+                UNSUPPORTED,
+                format!("A subquery must return the pre-bound variable ?{var}"),
+            );
         }
     }
-    rest.starts_with('*')
 }
 
-fn is_word(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'?' | b'$' | b'-')
-}
-
-/// Byte offset of the `nth` occurrence of keyword `w` in `q`, as a whole word.
-fn find_word(q: &str, w: &str, nth: usize) -> Option<usize> {
-    let b = q.as_bytes();
-    let mut seen = 0;
-    (0..b.len().saturating_sub(w.len() - 1)).find(|&i| {
-        let hit = b[i..i + w.len()].eq_ignore_ascii_case(w.as_bytes())
-            && (i == 0 || !is_word(b[i - 1]))
-            && b.get(i + w.len()).is_none_or(|&c| !is_word(c));
-        if hit {
-            seen += 1;
+/// The names of the variables a SELECT returns, read from the tokens after
+/// its keyword (comments left out); None for `SELECT *`.
+fn projection<'v>(v: &'v str, after: &[&Token]) -> Option<Vec<&'v str>> {
+    let mut names = Vec::new();
+    let (mut depth, mut named) = (0usize, false);
+    for t in after {
+        let text = t.text(v);
+        match t.kind {
+            TokenKind::Keyword if text.eq_ignore_ascii_case("AS") => named = true,
+            TokenKind::Keyword if depth == 0 && text.eq_ignore_ascii_case("WHERE") => break,
+            TokenKind::Punct if text == "{" && depth == 0 => break,
+            TokenKind::Punct if text == "*" && depth == 0 => return None,
+            TokenKind::Punct if text == "(" => depth += 1,
+            TokenKind::Punct if text == ")" => depth = depth.saturating_sub(1),
+            TokenKind::Var if depth == 0 || named => {
+                names.push(&text[1..]);
+                named = false;
+            }
+            _ => {}
         }
-        hit && seen == nth + 1
-    })
-}
-
-/// The `AS ?var` that assigns `var`.
-fn find_assignment(q: &str, var: &str) -> Option<(usize, usize)> {
-    let b = q.as_bytes();
-    let mut nth = 0;
-    while let Some(i) = find_word(q, "AS", nth) {
-        let rest = &q[i + 2..];
-        let j = i + 2 + (rest.len() - rest.trim_start().len());
-        if matches!(b.get(j), Some(b'?' | b'$'))
-            && q[j + 1..].starts_with(var)
-            && b.get(j + 1 + var.len()).is_none_or(|&c| !is_word(c))
-        {
-            return Some((i, j + 1 + var.len()));
-        }
-        nth += 1;
     }
-    None
+    Some(names)
 }
 
 #[cfg(test)]
@@ -470,6 +473,85 @@ mod tests {
         );
         let q = "\"\"\"SELECT $this WHERE { { SELECT $this WHERE { $this ?b ?c } } }\"\"\"";
         assert_eq!(findings(&constraint(q)), vec![]);
+    }
+
+    /// The class of A1/S7/S7-4 and A1/S7/S7-6: words of SPARQL in a
+    /// comment or a string of a query change neither the validation's
+    /// results nor the lint's findings, nor where a finding is.
+    #[test]
+    fn text_in_comments_and_strings_changes_nothing() {
+        use crate::rdf::graph::Graph;
+        use crate::shacl::validate_report;
+        // Each query, with `HOLE` where the words go.
+        let queries = [
+            "SELECT $this ?value WHERE { $this $PATH ?value . HOLE FILTER (?value > 1) }",
+            "SELECT $this ?value WHERE { $this ?PATH ?value . HOLE }",
+            "SELECT $this WHERE { { SELECT ?a WHERE { ?a ?b ?c } } HOLE FILTER EXISTS { SELECT $this WHERE { $this ?p ?o } } }",
+            "SELECT $this WHERE { $this ex:p ?o . HOLE MINUS { $this ex:q ?o } }",
+            "SELECT $this WHERE { BIND (1 AS $this) HOLE }",
+            "SELECT $this ?value WHERE { $this ex:p ?value . HOLE }",
+        ];
+        let words = [
+            "$PATH", "?PATH", "SELECT", "MINUS", "VALUES", "AS ?x", "AS $this", "SERVICE",
+        ];
+        let run = |query: &str, fill: &str| {
+            let before = &query[..query.find("HOLE").unwrap()];
+            let query = query.replace("HOLE", fill);
+            let text = format!(
+                "{HEAD}ex:S a sh:NodeShape ; sh:targetNode ex:x ;\n  sh:property [ sh:path ex:p ; sh:sparql [ sh:prefixes ex: ;\n    sh:select \"\"\"{query}\"\"\" ] ] .\n\
+                 ex:x ex:p 1, 2 ; ex:q 3 .\n"
+            );
+            let a = analysis("file:///w/shapes.ttl", &text);
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            let hole = text.find(before).unwrap() + before.len();
+            let found: Vec<_> = shacl_lint(&a, &k)
+                .into_iter()
+                .filter(|f| f.code.starts_with("shacl-sparql"))
+                .map(|f| {
+                    (
+                        f.code,
+                        f.span.start as usize,
+                        f.span.end as usize,
+                        f.message,
+                    )
+                })
+                .collect();
+            let g = Graph::new(&[&a.parsed.triples]);
+            let r = validate_report(&g, &|| false, None, |_| true, crate::clock::elapsed).unwrap();
+            let mut results: Vec<String> = r
+                .results
+                .iter()
+                .map(|r| format!("{:?} {:?}", g.term(r.focus), r.value.map(|v| g.term(v))))
+                .chain(r.failures.iter().map(|f| f.message.clone()))
+                .collect();
+            results.sort();
+            (text, hole, found, results)
+        };
+        for query in queries {
+            for word in words {
+                for (with, without) in [
+                    (format!("# {word}\n"), "# \n".to_string()),
+                    (
+                        format!("FILTER (STR($this) != \"{word}\")"),
+                        "FILTER (STR($this) != \"\")".to_string(),
+                    ),
+                ] {
+                    let (_, hole, plain, plain_results) = run(query, &without);
+                    let (text, _, found, results) = run(query, &with);
+                    let shift = with.len() - without.len();
+                    let moved: Vec<_> = found
+                        .into_iter()
+                        .map(|(c, s, e, m)| {
+                            let back = |o: usize| if o > hole { o - shift } else { o };
+                            (c, back(s), back(e), m)
+                        })
+                        .collect();
+                    assert_eq!(moved, plain, "{text}");
+                    assert_eq!(results, plain_results, "{text}");
+                }
+            }
+        }
     }
 
     #[test]

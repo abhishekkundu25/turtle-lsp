@@ -83,7 +83,7 @@ test("check: every syntax error is reported, past the editor's 1,000 (text, --fo
   const json = JSON.parse(run(ws, ["check", "--format", "json"]).out)
   const problems = json.files[0].diagnostics
   assert.equal(problems.length, 1500)
-  assert.ok(problems.every((p) => p.code === "syntax" && !p.message.startsWith("More than")))
+  assert.ok(problems.every((p) => p.code === "syntax" && !p.message.endsWith("not shown")))
   assert.deepEqual(problems[1499].range.start.line, 1500)
 })
 
@@ -126,6 +126,22 @@ test("check: a SHACL violation is reported at the triple's line", (t) => {
   assert.match(w.lines[0], /^data\/people\.ttl:4:1: warning\[shacl-violation\]/)
 })
 
+test("check: a violation on a literal focus node fails the data file", (t) => {
+  // A literal has no description, so its result went to the constraint in
+  // the shapes file: `check` of the data files showed nothing and passed.
+  const ws = workspace(t, {
+    "prefixes.ttl": PREFIXES,
+    "shapes.ttl": 'ex:CodeShape a sh:NodeShape ;\n    sh:targetObjectsOf ex:code ;\n    sh:pattern "^[a-z]+$" .\n',
+    "data.ttl": 'ex:a ex:code "ok" , "BAD1" .\n',
+    "d.nt": '<http://example.org/b> <http://example.org/code> "BAD2" .\n',
+  })
+  const r = run(ws, ["check", "--select", "shacl-violation", "data.ttl", "d.nt"])
+  assert.equal(r.code, 1, r.out)
+  assert.equal(r.lines.length, 2, r.out)
+  assert.match(r.lines.find((l) => l.startsWith("data.ttl")), /^data\.ttl:1:21: error\[shacl-violation\] .*BAD1/)
+  assert.match(r.lines.find((l) => l.startsWith("d.nt")), /^d\.nt:1:50: error\[shacl-violation\] .*BAD2/)
+})
+
 test("check: a TriG dataset that mentions a violating node does not repeat its violations", (t) => {
   const ex = "@prefix ex: <http://example.org/> .\n"
   const sparql = `ex:PersonShape sh:sparql [ sh:message "no ex:bad" ; sh:select "SELECT $this ?value WHERE { $this <http://example.org/bad> ?value }" ] .\n`
@@ -164,6 +180,52 @@ test("check: one file is checked with the workspace's prefixes and shapes as con
   // --root names the root explicitly.
   const s = run(ws, ["check", "--root", ws, "data/people.ttl"], { cwd: ws })
   assert.match(s.lines[0], /^data\/people\.ttl:4:1: error\[shacl-violation\]/)
+})
+
+test("check: reasoning findings are reported when reasoning.diagnostics is on", (t) => {
+  const cats = `@prefix ex: <http://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+ex:Cat a owl:Class ; owl:disjointWith ex:Dog .
+ex:Dog a owl:Class .
+ex:tom a ex:Cat, ex:Dog .
+`
+  const ws = workspace(t, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "turtle-lsp.json": JSON.stringify({ reasoning: { rules: "default", diagnostics: true } }),
+    "cats.ttl": cats,
+  })
+  const r = run(ws, ["check"])
+  assert.equal(r.code, 1, r.out + r.err)
+  assert.equal(r.lines.length, 1, r.out)
+  assert.match(r.lines[0], /^cats\.ttl:5:1: error\[turbowl\/cax-dw\] /)
+  const selected = run(ws, ["check", "--select", "turbowl/cax-dw"])
+  assert.equal(selected.code, 1, selected.err)
+  assert.deepEqual(selected.lines, r.lines)
+  // A run cut by its size limit says so once, as a warning no severity
+  // filter hides, as a skipped SHACL run does.
+  fs.writeFileSync(path.join(ws, "turtle-lsp.json"), JSON.stringify({ reasoning: { rules: "default", diagnostics: true, maxTriples: 1 } }))
+  const cut = run(ws, ["check", "--min-severity", "error"])
+  assert.equal(cut.code, 0, cut.err)
+  assert.equal(cut.lines.length, 1, cut.out)
+  assert.match(cut.lines[0], /^cats\.ttl:\d+:\d+: warning\[reasoning-skipped\] Reasoning skipped/)
+  assert.equal(run(ws, ["check", "--max-warnings", "0"]).code, 1)
+  // Reasoning off: nothing from it.
+  fs.writeFileSync(path.join(ws, "turtle-lsp.json"), "{}")
+  assert.deepEqual(run(ws, ["check"]).lines, [])
+})
+
+test("check: a context file's skipped SHACL run respects lint.ignore", (t) => {
+  const ws = workspace(t, {
+    ".git/HEAD": "ref: refs/heads/main\n",
+    "turtle-lsp.json": JSON.stringify({ shacl: { maxTriples: 1 }, lint: { ignore: ["shacl-skipped"] } }),
+    "shapes.ttl": "<http://example.org/S> a <http://www.w3.org/ns/shacl#NodeShape> .\n",
+    "data.ttl": "<http://example.org/x> a <http://example.org/C> .\n",
+  })
+  const all = run(ws, ["check", "--format", "json", "--max-warnings", "0", "."])
+  assert.equal(all.code, 0, all.out)
+  const one = run(ws, ["check", "--format", "json", "--max-warnings", "0", "data.ttl"])
+  assert.doesNotMatch(one.out, /shacl-skipped/)
+  assert.equal(one.code, 0, one.out)
 })
 
 test("check: a folder check skips hidden folders, as the editor's indexing does; a file named in one is checked", (t) => {

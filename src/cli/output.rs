@@ -489,6 +489,12 @@ pub(crate) const CODES: &[(&str, &str)] = &[
     ),
     ("shacl-skipped", "SHACL validation was skipped"),
     (
+        "reasoning-skipped",
+        "Reasoning was skipped or stopped at its limit",
+    ),
+    ("turbowl/more", "More reasoning findings than a file shows"),
+    ("turbowl/internal", "Reasoning failed"),
+    (
         "shacl-sparql-timeout",
         "A SHACL-SPARQL query ran out of time",
     ),
@@ -540,9 +546,10 @@ pub(crate) const IO_CODE: &str = "io";
 /// A file that is not UTF-8 (`check` reports it; exit 2).
 pub(crate) const ENCODING_CODE: &str = "encoding";
 
-/// Whether `code` is one turtle-lsp reports.
+/// Whether `code` is one turtle-lsp reports: one of [`CODES`], or a
+/// reasoning finding's (`turbowl/` and its rule).
 pub(crate) fn is_known_code(code: &str) -> bool {
-    CODES.iter().any(|(c, _)| *c == code)
+    CODES.iter().any(|(c, _)| *c == code) || code.starts_with("turbowl/")
 }
 
 /// The known codes, comma separated, for a message.
@@ -1103,6 +1110,7 @@ mod tests {
         assert!(is_known_code("syntax") && is_known_code("shacl-violation"));
         assert!(is_known_code(IO_CODE) && is_known_code(ENCODING_CODE));
         assert!(!is_known_code("sintax"));
+        assert!(is_known_code("turbowl/cax-dw") && is_known_code("reasoning-skipped"));
         assert_eq!(rule_description("other"), "turtle-lsp other");
     }
 

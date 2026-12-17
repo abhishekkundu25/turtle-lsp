@@ -6,7 +6,7 @@
 //! the parser recorded.
 //!
 //! A node counts as a shape when it is typed `sh:NodeShape` /
-//! `sh:PropertyShape`, has a target (a Core one or a SHACL-SPARQL
+//! `sh:PropertyShape` (or a subclass of one: a SHACL instance), has a target (a Core one or a SHACL-SPARQL
 //! `sh:target`) or `sh:path`, or is the value of a shape-expecting parameter
 //! (`sh:property`, `sh:node`, `sh:qualifiedValueShape`, `sh:not`, members of
 //! `sh:and` / `sh:or` / `sh:xone`). IRIs count only when these triples
@@ -33,7 +33,9 @@ pub enum Path {
     ZeroOrMore(Box<Path>),
     OneOrMore(Box<Path>),
     ZeroOrOne(Box<Path>),
-    /// Not a well-formed path (a literal, an unknown blank node, too deep).
+    /// Not a well-formed path (a literal, an unknown blank node, a list of
+    /// fewer than two members or one that does not end, two operators on
+    /// one node, too deep).
     Invalid,
 }
 
@@ -52,6 +54,9 @@ pub(crate) struct Shape {
     pub(crate) kind: ShapeKind,
     pub(crate) typed_node_shape: bool,
     pub(crate) typed_property_shape: bool,
+    /// The `rdf:type` triples that say so, each with whether its class is
+    /// a property shape class.
+    pub(crate) typed: Vec<(u32, bool)>,
     /// The first `sh:property` triple with this shape as value.
     pub(crate) via_property: Option<u32>,
     /// The value of some `sh:node` (so a node shape).
@@ -106,8 +111,10 @@ impl Shapes {
         let mut made: Vec<(u32, u32, Id)> = Vec::new();
         let mut via_property: FxHashMap<Id, u32> = FxHashMap::default();
         let mut via_node: FxHashSet<Id> = FxHashSet::default();
-        for class in [v.node_shape, v.property_shape] {
-            for (i, t) in g.iri(class).into_iter().flat_map(|c| g.incoming(c)) {
+        let node_classes = subclasses(g, v.node_shape);
+        let property_classes = subclasses(g, v.property_shape);
+        for &class in node_classes.iter().chain(&property_classes) {
+            for (i, t) in g.incoming(class) {
                 if t.p == v.rdf_type && is_node(g, t.s) {
                     made.push((i, 0, t.s));
                 }
@@ -175,6 +182,7 @@ impl Shapes {
                 kind: ShapeKind::Node,
                 typed_node_shape: false,
                 typed_property_shape: false,
+                typed: Vec::new(),
                 via_property: via_property.get(&node).copied(),
                 via_node: via_node.contains(&node),
                 path: None,
@@ -182,17 +190,18 @@ impl Shapes {
                 sparql_targets: Vec::new(),
                 params: Vec::new(),
             };
-            // A shape triple two documents have is one parameter: the
-            // first copy's ([`Graph::is_repeat`]).
-            for (i, t) in g.out(node).filter(|t| !g.is_repeat(t.0)) {
+            for (i, t) in g.out(node) {
                 if t.p == v.rdf_type {
-                    if let Some(o) = g.as_iri(t.o) {
-                        shape.typed_node_shape |= o == v.node_shape;
-                        shape.typed_property_shape |= o == v.property_shape;
+                    for (classes, property) in [(&node_classes, false), (&property_classes, true)] {
+                        if classes.contains(&t.o) {
+                            shape.typed.push((i, property));
+                        }
                     }
                     continue;
                 }
-                if !shacl(&t.p) {
+                // A shape triple two documents have is one parameter: the
+                // first copy's ([`Graph::is_repeat`]).
+                if !shacl(&t.p) || g.is_repeat(i) {
                     continue;
                 }
                 shape.params.push(i);
@@ -204,6 +213,8 @@ impl Shapes {
                     shape.sparql_targets.push(i);
                 }
             }
+            shape.typed_node_shape = shape.typed.iter().any(|t| !t.1);
+            shape.typed_property_shape = shape.typed.iter().any(|t| t.1);
             if shape.path.is_some() || shape.typed_property_shape || shape.via_property.is_some() {
                 shape.kind = ShapeKind::Property;
             }
@@ -218,15 +229,56 @@ impl Shapes {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Classes [`subclasses`] looked at.
+    pub(crate) static SUBCLASSES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `class` and its subclasses in `g` (`rdfs:subClassOf*`, backwards), in the
+/// order a walk from `class` meets them: the classes whose instances are
+/// SHACL instances of `class`. None when `g` does not name `class`.
+pub(crate) fn subclasses(g: &Graph, class: Iri) -> Vec<Id> {
+    let sub = vocab::get().sub_class_of;
+    let mut seen = FxHashSet::default();
+    let mut classes = Vec::new();
+    let mut todo: Vec<Id> = g.iri(class).into_iter().collect();
+    while let Some(c) = todo.pop() {
+        #[cfg(test)]
+        SUBCLASSES_WALKED.with(|n| n.set(n.get() + 1));
+        if seen.insert(c) {
+            classes.push(c);
+            todo.extend(g.subjects(sub, c));
+        }
+    }
+    classes
+}
+
 /// The `rdf:first` triples of the RDF collection starting at `head`, in
 /// order (cycle-safe; stops at the first malformed cell). A cell with several
 /// `rdf:first` or `rdf:rest` triples follows the first of each.
 pub(crate) fn list(g: &Graph, head: Id) -> Vec<u32> {
+    cells(g, head).0
+}
+
+/// [`list`], when the collection is a list: it ends at `rdf:nil` and no
+/// cell comes twice. `rdf:nil` is the empty list; a literal, a cell without
+/// `rdf:first` or `rdf:rest`, and a list that goes round are not one.
+pub(crate) fn well_formed_list(g: &Graph, head: Id) -> Option<Vec<u32>> {
+    let (cells, closed) = cells(g, head);
+    closed.then_some(cells)
+}
+
+/// The cells [`list`] reads, and whether the walk ended at `rdf:nil`.
+fn cells(g: &Graph, head: Id) -> (Vec<u32>, bool) {
     let v = vocab::get();
     let mut out = Vec::new();
     let mut visited = FxHashSet::default();
     let mut cur = head;
-    while is_node(g, cur) && g.as_iri(cur) != Some(v.rdf_nil) && visited.insert(cur) {
+    while g.as_iri(cur) != Some(v.rdf_nil) {
+        if !is_node(g, cur) || !visited.insert(cur) {
+            return (out, false);
+        }
         let mut next = None;
         let mut first = None;
         for (i, t) in g.out(cur) {
@@ -236,14 +288,16 @@ pub(crate) fn list(g: &Graph, head: Id) -> Vec<u32> {
                 next = Some(t.o);
             }
         }
-        let Some(first) = first else { break };
+        let Some(first) = first else {
+            return (out, false);
+        };
         out.push(first);
         match next {
             Some(n) => cur = n,
-            None => break,
+            None => return (out, false),
         }
     }
-    out
+    (out, true)
 }
 
 /// The property path whose root is `node`, as written: nested repetitions
@@ -290,37 +344,56 @@ impl PathReader<'_, '_> {
             Term::Iri(i) if i == v.rdf_nil => Path::Invalid,
             Term::Iri(i) => Path::Predicate(i),
             Term::Blank(_) => {
+                // A list is a sequence, whatever else the node states (the
+                // W3C case `path-strange-001`).
                 if g.out(node).any(|(_, t)| t.p == v.rdf_first) {
-                    return Path::Sequence(self.members(node, depth));
+                    return self
+                        .members(node, depth)
+                        .map_or(Path::Invalid, Path::Sequence);
                 }
-                for (_, t) in g.out(node) {
-                    let wrap: fn(Box<Path>) -> Path = if t.p == v.inverse_path {
-                        Path::Inverse
-                    } else if t.p == v.zero_or_more_path {
-                        Path::ZeroOrMore
-                    } else if t.p == v.one_or_more_path {
-                        Path::OneOrMore
-                    } else if t.p == v.zero_or_one_path {
-                        Path::ZeroOrOne
-                    } else if t.p == v.alternative_path {
-                        return Path::Alternative(self.members(t.o, depth));
+                let operator = |p: Iri| -> Option<fn(Box<Path>) -> Path> {
+                    if p == v.inverse_path {
+                        Some(Path::Inverse)
+                    } else if p == v.zero_or_more_path {
+                        Some(Path::ZeroOrMore)
+                    } else if p == v.one_or_more_path {
+                        Some(Path::OneOrMore)
+                    } else if p == v.zero_or_one_path {
+                        Some(Path::ZeroOrOne)
                     } else {
-                        continue;
-                    };
-                    return wrap(Box::new(self.at(t.o, depth + 1)));
+                        None
+                    }
+                };
+                // One operator: with two it is no path.
+                let mut operators = g
+                    .out(node)
+                    .filter(|t| !g.is_repeat(t.0))
+                    .map(|(_, t)| (t.p, t.o))
+                    .filter(|t| t.0 == v.alternative_path || operator(t.0).is_some());
+                match (operators.next(), operators.next()) {
+                    (Some((p, o)), None) => match operator(p) {
+                        Some(wrap) => wrap(Box::new(self.at(o, depth + 1))),
+                        None => self
+                            .members(o, depth)
+                            .map_or(Path::Invalid, Path::Alternative),
+                    },
+                    _ => Path::Invalid,
                 }
-                Path::Invalid
             }
             Term::Value(_) => Path::Invalid,
         }
     }
 
-    /// The paths of the members of the list at `head`.
-    fn members(&mut self, head: Id, depth: u32) -> Vec<Path> {
-        list(self.g, head)
-            .into_iter()
-            .map(|m| self.at(self.g.triple_at(m).o, depth + 1))
-            .collect()
+    /// The paths of the members of the list at `head`: two or more, in a
+    /// list that ends ([`well_formed_list`]).
+    fn members(&mut self, head: Id, depth: u32) -> Option<Vec<Path>> {
+        let members = well_formed_list(self.g, head).filter(|m| m.len() >= 2)?;
+        Some(
+            members
+                .into_iter()
+                .map(|m| self.at(self.g.triple_at(m).o, depth + 1))
+                .collect(),
+        )
     }
 }
 
@@ -448,6 +521,44 @@ mod tests {
                 "{shape}_:a sh:alternativePath ( _:x _:x ) .\n_:x sh:inversePath ex:p ."
             )),
             Path::Alternative(vec![inverse.clone(), inverse])
+        );
+    }
+
+    /// A sequence or an alternative is a list of two or more members that
+    /// ends at `rdf:nil`, and a path node has one operator: anything else
+    /// is no path, never a shorter one.
+    #[test]
+    fn a_path_of_a_broken_list_or_two_operators_is_invalid() {
+        const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        let shape = "ex:S sh:property [ sh:path _:a ] .\n";
+        for broken in [
+            format!("_:a <{RDF}first> ex:p ; <{RDF}rest> <{RDF}nil> ."),
+            format!("_:a <{RDF}first> ex:p ; <{RDF}rest> _:b .\n_:b <{RDF}first> ex:q ."),
+            format!(
+                "_:a <{RDF}first> ex:p ; <{RDF}rest> _:b .\n_:b <{RDF}first> ex:q ; <{RDF}rest> _:a ."
+            ),
+            "_:a sh:alternativePath ( ex:p ) .".to_string(),
+            "_:a sh:alternativePath ex:p .".to_string(),
+            "_:a sh:inversePath ex:p ; sh:zeroOrMorePath ex:p .".to_string(),
+            "_:a sh:inversePath ex:p , ex:q .".to_string(),
+        ] {
+            assert_eq!(
+                only_path(&format!("{shape}{broken}")),
+                Path::Invalid,
+                "{broken}"
+            );
+        }
+        let pq = || vec![Path::Predicate(ex("p")), Path::Predicate(ex("q"))];
+        assert_eq!(
+            only_path(&format!("{shape}_:a sh:alternativePath ( ex:p ex:q ) .")),
+            Path::Alternative(pq())
+        );
+        // A list with an operator beside it is the sequence.
+        assert_eq!(
+            only_path(&format!(
+                "{shape}_:a sh:inversePath ex:p ; <{RDF}first> ex:p ; <{RDF}rest> ( ex:q ) ."
+            )),
+            Path::Sequence(pq())
         );
     }
 

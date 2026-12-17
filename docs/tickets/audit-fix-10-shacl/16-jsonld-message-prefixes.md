@@ -13,7 +13,7 @@ and writes only full IRIs keeps full IRIs (recorded in Follow-ups).
 RDF/XML has no prefix map by design and is not changed.
 
 **Blocked by:** 08, 15 (lock: `shacl_validate.rs`), 10 (lock:
-`shacl_lint.rs`). **Status:** todo. **Size:** S (about 6 lines).
+`shacl_lint.rs`). **Status:** done. **Size:** S (about 6 lines).
 
 Files: **`src/features/shacl_validate.rs`** (~:896-906), **`src/features/shacl_lint.rs`** (~:68-71).
 

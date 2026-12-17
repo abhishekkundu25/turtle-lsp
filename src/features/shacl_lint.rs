@@ -13,21 +13,29 @@
 //! unknown-term already reports typos.
 
 use crate::analysis::Analysis;
+use crate::features::curation::prefixes_of;
 use crate::features::hover::short;
-use crate::knowledge::{Knowledge, namespace_of};
+use crate::knowledge::{DocId, Knowledge, namespace_of};
 use crate::rdf::Graph;
 use crate::shacl::{Shape, ShapeKind, Shapes, model, vocab};
 use crate::syntax::{Iri, Node, PrefixMap, Span, Triple, XSD};
 use crate::vocab::VOCABS;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 
 mod sparql;
+
+#[cfg(test)]
+thread_local! {
+    /// Triples read to find the subjects with `sh:path` of a document.
+    static PATH_TRIPLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Codes that depend on the whole workspace (see [`super::diagnostics::needs_index`]).
 pub(crate) const NEEDS_INDEX: &[&str] = &[
     // An IRI shape's sh:path may live in a file the index has not read yet.
     "shacl-missing-path",
+    "shacl-misplaced",
     "shacl-unknown-class",
     "shacl-bad-datatype",
     "shacl-dangling-shape",
@@ -55,12 +63,38 @@ struct Ctx<'a> {
     k: &'a Knowledge,
     prefixes: Option<PrefixMap>,
     out: Vec<Finding>,
+    /// The IRI subjects with `sh:path` of each document asked about: read
+    /// once.
+    with_path: FxHashMap<DocId, FxHashSet<Iri>>,
 }
 
 impl Ctx<'_> {
+    /// An IRI shape whose `sh:path` some source states: for the validator,
+    /// which reads them all, a property shape.
+    fn path_elsewhere(&mut self, node: Option<Iri>) -> bool {
+        let Some(iri) = node else {
+            return false;
+        };
+        let path = vocab::get().path;
+        self.k.descriptions(&iri).iter().any(|d| {
+            let subjects = self.with_path.entry(d.doc).or_insert_with(|| {
+                #[cfg(test)]
+                PATH_TRIPLES_READ.with(|c| c.set(c.get() + d.analysis.parsed.triples.len()));
+                let with_path = d.analysis.parsed.triples.iter().filter(|t| t.p == path);
+                with_path
+                    .filter_map(|t| match &t.s {
+                        Node::Iri(s) => Some(*s),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            subjects.contains(&iri)
+        })
+    }
+
     fn name(&mut self, iri: &str) -> String {
         let a = self.a;
-        short(iri, self.prefixes.get_or_insert_with(|| a.prefix_map()))
+        short(iri, self.prefixes.get_or_insert_with(|| prefixes_of(a)))
     }
     fn push(&mut self, span: Span, error: bool, code: &'static str, message: String) {
         self.out.push(Finding {
@@ -121,6 +155,7 @@ pub(crate) fn lint(a: &Analysis, k: &Knowledge) -> Vec<Finding> {
         k,
         prefixes: None,
         out: Vec::new(),
+        with_path: FxHashMap::default(),
     };
 
     // Shape structure: missing paths and parameters a node shape cannot have.
@@ -144,7 +179,7 @@ pub(crate) fn lint(a: &Analysis, k: &Knowledge) -> Vec<Finding> {
             );
         }
         match s.kind {
-            ShapeKind::Property if s.path.is_none() && !path_elsewhere(k, g.as_iri(s.node)) => {
+            ShapeKind::Property if s.path.is_none() && !cx.path_elsewhere(g.as_iri(s.node)) => {
                 let span = shape_span(a, &g, s);
                 cx.push(
                     span,
@@ -153,7 +188,11 @@ pub(crate) fn lint(a: &Analysis, k: &Knowledge) -> Vec<Finding> {
                     "Property shape has no sh:path".into(),
                 );
             }
-            ShapeKind::Node if s.typed_node_shape || s.via_node || !s.targets.is_empty() => {
+            // With its path in another file it is a property shape.
+            ShapeKind::Node
+                if (s.typed_node_shape || s.via_node || !s.targets.is_empty())
+                    && !cx.path_elsewhere(g.as_iri(s.node)) =>
+            {
                 // Each copy written: removing one leaves the others.
                 for (i, _) in g.out(s.node) {
                     let t = doc(i);
@@ -306,21 +345,6 @@ fn shape_span(a: &Analysis, g: &Graph, s: &Shape) -> Span {
         .map_or_else(Span::default, |t| t.o_span)
 }
 
-/// An IRI property shape whose `sh:path` another source states.
-fn path_elsewhere(k: &Knowledge, node: Option<Iri>) -> bool {
-    let Some(iri) = node else {
-        return false;
-    };
-    let path = vocab::get().path;
-    k.descriptions(&iri).iter().any(|d| {
-        d.analysis
-            .parsed
-            .triples
-            .iter()
-            .any(|t| t.p == path && t.s == Node::Iri(iri))
-    })
-}
-
 /// Known as a class: typed as one (or a node shape, an implicit class
 /// target), an end of an `rdfs:subClassOf` link, or with instances. A
 /// sub-property link makes no class.
@@ -384,6 +408,154 @@ mod tests {
             .map(|f| text[..f.span.start as usize].lines().count())
             .collect();
         assert_eq!(lines, [3, 4]);
+    }
+
+    /// b2-T5-7: for each property shape without a path, every triple of
+    /// each file that describes it was read, this file too: N shapes read
+    /// N times N triples (8,000, 16,000 and 32,000 shapes: 41, 141 and
+    /// 531 ms). Each file is read once: twice the shapes, at most 2.05
+    /// times the triples read.
+    #[test]
+    fn the_shape_lint_reads_a_file_once_for_its_shapes() {
+        let read = |n: usize| {
+            let mut text = String::from(
+                "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n",
+            );
+            for i in 0..n {
+                text.push_str(&format!("ex:s{i} a sh:PropertyShape .\n"));
+            }
+            let a = Arc::new(Analysis::new(
+                "file:///w/shapes.ttl".into(),
+                &text,
+                Arc::new(PrefixMap::default()),
+                true,
+            ));
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            PATH_TRIPLES_READ.with(|c| c.set(0));
+            let found = lint(&a, &k);
+            assert_eq!(found.len(), n);
+            assert!(found.iter().all(|f| f.code == "shacl-missing-path"));
+            PATH_TRIPLES_READ.with(|c| c.get())
+        };
+        let (small, large) = (read(8_000), read(16_000));
+        assert!(small >= 8_000, "{small}");
+        assert!(large as f64 <= 2.05 * small as f64, "{small} {large}");
+    }
+
+    /// The class of S7-7, the lint and the validator agree: the statements
+    /// of each shape fixture, and of shapes written in two statements,
+    /// split over two files in 40 ways. Where the lint calls a shape a node
+    /// shape, the shape model of both files has no `sh:path` for it.
+    #[test]
+    fn a_node_shape_for_the_lint_has_no_path_for_the_validator() {
+        const SPLIT: &str = "t10:PS sh:targetNode t10:x ; sh:minCount 1 .\n\
+             t10:PS sh:path t10:name .\n\
+             t10:NS a sh:NodeShape ; sh:maxCount 2 .\n\
+             t10:NS sh:targetNode t10:y .\n\
+             t10:VS sh:lessThan t10:q .\n\
+             t10:Ref sh:node t10:VS .\n\
+             t10:VS sh:path t10:p2 .\n\
+             t10:Typed a sh:NodeShape ; sh:uniqueLang true .\n\
+             t10:Typed sh:path t10:p3 .\n";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/fixtures");
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+        let mut project = PrefixMap::default();
+        let declared = read("project/prefixes.ttl");
+        for p in crate::syntax::parse(
+            &declared,
+            &PrefixMap::default(),
+            crate::syntax::Syntax::Turtle,
+        )
+        .prefixes
+        {
+            project.insert(p.name, p.iri.to_string());
+        }
+        let project = Arc::new(project);
+        let analysis = |uri: &str, text: &str| {
+            Arc::new(Analysis::new(uri.into(), text, project.clone(), true))
+        };
+        // xorshift64: the same splits on every run.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut coin = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state & 1 == 0
+        };
+        let (mut node_shapes, mut split_apart) = (0, 0);
+        for fixture in [
+            "shacl/vocab.ttl",
+            "project/shapes/asset-shapes.ttl",
+            "nested-prefixes/shapes/person-shape.ttl",
+        ] {
+            let text = format!(
+                "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix t10: <http://example.com/t10/> .\n{}\n{SPLIT}",
+                read(fixture)
+            );
+            let whole = analysis("file:///w/whole.ttl", &text);
+            assert!(whole.parsed.errors.is_empty(), "{fixture}");
+            let head: String = text
+                .lines()
+                .filter(|l| l.starts_with("@prefix"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let statements: Vec<&str> = whole
+                .parsed
+                .statements
+                .iter()
+                .map(|st| &text[st.span.start as usize..st.span.end as usize])
+                .collect();
+            for _ in 0..40 {
+                let mut halves = [head.clone(), head.clone()];
+                for st in &statements {
+                    let half = &mut halves[usize::from(coin())];
+                    half.push_str(st);
+                    half.push_str(if st.ends_with('.') { "\n" } else { " .\n" });
+                }
+                let docs = [
+                    analysis("file:///w/a.ttl", &halves[0]),
+                    analysis("file:///w/b.ttl", &halves[1]),
+                ];
+                let mut k = Knowledge::default();
+                for d in &docs {
+                    assert!(
+                        d.parsed.errors.is_empty(),
+                        "{fixture}: {:?}",
+                        d.parsed.errors
+                    );
+                    k.set(&d.uri, Source::Disk, d.clone());
+                }
+                let g = Graph::new(&[&docs[0].parsed.triples, &docs[1].parsed.triples]);
+                let both = Shapes::new(&g);
+                let has_path = |iri: Iri| {
+                    let shape = g.iri(iri).and_then(|n| both.get(n));
+                    shape.is_some_and(|s| s.path.is_some())
+                };
+                let ps = Iri::intern("http://example.com/t10/PS");
+                let apart = docs.iter().all(|d| d.defs.contains_key(&ps));
+                split_apart += usize::from(apart);
+                for d in &docs {
+                    for f in lint(d, &k) {
+                        if f.code != "shacl-misplaced" || !f.message.contains("node shape") {
+                            continue;
+                        }
+                        let stated = d.parsed.triples.iter().find(|t| t.p_span == f.span);
+                        let Some(Node::Iri(subject)) = stated.map(|t| &t.s) else {
+                            continue;
+                        };
+                        node_shapes += 1;
+                        assert!(!has_path(*subject), "{fixture}: {subject}\n{}", d.text);
+                    }
+                }
+            }
+        }
+        // Both happened: a node shape was marked, and a shape had its path
+        // in the other file.
+        assert!(
+            node_shapes >= 40 && split_apart >= 20,
+            "{node_shapes} {split_apart}"
+        );
     }
 
     /// A path that contains itself expanded without end as the lint built
@@ -466,6 +638,44 @@ mod tests {
                     "Shape ex:Gone is not described anywhere in the workspace".to_owned()
                 ),
             ]
+        );
+    }
+
+    /// B1/S7/B1-S7-8: a lint message in a JSON-LD shapes file names IRIs
+    /// with the prefixes the file writes.
+    #[test]
+    fn a_jsonld_shapes_file_is_named_with_its_prefixes() {
+        let text = r#"{
+  "@context": { "sh": "http://www.w3.org/ns/shacl#", "ex": "http://example.org/",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#", "owl": "http://www.w3.org/2002/07/owl#",
+    "sh:path": {"@type": "@id"}, "sh:targetClass": {"@type": "@id"},
+    "sh:class": {"@type": "@id"}, "rdfs:subClassOf": {"@type": "@id"} },
+  "@graph": [
+    { "@id": "ex:C", "@type": "owl:Class", "rdfs:subClassOf": "ex:C" },
+    { "@id": "ex:S", "@type": "sh:NodeShape", "sh:targetClass": "ex:C",
+      "sh:property": { "sh:path": "ex:p", "sh:class": "ex:Missing" } },
+    { "@id": "ex:a", "@type": "ex:C", "ex:p": {"@id": "ex:x"} }
+  ]
+}"#;
+        let a = Arc::new(Analysis::new(
+            "file:///w/shapes.jsonld".into(),
+            text,
+            Arc::new(PrefixMap::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.jsonld", Source::Open, a.clone());
+        let messages: Vec<String> = lint(&a, &k)
+            .into_iter()
+            .filter(|f| f.code == "shacl-unknown-class")
+            .map(|f| f.message)
+            .collect();
+        assert!(
+            !messages.is_empty()
+                && messages
+                    .iter()
+                    .all(|m| m.contains("ex:Missing") && !m.contains('<')),
+            "{messages:?}"
         );
     }
 
