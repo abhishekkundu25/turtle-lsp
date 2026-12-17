@@ -1156,6 +1156,43 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The folder of an import IRI is cut from it as written: a spelling a
+    /// URL parser would rewrite (case, default port, a non-ASCII letter)
+    /// still finds the context beside it.
+    #[test]
+    fn a_context_beside_is_found_whatever_the_iri_spelling() {
+        let root = tmp("beside-spelling");
+        fs::write(root.join("ctx.jsonld"), CONTEXT).unwrap();
+        fs::write(root.join("beside.jsonld"), USES).unwrap();
+        let iris = [
+            "HTTP://EX.com/o/upper",
+            "http://ex.com:80/o/port",
+            "http://ex.com/\u{f6}/accent",
+            "http://ex.com/o/query?x=/y",
+        ];
+        let entries: String = iris
+            .iter()
+            .map(|i| {
+                format!(
+                    r#"<uri name="{}" uri="beside.jsonld"/>"#,
+                    i.replace('&', "&amp;")
+                )
+            })
+            .collect();
+        fs::write(
+            root.join(CATALOG_FILE),
+            format!("<catalog>{entries}</catalog>"),
+        )
+        .unwrap();
+        let j = job(&iris, &[], vec![root.clone()], None);
+        let done = resolve(&j, &mut Memo::default(), &|| false).unwrap();
+        let st = statuses(&done);
+        for iri in iris {
+            assert!(matches!(st[iri], Status::Loaded(_)), "{iri}: {st:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A context that failed once is asked for again on the next pass: the
     /// parse that missed it is not kept.
     #[test]

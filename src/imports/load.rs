@@ -216,6 +216,19 @@ struct Beside<'a> {
     read: std::sync::Mutex<Vec<PathBuf>>,
 }
 
+/// The folder of IRI `base` as written, as a context URL resolved against it
+/// starts: its path up to the last `/` (one added after a bare authority),
+/// without query or fragment; none for an IRI with no authority (a URN).
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_of(base: &str) -> Option<String> {
+    let base = &base[..base.find(['?', '#']).unwrap_or(base.len())];
+    let path = base.find("://")? + 3;
+    Some(match base[path..].rfind('/') {
+        Some(i) => base[..path + i + 1].to_string(),
+        None => format!("{base}/"),
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl ContextLoader for Beside<'_> {
     fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
@@ -702,10 +715,10 @@ fn load_file(
     let (format, guessed) = format_of(&path.to_string_lossy(), &bytes)?;
     let base_read = read_from.as_deref().unwrap_or(base);
     #[cfg(not(target_arch = "wasm32"))]
-    let folder = url::Url::parse(base_read).and_then(|u| u.join("./"));
+    let folder = folder_of(base_read);
     #[cfg(not(target_arch = "wasm32"))]
     let beside = Beside {
-        folder: folder.as_ref().map_or("", |u| u.as_str()),
+        folder: folder.as_deref().unwrap_or(""),
         dir: path.parent().unwrap_or(Path::new("")),
         roots: inputs.roots,
         inner: inputs.contexts,
