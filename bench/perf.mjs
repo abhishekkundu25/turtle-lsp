@@ -458,6 +458,7 @@ async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRou
     broken++
     s.change(uri, text)
     await s.diagnosticsFor(uri, WAIT)
+    const from = s.publications.length
     const t = performance.now()
     save()
     // Keystrokes while the validation runs.
@@ -468,7 +469,10 @@ async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRou
       typing.push(performance.now() - tk)
     }
     await settled(t)
-    return performance.now() - t
+    // When the answer arrived, not when `settled` next looked: its 2 ms wait
+    // would round the time to its own ticks.
+    const answer = s.publications.slice(from).find((p) => p.uri === uri && p.diagnostics.filter(isShacl).length === broken)
+    return (answer?.at ?? performance.now()) - t
   }
   for (let i = 0; i < saves; i++) saved.push(await saveAndBreak(0))
   for (let i = 0; i < typingRounds; i++) await saveAndBreak(keystrokes)
