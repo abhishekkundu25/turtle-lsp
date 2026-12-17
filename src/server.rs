@@ -172,10 +172,10 @@ pub(crate) struct Server {
     /// Every message read so far, queued as the reader reads them, so that
     /// a batch holds every message that has arrived.
     inbox: Receiver<Message>,
-    /// Gets a message when the client's process is gone
-    /// ([`client_process::watch`]).
+    /// The client's process, asked about on each of its ticks
+    /// ([`client_process`]).
     #[cfg(not(target_arch = "wasm32"))]
-    client_gone: Receiver<()>,
+    client_process: client_process::ClientProcess,
     ws: Workspace,
     enc: Encoding,
     dirty: FxHashSet<String>,
@@ -376,7 +376,7 @@ impl Server {
             client: Client::new(sender),
             inbox: never(),
             #[cfg(not(target_arch = "wasm32"))]
-            client_gone: never(),
+            client_process: client_process::ClientProcess::none(),
             ws,
             enc,
             dirty: FxHashSet::default(),
@@ -480,7 +480,7 @@ pub fn run() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     server.index.expect(index_rx);
 
     server.inbox = inbox;
-    server.client_gone = client_process::watch(client_process);
+    server.client_process = client_process::ClientProcess::watch(client_process);
 
     let ended = server.main_loop()?;
     // The writer thread ends only when every sender is gone; joining while the
@@ -666,11 +666,13 @@ impl Server {
             // of them is reported and the server goes on with the next.
             let first = crossbeam_channel::select! {
                 recv(self.inbox) -> m => match m { Ok(m) => Some(m), Err(_) => return Ok(Ended::ClientGone) },
-                recv(self.client_gone) -> gone => match gone {
-                    Ok(()) => return Ok(Ended::ClientProcessGone),
-                    // The watcher ended without a word: nothing is watched.
-                    Err(_) => { self.client_gone = never(); None }
-                },
+                recv(self.client_process.ticks()) -> _ => {
+                    if self.client_process.gone() {
+                        return Ok(Ended::ClientProcessGone);
+                    }
+                    // Nothing else changed: no phase to run.
+                    continue;
+                }
                 recv(self.index.rx()) -> got => {
                     let got = self.index.take(got);
                     self.guarded("the initial index", |s| s.index_arrived(got));
