@@ -198,7 +198,11 @@ pub(super) fn bases_at(
     let mut out = Vec::with_capacity(offsets.len());
     for &offset in offsets {
         while offset >= inside {
-            match pending.take().unwrap_or_else(|| scanner.next()) {
+            let event = pending.take().unwrap_or_else(|| {
+                crate::features::navigation::walked(1);
+                scanner.next()
+            });
+            match event {
                 Event::Start(tag) if tag.span.start > offset => {
                     pending = Some(Event::Start(tag));
                     break;
@@ -306,29 +310,26 @@ mod tests {
 
     /// Review finding 10 (2): each relative use read the bases from the
     /// start of the text: N uses under an `xml:base` cost N times N.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_relative_uses_under_an_xml_base_are_written_in_linear_time() {
-        let seconds = |n: usize| {
+    fn relative_uses_under_an_xml_base_are_written_in_linear_time() {
+        use crate::features::navigation::WALKED;
+        let steps = |n: usize| {
             let text = format!(
                 "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" xml:base=\"{EX}o\" ontologyIRI=\"{EX}o\">\n{}</Ontology>\n",
                 "<Declaration><Class IRI=\"#A\"/></Declaration>\n".repeat(n)
             );
             let parsed = crate::owx::parse(&text, Some(URI));
             let (old, new) = (Iri::intern(&format!("{EX}o#A")), format!("{EX}o#B"));
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                let edits = plan(&text, &parsed, old, &new).unwrap();
-                best = best.min(t.elapsed().as_secs_f64());
-                assert_eq!(edits.len(), n);
-            }
-            best
+            WALKED.with(|w| w.set(0));
+            let edits = plan(&text, &parsed, old, &new).unwrap();
+            assert_eq!(edits.len(), n);
+            WALKED.with(|w| w.get())
         };
-        let (small, large) = (seconds(2_000), seconds(4_000));
+        let (small, large) = (steps(500), steps(1_000));
+        eprintln!("relative uses under xml:base: 500 took {small} steps, 1,000 took {large}");
         assert!(
-            large <= 2.5 * small + 0.005,
-            "2,000 uses took {small:.4} s, 4,000 took {large:.4} s"
+            large * 100 <= small * 205,
+            "500 uses took {small} steps, 1,000 took {large}"
         );
     }
 

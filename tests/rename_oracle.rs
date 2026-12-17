@@ -750,51 +750,6 @@ fn every_rename_in_a_workspace_of_every_syntax_keeps_the_graph() {
     }
 }
 
-/// Ticket 15, the scaling the budgets name: a term rename that edits two
-/// files costs what those files cost, not what the files beside them do:
-/// with twice the unrelated files, no more than about twice the time.
-#[test]
-fn timing_a_term_rename_scales_with_the_files_it_edits() {
-    let seconds = |n: usize| {
-        // An @base in every file: a valid file beside the rename is not
-        // read again for the names a syntax error may hide.
-        let head = "@base <http://example.org/> .\n@prefix ex: <http://example.org/> .\n";
-        let mut files = vec![
-            ("a.ttl".to_string(), format!("{head}ex:old a ex:C .\n")),
-            ("b.ttl".to_string(), format!("{head}ex:s ex:p ex:old .\n")),
-        ];
-        let body: String = (0..50)
-            .map(|i| format!("ex:s{i} ex:p ex:o{i} .\n"))
-            .collect();
-        files.extend((0..n).map(|i| (format!("u{i}.ttl"), format!("{head}{body}"))));
-        let files: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(n, t)| (n.as_str(), t.as_str()))
-            .collect();
-        let mut w = Workspace::new(&format!("scaling-{n}"), &files);
-        w.open("a.ttl");
-        let place = w.place("a.ttl", "ex:old", 4);
-        let params = serde_json::json!({
-            "textDocument": {"uri": w.uri("a.ttl")},
-            "position": {"line": place.line, "character": place.character},
-            "newName": "ex:new",
-        });
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let t = std::time::Instant::now();
-            let answer = w.ask("textDocument/rename", params.clone()).unwrap();
-            best = best.min(t.elapsed().as_secs_f64());
-            assert_eq!(answer["changes"].as_object().map(|c| c.len()), Some(2));
-        }
-        best
-    };
-    let (small, large) = (seconds(100), seconds(200));
-    assert!(
-        large <= 2.2 * small + 0.002,
-        "beside 100 files {small:.4} s, beside 200 {large:.4} s"
-    );
-}
-
 /// Review finding 1: a document that says an IRI with no text for it (a
 /// JSON-LD `@type`, a native number, a SPARQL `a`, a Turtle collection or
 /// reified triple) cannot follow a rename of that IRI: the rename is

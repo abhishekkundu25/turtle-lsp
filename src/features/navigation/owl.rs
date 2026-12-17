@@ -352,6 +352,7 @@ fn named(text: &str, parsed: &Parsed, old: &str) -> bool {
     let mut errors = crate::ofn::Errors::default();
     loop {
         let t = lexer.next(&mut errors);
+        super::walked(1);
         let written = &text[t.start as usize..t.end as usize];
         match t.kind {
             Kind::Eof => break,
@@ -379,7 +380,11 @@ fn named(text: &str, parsed: &Parsed, old: &str) -> bool {
     };
     cuts.sort_unstable();
     cuts.dedup();
-    (locals.iter().filter_map(|l| rest(l))).any(|cut| cuts.binary_search(&cut).is_ok())
+    let found = |cut: usize| {
+        super::walked(1);
+        cuts.binary_search(&cut).is_ok()
+    };
+    (locals.iter().filter_map(|l| rest(l))).any(found)
 }
 
 /// Whether `text` may spell `old`, over-counting: the IRI itself, its
@@ -416,29 +421,26 @@ mod tests {
     /// Review finding 10 (4): the check of a broken Functional text looked
     /// each name's cut up in every namespace the text wrote: N full IRIs
     /// that start the old IRI and N names cost N times N.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_a_broken_functional_text_is_read_in_linear_time() {
+    fn a_broken_functional_text_is_read_in_linear_time() {
+        use crate::features::navigation::WALKED;
         let old = "http://o.example/Foo";
-        let seconds = |n: usize| {
+        let steps = |n: usize| {
             let text = format!(
                 "Ontology(\n{}{})\n",
                 "<http://o.example/F> ".repeat(n),
                 "x:Foo ".repeat(n)
             );
             let parsed = crate::ofn::parse(&text, Some(URI));
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                assert!(!named(&text, &parsed, old));
-                best = best.min(t.elapsed().as_secs_f64());
-            }
-            best
+            WALKED.with(|w| w.set(0));
+            assert!(!named(&text, &parsed, old));
+            WALKED.with(|w| w.get())
         };
-        let (small, large) = (seconds(20_000), seconds(40_000));
+        let (small, large) = (steps(2_000), steps(4_000));
+        eprintln!("broken Functional text: 2,000 names took {small} steps, 4,000 took {large}");
         assert!(
-            large <= 2.5 * small + 0.005,
-            "20,000 names took {small:.4} s, 40,000 took {large:.4} s"
+            large * 100 <= small * 205,
+            "2,000 names took {small} steps, 4,000 took {large}"
         );
     }
 

@@ -732,6 +732,7 @@ pub fn rename(
             // Every document is checked before any is edited.
             for (d, own, uses) in &plan {
                 let taken = uses_of(d, new);
+                walked(1 + uses.len() + taken.len());
                 let (declared, used) = if *own {
                     let declared = d.parsed.prefixes.iter().any(|p| p.name == new);
                     (declared, !taken.is_empty())
@@ -980,6 +981,17 @@ thread_local! {
     static REPARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Documents this thread's [`verified`] has read, proved or parsed.
     pub(crate) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Steps this thread's rename guards have taken: a triple or a token
+    /// read, a lookup (a binary search is one), a use or a scanner event:
+    /// a cost without a clock, for the tests that it grows with the input.
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` steps in [`WALKED`] (tests only).
+#[inline]
+pub(crate) fn walked(_n: usize) {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + _n));
 }
 
 /// Whether the term rename of `old` to `new` that made `spans` in `a` (a
@@ -1664,6 +1676,7 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
     let mut written: Vec<u32> = written.map(|r| r.span.start).collect();
     written.sort_unstable();
     let within = |s: Span| {
+        walked(1);
         let k = written.partition_point(|&w| w < s.start);
         written.get(k).is_some_and(|&w| w < s.end)
     };
@@ -1691,6 +1704,7 @@ fn textless(a: &Analysis, old: &str) -> Option<rdfxml_rename::Refusal> {
     // A subject has no span of its own: its statement's (`()` is rdf:nil).
     let statement = |t: &crate::syntax::Triple| a.parsed.statements.get(t.statement as usize);
     let at = (a.parsed.triples.iter())
+        .inspect(|_| walked(1))
         .filter_map(|t| match statement(t).map(|s| s.span) {
             _ if t.p == iri && !indexed && !within(t.p_span) => Some(t.p_span.start),
             _ if names(&t.o, iri) && !within(t.o_span) => Some(t.o_span.start),
@@ -2058,10 +2072,9 @@ mod tests {
 
     /// Review finding 10 (1): the check for a use with no text looked each
     /// triple up in every written use (N times N); it searches them sorted.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_the_check_for_uses_with_no_text_is_linear() {
-        let seconds = |n: usize| {
+    fn the_check_for_uses_with_no_text_is_linear() {
+        let steps = |n: usize| {
             let head = "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
             let body: String = (0..n)
                 .map(|i| format!("ex:s{i} ex:p \"{i}\"^^xsd:string .\n"))
@@ -2073,18 +2086,15 @@ mod tests {
                 true,
             );
             let old = "http://www.w3.org/2001/XMLSchema#string";
-            let mut best = f64::MAX;
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                assert_eq!(textless(&a, old), None);
-                best = best.min(t.elapsed().as_secs_f64());
-            }
-            best
+            WALKED.with(|w| w.set(0));
+            assert_eq!(textless(&a, old), None);
+            WALKED.with(|w| w.get())
         };
-        let (small, large) = (seconds(20_000), seconds(40_000));
+        let (small, large) = (steps(2_000), steps(4_000));
+        eprintln!("uses with no text: 2,000 took {small} steps, 4,000 took {large}");
         assert!(
-            large <= 2.5 * small + 0.002,
-            "20,000 uses took {small:.4} s, 40,000 took {large:.4} s"
+            large * 100 <= small * 205,
+            "2,000 uses took {small} steps, 4,000 took {large}"
         );
     }
 
@@ -3282,9 +3292,8 @@ mod tests {
     /// A4-06: a shared rename checks the new name in every file the
     /// prefixes.ttl serves, those that do not use the prefix too: the time
     /// grows with the files, no faster.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_a_shared_prefix_rename_scales_with_the_files_that_use_the_name() {
+    fn a_shared_prefix_rename_scales_with_the_files_that_use_the_name() {
         let (prefixes_path, prefixes_uri) = in_w("prefixes.ttl");
         let decl = "@prefix ex: <http://example.org/> .\n";
         let prefixes = turtle_doc(&prefixes_uri, decl);
@@ -3306,30 +3315,22 @@ mod tests {
             (n, k)
         };
         let at = prefixes.position(Encoding::Utf8, offset_of(decl, "ex:", 0));
-        let once = |(n, k): &(usize, Knowledge)| {
+        let steps = |(n, k): &(usize, Knowledge)| {
             let mut file_of = |_: &str| Some(prefixes_path.clone());
             let scope = PrefixScope {
                 file: Some(prefixes.clone()),
                 file_of: &mut file_of,
             };
-            let t = std::time::Instant::now();
+            WALKED.with(|w| w.set(0));
             let edit = rename(&prefixes, k, Encoding::Utf8, at, "eg", scope, RdfXml::Edit);
-            let took = t.elapsed().as_secs_f64();
             assert_eq!(edit.unwrap().changes.unwrap().len(), n + 1);
-            took
+            WALKED.with(|w| w.get())
         };
-        // The two sizes in turn, the best of each: the machine's load
-        // moves both alike. Small files keep both in the caches, so that
-        // the check measures the work and not the memory.
-        let (n, two_n) = (workspace(150), workspace(300));
-        let (mut small, mut large) = (f64::MAX, f64::MAX);
-        for _ in 0..7 {
-            small = small.min(once(&n));
-            large = large.min(once(&two_n));
-        }
+        let (small, large) = (steps(&workspace(150)), steps(&workspace(300)));
+        eprintln!("shared prefix: 150 files took {small} steps, 300 took {large}");
         assert!(
-            large <= 2.2 * small + 0.0002,
-            "150 files took {small:.4} s, 300 took {large:.4} s"
+            large * 100 <= small * 205,
+            "150 files took {small} steps, 300 took {large}"
         );
     }
 

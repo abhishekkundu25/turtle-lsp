@@ -246,10 +246,19 @@ pub(crate) fn index_definitions<'i>(
     ix: &'i SourceIndex,
     old: &str,
 ) -> Vec<(DefId, Option<&'i ActiveContext>)> {
+    #[cfg(test)]
+    WALKED.with(|w| w.set(w.get() + ix.index_maps.len()));
     (ix.index_maps.iter())
         .filter(|(_, iri)| **iri == *old)
         .map(|&(id, _)| (id, in_force(ix, ix.definition(id)).map(|(ctx, _)| ctx)))
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Index maps and scopes this thread's `@index` lookups have read: a
+    /// cost without a clock.
+    static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `Err` when `edits` (each the inside of a JSON string, escaped) would
@@ -649,6 +658,8 @@ fn in_force<'i>(
     d: &Definition,
 ) -> Option<(&'i ActiveContext, &'i TermDefinition)> {
     ix.scopes().iter().find_map(|s| {
+        #[cfg(test)]
+        WALKED.with(|w| w.set(w.get() + 1));
         let ctx = ix.context(s);
         let t = ctx.term(&d.term)?;
         let same_origin = match &d.origin {
@@ -1264,12 +1275,11 @@ mod tests {
 
     /// The `@index` definitions of a document are found without a scan of
     /// its scopes for each imported term: with terms of a scoped context in
-    /// force only in the last object, four times the terms and objects
-    /// take about four times the time, not sixteen.
-    #[cfg(not(debug_assertions))]
+    /// force only in the last object, and no index map, nothing is read for
+    /// them (counted, not timed; the scan read every scope per term).
     #[test]
-    fn timing_index_definitions_need_no_scan_per_imported_term() {
-        fn seconds(n: usize) -> f64 {
+    fn index_definitions_need_no_scan_per_imported_term() {
+        fn steps(n: usize) -> usize {
             let url = "file:///ws/big.context.jsonld";
             let terms: Vec<String> = (0..n)
                 .map(|i| format!(r#""t{i}": "http://example.org/t{i}""#))
@@ -1289,19 +1299,13 @@ mod tests {
             );
             let loader = NoNetwork::default().with(url, ctx.as_str());
             let ix = parse_document(&text, Some(BASE), &loader).index;
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let start = std::time::Instant::now();
-                std::hint::black_box(index_definitions(&ix, "http://example.org/none"));
-                best = best.min(start.elapsed().as_secs_f64());
-            }
-            best
+            WALKED.with(|w| w.set(0));
+            assert!(index_definitions(&ix, "http://example.org/none").is_empty());
+            WALKED.with(|w| w.get())
         }
-        let (small, large) = (seconds(1000), seconds(4000));
-        assert!(
-            large <= 5.0 * small + 0.0005,
-            "1000 terms: {small:.5} s, 4000 terms: {large:.5} s"
-        );
+        let (small, large) = (steps(1000), steps(2000));
+        eprintln!("@index definitions: 1000 terms took {small} steps, 2000 took {large}");
+        assert_eq!((small, large), (0, 0), "index maps and scopes read");
     }
 
     /// `_:x` is a blank node identifier: a prefix renamed to `_` would
