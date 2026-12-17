@@ -424,7 +424,9 @@ scenario("editing", "typing, completion, navigation, formatting and queries in a
 
 // Saving validates in the background; typing must stay as fast as without a shape.
 // `uri` is open in `s` with `doc`; `edit(text, k)` returns `text` with one more name
-// that breaks the shape, so each save changes the results.
+// that breaks the shape, so each save changes the results. Once no name is left
+// (`edit` returns `text` as it was), an untimed save of `doc` clears the results and
+// the names are broken again: a timed save always waits for one new violation.
 async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRounds = 5, keystrokes = 4 }) {
   const isShacl = (d) => d.code === "shacl-violation"
   const saved = []
@@ -432,13 +434,32 @@ async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRou
   let text = doc
   let broken = 0
   let violations = 0
+  const save = () => s.notify("textDocument/didSave", { textDocument: { uri } })
+  const settled = async (since) => {
+    for (;;) {
+      violations = (await s.diagnosticsFor(uri, WAIT)).filter(isShacl).length
+      if (violations === broken) return
+      if (performance.now() - since > WAIT) throw new Error(`${id}: ${violations} SHACL violations, expected ${broken}`)
+      await new Promise((r) => setTimeout(r, 2))
+    }
+  }
   const saveAndBreak = async (typed) => {
-    text = edit(text, broken)
+    let next = edit(text, broken)
+    if (next === text) {
+      text = doc
+      broken = 0
+      s.change(uri, text)
+      await s.diagnosticsFor(uri, WAIT)
+      save()
+      await settled(performance.now())
+      next = edit(text, broken)
+    }
+    text = next
     broken++
     s.change(uri, text)
     await s.diagnosticsFor(uri, WAIT)
     const t = performance.now()
-    s.notify("textDocument/didSave", { textDocument: { uri } })
+    save()
     // Keystrokes while the validation runs.
     for (let k = 0; k < typed; k++) {
       const tk = performance.now()
@@ -446,11 +467,7 @@ async function shaclRounds(s, uri, doc, edit, { id, label, saves = 20, typingRou
       await s.diagnosticsFor(uri, WAIT)
       typing.push(performance.now() - tk)
     }
-    for (;;) {
-      violations = (await s.diagnosticsFor(uri, WAIT)).filter(isShacl).length
-      if (violations === broken) break
-      await new Promise((r) => setTimeout(r, 2))
-    }
+    await settled(t)
     return performance.now() - t
   }
   for (let i = 0; i < saves; i++) saved.push(await saveAndBreak(0))
