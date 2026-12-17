@@ -1473,7 +1473,7 @@ Ontology(AnnotationAssertion(rdfs:label ex:Thing " Thing "))
 })
 
 test("help and usage do not fail when the reader has gone", async () => {
-  for (const args of [["--help"], ["help"], ["help", "check"]]) {
+  for (const args of [["--help"], ["help"], ["help", "check"], ["--version"]]) {
     const r = await new Promise((resolve) => {
       const p = spawn(serverPath, args, { env: { ...process.env, NO_COLOR: "1" } })
       // The reader goes before the first byte: every write fails.

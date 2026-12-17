@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **The server and `check` are faster than before the fixes of this
+  release.** The workspace index is ready about 20% sooner (the threads of
+  a parallel parse no longer wait on one lock for the IRIs every statement
+  repeats), a keystroke in a big file is answered 12 to 21% sooner,
+  JSON-LD key completion over a large workspace is 13 to 19% faster, and
+  `check` of a workspace takes 15% less time. `--version` and `--help` no
+  longer start the thread pool.
+
 - **Neovim gives a file outside any project a server of its own.** A file
   with no `turtle-lsp.json`, `.git` or `prefixes.ttl` above it shared one
   server with every other such file, so a rename in one edited the others.

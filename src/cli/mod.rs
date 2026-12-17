@@ -240,15 +240,18 @@ being the message on stderr, and exits 2.
 /// stderr, and also as a JSON error object on stdout when the command was
 /// given `--format json`.
 pub fn run(args: &[String]) -> i32 {
-    // Parsing runs on rayon threads; give them room beyond the 2 MB default,
-    // as the server does.
-    let _ = rayon::ThreadPoolBuilder::new()
-        .stack_size(8 << 20)
-        .build_global();
     let (command, rest) = match args.split_first() {
         Some((c, rest)) => (c.as_str(), rest),
         None => ("", args),
     };
+    // Parsing runs on rayon threads; give them room beyond the 2 MB default,
+    // as the server does. Help and the version print only: starting a thread
+    // for each CPU would be most of their time.
+    if !matches!(command, "help" | "--version") {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .stack_size(8 << 20)
+            .build_global();
+    }
     let failure = match dispatch(command, rest) {
         Ok(code) => return code,
         Err(f) => f,

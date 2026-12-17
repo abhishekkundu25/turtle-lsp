@@ -464,15 +464,34 @@ pub(crate) struct Best<'a> {
     pub(crate) promoted: &'a dyn Fn(Iri) -> bool,
 }
 
-/// Whether a term may be offered: its IRI, and its kind in the bundled
-/// vocabulary when it is one of its terms. A filter runs before a long list
-/// is cut ([`Best`]), so that the terms it keeps fill the list. Each list
-/// calls it once per term, after its own checks, so a filter may record
-/// what it accepts (JSON-LD keeps the first spelling of each IRI so).
-pub(crate) type Fits<'a> = &'a dyn Fn(&str, Option<TermKind>) -> bool;
+/// Whether a term may be offered: its IRI, and what the list knows of it
+/// ([`Known`]). A filter runs before a long list is cut ([`Best`]), so that
+/// the terms it keeps fill the list. Each list calls it once per term, after
+/// its own checks, so a filter may record what it accepts (JSON-LD keeps the
+/// first spelling of each IRI so).
+pub(crate) type Fits<'a> = &'a dyn Fn(&str, Known) -> bool;
+
+/// What a list knows of a term it asks [`Fits`] about: its kind in the
+/// bundled vocabulary, or the handle of a term the workspace defines or
+/// uses (so that a filter need not look its IRI up again).
+#[derive(Clone, Copy)]
+pub(crate) enum Known {
+    Vocab(TermKind),
+    Workspace(Iri),
+}
+
+impl Known {
+    /// The kind in the bundled vocabulary; `None` for a workspace term.
+    pub(crate) fn vocab(self) -> Option<TermKind> {
+        match self {
+            Known::Vocab(kind) => Some(kind),
+            Known::Workspace(_) => None,
+        }
+    }
+}
 
 /// Every term fits.
-pub(crate) fn any(_: &str, _: Option<TermKind>) -> bool {
+pub(crate) fn any(_: &str, _: Known) -> bool {
     true
 }
 
@@ -582,7 +601,7 @@ pub(crate) fn namespace_terms_of(
                 continue;
             }
             seen.insert(t.local.clone());
-            if !fits(&format!("{ns}{}", t.local), Some(t.kind)) {
+            if !fits(&format!("{ns}{}", t.local), Known::Vocab(t.kind)) {
                 continue;
             }
             cands.push(Candidate {
@@ -616,7 +635,7 @@ pub(crate) fn namespace_terms_of(
         if l.is_empty() || seen.contains(l) || !valid_local(l) || !fuzzy(local, l) {
             continue;
         }
-        if !fits(&iri, None) {
+        if !fits(&iri, Known::Workspace(iri)) {
             continue;
         }
         let kind = guess_kind(k, &iri);
@@ -831,7 +850,7 @@ pub(crate) fn local_name_candidates(
         }
         for t in v.terms().iter().filter(|t| {
             t.local.to_lowercase().starts_with(&lower)
-                && fits(&format!("{ns}{}", t.local), Some(t.kind))
+                && fits(&format!("{ns}{}", t.local), Known::Vocab(t.kind))
         }) {
             let iri = format!("{ns}{}", t.local);
             cands.push(Candidate {

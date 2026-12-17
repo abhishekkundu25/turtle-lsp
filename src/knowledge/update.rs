@@ -482,12 +482,15 @@ impl Knowledge {
             let ns = e.ns.expect("set on creation");
             if was_empty != e.refs.is_empty() {
                 let n = namespaces.entry(ns).or_default();
+                let had = !n.terms.is_empty();
                 if add {
                     n.terms.insert(iri);
                 } else {
                     n.terms.remove(&iri);
                 }
-                if ns.ends_with(':') {
+                // Only a namespace that gained its first term or lost its
+                // last changes the colon index: its text is read then.
+                if had == n.terms.is_empty() && ns.ends_with(':') {
                     let root = super::colon_root(&ns);
                     if !n.terms.is_empty() {
                         match colon.get_mut(root) {

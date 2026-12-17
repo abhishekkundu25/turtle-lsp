@@ -11,16 +11,16 @@ pub(crate) fn is_break(b: u8) -> bool {
 
 /// Whether `text` holds a line break.
 pub(crate) fn has_break(text: &str) -> bool {
-    // Eight bytes at a time, as fast as a search for one byte: `zero` has a
-    // high bit set for each zero byte of its word, and `word ^ pattern` has
-    // a zero byte where the word has the pattern's byte.
+    // Eight bytes at a time, with one test per word, as a search for one
+    // byte does: both breaks are below 0x0E, and `below` is not zero when a
+    // byte of the word is (a byte of 0x80 or more never sets it). Only such
+    // a word, rare in text, is looked at byte by byte.
     const ONES: u64 = u64::from_ne_bytes([1; 8]);
-    let zero = |w: u64| w.wrapping_sub(ONES) & !w & (ONES << 7);
+    let below = |w: u64| w.wrapping_sub(ONES * 0x0E) & !w & (ONES << 7);
     let (words, rest) = text.as_bytes().as_chunks::<8>();
-    let found = words.iter().any(|w| {
-        let w = u64::from_ne_bytes(*w);
-        zero(w ^ (ONES * 0x0A)) | zero(w ^ (ONES * 0x0D)) != 0
-    });
+    let found = words
+        .iter()
+        .any(|w| below(u64::from_ne_bytes(*w)) != 0 && w.iter().any(|&b| is_break(b)));
     found || rest.iter().any(|&b| is_break(b))
 }
 
@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(count(""), 0);
         // A break at each place of a text of each length, among bytes one
         // bit away from a break's.
-        let plain = "\u{b}\u{c}\u{e}\u{8}\u{1a}\u{1d}é\u{2028}".repeat(3);
+        let plain = "\u{b}\u{c}\u{e}\u{8}\u{0}\t\u{1a}\u{1d}é\u{2028}".repeat(3);
         for (len, _) in plain.char_indices() {
             assert!(!has_break(&plain[..len]), "{len}");
             for (at, _) in plain[..len].char_indices() {

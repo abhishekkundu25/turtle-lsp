@@ -8,7 +8,7 @@ use crate::syntax::lexer::{Kind, Token};
 use crate::syntax::names::{
     Shortener, header_end, insertion_point, newline, shorten, turtle_token_edits,
 };
-use crate::syntax::{PrefixDecl, PrefixMap, Severity, Span, Syntax};
+use crate::syntax::{PrefixDecl, PrefixMap, Recent, Severity, Span, Syntax};
 use lsp_types::{Range, TextEdit};
 use rustc_hash::FxHashSet;
 use std::cell::{Cell, OnceCell};
@@ -288,9 +288,12 @@ pub(crate) fn used_names(a: &Analysis) -> FxHashSet<&str> {
         return used;
     }
     // Most documents use every prefix they declare, and early: stop at
-    // the use that leaves none unused.
+    // the use that leaves none unused. A use of a name read already adds
+    // nothing.
+    let mut recent = Recent::default();
     for u in &a.parsed.prefix_uses {
-        if declared.contains(u.name.as_str())
+        if recent.fresh(u.name)
+            && declared.contains(u.name.as_str())
             && used.insert(u.name.as_str())
             && used.len() == declared.len()
         {

@@ -15,7 +15,7 @@ pub(crate) mod splice;
 pub(crate) mod strings;
 
 pub use iri::Iri;
-pub(crate) use iri::{IriKey, IriMap};
+pub(crate) use iri::{IriKey, IriMap, Recent};
 pub(crate) use parser::{has_scheme, token_iri};
 pub use parser::{parse, parse_with_base};
 use rustc_hash::FxHashMap;

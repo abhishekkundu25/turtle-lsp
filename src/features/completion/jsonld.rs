@@ -24,7 +24,7 @@
 
 use super::ranking::{self, Subject};
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
+    Best, Candidate, Known, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
     namespace_terms, prefix_candidates, prefixed_terms,
 };
 use crate::analysis::{Analysis, Encoding};
@@ -202,7 +202,7 @@ fn complete_cut(
     // fill it.
     let seen = RefCell::new(Seen::default());
     let first = |iri: &str| seen.borrow_mut().insert(iri);
-    let fits = |iri: &str, vocab: Option<TermKind>| fits(place, k, iri, vocab) && first(iri);
+    let fits = |iri: &str, known: Known| fits(place, k, known) && first(iri);
 
     let mut cands: Vec<Candidate> = Vec::new();
     let mut incomplete = false;
@@ -232,10 +232,10 @@ fn complete_cut(
         cands.retain(|c| c.iri.as_deref().is_none_or(first));
         if let Some(vocab) = ctx.vocab() {
             // A word under `@vocab`: no colon, and no term of that name.
-            let under_vocab = |iri: &str, kind: Option<TermKind>| {
+            let under_vocab = |iri: &str, known: Known| {
                 let local = &iri[vocab.len()..];
                 let free = ctx.term(local).is_none() && !keys.contains(local);
-                !local.contains(':') && free && fits(iri, kind)
+                !local.contains(':') && free && fits(iri, known)
             };
             let label = |l: &str| l.to_string();
             cands.extend(namespace_terms(
@@ -413,23 +413,18 @@ fn kind_of(k: &Knowledge, iri: &str) -> Option<TermKind> {
 
 /// Whether a term belongs at `place`: in a key a property; in an `@type`
 /// value a class, or a workspace term guessed an individual that has
-/// instances. `vocab` is its kind in the bundled vocabulary; a workspace
-/// term's is guessed as its candidate's is.
-fn fits(place: Place, k: &Knowledge, iri: &str, vocab: Option<TermKind>) -> bool {
-    let kind = match vocab {
-        Some(kind) => kind,
-        None => match Iri::get(iri) {
-            Some(i) => guess_kind(k, &i),
-            None => return false,
-        },
+/// instances. A term of the bundled vocabulary has its kind there; a
+/// workspace term's is guessed as its candidate's is.
+fn fits(place: Place, k: &Knowledge, known: Known) -> bool {
+    let kind = match known {
+        Known::Vocab(kind) => kind,
+        Known::Workspace(i) => guess_kind(k, &i),
     };
-    match (place, kind) {
-        (Place::Key, kind) => kind == TermKind::Property,
-        (Place::Type, TermKind::Class) => true,
-        (Place::Type, TermKind::Individual) => {
-            vocab.is_none() && Iri::get(iri).is_some_and(|i| !k.instances(&i).is_empty())
-        }
-        (Place::Type, TermKind::Property) => false,
+    match (place, kind, known) {
+        (Place::Key, kind, _) => kind == TermKind::Property,
+        (Place::Type, TermKind::Class, _) => true,
+        (Place::Type, TermKind::Individual, Known::Workspace(i)) => !k.instances(&i).is_empty(),
+        (Place::Type, _, _) => false,
     }
 }
 

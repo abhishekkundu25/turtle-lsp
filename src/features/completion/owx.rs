@@ -32,8 +32,8 @@
 use super::ofn::{fits, listed, slot_of, terms, written};
 use super::rdfxml::{Typed, base_in};
 use super::{
-    Best, Candidate, Slot, finish, fuzzy, items, local_name_candidates, namespace_terms_where,
-    ranking,
+    Best, Candidate, Known, Slot, finish, fuzzy, items, local_name_candidates,
+    namespace_terms_where, ranking,
 };
 use crate::analysis::{Analysis, Encoding};
 use crate::knowledge::{Knowledge, namespace_of};
@@ -41,7 +41,7 @@ use crate::ofn::expected::Iris;
 use crate::owx::expected::{self, Element, Expected, Form, Leaf, Names, escaped};
 use crate::rdfxml::xml::cursor::Document;
 use crate::syntax::{Iri, Parsed, PrefixMap, Span};
-use crate::vocab::{TermKind, VOCABS, split_namespace};
+use crate::vocab::{VOCABS, split_namespace};
 use lsp_types::*;
 use rustc_hash::FxHashSet;
 
@@ -376,7 +376,8 @@ fn full(
     // Matched as the reader reads it; written as it was typed.
     let typed: &str = &value.read;
     let slot = slot_of(iris);
-    let fits = |iri: &str, vocab: Option<TermKind>| {
+    let fits = |iri: &str, known: Known| {
+        let vocab = known.vocab();
         (vocab.is_some() || oxiri::Iri::parse(iri).is_ok()) && fits(k, iris, iri, vocab)
     };
     let promoted = |_: Iri| false;

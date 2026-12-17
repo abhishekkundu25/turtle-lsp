@@ -96,6 +96,7 @@ pub(crate) fn to_rdf<'e>(items: &'e [Item<'e>], out: &mut Parsed, dropped: &mut 
         labels: FxHashMap::default(),
         bnodes: 0,
         iris: FxHashMap::default(),
+        recent: [(0, 0, None); 32],
         langs: FxHashMap::default(),
         indexes: FxHashMap::default(),
         v: vocab(),
@@ -178,6 +179,10 @@ struct Rdf<'e, 'o> {
     bnodes: u32,
     /// IRI text -> interned IRI, `None` when not well-formed.
     iris: FxHashMap<&'e str, Option<Iri>>,
+    /// The IRIs read last, by the address and length of their text, one in
+    /// each slot: the expansion shares one string for each IRI it makes, so
+    /// a string met again is found without hashing it.
+    recent: [(usize, usize, Option<Iri>); 32],
     /// Language tag as written -> interned lowercase tag, `None` when not
     /// well-formed.
     langs: FxHashMap<&'e str, Option<Iri>>,
@@ -199,11 +204,20 @@ impl<'e> Rdf<'e, '_> {
 
     /// A well-formed absolute IRI, interned; otherwise recorded at `span`.
     fn iri(&mut self, s: &'e str, span: Option<Span>) -> Option<Iri> {
-        let iri = match self.iris.get(s) {
-            Some(&hit) => hit,
-            None => {
-                let iri = oxiri::Iri::parse(s).ok().map(|_| Iri::intern(s));
-                self.iris.insert(s, iri);
+        let at = s.as_ptr() as usize;
+        let slot = (at >> 3) % self.recent.len();
+        let iri = match self.recent[slot] {
+            (a, len, hit) if (a, len) == (at, s.len()) => hit,
+            _ => {
+                let iri = match self.iris.get(s) {
+                    Some(&hit) => hit,
+                    None => {
+                        let iri = oxiri::Iri::parse(s).ok().map(|_| Iri::intern(s));
+                        self.iris.insert(s, iri);
+                        iri
+                    }
+                };
+                self.recent[slot] = (at, s.len(), iri);
                 iri
             }
         };
