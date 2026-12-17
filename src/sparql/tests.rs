@@ -1066,10 +1066,11 @@ fn a_blank_node_label_on_both_sides_of_filter_exists_is_one_pattern() {
 }
 
 /// The labels of a pattern are set aside for each `EXISTS` group in it,
-/// not copied: N labels and N `FILTER EXISTS` groups, then twice both, in
-/// at most 2.2 times the time (the fastest of 20 parses of each).
+/// not copied: N labels and N `FILTER EXISTS` groups, then twice both,
+/// allocate at most 2.05 times the bytes ([`crate::owx::timing::work`]).
 #[test]
-fn timing_labels_around_many_exists_groups_check_in_linear_time() {
+fn labels_around_many_exists_groups_check_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
     let make = |n: usize| {
         let labels: String = (0..n).map(|i| format!("_:b{i} <urn:p> ?x . ")).collect();
         format!(
@@ -1077,23 +1078,17 @@ fn timing_labels_around_many_exists_groups_check_in_linear_time() {
             "FILTER EXISTS { ?x <urn:q> 1 } ".repeat(n)
         )
     };
-    let time = |text: &str| {
-        let t = std::time::Instant::now();
-        let d = doc(text);
-        let took = t.elapsed();
-        assert!(d.diagnostics().iter().all(|d| d.level != Level::Error));
-        took
-    };
-    let (small_text, big_text) = (make(500), make(1000));
-    let (mut small, mut big) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..20 {
-        small = small.min(time(&small_text));
-        big = big.min(time(&big_text));
-    }
-    eprintln!("labels and EXISTS: {small:?} at 500, {big:?} at 1,000");
-    assert!(
-        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-        "{big:?} at 1,000, {small:?} at 500"
+    doubles_within(
+        "labels and EXISTS: bytes",
+        500,
+        2.05,
+        |w| w.bytes,
+        |n| {
+            let text = make(n);
+            let (d, work) = counted(|| doc(&text));
+            assert!(d.diagnostics().iter().all(|d| d.level != Level::Error));
+            work
+        },
     );
 }
 
