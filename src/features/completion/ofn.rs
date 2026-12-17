@@ -33,7 +33,7 @@
 //! nothing. The ranking, the items and resolve are Turtle's.
 
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, items, local_name_candidates, local_of,
+    Best, Candidate, Known, LIMIT, Slot, finish, fuzzy, items, local_name_candidates, local_of,
     namespace_terms_of, prefix_candidates, prefixed_terms, ranking, starts_with_lowercase,
 };
 use crate::analysis::{Analysis, Encoding};
@@ -156,7 +156,7 @@ fn terms_with(
     extras: &mut Vec<Candidate>,
 ) -> Option<Vec<Candidate>> {
     let slot = slot_of(iris);
-    let fits = |iri: &str, vocab: Option<TermKind>| fits(k, iris, iri, vocab);
+    let fits = |iri: &str, known: Known| fits(k, iris, iri, known.vocab());
     let promoted = |_: Iri| false;
     let best = Best {
         typed,

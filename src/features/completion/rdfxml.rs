@@ -29,7 +29,7 @@
 
 use super::ranking::{self, Ranking, Subject};
 use super::{
-    Best, Candidate, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
+    Best, Candidate, Known, LIMIT, Slot, finish, fuzzy, guess_kind, items, local_name_candidates,
     local_of, namespace_terms, rank, starts_with_lowercase, term_item_kind,
 };
 use crate::analysis::{Analysis, Encoding};
@@ -372,7 +372,7 @@ fn elements(
             },
         };
         let label = |l: &str| format!("{pfx}:{l}");
-        let fits = |iri: &str, vocab: Option<TermKind>| in_ns(&ns, iri, vocab);
+        let fits = |iri: &str, known: Known| in_ns(&ns, iri, known.vocab());
         if offers_own && ns == RDF && fuzzy(local, own) {
             extras.push(Candidate {
                 iri: Some(own_iri.clone()),
@@ -405,7 +405,7 @@ fn elements(
                 Some(p) => format!("{p}:{l}"),
                 None => l.to_string(),
             };
-            let fits = |iri: &str, vocab: Option<TermKind>| in_ns(ns, iri, vocab);
+            let fits = |iri: &str, known: Known| in_ns(ns, iri, known.vocab());
             cands.extend(namespace_terms(
                 k,
                 ns,
@@ -417,10 +417,10 @@ fn elements(
                 &fits,
             ));
         }
-        let fits = |iri: &str, vocab: Option<TermKind>| {
+        let fits = |iri: &str, known: Known| {
             VOCABS
                 .lookup(iri)
-                .is_some_and(|(_, l)| is_nc_name(l) && fits(k, slot, iri, vocab))
+                .is_some_and(|(_, l)| is_nc_name(l) && fits(k, slot, iri, known.vocab()))
         };
         local_name_candidates(&mut cands, typed, slot, prefixes, &fits);
     }
@@ -523,7 +523,7 @@ fn values(
             None => (Slot::Object, Ranking::default()),
         },
     };
-    let fits = |iri: &str, vocab: Option<TermKind>| fits(k, slot, iri, vocab);
+    let fits = |iri: &str, known: Known| fits(k, slot, iri, known.vocab());
     let promoted = |i: Iri| ranked.iris.contains_key(&i);
     let best = Best {
         typed,
@@ -629,14 +629,18 @@ fn iris(
                     continue;
                 }
                 let iri = format!("{}{}", v.namespace, t.local);
-                if matches(&iri) && fits(&iri, Some(t.kind)) && seen.insert(iri.clone()) {
+                if matches(&iri) && fits(&iri, Known::Vocab(t.kind)) && seen.insert(iri.clone()) {
                     rows.push((iri, t.kind, Some(t)));
                 }
             }
         }
     }
     for iri in k.described_terms() {
-        if matches(&iri) && !seen.contains(&*iri) && is_absolute(&iri) && fits(&iri, None) {
+        if matches(&iri)
+            && !seen.contains(&*iri)
+            && is_absolute(&iri)
+            && fits(&iri, Known::Workspace(iri))
+        {
             rows.push((iri.to_string(), guess_kind(k, &iri), None));
         }
     }
