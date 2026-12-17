@@ -1311,10 +1311,10 @@ fn mutated_corpus_files_are_survived() {
 /// Elements may nest 16,384 deep in RDF/XML: an end tag that closes no
 /// open element, at depth d, d times, is found to close none without a
 /// walk of the open elements. Depth d and 2d (each with d stray end tags):
-/// twice the text in at most 2.2 times the time, the fastest of 20 parses
-/// of each.
+/// at most 2.05 times the open elements walked ([`crate::owx::timing::work`]).
 #[test]
-fn timing_deep_elements_with_stray_end_tags_scan_in_linear_time() {
+fn deep_elements_with_stray_end_tags_scan_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
     let make = |d: usize| {
         format!(
             r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">{}{}{}</rdf:RDF>"#,
@@ -1323,21 +1323,15 @@ fn timing_deep_elements_with_stray_end_tags_scan_in_linear_time() {
             "</ex:p></rdf:Description>".repeat(d / 2)
         )
     };
-    let time = |text: &str| {
-        let t = Instant::now();
-        drop(parse(text, None));
-        t.elapsed()
-    };
-    let (small_text, big_text) = (make(4_000), make(8_000));
-    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
-    for _ in 0..20 {
-        small = small.min(time(&small_text));
-        big = big.min(time(&big_text));
-    }
-    eprintln!("stray end tags: {small:?} at 4,000, {big:?} at 8,000");
-    assert!(
-        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-        "{big:?} at 8,000, {small:?} at 4,000"
+    doubles_within(
+        "stray end tags: elements walked",
+        4_000,
+        2.05,
+        |w| w.units,
+        |d| {
+            let text = make(d);
+            counted(|| drop(parse(&text, None))).1
+        },
     );
 }
 
@@ -1598,9 +1592,11 @@ fn an_unexpanded_value_takes_no_other_element_s_iri() {
 /// Review 11/6: end tags that close nothing, inside an entity used deep in
 /// the document, find so without a walk of the elements the entity opened,
 /// also when an element of that name is open outside the entity. K opened
-/// and K stray end tags, then 2K: at most 2.2 times the time.
+/// and K stray end tags, then 2K: at most 2.05 times the open elements
+/// walked.
 #[test]
-fn timing_stray_end_tags_in_a_deep_entity_scan_in_linear_time() {
+fn stray_end_tags_in_a_deep_entity_scan_in_linear_work() {
+    use crate::owx::timing::work::{counted, doubles_within};
     let make = |k: usize| {
         let entity = format!(
             "{}{}{}",
@@ -1616,21 +1612,15 @@ fn timing_stray_end_tags_in_a_deep_entity_scan_in_linear_time() {
             "</r>".repeat(280),
         )
     };
-    let time = |text: &str| {
-        let t = Instant::now();
-        drop(parse(text, None));
-        t.elapsed()
-    };
-    let (small_text, big_text) = (make(2_500), make(5_000));
-    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
-    for _ in 0..20 {
-        small = small.min(time(&small_text));
-        big = big.min(time(&big_text));
-    }
-    eprintln!("stray end tags in an entity: {small:?} at 2,500, {big:?} at 5,000");
-    assert!(
-        big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-        "{big:?} at 5,000, {small:?} at 2,500"
+    doubles_within(
+        "stray end tags in an entity: elements walked",
+        2_500,
+        2.05,
+        |w| w.units,
+        |k| {
+            let text = make(k);
+            counted(|| drop(parse(&text, None))).1
+        },
     );
 }
 

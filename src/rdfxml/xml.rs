@@ -1591,7 +1591,7 @@ impl<'a> Scanner<'a> {
                 if !parameter && !name.is_empty() && self.prolog && self.doctypes <= 1 {
                     if self.external.len() >= MAX_ENTITIES {
                         self.too_many(name_span);
-                    } else if self.bound.insert(name) {
+                    } else if self.bind(name) {
                         self.external.push(name);
                     }
                 }
@@ -1617,12 +1617,20 @@ impl<'a> Scanner<'a> {
             self.too_many(name_span);
             return;
         }
-        if !self.bound.insert(name) {
+        if !self.bind(name) {
             // The first declaration binds (XML 1.0, 4.2).
             return;
         }
         let value = self.entity_value(from, to);
         self.declared.push((name, name_span, value));
+    }
+
+    /// Whether `name` is declared here first: the first declaration binds.
+    fn bind(&mut self, name: &'a str) -> bool {
+        // One name looked up.
+        #[cfg(test)]
+        crate::owx::timing::work::unit(1);
+        self.bound.insert(name)
     }
 
     fn too_many(&mut self, name_span: Span) {
@@ -2206,11 +2214,17 @@ impl<'a> Scanner<'a> {
     fn closed_by(&self, raw: &str, base: usize) -> Option<usize> {
         let deepest = self.open_names.get(raw).and_then(|at| at.last());
         if let Some(&k) = deepest {
+            #[cfg(test)]
+            crate::owx::timing::work::unit(1);
             return (k as usize >= base).then_some(k as usize);
         }
         let shallow = &self.stack[base.min(MAX_DEPTH)..self.stack.len().min(MAX_DEPTH)];
         let from = base.min(MAX_DEPTH);
-        shallow.iter().rposition(|o| o.raw == raw).map(|k| from + k)
+        let k = shallow.iter().rposition(|o| o.raw == raw);
+        // The open elements walked.
+        #[cfg(test)]
+        crate::owx::timing::work::unit(shallow.len() - k.unwrap_or(0));
+        k.map(|k| from + k)
     }
 
     fn end_tag(&mut self) -> Option<Event<'a>> {
@@ -2643,32 +2657,27 @@ mod tests {
     }
 
     /// Many external entity declarations, of one name each, are read in
-    /// time linear in their number: past [`MAX_ENTITIES`] of them each is
-    /// refused at once, and a name is looked up in a set. N and 2N: at
-    /// most 2.2 times the time, the fastest of five reads each.
+    /// work linear in their number: past [`MAX_ENTITIES`] of them each is
+    /// refused at once, and a name is looked up in a set. N and 2N: at most
+    /// 2.05 times the names looked up ([`crate::owx::timing::work`]).
     #[test]
-    fn timing_many_external_entity_declarations_read_in_linear_time() {
+    fn many_external_entity_declarations_read_in_linear_work() {
+        use crate::owx::timing::work::{counted, doubles_within};
         let make = |n: usize| {
             let decls: String = (0..n)
                 .map(|i| format!("<!ENTITY e{i} SYSTEM \"x\">"))
                 .collect();
             format!("<!DOCTYPE r [{decls}]><r/>")
         };
-        let time = |text: &str| {
-            let t = Instant::now();
-            drop(events(text));
-            t.elapsed()
-        };
-        let (small_text, big_text) = (make(10_000), make(20_000));
-        let (mut small, mut big) = (Duration::MAX, Duration::MAX);
-        for _ in 0..5 {
-            small = small.min(time(&small_text));
-            big = big.min(time(&big_text));
-        }
-        eprintln!("external declarations: {small:?} at 10,000, {big:?} at 20,000");
-        assert!(
-            big.as_secs_f64() <= 2.2 * small.as_secs_f64(),
-            "{big:?} at 20,000, {small:?} at 10,000"
+        doubles_within(
+            "external declarations: names compared",
+            10_000,
+            2.05,
+            |w| w.units,
+            |n| {
+                let text = make(n);
+                counted(|| drop(events(&text))).1
+            },
         );
     }
 
