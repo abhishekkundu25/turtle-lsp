@@ -291,6 +291,14 @@ released and PR 04 has moved it, or it is closed.
 
 ## Follow-ups
 
+- From the re-review of the review fixes (not regressions; left as they
+  are): hover text can still show web addresses, `www.` names and email
+  addresses as links in a GFM viewer (the characters shown are the same);
+  a catalog under an opaque `xml:base` (`urn:`) still resolves a relative
+  entry against the catalog's folder; and an import whose sibling context
+  was served from the cache keeps its memo when a file of that name is
+  created beside it later.
+
 - `Catalog::scan` walks the roots on every pass and on every save, also
   when every import is local; a lazy scan in `resolve` would avoid the
   walk (plan P6; the plan's "cache by mtime" would not).
