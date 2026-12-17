@@ -645,9 +645,9 @@ not the session. The other writes stdout, in the order the server sent. A
 request's result goes out as JSON text, never as a `serde_json::Value`
 tree, with the bytes lsp-server would write. Embedded, the host gets
 `lsp_server::Message` values instead. On Unix, when
-`initialize` names the client's process, one more thread
-(`server::client_process`) asks every three seconds whether it is still
-there, and the main loop ends the session when it is not.
+`initialize` names the client's process, the main loop asks every three
+seconds whether it is still there (`server::client_process`, on a tick, with
+no thread of its own) and ends the session when it is not.
 
 ## Files most changes touch
 
