@@ -212,8 +212,8 @@ struct Beside<'a> {
     dir: &'a Path,
     roots: &'a [PathBuf],
     inner: &'a dyn ContextLoader,
-    /// A context was read from a file, which may change on its own.
-    read: std::sync::atomic::AtomicBool,
+    /// The context files read, which may change on their own.
+    read: std::sync::Mutex<Vec<PathBuf>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -230,7 +230,10 @@ impl ContextLoader for Beside<'_> {
             .filter(|p| p.is_file());
         match path {
             Some(path) => {
-                self.read.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.read
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(path.clone());
                 crate::jsonld::loader::read_context_file(&path).map(|text| RemoteDocument {
                     url: url.to_string(),
                     text: text.into(),
@@ -650,6 +653,12 @@ pub(crate) fn jsonld_copy_base(_path: &Path) -> Option<String> {
     None
 }
 
+/// A file's time and length, which tell a change.
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Load an ontology file; its analysis is named by the file's URI. `origin` is
 /// the URL a cached copy came from, which the copy must name. A workspace
 /// file is read with its folder's prefixes, and its JSON-LD contexts with
@@ -677,6 +686,7 @@ fn load_file(
         && k.len == meta.len()
         && k.network == inputs.network
         && k.prefixes == prefixes
+        && k.contexts.iter().all(|(p, s)| stamp(p) == *s)
     {
         return Ok((k.onto.clone(), false));
     }
@@ -729,14 +739,22 @@ fn load_file(
             }
         }
     }
-    // A JSON-LD file whose context failed, or came from a file beside it,
-    // is read again next pass: the context may be there, or other, by then.
+    // A JSON-LD file whose context failed is read again next pass: the
+    // context may be there by then. One read beside it is read again when
+    // that changes.
     #[cfg(not(target_arch = "wasm32"))]
-    let beside = beside.read.into_inner();
+    let read = beside.read.into_inner().unwrap_or_else(|e| e.into_inner());
     #[cfg(target_arch = "wasm32")]
-    let beside = false;
-    if o.analysis.parsed.syntax != Syntax::JsonLd || (o.truncated.is_none() && !beside) {
+    let read: Vec<PathBuf> = Vec::new();
+    if o.analysis.parsed.syntax != Syntax::JsonLd || o.truncated.is_none() {
         let kept = Kept {
+            contexts: read
+                .into_iter()
+                .map(|p| {
+                    let s = stamp(&p);
+                    (p, s)
+                })
+                .collect(),
             modified,
             len: meta.len(),
             prefixes,

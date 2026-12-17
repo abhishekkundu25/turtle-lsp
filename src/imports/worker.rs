@@ -26,6 +26,8 @@ pub(super) struct Kept {
     pub(super) prefixes: Arc<PrefixMap>,
     pub(super) network: bool,
     pub(super) onto: Ontology,
+    /// The context files read beside it, with their [`stamp`](super::load).
+    pub(super) contexts: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
 }
 
 /// A failed fetch is not tried again for this long.
@@ -1102,7 +1104,7 @@ mod tests {
 
     /// Neon review of PR 12, finding 4: the folder of an IRI with no path
     /// is its root; a context path that names a root of its own is no
-    /// file beside; a context changed on disk is read again.
+    /// file beside; a context changed on disk is read again, and only then.
     #[test]
     fn a_context_beside_is_found_by_the_iri_folder_and_read_again_when_changed() {
         let root = tmp("beside-folder");
@@ -1140,6 +1142,10 @@ mod tests {
                 .any(|t| t.contains("rdf-schema#label"))
         };
         assert!(labelled(&done));
+        // Unchanged, the parse is kept.
+        let again = resolve(&j, &mut memo, &|| false).unwrap();
+        let kept = again.loaded.iter().find(|l| l.key.ends_with("//ex.com"));
+        assert!(kept.unwrap().facts.is_none(), "read again");
         fs::write(
             root.join("ctx.jsonld"),
             CONTEXT.replace("rdf-schema#label", "rdf-schema#comment"),
