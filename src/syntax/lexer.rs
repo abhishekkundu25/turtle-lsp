@@ -74,6 +74,13 @@ impl Token {
         (self.error != 0).then(|| MESSAGES[self.error as usize])
     }
 
+    /// Whether the token is a string with no closing delimiter: it runs to
+    /// the end of its line (a short string) or of the text (a long one).
+    pub(crate) fn is_open_string(&self) -> bool {
+        self.error == Fault::UnterminatedString as u8
+            || self.error == Fault::UnterminatedLongString as u8
+    }
+
     /// The token as a stray word: `GRAPH` outside TriG.
     pub(super) fn into_unexpected_word(self) -> Token {
         Token {

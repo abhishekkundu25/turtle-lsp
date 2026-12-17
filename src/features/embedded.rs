@@ -305,8 +305,63 @@ impl<'a> Queries<'a> {
                 q
             }
         };
-        Some(Embedded { lit, q })
+        Some(Embedded {
+            lit,
+            q,
+            open: false,
+        })
     }
+}
+
+impl<'a> Queries<'a> {
+    /// The query of triple `i`, whose literal is not yet closed, from its
+    /// opening quotes to document offset `doc`, with `value` its value
+    /// there. What follows the cursor in such a literal may be the rest of
+    /// the document, not the query: it is never read. Parsed for each
+    /// request.
+    fn embed_to<'v>(&mut self, i: usize, doc: u32, value: &'v str) -> Embedded<'v>
+    where
+        'a: 'v,
+    {
+        let start = self.a.parsed.triples[i].o_span.start;
+        let lit = Lit::new(&self.a.text, Span::new(start, doc), value);
+        let s = &self.a.parsed.triples[i].s;
+        let map: PrefixMap = self.prefixes(s, start).into_iter().collect();
+        let q = Arc::new(SparqlAnalysis::embedded(
+            self.a.uri.clone(),
+            lit.value,
+            Arc::new(map),
+        ));
+        Embedded { lit, q, open: true }
+    }
+}
+
+/// The value of the string not yet closed that starts at document offset
+/// `start`, up to `doc`: decoded as if it were closed there. `None` when
+/// `doc` is inside an escape (`\u46` of `F`), as in a closed string:
+/// cut there, the escape would read as another character.
+fn open_value(text: &str, start: u32, doc: u32) -> Option<String> {
+    let src = text.get(start as usize..doc as usize)?;
+    let w = strings::Quote::of(src).width();
+    let raw = src.as_bytes().get(w..)?;
+    let mut i = 0;
+    while i < raw.len() {
+        i += match raw[i] {
+            b'\\' => match raw.get(i + 1) {
+                Some(b'u') => 6,
+                Some(b'U') => 10,
+                _ => 2,
+            },
+            _ => 1,
+        };
+    }
+    if i > raw.len() {
+        return None;
+    }
+    let mut closed = String::with_capacity(src.len() + w);
+    closed.push_str(src);
+    closed.push_str(src.get(..w)?);
+    Some(strings::value(&closed))
 }
 
 /// The triples whose object is a query literal, sorted by the literal's
@@ -396,6 +451,8 @@ impl<'a> Lit<'a> {
 struct Embedded<'a> {
     lit: Lit<'a>,
     q: Arc<SparqlAnalysis>,
+    /// The literal is not yet closed: `lit` ends at the cursor.
+    open: bool,
 }
 
 impl Embedded<'_> {
@@ -460,6 +517,10 @@ impl Embedded<'_> {
         };
         query.push_str(kept_value);
         text.push_str(kept_text);
+        if self.open {
+            // Closed here only for the check: the edits leave it open.
+            text.push_str(&token[..self.lit.quote as usize]);
+        }
         lexer::tokenize(&text).first().is_some_and(|t| {
             t.kind == lexer::Kind::String
                 && t.error().is_none()
@@ -493,21 +554,21 @@ fn embeds(a: &Analysis) -> bool {
 
 /// The query whose literal holds document offset `offset` between its quotes.
 fn at<'a>(a: &'a Analysis, k: &'a Knowledge, offset: u32) -> Option<Embedded<'a>> {
-    let i = holding(a, offset)?;
+    let (i, _) = holding(a, offset)?;
     Queries::new(a, k)?.embed(i)
 }
 
 /// The triple whose query literal holds document offset `offset`: the
 /// string token at `offset` first (most offsets are in none), then the query
 /// literal that starts last before it.
-fn holding(a: &Analysis, offset: u32) -> Option<usize> {
+fn holding(a: &Analysis, offset: u32) -> Option<(usize, bool)> {
     if !embeds(a) {
         return None;
     }
     let tokens = a.tokens();
     let i = tokens.partition_point(|t| t.start < offset);
     let t = tokens.get(i.checked_sub(1)?)?;
-    if t.kind != lexer::Kind::String || offset >= t.end {
+    if t.kind != lexer::Kind::String || offset > t.end || (offset == t.end && !t.is_open_string()) {
         return None;
     }
     #[cfg(test)]
@@ -516,7 +577,14 @@ fn holding(a: &Analysis, offset: u32) -> Option<usize> {
     let queries = query_literals(a);
     let j = queries.partition_point(|&q| triples[q as usize].o_span.start <= offset);
     let q = *queries.get(j.checked_sub(1)?)? as usize;
-    lit_of(a, q).filter(|l| l.holds(offset)).map(|_| q)
+    if t.is_open_string() {
+        // Not read past the cursor: the rest of the token may be the rest of
+        // the document.
+        let w = strings::Quote::of(t.text(&a.text)).width() as u32;
+        let ok = triples[q].o_span.start == t.start && offset >= t.start + w;
+        return ok.then_some((q, true));
+    }
+    lit_of(a, q).filter(|l| l.holds(offset)).map(|_| (q, false))
 }
 
 /// Whether document offset `offset` is inside a query literal.
@@ -565,8 +633,20 @@ pub(crate) fn completion(
     enc: Encoding,
     offset: u32,
 ) -> Option<CompletionResponse> {
-    let e = at(a, k, offset)?;
+    let (i, open) = holding(a, offset)?;
+    let mut qs = Queries::new(a, k)?;
     let none = CompletionResponse::Array(vec![]);
+    let value;
+    let e = if open {
+        let start = a.parsed.triples[i].o_span.start;
+        let Some(v) = open_value(&a.text, start, offset) else {
+            return Some(none);
+        };
+        value = v;
+        qs.embed_to(i, offset, &value)
+    } else {
+        qs.embed(i)?
+    };
     let Some(pos) = e
         .lit
         .value_offset(offset)
@@ -762,6 +842,28 @@ mod tests {
 
     fn parsed() -> usize {
         PARSED.with(|c| c.get())
+    }
+
+    /// A rename does not edit a query whose string is not yet closed: the
+    /// rest of the document would be read as the query.
+    #[test]
+    fn a_rename_refuses_a_query_not_yet_closed() {
+        let text = format!(
+            "{HEAD}ex:S sh:prefixes ex:P ;\n    sh:select \"\"\"SELECT $this WHERE {{ $this ex:foo ?o }}\nex:T ex:foo ex:U .\n"
+        );
+        let a = analysis(&text);
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let mut changes = std::collections::HashMap::new();
+        let r = term_rename(
+            &a,
+            &k,
+            Encoding::Utf8,
+            "http://example.com/foo",
+            "http://example.com/bar",
+            &mut changes,
+        );
+        assert!(r.is_err() && changes.is_empty(), "{r:?} {changes:?}");
     }
 
     /// The read-back check takes a changed query literal only when the
@@ -966,7 +1068,13 @@ mod tests {
                     .iter()
                     .map(|&i| i as usize)
                     .find(|&i| lit_of(&a, i).is_some_and(|l| l.holds(offset)));
-                assert_eq!(holding(&a, offset), walk, "{offset} in {text:?}");
+                let got = holding(&a, offset).map(|(i, _)| i);
+                if offset == text.len() as u32 && text.ends_with("?unended") {
+                    // The end of a string not yet closed is in it too.
+                    assert!(got.is_some(), "{offset} in {text:?}");
+                } else {
+                    assert_eq!(got, walk, "{offset} in {text:?}");
+                }
                 held += usize::from(walk.is_some());
             }
             assert!(held > 60, "{held}");
