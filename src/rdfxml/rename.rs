@@ -98,7 +98,17 @@ fn unedited_offset(edits: &[(Span, String)], at: u32) -> u32 {
 /// so a line of the edited text is the same line of the text.
 pub(crate) fn line(text: &str, offset: u32) -> u32 {
     let end = (offset as usize).min(text.len());
+    #[cfg(test)]
+    SCANNED.with(|n| n.set(n.get() + end));
     lines::count(&text[..end]) as u32 + 1
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes of text this thread's guards have read: those a line is
+    /// counted in, and those each search for a word standing alone goes
+    /// through. A cost without a clock.
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 const FROM_ENTITY: &str = "the IRI is read from an entity's replacement text: editing the declaration would change every use of the entity";
@@ -206,6 +216,8 @@ fn quoted_prefix_and_alone(t: &str, old: &str, cut: usize) -> bool {
 
 /// Whether `word` occurs in `t` with no name character on either side.
 pub(crate) fn alone(t: &str, word: &str) -> bool {
+    #[cfg(test)]
+    SCANNED.with(|n| n.set(n.get() + t.len()));
     let name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '\u{b7}');
     t.match_indices(word).any(|(i, _)| {
         !t[..i].chars().next_back().is_some_and(name_char)
@@ -1985,31 +1997,14 @@ mod tests {
         assert!(!names(text, &long));
     }
 
-    /// The seconds `f` takes, the best of three runs; one run when it takes
-    /// over a second, which no budget here allows.
-    #[cfg(not(debug_assertions))]
-    fn seconds(mut f: impl FnMut()) -> f64 {
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let start = std::time::Instant::now();
-            f();
-            best = best.min(start.elapsed().as_secs_f64());
-            if best > 1.0 {
-                break;
-            }
-        }
-        best
-    }
-
     /// S4-1: a broken document that quotes `http://example.org/Pump` many
     /// times, and a rename of `…/PumpStation`, which it does not name. Each
     /// quoted `…/Pump` asked for a scan of the whole text for `Station`: 22
     /// seconds for 40,000 of them. The word is looked for once.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_a_broken_file_that_quotes_a_shorter_iri_is_checked_in_linear_time() {
+    fn a_broken_file_that_quotes_a_shorter_iri_is_checked_in_linear_work() {
         let old = "http://example.org/PumpStation";
-        let blocked_seconds = |n: usize| {
+        let scanned = |n: usize| {
             let uses: String = (0..n)
                 .map(|i| format!("<rdf:Description rdf:about=\"http://example.org/i{i}\"><ex:kind rdf:resource=\"http://example.org/Pump\"/></rdf:Description>\n"))
                 .collect();
@@ -2019,13 +2014,15 @@ mod tests {
             ));
             let parsed = grammar::parse(&text, Some(URI));
             assert!(!parsed.errors.is_empty());
-            seconds(|| assert_eq!(blocked(&text, &parsed, old), None))
+            SCANNED.with(|c| c.set(0));
+            assert_eq!(blocked(&text, &parsed, old), None);
+            (SCANNED.with(|c| c.get()), text.len())
         };
-        let (small, large) = (blocked_seconds(20_000), blocked_seconds(40_000));
-        assert!(small < 0.2, "20,000 quoted IRIs took {small:.4} s");
+        let ((small, len), (large, _)) = (scanned(2_000), scanned(4_000));
+        eprintln!("quoted IRIs: 2,000 read {small} bytes of {len}, 4,000 read {large}");
         assert!(
-            large <= 2.2 * small + 0.005,
-            "20,000 quoted IRIs took {small:.4} s, 40,000 took {large:.4} s"
+            large * 100 <= small * 205,
+            "2,000 quoted IRIs read {small} bytes of {len}, 4,000 read {large}"
         );
     }
 
@@ -2069,26 +2066,26 @@ mod tests {
     /// new namespace) counted the lines from the start of the text for each
     /// use, to report one line. The line is counted for the refusal that is
     /// reported.
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn timing_a_refused_rename_counts_lines_once() {
-        let refusal_seconds = |n: usize| {
+    fn a_refused_rename_counts_lines_once() {
+        let scanned = |n: usize| {
             let text = format!(
                 "<ex:A xmlns:ex=\"http://example.org/\">\n{}</ex:A>",
                 "<ex:p>1</ex:p>\n".repeat(n)
             );
             let parsed = grammar::parse(&text, Some(URI));
             let old = Iri::intern("http://example.org/p");
-            seconds(|| {
-                let r = plan(&text, &parsed, old, "http://other.org/q").unwrap_err();
-                assert_eq!(r.line, 2);
-                assert!(r.reason.contains("no prefix in scope"), "{r:?}");
-            })
+            SCANNED.with(|c| c.set(0));
+            let r = plan(&text, &parsed, old, "http://other.org/q").unwrap_err();
+            assert_eq!(r.line, 2);
+            assert!(r.reason.contains("no prefix in scope"), "{r:?}");
+            SCANNED.with(|c| c.get())
         };
-        let (small, large) = (refusal_seconds(20_000), refusal_seconds(40_000));
+        let (small, large) = (scanned(2_000), scanned(4_000));
+        eprintln!("refused uses: 2,000 read {small} bytes, 4,000 read {large}");
         assert!(
-            large <= 2.2 * small + 0.005,
-            "20,000 refused uses took {small:.4} s, 40,000 took {large:.4} s"
+            large * 100 <= small * 205 + 100,
+            "2,000 refused uses read {small} bytes, 4,000 read {large}"
         );
     }
 }
