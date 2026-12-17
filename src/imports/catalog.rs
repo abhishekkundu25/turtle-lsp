@@ -95,7 +95,10 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
         };
         let outer = bases.last().cloned().flatten();
         let base = match attr(Some(XML_NS), "base") {
-            Some(b) => outer.and_then(|o| o.join(&b).ok()),
+            Some(b) => match outer {
+                Some(o) => o.join(&b).ok(),
+                None => url::Url::parse(&b).ok(),
+            },
             None => outer,
         };
         bases.push(base.clone());
@@ -231,6 +234,18 @@ mod tests {
                 [("http://ex.com/a".into(), want)]
             );
         }
+    }
+
+    /// Neon review of PR 12, finding 3: an absolute `xml:base` holds where
+    /// the catalog's folder has no URL (a relative one).
+    #[test]
+    fn an_absolute_xml_base_needs_no_folder_url() {
+        let xml = r#"<catalog xml:base="https://mirror.example.com/o/"><uri name="http://ex.com/k" uri="k.ttl"/></catalog>"#;
+        let want = Target::Url("https://mirror.example.com/o/k.ttl".into());
+        assert_eq!(
+            parse_catalog(xml, Path::new("rel")),
+            [("http://ex.com/k".into(), want)]
+        );
     }
 
     #[test]
