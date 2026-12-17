@@ -22,7 +22,7 @@
   cursor, so `Session::references` (~:62-90, not edited) passes the same
   IRI to both halves.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/features/navigation/jsonld.rs`** (~:58-100 and tests), **`src/ide/navigation.rs`** (~:333-345 only), **`test/jsonld.test.mjs`**.
 

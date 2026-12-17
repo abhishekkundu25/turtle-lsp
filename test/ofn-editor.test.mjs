@@ -197,7 +197,9 @@ describe("an open OWL Functional document", () => {
     assert.ok(offeredOwl.includes(":A"), JSON.stringify(completedOwl))
     const fromData = { textDocument: { uri: w.data }, position: positionOf(DATA, "ex:A", 3) }
     for (const where of [at, inOwl, fromData]) {
-      const renamed = await attempt(s, "textDocument/rename", { ...where, newName: "ex:Thing" })
+      // A local name: `ex:` is declared in the Turtle file only, so
+      // `ex:Thing` is no name in the Functional files.
+      const renamed = await attempt(s, "textDocument/rename", { ...where, newName: "Thing" })
       assert.match(renamed.error ?? "", /^can't rename in .*functional\.owl: line 4: the document has a syntax error \(Undeclared prefix 'nope:'\): it is not edited until it is fixed$/, JSON.stringify(renamed))
     }
     const actions = await attempt(s, "textDocument/codeAction", {

@@ -1,6 +1,8 @@
 # Audit fix 09: a rename that keeps the graph
 
-Status: planned. Tickets:
+Status: tickets 01-16 done on `fix/audit-09-safe-rename`, and the
+findings of the review of the whole PR; the departures, the checks, the
+benchmark and the open points are in the tickets README. Tickets:
 [../tickets/audit-fix-09-safe-rename/](../tickets/audit-fix-09-safe-rename/README.md).
 PR 09 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation F6,

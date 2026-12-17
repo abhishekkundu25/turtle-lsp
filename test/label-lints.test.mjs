@@ -70,6 +70,28 @@ describe("label-whitespace over LSP", () => {
     s.close(uri)
   })
 
+  // The client sends the diagnostic it has; the text may have changed since.
+  test("a trim asked for after the literal stopped being a label does nothing", async () => {
+    const uri = uriOf(path.join(ws, "stale.ttl"))
+    const text = `${PREFIXES}ex:a rdfs:label " x " .\n`
+    s.open(uri, text)
+    const [d] = whitespace(await s.diagnosticsFor(uri))
+    assert.ok(d)
+    const trims = async () => {
+      const actions = await s.request("textDocument/codeAction", {
+        textDocument: { uri },
+        range: d.range,
+        context: { diagnostics: [d] },
+      })
+      return actions.filter((a) => a.title === "Trim the label's whitespace").length
+    }
+    assert.equal(await trims(), 1)
+    // The same bytes at the same place, now the value of another property.
+    s.change(uri, `${PREFIXES}ex:a ex:code    " x " .\n`)
+    assert.equal(await trims(), 0)
+    s.close(uri)
+  })
+
   test("a JSON-LD label is trimmed in its string", async () => {
     const uri = uriOf(path.join(ws, "b.jsonld"))
     const text = `{\n  "@context": { "rdfs": "http://www.w3.org/2000/01/rdf-schema#" },\n  "@id": "http://example.org/b",\n  "rdfs:label": " Valve"\n}\n`

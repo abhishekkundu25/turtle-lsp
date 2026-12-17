@@ -1338,8 +1338,8 @@ fn fixed_keeps_the_tokens(
 
 /// `batch::fix_all` on `text` alone as file `name`, for one input in four,
 /// with unsafe fixes too or safe ones only: no token outside a directive
-/// changes, and a text without syntax errors (`clean` then tells whether a
-/// fixed text has one) gets none. (Around garbage a fix leaves as it was,
+/// changes, a text without syntax errors (`clean` then tells whether a
+/// fixed text has one) gets none, and a second run applies nothing. (Around garbage a fix leaves as it was,
 /// the parser's recovery can count differently.) A JSON-LD fix adds
 /// `@context` members, not directives: those are only checked for syntax
 /// errors.
@@ -1365,6 +1365,15 @@ fn fix_all_keeps_the_tokens(
         !clean.is_some_and(|f| f(after)),
         "fix all ({which}) added a syntax error: {}",
         first_difference(text, after)
+    );
+    // Fix twice equals fix once, for a run that ended by itself: one stopped
+    // by the round cap leaves fixes for the next.
+    let again = batch::fix_all(&out.files, &Settings::default(), unsafe_too);
+    assert!(
+        again.applied == 0 || out.capped,
+        "fix all ({which}) applied {} more fixes on its own output: {}",
+        again.applied,
+        first_difference(after, &again.files[0].text)
     );
     if lex != Lexer::Json
         && let Err(m) = fixed_keeps_the_tokens(text, after, lex, unsafe_too)
@@ -1426,6 +1435,30 @@ fn merged(n: &Node, (from, to): (Iri, Iri)) -> Node {
 fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
     let node = |n: &Node| merge.map_or_else(|| n.clone(), |m| merged(n, m));
     let iri = |i: Iri| merge.map_or(i, |(from, to)| if i == from { to } else { i });
+    // A term rename renames a SHACL query inside its string. The oracle
+    // reads such a value as SPARQL tokens with every IRI and prefixed name
+    // as one placeholder: the rename may change those and nothing else (the
+    // server checks the IRIs they name).
+    let query = |p: Iri| {
+        let local = p.as_str().strip_prefix("http://www.w3.org/ns/shacl#");
+        merge.is_some()
+            && local.is_some_and(|l| ["select", "ask", "construct", "update"].contains(&l))
+    };
+    let shape = |value: &str| -> String {
+        let term = |k: sparql::lexer::TokenKind| {
+            matches!(
+                k,
+                sparql::lexer::TokenKind::Iri | sparql::lexer::TokenKind::PName
+            )
+        };
+        (sparql::lexer::tokenize(value).iter())
+            .map(|t| match term(t.kind) {
+                true => "TERM",
+                false => &value[t.span.start as usize..t.span.end as usize],
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut v: Vec<String> = p
         .triples
         .iter()
@@ -1434,7 +1467,18 @@ fn graph(p: &Parsed, merge: Option<(Iri, Iri)>) -> Vec<String> {
                 GraphName::Iri(i) => GraphName::Iri(iri(i)),
                 g => g,
             });
-            format!("{:?} {:?} {:?} {:?}", node(&t.s), iri(t.p), node(&t.o), g)
+            let o = match &t.o {
+                Node::Literal {
+                    value,
+                    datatype,
+                    lang,
+                    ..
+                } if query(iri(t.p)) => {
+                    format!("query {:?} {datatype:?} {lang:?}", shape(value))
+                }
+                o => format!("{:?}", node(o)),
+            };
+            format!("{:?} {:?} {o} {:?}", node(&t.s), iri(t.p), g)
         })
         .collect();
     v.sort();

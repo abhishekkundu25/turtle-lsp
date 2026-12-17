@@ -6,7 +6,7 @@ for each diagnostic and converts a range per triple on the way. It builds,
 on the first diagnostic that needs it, one map from the LSP range of each
 `owl:imports` object to its IRI, and looks each diagnostic up in it.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: `src/imports/mod.rs` (~:613-640 and one test).
 

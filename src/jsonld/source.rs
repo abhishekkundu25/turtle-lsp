@@ -215,11 +215,21 @@ pub(crate) struct SourceIndex {
     pub(crate) definitions: Vec<Definition>,
     /// The strings of the contexts expansion processed, in text order.
     pub(crate) context_strings: Vec<ContextString>,
+    /// The property-valued index maps whose term another text defines: the
+    /// definition, and the property its `@index` gives the map's nodes
+    /// there. Sorted, each once.
+    pub(crate) index_maps: Vec<(DefId, Arc<str>)>,
     /// Sorted by start, outer before inner.
     scopes: Vec<Scope>,
     contexts: Vec<ActiveContext>,
     /// The JSON of each `@json` literal: no part of it is JSON-LD.
     json_literals: Vec<Span>,
+    /// A context of the document is not applied (it did not load, or it is
+    /// invalid): any word may be defined there.
+    pub(crate) context_failed: bool,
+    /// The keys of the term definitions left out in error, in a context
+    /// that is applied: the error is their report.
+    pub(crate) left_out: Vec<Span>,
 }
 
 impl SourceIndex {
@@ -314,6 +324,9 @@ pub(crate) struct Builder {
     by_content: FxHashMap<u64, u32>,
     /// The strings of contexts, before the definitions they name are known.
     strings: Vec<Pending>,
+    /// The `@index` value of each term definition written in the document
+    /// that has one, by where the definition's key starts.
+    index_values: FxHashMap<u32, Span>,
 }
 
 /// A [`ContextString`] whose definitions are still being found: one written
@@ -334,6 +347,11 @@ enum Target {
 }
 
 impl Builder {
+    /// A context of the document is not applied.
+    pub(crate) fn context_failed(&mut self) {
+        self.index.context_failed = true;
+    }
+
     /// The id of `term`'s definition `d`.
     pub(crate) fn define(&mut self, term: &str, d: &TermDefinition) -> DefId {
         let key = d.span.unwrap_or_default();
@@ -403,6 +421,19 @@ impl Builder {
             return Some(UseKind::VocabRelative);
         }
         Some(UseKind::Relative)
+    }
+
+    /// A property-valued index map of `term`, defined by `d` in another
+    /// text, that gives its nodes the property `iri`.
+    pub(crate) fn index_map(&mut self, term: &str, d: &TermDefinition, iri: Arc<str>) {
+        let id = self.define(term, d);
+        self.index.index_maps.push((id, iri));
+    }
+
+    /// The `@index` value (without quotes) of the term definition written
+    /// in the document with its key at `key`.
+    pub(crate) fn index_value(&self, key: Span) -> Option<Span> {
+        self.index_values.get(&key.start).copied()
     }
 
     /// The JSON at `span` is a `@json` literal.
@@ -492,6 +523,8 @@ impl Builder {
         index.uses.sort_by_key(|u| (u.span.start, u.span.end));
         // The same string read twice (an `@id` map key with several values).
         index.uses.dedup_by_key(|u| u.span);
+        index.index_maps.sort();
+        index.index_maps.dedup();
         let scopes = &mut index.scopes;
         scopes.sort_by_key(|s| (s.span.start, std::cmp::Reverse(s.span.end)));
         scopes.dedup_by_key(|s| s.span);
@@ -642,7 +675,13 @@ impl<'b, 'j> Walk<'b, 'j> {
                         match &*d.key {
                             "@id" | "@reverse" => self.string(&d.value, ContextRole::Id),
                             "@type" => self.string(&d.value, ContextRole::Type),
-                            "@index" => self.string(&d.value, ContextRole::Index),
+                            "@index" => {
+                                self.string(&d.value, ContextRole::Index);
+                                if d.value.as_str().is_some() {
+                                    let at = (m.key_inner.start, d.value.inner);
+                                    self.builder.index_values.insert(at.0, at.1);
+                                }
+                            }
                             "@nest" => self.string(&d.value, ContextRole::Nest),
                             "@context" => self.context(&d.value),
                             _ => {}

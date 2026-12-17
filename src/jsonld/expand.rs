@@ -103,6 +103,11 @@ pub(crate) struct Property<'a> {
     pub(crate) iri: Arc<str>,
     /// The key, without quotes.
     pub(crate) key: Span,
+    /// Where the IRI is written, in `form`: the key. The property of a
+    /// property-valued index is written at the `@index` value of the
+    /// map's term definition (`None` when another document defines the
+    /// term); its key is the map key, which is its value.
+    pub(crate) written: Option<Span>,
     pub(crate) form: Form,
     pub(crate) items: Vec<Item<'a>>,
 }
@@ -211,6 +216,7 @@ pub(crate) fn expand<'a>(
         used_terms: Vec::new(),
         iris: FxHashMap::default(),
         resolved: FxHashMap::default(),
+        index_iris: FxHashMap::default(),
         iri_bytes: 0,
         iri_budget: text.len().saturating_mul(IRI_BYTES_PER_BYTE) + MIN_IRI_BYTES,
         over_budget: false,
@@ -325,6 +331,8 @@ struct Expander<'a, 'p, 'l, 'b> {
     iris: FxHashMap<(u64, bool, &'a str), (Decoded, Option<UseKind>)>,
     /// Values resolved against a base IRI, with that base.
     resolved: FxHashMap<&'a str, (Arc<str>, Arc<str>)>,
+    /// [`Self::index_iri`] of an index key that is no term, by context.
+    index_iris: FxHashMap<(u64, Arc<str>), Option<Arc<str>>>,
     /// The bytes of the IRIs made so far (each expansion and resolution
     /// that is new), and what they may total: [`IRI_BYTES_PER_BYTE`] per
     /// byte of text plus [`MIN_IRI_BYTES`], as in RDF/XML and OWL. One long
@@ -511,6 +519,19 @@ impl<'a> Expander<'a, '_, '_, '_> {
         vocab: bool,
     ) -> Expansion {
         let (hit, kind) = self.expand_kind(ctx, s, document_relative, vocab);
+        self.used(span, role, hit, kind)
+    }
+
+    /// Records the use of a string written at `span` as a `role`, which
+    /// expands to `hit` and is of `kind`; the expansion with its form in
+    /// the source.
+    fn used(
+        &mut self,
+        span: Span,
+        role: UseRole,
+        hit: Decoded,
+        kind: Option<UseKind>,
+    ) -> Expansion {
         if let Some(kind) = kind {
             let kind = match kind {
                 UseKind::Compact { prefix_len, prefix } => match self.colon_at(span, prefix_len) {
@@ -598,7 +619,9 @@ impl<'a> Expander<'a, '_, '_, '_> {
         Skip
     }
 
+    /// A context that is not applied: it did not load or is invalid.
     fn context_error(&mut self, e: ContextError) {
+        self.index.context_failed();
         self.errors.push(e.to_syntax_error());
     }
 
@@ -1122,7 +1145,12 @@ impl<'a> Expander<'a, '_, '_, '_> {
             let mut out = Vec::new();
             for lm in map_entries(map) {
                 let lang: &'a str = &lm.key;
-                let none = is_alias_with(ctx, lang, "@none");
+                // A key that is `@none` through a term is a use of the alias.
+                let alias = lang != "@none" && is_alias_with(ctx, lang, "@none");
+                if alias {
+                    self.expand_use(ctx, lang, lm.key_inner, UseRole::Key, false, true);
+                }
+                let none = alias || lang == "@none";
                 let language = (!none).then(|| (Arc::from(lang), Some(lm.key_inner)));
                 for item in items_of(&lm.value) {
                     match &item.value {
@@ -1178,6 +1206,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
         let prop = Property {
             iri,
             key: kspan,
+            written: Some(kspan),
             form,
             items,
         };
@@ -1202,24 +1231,31 @@ impl<'a> Expander<'a, '_, '_, '_> {
         Ok(())
     }
 
-    /// The property of a property-valued index: a term's is the context's
-    /// IRI; any other is a new one, charged to the budget.
-    fn index_property(&mut self, ctx: &ActiveContext, key: &str, at: Span) -> Option<Arc<str>> {
+    /// The IRI of a property-valued index's property: a term's is the
+    /// context's; any other is a new IRI, made once per context and charged
+    /// to the budget.
+    fn index_iri(&mut self, ctx: &ActiveContext, key: &Arc<str>, at: Span) -> Option<Arc<str>> {
         if let Some(d) = ctx.term(key) {
             return d.iri.clone();
+        }
+        let id = (ctx.content_id(), key.clone());
+        if let Some(hit) = self.index_iris.get(&id) {
+            return hit.clone();
         }
         let iri = match self.iri_bytes <= self.iri_budget {
             true => expand_iri(ctx, key, false, true),
             false => None,
         };
-        match iri {
+        let iri = match iri {
             Some(x) if self.charge(x.len()) => Some(Arc::from(x)),
             None if self.iri_bytes <= self.iri_budget => None,
             _ => {
                 self.refused(at);
-                None
+                return None;
             }
-        }
+        };
+        self.index_iris.insert(id, iri.clone());
+        iri
     }
 
     /// Step 13.8: an index, `@id` or `@type` map.
@@ -1236,9 +1272,19 @@ impl<'a> Expander<'a, '_, '_, '_> {
             .unwrap_or_else(|| Arc::from("@index"));
         let by_id_or_type =
             container.contains(Container::ID) || container.contains(Container::TYPE);
-        // 13.8.3.7.2.2: the property of a property-valued index, once per
-        // map, at the first key that needs it.
-        let mut index_prop: Option<Option<Arc<str>>> = None;
+        // 13.8.3.7.2: the property of a property-valued index, the same for
+        // every key of the map.
+        let index_property = (container.contains(Container::INDEX) && &*index_key != "@index")
+            .then(|| {
+                // The key of the term's definition, when it is written here.
+                let key = def.filter(|d| d.source.is_none()).and_then(|d| d.span);
+                self.index_property(ctx, key, &index_key, p.span)
+            });
+        if let (Some(d), Some(Some((iri, ..)))) =
+            (def.filter(|d| d.source.is_some()), &index_property)
+        {
+            self.index.index_map(p.key, d, iri.clone());
+        }
         let mut out = Vec::new();
         for im in map_entries(map) {
             let index: &'a str = &im.key;
@@ -1263,6 +1309,13 @@ impl<'a> Expander<'a, '_, '_, '_> {
                     IriOr::Null => self.drop(ispan, null_reason(index)),
                     IriOr::Refused => {}
                 }
+            } else if none && index != "@none" {
+                // A key that is `@none` through a term is a use of the alias.
+                let role = match container.contains(Container::ID) {
+                    true => UseRole::Id,
+                    false => UseRole::Key,
+                };
+                self.expand_use(ctx, index, ispan, role, false, true);
             }
             let values = self.element(&map_ctx, Some(p), &im.value, true).into_vec();
             for mut item in values {
@@ -1274,7 +1327,7 @@ impl<'a> Expander<'a, '_, '_, '_> {
                 }
                 if none {
                     // No index to apply.
-                } else if container.contains(Container::INDEX) && &*index_key != "@index" {
+                } else if let Some(property) = &index_property {
                     // 13.8.3.7.2
                     let re = self.value_expansion(
                         ctx,
@@ -1283,22 +1336,17 @@ impl<'a> Expander<'a, '_, '_, '_> {
                         im.key_span,
                         im.key_inner,
                     );
-                    let prop_iri = match &index_prop {
-                        Some(iri) => iri.clone(),
-                        None => index_prop
-                            .insert(self.index_property(ctx, &index_key, p.span))
-                            .clone(),
-                    };
-                    let Some(prop_iri) = prop_iri else {
+                    let Some((iri, written, form)) = property else {
                         continue;
                     };
                     match &mut item {
                         Item::Node(n) => n.props.insert(
                             0,
                             Property {
-                                iri: prop_iri,
+                                iri: iri.clone(),
                                 key: ispan,
-                                form: Form::Iri,
+                                written: *written,
+                                form: *form,
                                 items: vec![re],
                             },
                         ),
@@ -1343,6 +1391,31 @@ impl<'a> Expander<'a, '_, '_, '_> {
             }
         }
         out
+    }
+
+    /// The property that a property-valued index (`"@index": index_key` in
+    /// the definition of the map's term) gives each node of the map: its
+    /// IRI, and where it is written with its form there. That is the
+    /// `@index` value, recorded as the use of the property, when the
+    /// definition is in this document, with its key at `key`. `None` for a
+    /// string that expands to no IRI.
+    fn index_property(
+        &mut self,
+        ctx: &ActiveContext,
+        key: Option<Span>,
+        index_key: &Arc<str>,
+        at: Span,
+    ) -> Option<(Arc<str>, Option<Span>, Form)> {
+        let iri = self.index_iri(ctx, index_key, at)?;
+        let Some(span) = key.and_then(|k| self.index.index_value(k)) else {
+            return Some((iri, None, Form::Iri));
+        };
+        let hit = IriOr::Iri(iri, pname_colon(ctx, index_key));
+        let kind = self.index.classify(ctx, index_key, true);
+        match self.used(span, UseRole::Key, hit, kind) {
+            IriOr::Iri(iri, form) => Some((iri, Some(span), form)),
+            IriOr::Null | IriOr::Refused => None,
+        }
     }
 
     /// Steps 15 to 20: the result map as an item.

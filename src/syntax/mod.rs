@@ -16,7 +16,7 @@ pub(crate) mod strings;
 
 pub use iri::Iri;
 pub(crate) use iri::{IriKey, IriMap};
-pub(crate) use parser::has_scheme;
+pub(crate) use parser::{has_scheme, token_iri};
 pub use parser::{parse, parse_with_base};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;

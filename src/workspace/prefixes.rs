@@ -159,7 +159,7 @@ impl Workspace {
     /// The prefixes the prefixes.ttl text `text` at `uri` declares, over the
     /// settings prefixes. A relative namespace resolves against `uri`, as it
     /// does in the file's own analysis.
-    fn over_settings(&self, text: &str, uri: &str) -> PrefixMap {
+    pub(crate) fn over_settings(&self, text: &str, uri: &str) -> PrefixMap {
         let mut map = self.settings_prefixes.clone();
         let none = PrefixMap::default();
         let parsed = crate::syntax::parse_with_base(text, &none, Syntax::Turtle, Some(uri));

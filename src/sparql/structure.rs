@@ -358,6 +358,12 @@ pub(crate) struct Structure {
     pub(crate) groups: Vec<Group>,
     pub(crate) scopes: Vec<Scope>,
     pub(crate) selects: Vec<Select>,
+    /// The names each of `selects` projects: those it lists, or, for `*`,
+    /// the variables in scope in its pattern (SPARQL 1.1, 18.2.1): bound
+    /// there, or projected by a subquery there, outside every `MINUS` and
+    /// `EXISTS`. A name that only a `MINUS`, a `FILTER` or an `EXISTS`
+    /// mentions stays the subquery's own.
+    pub(crate) projected: Vec<FxHashSet<String>>,
     pub(crate) vars: Vec<VarOcc>,
     pub(crate) refs: Vec<TermRef>,
     pub(crate) triples: Vec<TriplePattern>,
@@ -395,13 +401,9 @@ impl Structure {
             .collect()
     }
 
-    /// Whether `select` projects variable `name` (`*` projects every one).
+    /// Whether `select` projects variable `name` ([`Structure::projected`]).
     pub(crate) fn projects(&self, select: SelectId, name: &str) -> bool {
-        let s = &self.selects[select as usize];
-        s.star.is_some()
-            || s.items
-                .iter()
-                .any(|p| self.vars[p.var as usize].name == name)
+        self.projected[select as usize].contains(name)
     }
 }
 
@@ -437,8 +439,6 @@ struct B<'a> {
     in_expr: u32,
     /// Inside an aggregate's parentheses.
     aggregate: u32,
-    /// Projected names per select, for resolving scopes.
-    projected: Vec<FxHashSet<String>>,
     /// End of the last token consumed.
     last_end: u32,
     /// An operation has started (the first one takes scope 0).
@@ -477,7 +477,6 @@ pub(crate) fn build(
         quoted: 0,
         in_expr: 0,
         aggregate: 0,
-        projected: Vec::new(),
         last_end: 0,
         started: false,
     };
@@ -646,18 +645,18 @@ impl<'a> B<'a> {
         });
     }
 
-    /// An IRI reference's text resolved against the base, escapes undone.
+    /// An IRI reference's text, escapes undone, as the evaluator's parser
+    /// reads it (`query::parse`, through spargebra): an absolute IRI is
+    /// itself, with the dot segments it has (`<http://e/a/../b>` is not
+    /// `<http://e/b>` to a query); a relative reference is resolved against
+    /// the base.
     fn resolve(&self, raw: &str) -> Option<String> {
         let raw = unescape_uchar(raw);
-        match &self.base {
-            Some(b) => {
-                let r = oxiri::IriRef::parse(&*raw).ok()?;
-                b.resolve(&r).ok().map(|i| i.into_inner())
-            }
-            None => oxiri::Iri::parse(raw.into_owned())
-                .ok()
-                .map(|i| i.into_inner()),
+        if let Ok(absolute) = oxiri::Iri::parse(&*raw) {
+            return Some(absolute.as_str().to_string());
         }
+        let r = oxiri::IriRef::parse(&*raw).ok()?;
+        self.base.as_ref()?.resolve(&r).ok().map(|i| i.into_inner())
     }
 
     fn error(&mut self, span: Span, msg: &str) {
@@ -887,7 +886,7 @@ impl<'a> B<'a> {
             where_group: None,
             group,
         });
-        self.projected.push(FxHashSet::default());
+        self.s.projected.push(FxHashSet::default());
         let modifier = self.eat_kw("DISTINCT").or_else(|| self.eat_kw("REDUCED"));
         let mut star = None;
         let mut items = Vec::new();
@@ -914,7 +913,7 @@ impl<'a> B<'a> {
             .iter()
             .map(|p| self.s.vars[p.var as usize].name.clone())
             .collect();
-        self.projected[id as usize] = names;
+        self.s.projected[id as usize] = names;
         let sel = &mut self.s.selects[id as usize];
         sel.modifier = modifier;
         sel.star = star;
@@ -1864,23 +1863,65 @@ impl<'a> B<'a> {
 
     // --- scopes ----------------------------------------------------------------
 
-    /// Moves each variable out of every subquery that projects it.
+    /// Gives each `SELECT *` the names it projects ([`Structure::projected`]),
+    /// then moves each variable out of every subquery that projects it.
     fn resolve_scopes(&mut self) {
-        for i in 0..self.s.vars.len() {
-            let mut scope = self.s.vars[i].raw_scope;
+        let s = &mut self.s;
+        // The `SELECT *` that makes `scope`, if one does.
+        let star = |s: &Structure, scope: ScopeId| {
+            let select = s.scopes[scope as usize].select;
+            select.filter(|&i| s.selects[i as usize].star.is_some())
+        };
+        // Whether group `g` of `scope` is in a `MINUS` or `EXISTS` there.
+        let hidden = |s: &Structure, mut g: Option<GroupId>, scope: ScopeId| {
+            while let Some(group) = g.map(|i| &s.groups[i as usize]) {
+                if group.scope != scope {
+                    break;
+                }
+                if matches!(group.kind, GroupKind::Minus | GroupKind::Exists) {
+                    return true;
+                }
+                g = group.parent;
+            }
+            false
+        };
+        for i in 0..s.vars.len() {
+            let v = &s.vars[i];
+            if v.role.binds()
+                && let Some(select) = star(s, v.raw_scope)
+                && !s.projected[select as usize].contains(&v.name)
+                && !hidden(s, v.group, v.raw_scope)
+            {
+                let name = v.name.clone();
+                s.projected[select as usize].insert(name);
+            }
+        }
+        // A subquery is made after the select around it: inner ones first.
+        for inner in (0..s.selects.len()).rev() {
+            let group = s.selects[inner].group;
+            let around = group.and_then(|g| s.groups[g as usize].parent);
+            if let Some(outer) = s.scopes[s.selects[inner].scope as usize].parent
+                && let Some(select) = star(s, outer)
+                && !hidden(s, around, outer)
+            {
+                let names: Vec<String> = s.projected[inner].iter().cloned().collect();
+                s.projected[select as usize].extend(names);
+            }
+        }
+        for i in 0..s.vars.len() {
+            let mut scope = s.vars[i].raw_scope;
             loop {
-                let sc = &self.s.scopes[scope as usize];
+                let sc = &s.scopes[scope as usize];
                 let (Some(parent), Some(sel)) = (sc.parent, sc.select) else {
                     break;
                 };
-                let s = &self.s.selects[sel as usize];
-                if s.star.is_some() || self.projected[sel as usize].contains(&self.s.vars[i].name) {
+                if s.projected[sel as usize].contains(&s.vars[i].name) {
                     scope = parent;
                 } else {
                     break;
                 }
             }
-            self.s.vars[i].scope = scope;
+            s.vars[i].scope = scope;
         }
     }
 }

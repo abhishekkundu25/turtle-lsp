@@ -7,7 +7,7 @@
 use super::edits::add_prefix;
 use super::navigation::{PrefixOf, Target, prefix_of, target_at};
 use crate::analysis::{Encoding, SparqlAnalysis};
-use crate::features::diagnostics::SOURCE;
+use crate::features::diagnostics::{Options, SOURCE};
 use crate::features::prefixes::Scope;
 use crate::features::quickfix::{FixData, candidate_title, prefix_candidates, removal};
 use crate::features::refactor::{
@@ -21,10 +21,255 @@ use crate::syntax::names::{newline, shorten, token_edits_after};
 use lsp_types::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 /// `data.turtle` of a "Shorten all IRIs in file" offered without its edit.
 const SHORTEN_ALL: &str = "shorten-all";
+
+#[cfg(test)]
+thread_local! {
+    /// The work of the quick fixes on this thread: the findings and the
+    /// references of the query they read. A clock cannot tell it from a
+    /// slow machine.
+    static FIXER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Adds `n` to [`FIXER_WORK`] in a test build.
+fn work(_n: usize) {
+    #[cfg(test)]
+    FIXER_WORK.with(|w| w.set(w.get() + _n));
+}
+
+/// The quick fixes of one SPARQL document. What it works out about the
+/// query (what its checks flag now, the lexing after a new `PREFIX` line) it
+/// keeps, so the fixes of thousands of diagnostics cost no more than one
+/// each.
+pub(crate) struct Fixer<'a> {
+    q: &'a SparqlAnalysis,
+    k: &'a Knowledge,
+    enc: Encoding,
+    uri: &'a Uri,
+    /// [`Fixer::flagged_now`]: what the query's own checks flag now.
+    flagged: OnceCell<FxHashSet<(&'a str, Span)>>,
+    /// [`Fixer::replaceable`]: the replacements the lints propose now.
+    replacements: OnceCell<FxHashSet<(String, Range, String)>>,
+    /// Every `PREFIX` line goes to one place: what follows is lexed once.
+    tails: Tails,
+    /// [`Fixer::declaration`] by prefix and namespace.
+    declarations: RefCell<FxHashMap<(String, String), Option<TextEdit>>>,
+}
+
+impl<'a> Fixer<'a> {
+    /// A fixer for `q`, whose edits go to `uri`.
+    pub(crate) fn new(
+        q: &'a SparqlAnalysis,
+        k: &'a Knowledge,
+        enc: Encoding,
+        uri: &'a Uri,
+    ) -> Fixer<'a> {
+        Fixer {
+            q,
+            k,
+            enc,
+            uri,
+            flagged: OnceCell::new(),
+            replacements: OnceCell::new(),
+            tails: Tails::default(),
+            declarations: RefCell::default(),
+        }
+    }
+
+    /// The span `r` names in the query as it is now: none for a range made
+    /// for another text.
+    fn span(&self, r: Range) -> Option<Span> {
+        let (q, enc) = (self.q, self.enc);
+        let (start, end) = (q.exact_offset(enc, r.start)?, q.exact_offset(enc, r.end)?);
+        (start <= end).then(|| Span::new(start, end))
+    }
+
+    /// Whether the query's own checks flag `code` at `s` now: a client's
+    /// prefix diagnostic is fixed only where one of these is.
+    fn flagged_now(&self, code: &str, s: Span) -> bool {
+        let flagged = self.flagged.get_or_init(|| {
+            work(self.q.doc.diagnostics().len());
+            let found = self.q.doc.diagnostics().iter();
+            found.map(|f| (f.code, f.span)).collect()
+        });
+        flagged.contains(&(code, s))
+    }
+
+    /// Whether a lint of the query as it is now proposes `replace` for the
+    /// range of `d`, under its code: a client's diagnostic made before the
+    /// `PREFIX` line or the term changed names no such finding. The lints
+    /// are those [`super::diagnostics::diagnostics`] runs, all turned on.
+    fn replaceable(&self, d: &Diagnostic, code: &str, replace: &str) -> bool {
+        let live = self.replacements.get_or_init(|| {
+            let found =
+                super::diagnostics::diagnostics(self.q, self.k, self.enc, &Options::default());
+            work(found.len());
+            let replacement = |d: Diagnostic| match (FixData::of(&d)?, d.code?) {
+                (FixData::Replace { replace, .. }, NumberOrString::String(code)) => {
+                    Some((code, d.range, replace))
+                }
+                _ => None,
+            };
+            found.into_iter().filter_map(replacement).collect()
+        });
+        live.contains(&(code.to_string(), d.range, replace.to_string()))
+    }
+
+    /// The edit that declares `prefix` as `ns` ([`add_prefix`], in the
+    /// document's line ending). Every use of the prefix gets the same one,
+    /// so it is worked out once, not once per use.
+    fn declaration(&self, prefix: &str, ns: &str) -> Option<TextEdit> {
+        let key = (prefix.to_string(), ns.to_string());
+        if let Some(edit) = self.declarations.borrow().get(&key) {
+            return edit.clone();
+        }
+        let edit = add_prefix(self.q, self.enc, prefix, ns, &self.tails)
+            .map(|fix| in_document_style(self.q, fix));
+        self.declarations.borrow_mut().insert(key, edit.clone());
+        edit
+    }
+
+    fn quick(
+        &self,
+        title: String,
+        d: &Diagnostic,
+        edits: Vec<TextEdit>,
+        preferred: bool,
+    ) -> CodeAction {
+        CodeAction {
+            title,
+            kind: Some(CodeActionKind::QUICKFIX),
+            diagnostics: Some(vec![d.clone()]),
+            edit: Some(workspace_edit(self.uri, edits)),
+            is_preferred: Some(preferred),
+            ..Default::default()
+        }
+    }
+
+    /// The quick fixes for `d` alone, the preferred one first. Nothing here
+    /// looks at the other diagnostics.
+    pub(crate) fn for_diagnostic(&self, d: &Diagnostic) -> Vec<CodeAction> {
+        let (q, enc) = (self.q, self.enc);
+        if d.source.as_deref() != Some(SOURCE) {
+            return Vec::new();
+        }
+        let Some(NumberOrString::String(code)) = &d.code else {
+            return Vec::new();
+        };
+        match code.as_str() {
+            "undeclared-prefix" => {
+                let Some(FixData::UndeclaredPrefix {
+                    prefix: p,
+                    candidates,
+                    ..
+                }) = FixData::of(d)
+                else {
+                    return Vec::new();
+                };
+                // A diagnostic made before the prefix was declared would
+                // declare it twice.
+                let undeclared = self.span(d.range).is_some_and(|s| {
+                    q.text()
+                        .get(s.start as usize..s.end as usize)
+                        .and_then(|t| t.split(':').next())
+                        == Some(&p)
+                        && self.flagged_now("undeclared-prefix", s)
+                });
+                if !undeclared {
+                    return Vec::new();
+                }
+                let mut out = Vec::new();
+                for (i, c) in candidates.iter().enumerate() {
+                    let title = candidate_title(&p, c, "PREFIX");
+                    // A declaration after the use does not declare it.
+                    let before_use = |f: &TextEdit| f.range.start <= d.range.start;
+                    let Some(fix) = self.declaration(&p, &c.namespace).filter(before_use) else {
+                        continue;
+                    };
+                    out.push(self.quick(title, d, vec![fix], i == 0));
+                }
+                out
+            }
+            "unused-prefix" | "duplicate-prefix" => {
+                // Only where the query's own checks flag a declaration now.
+                let Some(span) = self.span(d.range).filter(|&s| self.flagged_now(code, s)) else {
+                    return Vec::new();
+                };
+                let span = removal(q.text(), span);
+                let Some(fix) = text_edits(q, enc, vec![(span, String::new())]) else {
+                    return Vec::new();
+                };
+                let title = if code == "unused-prefix" {
+                    "Remove unused prefix"
+                } else {
+                    "Remove duplicate prefix"
+                };
+                vec![self.quick(title.into(), d, fix, true)]
+            }
+            "unknown-term" | crate::features::lint::CODE => {
+                let Some(FixData::Replace { replace: rep, .. }) = FixData::of(d) else {
+                    return Vec::new();
+                };
+                let Some(at) = self
+                    .span(d.range)
+                    .filter(|_| self.replaceable(d, code, &rep))
+                else {
+                    return Vec::new();
+                };
+                let Some(fix) = text_edits(q, enc, vec![(at, rep.clone())]) else {
+                    return Vec::new();
+                };
+                vec![self.quick(format!("Change to '{rep}'"), d, fix, true)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// "Add all missing prefixes (n)" when more than one undeclared prefix
+    /// has a namespace to add: one edit declaring each with its best
+    /// candidate. It reads the whole query, so it is made once per request.
+    /// A prefix used before the edit's line is left out: the line would
+    /// not declare it.
+    pub(crate) fn add_all_missing(&self) -> Option<CodeAction> {
+        let (q, k, enc) = (self.q, self.k, self.enc);
+        let mut all: Vec<(&str, String, u32)> = Vec::new();
+        work(q.doc.structure().refs.len());
+        for r in &q.doc.structure().refs {
+            let Some(p) = prefix_of(q, r).filter(|_| r.prefix == Some(PrefixSource::Undeclared))
+            else {
+                continue;
+            };
+            if !all.iter().any(|(n, ..)| *n == p)
+                && let Some(c) = prefix_candidates(p, k).into_iter().next()
+            {
+                all.push((p, c.namespace, r.span.start));
+            }
+        }
+        if all.len() < 2 {
+            return None;
+        }
+        let line = |(p, ns, _): &(&str, String, u32)| format!("PREFIX {p}: <{ns}>");
+        let mut fix = add_prefix(q, enc, all[0].0, &all[0].1, &self.tails)?;
+        let first = line(&all[0]);
+        let at = q.exact_offset(enc, fix.range.start)?;
+        all.retain(|&(.., used)| at <= used);
+        if all.len() < 2 {
+            return None;
+        }
+        let lines: Vec<String> = all.iter().map(line).collect();
+        fix.new_text = fix.new_text.replacen(&first, &lines.join("\n"), 1);
+        let fix = in_document_style(q, fix);
+        Some(CodeAction {
+            title: format!("Add all missing prefixes ({})", all.len()),
+            kind: Some(CodeActionKind::QUICKFIX),
+            edit: Some(workspace_edit(self.uri, vec![fix])),
+            ..Default::default()
+        })
+    }
+}
 
 pub(crate) fn code_actions(
     q: &SparqlAnalysis,
@@ -37,122 +282,27 @@ pub(crate) fn code_actions(
     let only = params.context.only.as_deref();
     let mut out: Vec<CodeAction> = Vec::new();
     let edit = |edits: Vec<TextEdit>| Some(workspace_edit(uri, edits));
-    let quick =
-        |title: String, d: Option<&Diagnostic>, edits, preferred: Option<bool>| CodeAction {
-            title,
-            kind: Some(CodeActionKind::QUICKFIX),
-            diagnostics: d.map(|d| vec![d.clone()]),
-            edit: edit(edits),
-            is_preferred: preferred,
-            ..Default::default()
-        };
 
     // ---- quick fixes ----
-    // The span a diagnostic's range names in the query as it is now: none
-    // for a range made for another text.
-    let span = |r: Range| {
-        let (start, end) = (q.exact_offset(enc, r.start)?, q.exact_offset(enc, r.end)?);
-        (start <= end).then(|| Span::new(start, end))
-    };
-    // What the query's own checks flag now, by code and span, found once:
-    // a client's prefix diagnostic is fixed only where one of these is.
-    let flagged = std::cell::OnceCell::new();
-    let flagged_now = |code: &str, s: Span| {
-        flagged
-            .get_or_init(|| {
-                q.doc
-                    .diagnostics()
-                    .iter()
-                    .map(|f| (f.code, f.span))
-                    .collect::<FxHashSet<_>>()
-            })
-            .contains(&(code, s))
-    };
+    // A prefix several diagnostics miss is fixed once, at the first that
+    // gets a fix.
+    let fixer = Fixer::new(q, k, enc, uri);
     let mut missing: Vec<String> = Vec::new();
     for d in &params.context.diagnostics {
-        if d.source.as_deref() != Some(SOURCE) {
-            continue;
-        }
-        let Some(NumberOrString::String(code)) = &d.code else {
-            continue;
+        let prefix = match FixData::of(d) {
+            Some(FixData::UndeclaredPrefix { prefix, .. }) => Some(prefix),
+            _ => None,
         };
-        match code.as_str() {
-            "undeclared-prefix" => {
-                let Some(FixData::UndeclaredPrefix {
-                    prefix: p,
-                    candidates,
-                    ..
-                }) = FixData::of(d)
-                else {
-                    continue;
-                };
-                if missing.contains(&p) {
-                    continue;
-                }
-                // A diagnostic made before the prefix was declared would
-                // declare it twice.
-                let undeclared = span(d.range).is_some_and(|s| {
-                    q.text()
-                        .get(s.start as usize..s.end as usize)
-                        .and_then(|t| t.split(':').next())
-                        == Some(&p)
-                        && flagged_now("undeclared-prefix", s)
-                });
-                if !undeclared {
-                    continue;
-                }
-                let tails = Tails::default();
-                for (i, c) in candidates.iter().enumerate() {
-                    let title = candidate_title(&p, c, "PREFIX");
-                    let Some(fix) = add_prefix(q, enc, &p, &c.namespace, &tails) else {
-                        continue;
-                    };
-                    let fix = in_document_style(q, fix);
-                    out.push(quick(title, Some(d), vec![fix], Some(i == 0)));
-                }
-                missing.push(p);
-            }
-            "unused-prefix" | "duplicate-prefix" => {
-                // Only where the query's own checks flag a declaration now.
-                let Some(span) = span(d.range).filter(|&s| flagged_now(code, s)) else {
-                    continue;
-                };
-                let span = removal(q.text(), span);
-                let Some(fix) = text_edits(q, enc, vec![(span, String::new())]) else {
-                    continue;
-                };
-                let title = if code == "unused-prefix" {
-                    "Remove unused prefix"
-                } else {
-                    "Remove duplicate prefix"
-                };
-                out.push(quick(title.into(), Some(d), fix, Some(true)));
-            }
-            "unknown-term" | crate::features::lint::CODE => {
-                let Some(FixData::Replace { replace: rep, was }) = FixData::of(d) else {
-                    continue;
-                };
-                let Some(at) = span(d.range).filter(|s| {
-                    q.text().get(s.start as usize..s.end as usize) == Some(was.as_str())
-                }) else {
-                    continue;
-                };
-                let Some(fix) = text_edits(q, enc, vec![(at, rep.clone())]) else {
-                    continue;
-                };
-                out.push(quick(
-                    format!("Change to '{rep}'"),
-                    Some(d),
-                    fix,
-                    Some(true),
-                ));
-            }
-            _ => {}
+        if prefix.as_ref().is_some_and(|p| missing.contains(p)) {
+            continue;
         }
+        let fixes = fixer.for_diagnostic(d);
+        if let Some(p) = prefix.filter(|_| !fixes.is_empty()) {
+            missing.push(p);
+        }
+        out.extend(fixes);
     }
-    if let Some(all) = add_all_missing(q, k, enc) {
-        out.push(all);
-    }
+    out.extend(fixer.add_all_missing());
     out.retain(|a| a.kind.as_ref().is_none_or(|kind| wanted(only, kind)));
 
     // ---- refactorings ----
@@ -234,39 +384,6 @@ pub(crate) fn resolve_code_action(
     };
     action.edit = shorten_all_edits(q, enc).map(|e| workspace_edit(&uri, e));
     action
-}
-
-/// "Add all missing prefixes (n)" when more than one undeclared prefix has a
-/// namespace to add: one edit declaring each with its best candidate.
-fn add_all_missing(q: &SparqlAnalysis, k: &Knowledge, enc: Encoding) -> Option<CodeAction> {
-    let mut all: Vec<(&str, String)> = Vec::new();
-    for r in &q.doc.structure().refs {
-        let Some(p) = prefix_of(q, r).filter(|_| r.prefix == Some(PrefixSource::Undeclared)) else {
-            continue;
-        };
-        if !all.iter().any(|(n, _)| *n == p)
-            && let Some(c) = prefix_candidates(p, k).into_iter().next()
-        {
-            all.push((p, c.namespace));
-        }
-    }
-    if all.len() < 2 {
-        return None;
-    }
-    let line = |(p, ns): &(&str, String)| format!("PREFIX {p}: <{ns}>");
-    let mut fix = add_prefix(q, enc, all[0].0, &all[0].1, &Tails::default())?;
-    let lines: Vec<String> = all.iter().map(line).collect();
-    fix.new_text = fix.new_text.replacen(&line(&all[0]), &lines.join("\n"), 1);
-    let fix = in_document_style(q, fix);
-    Some(CodeAction {
-        title: format!("Add all missing prefixes ({})", all.len()),
-        kind: Some(CodeActionKind::QUICKFIX),
-        edit: Some(workspace_edit(
-            &crate::features::navigation::uri(&q.uri)?,
-            vec![fix],
-        )),
-        ..Default::default()
-    })
 }
 
 /// `edit` with the document's line ending in its text.
@@ -718,6 +835,89 @@ mod tests {
         assert!(
             big < small * 6 + std::time::Duration::from_millis(5),
             "{big:?} for 20,000 uses, {small:?} for 5,000"
+        );
+    }
+
+    /// B2/T3/b2-T3-10: the fixes of a query's findings through
+    /// [`crate::batch::analyse`] (`check --format json`) do work in
+    /// proportion to the findings: one fixer per query, not the set of
+    /// current findings and the references "Add all missing prefixes" reads
+    /// gathered again for each diagnostic. Counted ([`FIXER_WORK`]), not
+    /// timed: double the undeclared uses, at most 2.05 times the work. The
+    /// code before 08/04 (1.0 s at 5,000 findings, 8.1 s at 10,000) counted
+    /// 8,000,000, 32,000,000 and 128,000,000 at 1,000, 2,000 and 4,000
+    /// lines; now 2,000, 4,000 and 8,000.
+    #[test]
+    fn fixes_per_diagnostic_do_work_in_proportion() {
+        use crate::batch::{BatchFile, Options, analyse};
+        // As `check --format json` asks: no formatter verdict.
+        let opts = Options {
+            fixes: true,
+            verdict: false,
+            shacl: false,
+            ..Options::default()
+        };
+        let work = |n: usize| {
+            let text = format!(
+                "SELECT * {{ {}}}\n",
+                "?s foaf:x ?o ; dcterms:y ?p .\n".repeat(n)
+            );
+            let files = [BatchFile::named("q.rq", text, false)];
+            FIXER_WORK.with(|w| w.set(0));
+            let r = analyse(&files, &Default::default(), &opts);
+            let fixed = r.files[0].problems.iter().filter(|p| !p.fixes.is_empty());
+            assert_eq!(fixed.count(), 2 * n);
+            FIXER_WORK.with(|w| w.get())
+        };
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 lines: {counts:?}"
+            );
+        }
+    }
+
+    /// A1/A1/A1-13: a spelling fix is made for the IRI the name had. After
+    /// the `PREFIX` line binds another namespace, the same bytes name
+    /// another term, which has no such finding: no fix.
+    #[test]
+    fn a_spelling_fix_of_an_older_prefix_binding_gets_no_fix() {
+        let query = |ns: &str| format!("PREFIX s: <{ns}> SELECT * {{ ?x s:nam ?y }}\n");
+        let (schema, other) = (query("http://schema.org/"), query("http://schemb.org/"));
+        assert_eq!(replayed(&schema, &other), Vec::<String>::new());
+        assert_eq!(replayed(&schema, &schema), ["Change to 's:name'"]);
+    }
+
+    /// A `PREFIX` line after the use does not declare it: no fix puts one
+    /// there. Without an operation the prologue's last declaration can
+    /// follow the use; "fix all" added the line and removed it as unused,
+    /// on every run (chaos, seed 1592590353, iterations 1071 and 1783).
+    #[test]
+    fn no_declaration_is_added_after_its_use() {
+        let text = "foaf:x\nVERSION \"1.2\"\n";
+        assert_eq!(replayed(text, text), Vec::<String>::new());
+        let before = "VERSION \"1.2\"\nfoaf:x\n";
+        assert_eq!(
+            replayed(before, before),
+            ["Add PREFIX foaf: <http://xmlns.com/foaf/0.1/>"]
+        );
+        // Nor does "Add all missing prefixes": it declares only those
+        // first used after its line, and needs two.
+        let all = |text: &str| {
+            let titles = replayed(text, text);
+            titles
+                .into_iter()
+                .filter(|t| t.starts_with("Add all"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            all("foaf:x\nschema:y\nVERSION \"1.2\"\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            all("foaf:x\nVERSION \"1.2\"\nschema:y dcterms:z foaf:w\n"),
+            ["Add all missing prefixes (2)"]
         );
     }
 

@@ -25,7 +25,7 @@ applied. A failure there that is not one of the 15 findings is fixed in
 this ticket with a unit test on the reduced input (AGENTS.md rule), or, when
 it belongs to another PR's scope, reported in the README's Departures.
 
-**Blocked by:** 01-06. **Status:** todo. **Size:** tests only (source 0;
+**Blocked by:** 01-06. **Status:** done. **Size:** tests only (source 0;
 the test file about 250 lines).
 
 Files: `tests/fix_oracle.rs` (new), **`tests/chaos.rs`** (~:1318-1333 only; PR 06 edits ~:838-858).

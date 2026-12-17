@@ -8,7 +8,7 @@ another text returns `Err` (today the first is kept in silence).
 `push_spans` (~:133-170) resolves `edited_uri(uri)` once and pushes into
 that entry, not once per edit.
 
-**Blocked by:** none. **Status:** todo. **Size:** S.
+**Blocked by:** none. **Status:** done. **Size:** S.
 
 Files: **`src/features/navigation/jsonld.rs`** (~:108-170 and one test; PR 09 owns the rest of this file).
 

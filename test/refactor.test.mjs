@@ -220,6 +220,37 @@ test("extract prefix derives a unique name from the path", async () => {
   )
 })
 
+// The action is offered without its edit; the text may change before the
+// client asks for it. The declaration alone would be an unused prefix.
+test("extract prefix resolves to no edit after its last IRI went away", async () => {
+  const text = `<http://example.org/x> <urn:p> <urn:o> .\n`
+  const { uri, actions } = await actionsAt(s, text, "example.org")
+  const { edit, ...bare } = actions.find((a) => a.title.startsWith("Extract prefix"))
+  assert.ok(edit)
+  assert.deepEqual((await s.request("codeAction/resolve", bare)).edit, edit)
+  s.change(uri, `<urn:s> <urn:p> <urn:o> .\n`)
+  assert.equal((await s.request("codeAction/resolve", bare)).edit, undefined)
+})
+
+// A `.rdf` or `.owl` file is read as its content says. Without its only
+// `@prefix` line this Turtle starts with `<s> <p>`, which reads as XML.
+test("no action removes the last prefix of Turtle kept in a .rdf or .owl file", async () => {
+  const text = `@prefix ex: <http://example.org/> .\n<s> <p> <o> .\n`
+  const offered = async (name) => {
+    const uri = uriOf(path.join(ws, name))
+    s.open(uri, text)
+    const diagnostics = (await s.diagnosticsFor(uri)).filter((d) => d.code === "unused-prefix")
+    assert.equal(diagnostics.length, 1, name)
+    const start = { line: 0, character: 0 }
+    const actions = await s.request("textDocument/codeAction", { textDocument: { uri }, range: { start, end: start }, context: { diagnostics } })
+    s.close(uri)
+    return titles(actions).filter((t) => t === "Organise prefixes" || t === "Remove unused prefix").sort()
+  }
+  assert.deepEqual(await offered("__kind.rdf"), [])
+  assert.deepEqual(await offered("__kind.owl"), [])
+  assert.deepEqual(await offered("__kind.ttl"), ["Organise prefixes", "Remove unused prefix"])
+})
+
 test("extract prefix is not offered when a prefix already covers the IRI", async () => {
   const { actions } = await actionsAt(s, iris, "<http://ex.example/bob>,", { offsetInNeedle: 3 })
   assert.ok(!titles(actions).some((t) => t.startsWith("Extract")), titles(actions).join(", "))
@@ -290,7 +321,7 @@ test("organise prefixes on a CRLF file writes no stray carriage returns", async 
   assert.equal(out, "@prefix a:\r\n  <http://a/> .\r\n@prefix b: <http://b/> .\r\nb:x a:y a:z .\r\n")
 })
 
-test("renaming a relative IRI writes the absolute IRI and leaves another file's <#me> alone", async () => {
+test("renaming a relative IRI keeps it relative and leaves another file's <#me> alone", async () => {
   const text = "<#me> <http://example.org/p> <#me> .\n"
   const a = uriOf(path.join(ws, "__rename-a.ttl"))
   const b = uriOf(path.join(ws, "__rename-b.ttl"))
@@ -305,7 +336,7 @@ test("renaming a relative IRI writes the absolute IRI and leaves another file's 
       newName: "you",
     })
     assert.deepEqual(Object.keys(edit.changes), [a])
-    assert.equal(applyEdits(text, edit.changes[a]), `<${a}#you> <http://example.org/p> <${a}#you> .\n`)
+    assert.equal(applyEdits(text, edit.changes[a]), "<#you> <http://example.org/p> <#you> .\n")
   } finally {
     s.close(a)
     s.close(b)

@@ -31,6 +31,8 @@ mod navigation;
 mod outline;
 mod rename;
 
+pub(crate) use actions::Fixer;
+
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::semantic::Raw;
 use crate::knowledge::Knowledge;
@@ -246,6 +248,9 @@ pub fn rdf_term_rename(
 ) -> Result<(), String> {
     rename::rdf_term_rename(old, new_iri, docs, enc, edit)
 }
+
+pub(crate) use navigation::{external_prefix_at, external_prefix_uses};
+pub(crate) use rename::{effect as rename_effect, kept_query, prepare_refusal};
 
 /// For an RDF document's `textDocument/rename` of prefix `old` (to `new`)
 /// that a prefixes.ttl declares: adds the edits for the SPARQL documents

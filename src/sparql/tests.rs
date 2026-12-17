@@ -578,6 +578,125 @@ fn a_subquery_is_its_own_scope_except_what_it_projects() {
     assert!(st.vars.iter().all(|v| v.scope == st.operations[0].scope));
 }
 
+/// A1-04: `SELECT *` projects the variables in scope in its pattern, and a
+/// name that occurs only in a `MINUS`, a `FILTER` or an `EXISTS` there is
+/// not in scope: it is the subquery's own variable, another one than a
+/// variable of that name outside.
+#[test]
+fn a_select_star_does_not_export_a_minus_only_variable() {
+    // The occurrences of the first `?x` (the outer one) as texts with
+    // their offsets, by how the subquery names `?x`.
+    let together = |inner: &str| {
+        let text = format!("SELECT * {{ ?s ?p ?x {{ SELECT * {{ ?s ?q ?y {inner} }} }} }}");
+        let d = doc(&text);
+        assert_eq!(d.diagnostics(), [], "{text}");
+        let st = d.structure();
+        (
+            st.var_occurrences(text.find("?x").unwrap() as u32).len(),
+            text,
+        )
+    };
+    for private in [
+        "MINUS { ?s ?r ?x }",
+        "FILTER(?x > 1)",
+        "FILTER EXISTS { ?s ?r ?x }",
+        "FILTER NOT EXISTS { ?s ?r ?x }",
+        "MINUS { { ?s ?r ?x } UNION { ?x ?r ?s } }",
+        "MINUS { { SELECT * { ?s ?r ?x } } }",
+    ] {
+        let (n, text) = together(private);
+        assert_eq!(n, 1, "the outer ?x is renamed with the inner one: {text}");
+    }
+    // A variable the pattern binds is in scope, wherever else it is named.
+    for (shared, n) in [
+        (". ?s ?r ?x", 2),
+        ("OPTIONAL { ?s ?r ?x }", 2),
+        ("{ ?s ?r ?x } UNION { ?s ?q ?z }", 2),
+        ("GRAPH ?x { ?s ?r ?z }", 2),
+        ("BIND(1 AS ?x)", 2),
+        ("VALUES ?x { 1 }", 2),
+        ("{ SELECT * { ?s ?r ?x } }", 2),
+        (". ?s ?r ?x MINUS { ?s ?r ?x } FILTER(?x > 1)", 4),
+    ] {
+        let (found, text) = together(shared);
+        assert_eq!(found, n, "{text}");
+    }
+    // The subquery's own occurrences are one variable.
+    let text = "SELECT * { ?s ?p ?x { SELECT * { ?s ?q ?y MINUS { ?x ?r ?y } FILTER(?x > 1) } } }";
+    let d = doc(text);
+    let inner = d
+        .structure()
+        .var_occurrences(text.rfind("?x").unwrap() as u32);
+    assert_eq!(inner.len(), 2, "{inner:?}");
+}
+
+/// A1-12: the structure and the evaluator read each IRI of a query as the
+/// same IRI, so that rename and references treat two IRIs as one only when
+/// a query does. The evaluator's parser keeps the dot segments of an
+/// absolute IRI and removes those of a relative reference. Not in the
+/// table: a `BASE` that has dot segments itself. The evaluator's parser
+/// (oxiri 0.2) keeps them when it resolves a reference against it, where
+/// RFC 3986 and this structure (oxiri 0.3) remove them.
+#[test]
+fn structure_and_evaluator_resolve_iris_alike() {
+    use crate::query::{Answer, Inference, Limits, run};
+    let base = Some("file:///w/dir/q.rq");
+    for (prologue, iris) in [
+        (
+            "",
+            "<http://example.org/a/../b> <http://example.org/b> <http://example.org/./c>",
+        ),
+        (
+            "",
+            "<http://example.org/a/..> <http://example.org/a/.> <http://example.org/..>",
+        ),
+        (
+            "BASE <http://example.org/x/y>",
+            "<http://example.org/a/../b> <a/../b> <../c> <./d> <e/./f>",
+        ),
+        (
+            "BASE <http://example.org/x/y>",
+            "<> <#f> <?q> </abs> <//other.example/p> <urn:x:../y>",
+        ),
+        ("", "<a/../b> <../c> <./d> <#f> <> <other.rq>"),
+        (
+            "",
+            "<http://example.org/a%2Fb> <http://example.org/%41> <http://example.org/a%2f..%2Fb>",
+        ),
+        ("", "<HTTP://Example.ORG/A> <http://example.org:80/a>"),
+        ("", "<http://example.org/a b>"),
+        (
+            "",
+            "<http://example.org/\\u0041> <http://example.org/a/\\u002E\\u002E/b> <http://example.org/é>",
+        ),
+    ] {
+        let query = format!("{prologue}\nSELECT ?v WHERE {{ VALUES ?v {{ {iris} }} }}");
+        let none = PrefixMap::default();
+        let answer = run(
+            &[],
+            &query,
+            base,
+            &none,
+            &Limits::default(),
+            &Inference::default(),
+        );
+        let Ok(Answer::Solutions(rows)) = answer.map(|o| o.answer) else {
+            // What the evaluator does not take, the editor reports too.
+            assert!(Document::parse(&query, &none, base).has_errors(), "{query}");
+            continue;
+        };
+        let evaluated: Vec<String> = rows.rows.iter().map(|r| format!("{:?}", r[0])).collect();
+        let d = Document::parse(&query, &none, base);
+        let read: Vec<String> = (d.structure().refs.iter())
+            .map(|r| {
+                let iri = spargebra::term::NamedNode::new_unchecked(r.iri.clone().unwrap());
+                format!("{:?}", Some(spargebra::term::Term::from(iri)))
+            })
+            .collect();
+        assert_eq!(read, evaluated, "{query}");
+    }
+}
+
 /// After `!` comes one IRI (or a parenthesised set), never another `!`: a
 /// run of them is an error, however long, and the walk does not nest on it.
 #[test]

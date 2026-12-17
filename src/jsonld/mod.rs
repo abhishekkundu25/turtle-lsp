@@ -169,6 +169,7 @@ pub(crate) fn parse_document_with(
         dropped = expanded.dropped;
         used_terms = expanded.used_terms;
         index = expanded.index;
+        index.left_out = left_out.iter().map(|e| e.span).collect();
         to_rdf::to_rdf(&expanded.items, &mut parsed, &mut dropped);
     }
     // The same scoped context can fail at each use: report each error once.
@@ -944,20 +945,14 @@ mod tests {
                 "{what}: {b} bytes under the long namespace, {a} under the short"
             );
         }
-        // Many maps whose index property is no term: one error past the
-        // budget, and no more bytes than the IRIs the budget allows (each
-        // made as a string, then shared: twice their bytes).
+        // Many maps whose index property is no term: its IRI is made once
+        // per context, as a term's is, so no more bytes than with a term.
         let terms = many_maps(&long);
         let text = terms.replacen(r#""@index": "by""#, r#""@index": "ex:by""#, 1);
         let p = parse(&text, None, &NoNetwork::default());
-        assert_eq!(p.errors.len(), 1, "{:?}", p.errors.first());
-        let budget =
-            (text.len() * crate::syntax::IRI_BYTES_PER_BYTE + crate::syntax::MIN_IRI_BYTES) as u64;
+        assert!(p.errors.is_empty(), "{:?}", p.errors.first());
         let (a, b) = (bytes(&terms), bytes(&text));
-        assert!(
-            b < a + 3 * budget,
-            "{b} bytes, {a} with a term, budget {budget}"
-        );
+        assert!(b < a + 32 * long.len() as u64, "{b} bytes, {a} with a term");
     }
 
     /// A term that starts with `@` but has no keyword form (`@1`) can

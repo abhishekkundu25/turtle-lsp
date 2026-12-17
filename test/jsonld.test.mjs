@@ -363,12 +363,13 @@ test("the jsonld-undefined-prefix fix adds the prefix to the @context, and the v
   assert.ok(texts.includes(F.NO_PREFIX_FIXED.replace('"rdfs:labl"', '"rdfs:label"')), JSON.stringify(texts))
 })
 
-test("check --fix adds each missing prefix to the @context", { timeout: 25_000 }, (t) => {
+test("check --fix --unsafe-fixes adds each missing prefix to the @context", { timeout: 25_000 }, (t) => {
   const w = workspace(t, { "np.jsonld": F.NO_PREFIX })
   const before = checkJson(w)
   assert.deepEqual(cliRanges(before.of("np.jsonld", "jsonld-undefined-prefix")), cliExpected([F.NO_PREFIX_DEF, F.NO_PREFIX_TYPE, F.NO_PREFIX_KEY]), before.out)
-  assert.ok(before.of("np.jsonld", "jsonld-undefined-prefix").every((d) => d.fixes?.[0]?.safe), before.out)
-  run(w, ["check", "--fix"])
+  // A new prefix changes what a compact IRI means (decision D3b): unsafe.
+  assert.ok(before.of("np.jsonld", "jsonld-undefined-prefix").every((d) => d.fixes?.[0]?.safe === false), before.out)
+  run(w, ["check", "--fix", "--unsafe-fixes", "--select", "jsonld-undefined-prefix"])
   const text = fs.readFileSync(path.join(w, "np.jsonld"), "utf8")
   assert.match(text, /"rdfs": "http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#"/)
   assert.match(text, /"schema": "/)
@@ -988,12 +989,52 @@ test("references on a key list its @context entry, its uses and the IRI's uses e
   )
 })
 
+// B2/T1/b2-T1-3: a definition's key has no parsed reference under the cursor;
+// the term's IRI is its definition's.
+test("references on a term definition list the SPARQL files that use its IRI", { timeout: 25_000 }, async (t) => {
+  const data = '{"@context":{"p":"urn:p"},"@id":"urn:s","p":"hi"}'
+  const query = "SELECT * WHERE { ?s <urn:p> ?o }"
+  const dir = workspace(t, { "d.jsonld": data, "q.rq": query }, { remove: false })
+  const server = await startServer({ cwd: dir })
+  t.after(async () => {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  await server.request("workspace/symbol", { query: "" })
+  const uri = uriOf(path.join(dir, "d.jsonld"))
+  server.open(uri, data, "jsonld")
+  await server.diagnosticsFor(uri)
+  const references = async (character) => {
+    const res = await server.request("textDocument/references", {
+      textDocument: { uri },
+      position: { line: 0, character },
+      context: { includeDeclaration: true },
+    })
+    return locations(res).map((l) => `${path.basename(l.uri)}@${F.rangeKey(l.range)}`).sort()
+  }
+  // The key in the @context, the key in the node, and <urn:p> in the query.
+  const want = ["d.jsonld@0:14-0:15", "d.jsonld@0:41-0:42", "q.rq@0:20-0:27"]
+  assert.deepEqual(await references(41), want, "on the use")
+  assert.deepEqual(await references(14), want, "on the definition")
+})
+
 test("highlights on a key mark its @context entry as written and its uses as read", { timeout: 25_000 }, async () => {
   const uri = await openEdit()
   const res = await s.request("textDocument/documentHighlight", { textDocument: { uri }, position: F.inside(F.EDIT_BOB_NAME, 1) })
   const got = (res ?? []).map((h) => `${F.rangeKey(h.range)} ${h.kind}`).sort()
   const want = [`${F.rangeKey(F.EDIT_NAME_DEF)} 3`, `${F.rangeKey(F.EDIT_ANN_NAME)} 2`, `${F.rangeKey(F.EDIT_BOB_NAME)} 2`].sort()
   assert.deepEqual(got, want, JSON.stringify(res))
+})
+
+// B1/S3/S3-N3: a key of a @type map is the type of each node it holds.
+test("documentHighlight gives each range once", { timeout: 25_000 }, async (t) => {
+  const text =
+    '{"@context": {"@version": 1.1, "@vocab": "http://example.org/", "members": {"@container": "@type"}}, "@id": "http://example.org/g", "members": {"Robot": [{"@id": "http://example.org/r1"}, {"@id": "http://example.org/r2"}]}}'
+  const { uri } = await openScratch(t, text)
+  const character = text.indexOf('"Robot"') + 1
+  const res = await s.request("textDocument/documentHighlight", { textDocument: { uri }, position: { line: 0, character: character + 1 } })
+  const robot = { start: { line: 0, character }, end: { line: 0, character: character + 5 } }
+  assert.deepEqual((res ?? []).map((h) => F.rangeKey(h.range)), [F.rangeKey(robot)], JSON.stringify(res))
 })
 
 test("renaming a term renames its @context entry and every use, and nothing else", { timeout: 25_000 }, async () => {
@@ -1057,6 +1098,36 @@ test("renaming a term to an invalid name is refused", { timeout: 25_000 }, async
   }
 })
 
+// B2/T1/b2-T1-14: prepareRename showed the relative spelling of an @id, which
+// rename reads as a local name: sent back unchanged it doubled the directory.
+test("prepareRename on a relative @id shows a name that rename reads back as the same IRI", { timeout: 25_000 }, async (t) => {
+  const text = '{"@context":{"@base":"http://example.org/"},"@id":"people/A","urn:p":"x"}'
+  const { uri } = await openScratch(t, text)
+  const at = { line: 0, character: text.indexOf("people/A") + 7 }
+  const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: at })
+  const range = prepared.range ?? prepared
+  assert.deepEqual(range, { start: { line: 0, character: text.indexOf("people/A") }, end: { line: 0, character: text.indexOf("people/A") + 8 } })
+  const shown = prepared.placeholder ?? text.slice(range.start.character, range.end.character)
+  // Sent back unchanged, the document is as before.
+  const same = changesOf(await s.request("textDocument/rename", { textDocument: { uri }, position: at, newName: shown }))
+  assert.equal(F.applyEdits(text, same[uri] ?? []), text, shown)
+  // With its last letter changed, the directory is written once.
+  const renamed = changesOf(await s.request("textDocument/rename", { textDocument: { uri }, position: at, newName: shown.replace(/A(?=>?$)/, "B") }))
+  assert.equal(F.applyEdits(text, renamed[uri] ?? []), text.replace("people/A", "people/B"), shown)
+})
+
+// B2/T1/b2-T1-4: a term with no @id has its key as its IRI; no name renames it.
+test("prepareRename refuses a term that no name can rename", { timeout: 25_000 }, async (t) => {
+  const text = '{"@context":{"@vocab":"urn:","p":{"@type":"@id"}},"p":"urn:t"}'
+  const { uri } = await openScratch(t, text)
+  for (const needle of ['"p":{', '"p":"urn:t"']) {
+    const position = { line: 0, character: text.indexOf(needle) + 1 }
+    // The reason rename gives.
+    await assert.rejects(s.request("textDocument/prepareRename", { textDocument: { uri }, position }), /@id/, needle)
+    await assert.rejects(s.request("textDocument/rename", { textDocument: { uri }, position, newName: "q" }), /@id/, needle)
+  }
+})
+
 test("renaming a term of a workspace context file renames it there and in the documents using it", { timeout: 25_000 }, async (t) => {
   const { uri } = await openScratch(t, F.USES_CTX_FILE)
   const prepared = await s.request("textDocument/prepareRename", { textDocument: { uri }, position: F.inside(F.USES_CTX_FILE_NICKNAME, 1) })
@@ -1109,6 +1180,33 @@ test("renaming an IRI out of @vocab writes the JSON-LD use as a compact IRI", { 
   // No foaf prefix in vocab.jsonld: absolute, without angle brackets.
   assert.deepEqual(changes[fileUri("vocab.jsonld")], [{ range: F.VOCAB_WIDGET, newText: "http://xmlns.com/foaf/0.1/Gizmo" }])
   assert.equal(F.applyEdits(F.USES, changes[fileUri("uses.ttl")] ?? []), F.USES.replace("ex:Widget", "foaf:Gizmo"))
+})
+
+// B2/T1/b2-T1-8: with the definition's key renamed, the key `new` of another
+// node would take the term's `@type: @id`, and its literal would become a
+// resource. The rename is refused whole: the answer is an error that names the
+// document, and no edit.
+test("renaming an IRI is refused when the edit would change what another node says", { timeout: 25_000 }, async (t) => {
+  const data = '{"@context":{"@vocab":"urn:","old":{"@type":"@id"}},"@graph":[{"@id":"urn:a","old":"urn:x"},{"@id":"urn:b","new":"urn:y"}]}'
+  const vocab = "<urn:old> a <urn:Property> .\n"
+  const dir = workspace(t, { "d.jsonld": data, "v.ttl": vocab }, { remove: false })
+  const at = (name) => uriOf(path.join(dir, name))
+  const server = await startServer({ cwd: dir })
+  t.after(async () => {
+    await server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  await server.request("workspace/symbol", { query: "" })
+  server.open(at("v.ttl"), vocab, "turtle")
+  await server.diagnosticsFor(at("v.ttl"))
+  const rename = (newName) => server.request("textDocument/rename", { textDocument: { uri: at("v.ttl") }, position: { line: 0, character: 2 }, newName })
+  await assert.rejects(rename("urn:new"), /d\.jsonld/)
+  assert.equal(fs.readFileSync(path.join(dir, "d.jsonld"), "utf8"), data)
+  assert.equal(fs.readFileSync(path.join(dir, "v.ttl"), "utf8"), vocab)
+  // A name no key of the document has is still renamed, in both files.
+  const changes = changesOf(await rename("urn:other"))
+  assert.equal(F.applyEdits(data, changes[at("d.jsonld")] ?? []), data.replaceAll('"old"', '"other"'))
+  assert.equal(F.applyEdits(vocab, changes[at("v.ttl")] ?? []), vocab.replace("urn:old", "urn:other"))
 })
 
 test("formatting JSON-LD keeps its JSON value, and formatted text stays as it is", { timeout: 25_000 }, async (t) => {

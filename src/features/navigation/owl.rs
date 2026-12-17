@@ -20,7 +20,9 @@
 //! there reads with. It reads only the shared parse and the text.
 
 use crate::analysis::Analysis;
-use crate::rdfxml::rename::{Refusal, alone, apply, line, naming, renamed};
+#[cfg(test)]
+use crate::rdfxml::rename::renamed;
+use crate::rdfxml::rename::{Effect, Refusal, alone, apply, kept, line, naming};
 use crate::syntax::names::is_pn_local;
 use crate::syntax::{Form, Iri, Parsed, PrefixMap, Severity, Span, Syntax};
 use std::cmp::Reverse;
@@ -70,10 +72,19 @@ pub(crate) fn plan(
     uses.sort_by_key(|(s, _)| (s.start, s.end));
     uses.dedup_by_key(|(s, _)| *s);
     let prefixes = in_scope(parsed);
+    // The base at each use of an OWL/XML text, in one pass.
+    let bases = match parsed.syntax {
+        Syntax::OwlXml => {
+            let starts: Vec<u32> = uses.iter().map(|(s, _)| s.start).collect();
+            owx::bases_at(text, &starts, parsed.document_base.as_deref())
+        }
+        _ => Vec::new(),
+    };
     let mut edits = Vec::with_capacity(uses.len());
-    for (span, form) in uses {
+    for (i, (span, form)) in uses.into_iter().enumerate() {
+        let base = bases.get(i).and_then(Option::as_ref);
         let edit =
-            written(parsed.syntax, text, span, form, new, &prefixes).map_err(|reason| Refusal {
+            written(parsed, text, base, span, form, new, &prefixes).map_err(|reason| Refusal {
                 line: line(text, span.start),
                 column: None,
                 reason,
@@ -102,34 +113,14 @@ pub(crate) fn plan(
     if let Some(r) = implied(&after, &reparsed, old) {
         return Err(r);
     }
-    let new_iri = Iri::intern(new);
-    let changed = parsed
-        .triples
-        .iter()
-        .map(|t| renamed(t, old, new_iri))
-        .zip(reparsed.triples.iter().map(|t| renamed(t, old, old)))
-        .position(|(want, got)| want != got);
-    if changed.is_some() || parsed.triples.len() != reparsed.triples.len() {
-        // The first triple that differs, else the first one that only one
-        // of the two texts gives; an edit writes no line break, so a line
-        // of either text is the same line.
-        let n = parsed.triples.len().min(reparsed.triples.len());
-        let at = match (changed, reparsed.triples.get(n)) {
-            (Some(i), _) => line(&after, reparsed.triples[i].p_span.start),
-            (None, Some(t)) => line(&after, t.p_span.start),
-            (None, None) => parsed
-                .triples
-                .get(n)
-                .map_or(1, |t| line(text, t.p_span.start)),
-        };
-        return Err(Refusal {
-            line: at,
-            column: None,
-            reason: format!(
-                "with <{new}> written here, the document would say something else than the rename means"
-            ),
-        });
-    }
+    kept(
+        text,
+        parsed,
+        &after,
+        &reparsed,
+        Effect::Maps(old, Iri::intern(new)),
+        &|_, _| false,
+    )?;
     Ok(edits)
 }
 
@@ -200,19 +191,21 @@ fn in_scope(parsed: &Parsed) -> PrefixMap {
 }
 
 /// The edit that writes `new` for the use of an IRI at `span` (in form
-/// `form`) of `text` in `syntax`, with `prefixes` in scope; `Err` with why
-/// no text names `new` there.
+/// `form`) of `text`, parsed as `parsed`, with `prefixes` in scope (and in
+/// OWL/XML the base in scope, [`owx::bases_at`]); `Err` with why no text
+/// names `new` there.
 fn written(
-    syntax: Syntax,
+    parsed: &Parsed,
     text: &str,
+    base: Option<&oxiri::Iri<String>>,
     span: Span,
     form: Form,
     new: &str,
     prefixes: &PrefixMap,
 ) -> Result<(Span, String), String> {
-    match syntax {
+    match parsed.syntax {
         Syntax::OwlFunctional => functional(text, span, form, new, prefixes),
-        Syntax::OwlXml => owx::written(text, span, form, new, prefixes),
+        Syntax::OwlXml => owx::written(text, base, span, form, new, prefixes),
         Syntax::Turtle
         | Syntax::TriG
         | Syntax::NTriples
@@ -303,25 +296,30 @@ fn implied(text: &str, parsed: &Parsed, old: Iri) -> Option<Refusal> {
 }
 
 /// Whether the OWL document `text` (parsed as `parsed`) may spell `old`
-/// where its frontend read no use, over-counting: [`spells`]; in OWL/XML
-/// also what may spell it in XML, as the RDF/XML rename reads it (a quoted
-/// prefix IRI with the rest of `old` standing alone after it, the text with
-/// its character references expanded: `rdfxml::rename::names`), a value or
-/// text through a reference ([`owx::spells`]), and the document's own URL,
-/// which `IRI=""` names.
+/// where its frontend read no use, over-counting. In Functional syntax,
+/// what its names write ([`named`]). In OWL/XML: [`spells`]; what may spell
+/// it in XML, as the RDF/XML rename reads it (a quoted prefix IRI with the
+/// rest of `old` standing alone after it, the text with its character
+/// references expanded: `rdfxml::rename::names`); the rest of `old` after a
+/// namespace the reader resolved for a declared prefix, standing alone (a
+/// prefix declared with a relative IRI); a value or text through a
+/// reference, and character data in pieces ([`owx::spells`]); and the
+/// document's own URL, which `IRI=""` names.
 fn may_spell(text: &str, parsed: &Parsed, old: &str) -> bool {
-    if spells(text, old) {
-        return true;
-    }
     match parsed.syntax {
+        Syntax::OwlFunctional => named(text, parsed, old),
         Syntax::OwlXml => {
             let base = parsed.document_base.as_deref().map(|b| b.split('#').next());
+            let rest_alone = |ns: &str| {
+                (old.strip_prefix(ns)).is_some_and(|rest| !rest.is_empty() && alone(text, rest))
+            };
             base == Some(old.split('#').next())
+                || spells(text, old)
                 || crate::rdfxml::rename::names(text, old)
+                || parsed.prefixes.iter().any(|p| rest_alone(&p.iri))
                 || owx::spells(text, old)
         }
-        Syntax::OwlFunctional
-        | Syntax::Turtle
+        Syntax::Turtle
         | Syntax::TriG
         | Syntax::NTriples
         | Syntax::NQuads
@@ -330,11 +328,69 @@ fn may_spell(text: &str, parsed: &Parsed, old: &str) -> bool {
     }
 }
 
+/// Whether a name of the Functional document `text` may write `old`,
+/// over-counting: a full IRI that is `old`, as written or resolved against
+/// the document's URL, or a prefixed name whose local name is the rest of
+/// `old` after a namespace the text may bind: a full IRI of the text (a
+/// prefix declaration writes one), a namespace the reader bound, one of
+/// Table 2. The text is lexed, which reads on past its errors: a keyword, a
+/// comment and a string write no IRI.
+fn named(text: &str, parsed: &Parsed, old: &str) -> bool {
+    use crate::ofn::lexer::{Kind, Lexer};
+    let base = (parsed.document_base.as_deref()).and_then(|b| oxiri::Iri::parse(b).ok());
+    // The lengths of the starts of `old` that may be a namespace.
+    let mut cuts: Vec<usize> = Vec::new();
+    let mut binds = |ns: &str| {
+        if old.starts_with(ns) {
+            cuts.push(ns.len());
+        }
+    };
+    crate::ofn::STANDARD.iter().for_each(|(_, ns)| binds(ns));
+    parsed.prefixes.iter().for_each(|p| binds(&p.iri));
+    let mut locals: Vec<&str> = Vec::new();
+    let mut lexer = Lexer::new(text);
+    let mut errors = crate::ofn::Errors::default();
+    loop {
+        let t = lexer.next(&mut errors);
+        super::walked(1);
+        let written = &text[t.start as usize..t.end as usize];
+        match t.kind {
+            Kind::Eof => break,
+            Kind::FullIri => {
+                let iri = &written[1..written.len() - 1];
+                let resolved = (base.as_ref())
+                    .filter(|_| !crate::syntax::has_scheme(iri))
+                    .and_then(|b| b.resolve(&oxiri::IriRef::parse(iri).ok()?).ok());
+                let iri = resolved.as_ref().map_or(iri, |r| r.as_str());
+                if iri == old {
+                    return true;
+                }
+                binds(iri);
+            }
+            Kind::PName => locals.extend(written.split_once(':').map(|(_, local)| local)),
+            // A name the lexer could not read to its end.
+            Kind::Bad if written.contains(old) => return true,
+            _ => {}
+        }
+    }
+    let rest = |local: &str| {
+        old.len()
+            .checked_sub(local.len())
+            .filter(|_| old.ends_with(local))
+    };
+    cuts.sort_unstable();
+    cuts.dedup();
+    let found = |cut: usize| {
+        super::walked(1);
+        cuts.binary_search(&cut).is_ok()
+    };
+    (locals.iter().filter_map(|l| rest(l))).any(found)
+}
+
 /// Whether `text` may spell `old`, over-counting: the IRI itself, its
 /// local name (after the last `#`, `/` or `:`) standing alone, or a
-/// bracketed start of it (`<…>`, as a prefix declaration writes it) with
-/// the rest standing alone. An IRI with no local name (a namespace) may be
-/// spelled by any text.
+/// bracketed start of it (`<…>`) with the rest standing alone. An IRI with
+/// no local name (a namespace) may be spelled by any text.
 fn spells(text: &str, old: &str) -> bool {
     let cut = old.rfind(['#', '/', ':']).map_or(0, |i| i + 1);
     if cut == old.len() || text.contains(old) || alone(text, &old[cut..]) {
@@ -361,6 +417,32 @@ fn spells(text: &str, old: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review finding 10 (4): the check of a broken Functional text looked
+    /// each name's cut up in every namespace the text wrote: N full IRIs
+    /// that start the old IRI and N names cost N times N.
+    #[test]
+    fn a_broken_functional_text_is_read_in_linear_time() {
+        use crate::features::navigation::WALKED;
+        let old = "http://o.example/Foo";
+        let steps = |n: usize| {
+            let text = format!(
+                "Ontology(\n{}{})\n",
+                "<http://o.example/F> ".repeat(n),
+                "x:Foo ".repeat(n)
+            );
+            let parsed = crate::ofn::parse(&text, Some(URI));
+            WALKED.with(|w| w.set(0));
+            assert!(!named(&text, &parsed, old));
+            WALKED.with(|w| w.get())
+        };
+        let (small, large) = (steps(2_000), steps(4_000));
+        eprintln!("broken Functional text: 2,000 names took {small} steps, 4,000 took {large}");
+        assert!(
+            large * 100 <= small * 205,
+            "2,000 names took {small} steps, 4,000 took {large}"
+        );
+    }
 
     const URI: &str = "file:///w/onto.ofn";
     const EX: &str = "http://example.org/";
@@ -546,6 +628,53 @@ mod tests {
         assert!(edits.is_empty());
     }
 
+    /// S5b-3: a broken Functional document blocks the rename of an IRI
+    /// only where a name may write it: a full IRI or a prefixed name. A
+    /// keyword, a word of a comment or of a string writes no IRI.
+    #[test]
+    fn a_keyword_or_comment_word_of_a_broken_functional_file_blocks_nothing() {
+        // `ex:` is another namespace here than the renamed term's.
+        let text = "Prefix(ex:=<http://other.example/o#>)\nOntology(<http://other.example/o>\n\
+             # the pump station is a Class\n\
+             Declaration(Class(ex:A))\n\
+             AnnotationAssertion(rdfs:label ex:A \"Ontology of a pump\")\n\
+             SubClassOf(ex:A )\n)\n";
+        let before = crate::ofn::parse(text, Some(URI));
+        assert!(!errors(&before).is_empty());
+        for local in ["Class", "Ontology", "pump", "label", "A"] {
+            let edits = plan(text, &before, Iri::intern(&ex(local)), &ex("Z"));
+            assert_eq!(edits, Ok(Vec::new()), "{local}");
+        }
+        // A name that writes the IRI still blocks: a full IRI (also one a
+        // reference resolves to), a prefixed name of a declared prefix or
+        // of Table 2, and a namespace that ends inside the local name.
+        let blocked = |body: &str, old: &str| {
+            let text = format!(
+                "Prefix(o:=<http://other.example/o#>)\nOntology(\n{body}\nSubClassOf(o:A )\n)\n"
+            );
+            let before = crate::ofn::parse(&text, Some(URI));
+            assert!(!errors(&before).is_empty(), "{text}");
+            match plan(&text, &before, Iri::intern(old), &ex("Z")) {
+                Err(r) => assert!(
+                    r.reason.starts_with("the document has a syntax error ("),
+                    "{r:?}"
+                ),
+                Ok(edits) => panic!("{old} is not blocked by {body}: {edits:?}"),
+            }
+        };
+        blocked("SubClassOf(<http://example.org/Class> )", &ex("Class"));
+        blocked("SubClassOf(<#Class> )", &format!("{URI}#Class"));
+        blocked("SubClassOf(o:Class )", "http://other.example/o#Class");
+        blocked(
+            "SubClassOf(owl:Thing )",
+            "http://www.w3.org/2002/07/owl#Thing",
+        );
+        blocked(
+            "Prefix(go:=<http://example.org/GO_>) SubClassOf(go:1 )",
+            &ex("GO_1"),
+        );
+    }
+
     #[test]
     fn a_rename_that_changes_the_graph_is_refused() {
         // A literal of type rdf:PlainLiteral maps to a string with a
@@ -710,8 +839,12 @@ mod tests {
         assert_eq!(written, ex("A"));
         let read = |name: &str| super::super::renamed_iri(&u.iri, name, &u.prefixes);
         assert_eq!(read("ex:Q").as_deref(), Ok(ex("Q").as_str()));
-        // No standard prefix is bound: `owl:` reads as a scheme.
-        assert_eq!(read("owl:Q").as_deref(), Ok("owl:Q"));
+        // No standard prefix is bound: `owl:` is not declared here.
+        let undeclared = read("owl:Q").unwrap_err();
+        assert!(
+            undeclared.contains("'owl:' is not declared"),
+            "{undeclared}"
+        );
         assert_eq!(span_at("ex:B").0, "ex:B");
         assert_eq!(span_at(&format!("{EX}C")).0, ex("C"));
         let (written, u) = span_at("ex:D");
