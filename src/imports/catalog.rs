@@ -111,7 +111,8 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
         let target = match url::Url::parse(&uri) {
             Ok(u) if u.scheme() == "file" => file_target(&u, &uri),
             // A one-letter scheme is a Windows drive.
-            Ok(u) if u.scheme().len() > 1 => Some(Target::Url(uri)),
+            Ok(u) if u.scheme().len() == 1 => Some(Target::File(dir.join(&uri))),
+            Ok(_) => Some(Target::Url(uri)),
             _ => match base.and_then(|b| b.join(&uri).ok()) {
                 // `//server/share/x.ttl` is a reference to a host; an
                 // `xml:base` may be a web address.
@@ -216,6 +217,20 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Neon review of PR 12, finding 3: a Windows drive path is a file, not
+    /// a URL with the scheme `c`.
+    #[test]
+    fn a_windows_drive_path_is_a_file() {
+        for uri in [r"C:\ws\a.ttl", "C:/ws/a.ttl"] {
+            let xml = format!(r#"<catalog><uri name="http://ex.com/a" uri="{uri}"/></catalog>"#);
+            let want = Target::File(dir().join(uri));
+            assert_eq!(
+                parse_catalog(&xml, dir()),
+                [("http://ex.com/a".into(), want)]
+            );
+        }
     }
 
     #[test]
