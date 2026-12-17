@@ -31,6 +31,8 @@ mod navigation;
 mod outline;
 mod rename;
 
+pub(crate) use actions::Fixer;
+
 use crate::analysis::{Analysis, Encoding, SparqlAnalysis};
 use crate::features::semantic::Raw;
 use crate::knowledge::Knowledge;

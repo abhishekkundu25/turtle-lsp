@@ -23,7 +23,7 @@
   edit, as it does when the name is taken.
 
 **Blocked by:** none; reads the file-kind table of PR 03 through
-`Syntax::of` and edits nothing there. **Status:** todo. **Size:** S.
+`Syntax::of` and edits nothing there. **Status:** done. **Size:** S.
 
 Files: **`src/features/refactor.rs`** (~:138-164, ~:311-325, ~:431-473, a helper beside ~:627, tests; PR 07 edits `leading_block` ~:573-616), **`src/features/quickfix.rs`** (~:386-400 only), `test/refactor.test.mjs`, `test/cli.test.mjs`.
 

@@ -1,6 +1,6 @@
 # Audit fix 08: fixes that are safe to apply
 
-Status: planned. Tickets:
+Status: done. Tickets, validation and the points left to the maintainer:
 [../tickets/audit-fix-08-safe-fixes/](../tickets/audit-fix-08-safe-fixes/README.md).
 PR 08 of 12 for the audit of 15 December 2026 (issue #228):
 [ROOT-CAUSE-PLAN.md](../audits/2026-12-15/ROOT-CAUSE-PLAN.md) foundation F6,

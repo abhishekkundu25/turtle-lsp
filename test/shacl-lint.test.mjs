@@ -173,6 +173,22 @@ test("shacl-bad-datatype: rdfs:Literal is not a datatype", async () => {
   )
 })
 
+test("sh:datatype with a vocabulary class is flagged; with a vocabulary datatype it is not", async () => {
+  const foaf = "@prefix foaf: <http://xmlns.com/foaf/0.1/> .\n"
+  await expectOne(
+    `${foaf}ex:S6b sh:targetClass ex:Book ;\n    sh:property [ sh:path ex:title ; sh:datatype foaf:Person ] .\n`,
+    "shacl-bad-datatype",
+    WARNING,
+    "foaf:Person"
+  )
+  const geo = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n"
+  for (const datatype of ["geo:wktLiteral", "rdf:langString", "rdf:PlainLiteral", "owl:real"]) {
+    const owl = "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+    const body = `${geo}${owl}ex:S6c sh:targetClass ex:Book ;\n    sh:property [ sh:path ex:title ; sh:datatype ${datatype} ] .\n`
+    assert.deepEqual(await shaclDiagnostics(body), [], datatype)
+  }
+})
+
 test("shacl-misplaced: sh:minCount on a node shape", async () => {
   const d = await expectOne(
     "ex:S7 a sh:NodeShape ;\n    sh:targetClass ex:Book ;\n    sh:minCount 1 .\n",

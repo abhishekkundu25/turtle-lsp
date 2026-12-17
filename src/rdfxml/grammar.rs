@@ -119,7 +119,7 @@
 //!   are [`Role::Subject`], but for the `rdf:about` of a nested node element
 //!   that gives no triple of its own (a collection item that only names a
 //!   class): [`Role::Object`], as that IRI is in Turtle. Every reference
-//!   inside a triple term is [`Role::Quoted`]. Everything read from one
+//!   inside a triple term is [`Role::Quoted`], with its place there. Everything read from one
 //!   entity reference has its span, and the first reference stands for
 //!   them all, so references never overlap; the others are only in the
 //!   triples, which is where a rename looks for the IRIs an RDF/XML
@@ -134,7 +134,7 @@
 
 use super::xml::{self, Attr, End, Event, Name, Ns, Refs, Scanner, Tag};
 use crate::syntax::{
-    BlankId, Direction, Form, Iri, Node, Parsed, PrefixUse, RDF, Ref, Role, Severity, Span,
+    BlankId, Direction, Form, Iri, Node, Parsed, Part, PrefixUse, RDF, Ref, Role, Severity, Span,
     Statement, Syntax, SyntaxError, Triple, XSD, has_scheme,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -572,8 +572,8 @@ impl Vocab {
 }
 
 /// `rdf:` names that cannot name a node element; a property element cannot
-/// be `rdf:Description` either.
-pub(super) const RESERVED_ELEMENTS: [&str; 11] = [
+/// be `rdf:Description` either, and can be `rdf:li` ([`names_element`]).
+const RESERVED_ELEMENTS: [&str; 11] = [
     "about",
     "aboutEach",
     "aboutEachPrefix",
@@ -586,6 +586,17 @@ pub(super) const RESERVED_ELEMENTS: [&str; 11] = [
     "RDF",
     "resource",
 ];
+
+/// Whether `rdf:{local}` may name a node element (`node`) or a property
+/// element (RDF 1.1 XML Syntax, 7.2.5: `nodeElementURIs`,
+/// `propertyElementURIs`).
+pub(crate) fn names_element(local: &str, node: bool) -> bool {
+    match local {
+        "li" => !node,
+        "Description" => node,
+        _ => !RESERVED_ELEMENTS.contains(&local),
+    }
+}
 
 impl<'a> Grammar<'a> {
     fn new(text: &'a str, document_base: Option<&str>, rec: Option<Recorder>) -> Grammar<'a> {
@@ -764,11 +775,15 @@ impl<'a> Grammar<'a> {
     }
 
     fn role(&self, role: Role) -> Role {
-        if self.in_triple > 0 {
-            Role::Quoted
-        } else {
-            role
+        if self.in_triple == 0 {
+            return role;
         }
+        Role::Quoted(match role {
+            Role::Predicate => Part::Predicate,
+            Role::Object => Part::Object,
+            Role::Datatype => Part::Datatype,
+            _ => Part::Subject,
+        })
     }
 
     fn push_ref(&mut self, span: Span, iri: Iri, role: Role, form: Form) {
@@ -1244,7 +1259,7 @@ impl<'a> Grammar<'a> {
         let name = &tag.name;
         let type_ = if name.is(RDF, "Description") {
             None
-        } else if name.ns() == Some(RDF) && RESERVED_ELEMENTS.contains(&name.local()) {
+        } else if name.ns() == Some(RDF) && !names_element(name.local(), true) {
             self.error(
                 name.span,
                 format!("rdf:{} cannot name a node element", name.local()),
@@ -1359,9 +1374,7 @@ impl<'a> Grammar<'a> {
                 self.record(iri, name.span, || UseKind::Li);
                 (iri, name.span)
             })
-        } else if name.ns() == Some(RDF)
-            && (RESERVED_ELEMENTS.contains(&name.local()) || name.local() == "Description")
-        {
+        } else if name.ns() == Some(RDF) && !names_element(name.local(), false) {
             self.error(
                 name.span,
                 format!("rdf:{} cannot name a property element", name.local()),

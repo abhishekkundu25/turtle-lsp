@@ -6,10 +6,11 @@
 //
 // The list, UTF-8, one record per line, tab-separated:
 //   @ns <TAB> prefix <TAB> namespace [<TAB> alias]...
-//   term <TAB> local <TAB> kind(C|P|I) <TAB> flags(D=deprecated) <TAB> label <TAB> comment
+//   term <TAB> local <TAB> kind(C|P|I|D) <TAB> flags(D=deprecated) <TAB> label <TAB> comment
 //        <TAB> supers <TAB> domains <TAB> ranges
-// Newlines, tabs and backslashes inside local, label and comment are escaped
-// as \n, \t and \\. The last three columns are space-separated term lists
+// Kind D is a datatype: a class, typed rdfs:Datatype. Newlines, tabs and
+// backslashes inside local, label and comment are escaped as \n, \t and
+// \\. The last three columns are space-separated term lists
 // (direct rdfs:subClassOf/subPropertyOf, rdfs:domain, rdfs:range;
 // schema:domainIncludes/rangeIncludes count as domain/range), each term
 // written compactly: a bare local name in the vocabulary's own namespace or
@@ -355,7 +356,8 @@ function fetchedTerms(triples, vocab) {
   const terms = new Map()
   for (const [local, t] of found) {
     const types = [...t.types]
-    const kind = types.some((x) => CLASS_TYPES.has(x)) ? "C"
+    const kind = types.includes(RDFS + "Datatype") ? "D"
+      : types.some((x) => CLASS_TYPES.has(x)) ? "C"
       : types.some((x) => PROP_TYPES.has(x)) ? "P"
       : t.hint || (types.length ? "I" : /^[A-Z]/.test(local) ? "C" : "P")
     terms.set(local, { local, kind, dep: t.dep, label: collapseSpaces(t.label.text ?? ""), comment: t.comment.text ?? "",
@@ -370,7 +372,7 @@ function readTerm(cols, vocab, namespaces, where) {
   const [local, kind, flags = "", label = "", comment = "", supers = "", domains = "", ranges = ""] = cols
   const name = unescapeColumn(local)
   if (!isTermLocal(name)) fail(`${where}: "${local}" is not a local name`)
-  if (!["C", "P", "I"].includes(kind)) fail(`${where}: kind "${kind}" is not C, P or I`)
+  if (!["C", "P", "I", "D"].includes(kind)) fail(`${where}: kind "${kind}" is not C, P, I or D`)
   if (flags !== "" && flags !== "D") fail(`${where}: flags "${flags}" are not empty or D`)
   const iris = (list) => new Set(list.split(" ").filter(Boolean).map((token) => expand(token, vocab, namespaces, where)))
   return { local: name, kind, dep: flags === "D", label: unescapeColumn(label), comment: unescapeColumn(comment),

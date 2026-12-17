@@ -19,7 +19,7 @@ first match; `sparql_term_edits` (`src/sparql/features/rename.rs`
 ~:299-322). The Turtle rename (`src/features/navigation.rs` ~:958) already
 sweeps and gets linear through `Scope::write`; that file is not edited.
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: **`src/features/prefixes.rs`** (~:17-145), **`src/sparql/features/diagnostics.rs`** (~:95-115), **`src/sparql/features/actions.rs`** (~:196-210, ~:296-316; PR 08 edits ~:29-160), **`src/sparql/features/rename.rs`** (~:299-322; PR 09 edits ~:21-34 and ~:163-232).
 

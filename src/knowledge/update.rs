@@ -452,6 +452,7 @@ impl Knowledge {
     ) -> bool {
         let entries = &mut self.entries;
         let namespaces = &mut self.namespaces;
+        let colon = &mut self.colon_namespaces;
         let changes = &mut self.changes;
         // IRIs that lost a contribution: their entries may be empty now.
         let mut lost: Vec<Iri> = Vec::new();
@@ -485,6 +486,22 @@ impl Knowledge {
                     n.terms.insert(iri);
                 } else {
                     n.terms.remove(&iri);
+                }
+                if ns.ends_with(':') {
+                    let root = super::colon_root(&ns);
+                    if !n.terms.is_empty() {
+                        match colon.get_mut(root) {
+                            Some(set) => set.insert(ns),
+                            None => colon
+                                .insert(root.into(), [ns].into_iter().collect())
+                                .is_none(),
+                        };
+                    } else if let Some(set) = colon.get_mut(root) {
+                        set.remove(&ns);
+                        if set.is_empty() {
+                            colon.remove(root);
+                        }
+                    }
                 }
             }
             if ws && step(&mut e.refs_ws, add) {

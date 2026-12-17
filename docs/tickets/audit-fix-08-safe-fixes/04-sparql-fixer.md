@@ -15,7 +15,7 @@ fixer; `batch::Input::fixes` (`src/batch.rs` ~:694-731) makes one fixer per
 query, calls `for_diagnostic` per diagnostic and no longer builds and drops
 "Add all missing prefixes" each time.
 
-**Blocked by:** none. **Status:** todo. **Size:** M (about 150 lines moved
+**Blocked by:** none. **Status:** done. **Size:** M (about 150 lines moved
 into the type, about 40 new).
 
 Files: **`src/sparql/features/actions.rs`** (~:29-160 and tests only; PR 07 edits `shortenable` ~:290-315), **`src/batch.rs`** (~:694-731 only), `src/sparql/features/mod.rs` (the export), `test/sparql-actions.test.mjs`.

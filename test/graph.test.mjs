@@ -279,3 +279,17 @@ test("the ids of a blank node and a literal stay when another file or triple is 
   s.change(b, PREFIXES + 'ex:s ex:v "other" .\n')
   for (const focus of [blank, literal]) assert.deepEqual(ids(await graph({ focus, depth: 1 })), [])
 })
+
+test("an instance whose type is named like a class or a property is neither", async (t) => {
+  const dir = tempDir("turtle-lsp-graph-")
+  const s = await startServer({ cwd: dir })
+  t.after(async () => {
+    await s.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const uri = uriOf(path.join(dir, "names.ttl"))
+  s.open(uri, PREFIXES + "ex:a a ex:BusinessClass .\nex:b a ex:RentalProperty .\n")
+  const r = await s.request("turtle/graph", { layout: { iterations: 0 } })
+  const kind = Object.fromEntries(r.nodes.map((n) => [n.id.slice(EX.length), n.kind]))
+  assert.deepEqual(kind, { a: "individual", b: "individual" })
+})

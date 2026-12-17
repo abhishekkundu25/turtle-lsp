@@ -19,7 +19,7 @@ the contract text (~:206-209) and the README row of `--fix` to say that the
 fix rebinds compact IRIs in JSON-LD.
 
 **Blocked by:** 02 (same function, one hunk after the other). **Status:**
-todo. **Size:** S.
+done. **Size:** S.
 
 Files: **`src/batch.rs`** (~:44-49, ~:438-452, the diagnostic loop of `fix_all_in`, ~:749-754), `src/cli/check.rs` (~:52-53, ~:114-116, ~:133), `test/cli.test.mjs`, `test/cli-codes.test.mjs` (if it lists the safe codes).
 

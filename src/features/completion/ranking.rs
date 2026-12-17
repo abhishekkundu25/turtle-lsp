@@ -504,16 +504,21 @@ fn walk(k: &Knowledge, start: Iri, next: impl Fn(&Knowledge, Iri) -> Vec<Iri>) -
     out
 }
 
-/// The classes and all their superclasses, without duplicates.
+/// The classes and all their superclasses, without duplicates: at most
+/// [`MAX_CLASSES`], direct or inherited.
 fn superclasses(k: &Knowledge, classes: &[Iri]) -> Vec<Iri> {
     let mut out: Vec<Iri> = Vec::new();
+    let mut seen: FxHashSet<Iri> = FxHashSet::default();
     for &c in classes {
-        if out.contains(&c) {
+        if !seen.insert(c) {
             continue;
         }
         out.push(c);
+        if out.len() >= MAX_CLASSES {
+            return out;
+        }
         for s in walk(k, c, |k, i| k.supers(&i)) {
-            if !out.contains(&s) {
+            if seen.insert(s) {
                 out.push(s);
             }
             if out.len() >= MAX_CLASSES {
@@ -789,6 +794,63 @@ mod tests {
         assert_eq!(
             found,
             ["http://example.org/early", "http://example.org/late"]
+        );
+    }
+
+    /// The ranking of a predicate of `ex:s a ex:T0, … ex:T{n-1} ; ` with a
+    /// property `ex:p{i}` of domain `ex:T{i}` for each type.
+    fn predicate_ranking(n: usize) -> impl Fn() -> Ranking {
+        let types: Vec<String> = (0..n).map(|i| format!("ex:T{i}")).collect();
+        let mut text = format!("{HEAD}ex:s a {} ; ", types.join(", "));
+        let offset = text.len() as u32;
+        text.push_str(".\n");
+        for i in 0..n {
+            text.push_str(&format!("ex:p{i} rdfs:domain ex:T{i} .\n"));
+        }
+        let a = Arc::new(Analysis::new(
+            "file:///w/a.ttl".into(),
+            &text,
+            Arc::new(Prefixes::default()),
+            true,
+        ));
+        let mut k = Knowledge::default();
+        k.set("file:///w/a.ttl", Source::Open, a.clone());
+        move || predicates(&a, &k, offset, &Prefixes::default())
+    }
+
+    /// MAX_CLASSES bounds the classes a subject's ranking reads, its direct
+    /// types as its inherited ones.
+    #[test]
+    fn direct_types_are_capped_as_inherited_ones_are() {
+        let r = predicate_ranking(MAX_CLASSES + 44)();
+        let hit = |i: usize| {
+            r.iris
+                .contains_key(&Iri::intern(&format!("http://example.org/p{i}")))
+        };
+        assert!(hit(0) && hit(MAX_CLASSES - 1));
+        assert!(!hit(MAX_CLASSES) && !hit(MAX_CLASSES + 43));
+        assert_eq!(r.iris.len(), MAX_CLASSES);
+    }
+
+    /// B2/T2/T2-15: predicate completion on a subject with N direct types
+    /// takes time linear in N: twice the types, at most 2.2 times the time
+    /// plus 5 ms, best of three.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn timing_predicate_ranking_with_many_direct_types_is_linear() {
+        let time = |n: usize| {
+            let rank = predicate_ranking(n);
+            let run = || {
+                let start = std::time::Instant::now();
+                assert!(!rank().iris.is_empty());
+                start.elapsed().as_secs_f64()
+            };
+            (0..3).map(|_| run()).fold(f64::INFINITY, f64::min)
+        };
+        let (small, big) = (time(5_000), time(10_000));
+        assert!(
+            big <= 2.2 * small + 0.005,
+            "5,000 types: {small:.4}s, 10,000: {big:.4}s"
         );
     }
 

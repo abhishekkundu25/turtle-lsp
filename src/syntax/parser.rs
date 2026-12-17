@@ -1302,7 +1302,7 @@ impl<'a> P<'a> {
             Some(Kind::Iri | Kind::PName) => {
                 let t = self.peek().unwrap();
                 let role = if self.quoted > 0 {
-                    Role::Quoted
+                    Role::Quoted(Part::Subject)
                 } else {
                     Role::Subject
                 };
@@ -1342,7 +1342,7 @@ impl<'a> P<'a> {
     /// The predicate, its span and whether it is an undeclared-prefix name.
     fn verb(&mut self) -> R<(Iri, Span, bool)> {
         let role = if self.quoted > 0 {
-            Role::Quoted
+            Role::Quoted(Part::Predicate)
         } else {
             Role::Predicate
         };
@@ -1383,7 +1383,7 @@ impl<'a> P<'a> {
 
     fn object(&mut self) -> R<Flagged> {
         let role = if self.quoted > 0 {
-            Role::Quoted
+            Role::Quoted(Part::Object)
         } else {
             Role::Object
         };
@@ -1505,7 +1505,7 @@ impl<'a> P<'a> {
                     return self.expected("a datatype IRI after '^^'");
                 }
                 let (datatype, bad) = self.flagged_iri(if self.quoted > 0 {
-                    Role::Quoted
+                    Role::Quoted(Part::Datatype)
                 } else {
                     Role::Datatype
                 })?;
@@ -1663,7 +1663,7 @@ impl<'a> P<'a> {
     fn rt_subject(&mut self) -> R<Flagged> {
         match self.peek_kind() {
             Some(Kind::Iri | Kind::PName) => {
-                let (iri, bad) = self.flagged_iri(Role::Quoted)?;
+                let (iri, bad) = self.flagged_iri(Role::Quoted(Part::Subject))?;
                 Ok((Node::Iri(iri), bad))
             }
             Some(Kind::BNode) => Ok((self.labelled_bnode(), false)),

@@ -107,6 +107,13 @@ pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>
     Some((uri, Arc::from(text)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The edits [`Changes::push`] compared on this thread: a clock cannot
+    /// tell the work from a slow machine.
+    static PUSH_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Collects text edits by document URI, each range once.
 #[derive(Default)]
 pub(crate) struct Changes {
@@ -114,15 +121,37 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
+    /// Adds `edits` to those of `uri`. An edit one already there makes (the
+    /// same range and text) is that edit; `Err` for another text at a range
+    /// that has one: two readings of one place cannot both be written. The
+    /// ranges there are looked up in a set, made once per call.
     pub(crate) fn push(
         &mut self,
         uri: &str,
-        range: lsp_types::Range,
-        new_text: String,
+        edits: impl IntoIterator<Item = (lsp_types::Range, String)>,
     ) -> Result<(), String> {
-        let edits = self.by_uri.entry(super::edited_uri(uri)?).or_default();
-        if !edits.iter().any(|e| e.range == range) {
-            edits.push(TextEdit { range, new_text });
+        let list = self.by_uri.entry(super::edited_uri(uri)?).or_default();
+        let mut at: HashMap<lsp_types::Range, usize> =
+            list.iter().enumerate().map(|(i, e)| (e.range, i)).collect();
+        #[cfg(test)]
+        PUSH_WORK.with(|w| w.set(w.get() + list.len()));
+        for (range, new_text) in edits {
+            #[cfg(test)]
+            PUSH_WORK.with(|w| w.set(w.get() + 1));
+            match at.get(&range) {
+                Some(&i) if list[i].new_text == new_text => {}
+                Some(&i) => {
+                    return Err(format!(
+                        "can't rename in {}: one place would get two texts, '{}' and '{new_text}'",
+                        super::shown(uri),
+                        list[i].new_text
+                    ));
+                }
+                None => {
+                    at.insert(range, list.len());
+                    list.push(TextEdit { range, new_text });
+                }
+            }
         }
         Ok(())
     }
@@ -159,14 +188,10 @@ impl Changes {
         }
         let lines = crate::analysis::LineIndex::new(text);
         let pos = |o| crate::analysis::position_in(&lines, text, enc, o);
-        for (span, t) in edits {
-            self.push(
-                uri,
-                lsp_types::Range::new(pos(span.start), pos(span.end)),
-                t,
-            )?;
-        }
-        Ok(())
+        let ranges = edits
+            .into_iter()
+            .map(|(span, t)| (lsp_types::Range::new(pos(span.start), pos(span.end)), t));
+        self.push(uri, ranges)
     }
 }
 
@@ -502,5 +527,81 @@ mod tests {
             apply(ctx, &changes.values().next().unwrap()[..]),
             r#"{"@context": {"label": "http://ex.org/name"}}"#
         );
+    }
+    /// One range gets one edit: the same edit twice is one, and two texts
+    /// for one range are an error, not the first kept in silence.
+    #[test]
+    fn two_texts_for_one_range_are_an_error() {
+        let uri = "file:///w/a.jsonld";
+        let range = |from: u32, to: u32| {
+            lsp_types::Range::new(
+                lsp_types::Position::new(0, from),
+                lsp_types::Position::new(0, to),
+            )
+        };
+        let mut changes = Changes::default();
+        let edit = |from, to, text: &str| [(range(from, to), text.to_string())];
+        changes.push(uri, edit(1, 5, "label")).unwrap();
+        changes.push(uri, edit(1, 5, "label")).unwrap();
+        changes.push(uri, edit(8, 9, "x")).unwrap();
+        let texts = |c: &Changes| -> Vec<String> {
+            let edits = c.by_uri.values().flatten();
+            edits.map(|e| e.new_text.clone()).collect()
+        };
+        assert_eq!(texts(&changes), ["label", "x"]);
+        let refused = changes.push(uri, edit(1, 5, "title")).unwrap_err();
+        // The file as the platform shows it: a URI with no drive on Windows.
+        let file = crate::features::navigation::shown(uri);
+        #[cfg(unix)]
+        assert_eq!(file, "/w/a.jsonld");
+        assert_eq!(
+            refused,
+            format!("can't rename in {file}: one place would get two texts, 'label' and 'title'")
+        );
+        assert_eq!(texts(&changes), ["label", "x"]);
+    }
+
+    /// A1/A2/A2-15 (and A1/S3/S3-08): renaming a term with N uses in one
+    /// file does work in proportion to N: each edit's range is looked up in
+    /// a set, not among all the edits before it. Counted ([`PUSH_WORK`]),
+    /// not timed: double the uses, at most 2.05 times the work. One use per
+    /// line. The scan before 08/07 counted 500,500, 2,001,000 and 8,002,000
+    /// at 1,000, 2,000 and 4,000 uses; now 1,001, 2,001 and 4,001.
+    #[test]
+    fn a_rename_with_many_uses_in_one_file_does_work_in_proportion() {
+        use crate::features::navigation::{PrefixScope, RdfXml, rename};
+        let work = |n: usize| {
+            let uses: String = (0..n)
+                .map(|i| format!(",\n{{\"@id\": \"http://ex.org/{i}\", \"name\": \"n\"}}"))
+                .collect();
+            let text = format!(
+                "{{\"@context\": {{\"name\": \"http://ex.org/name\"}}, \"@graph\": [{{}}{uses}]}}"
+            );
+            let a = Analysis::with_syntax(
+                "file:///w/a.jsonld".into(),
+                &text,
+                Arc::default(),
+                true,
+                Syntax::JsonLd,
+            );
+            let pos = a.position(Encoding::Utf16, text.find("name").unwrap() as u32 + 1);
+            let scope = PrefixScope {
+                file: None,
+                file_of: &mut |_| None,
+            };
+            let k = Knowledge::default();
+            PUSH_WORK.with(|w| w.set(0));
+            let edit = rename(&a, &k, Encoding::Utf16, pos, "label", scope, RdfXml::Edit).unwrap();
+            let edits: usize = edit.changes.unwrap().values().map(Vec::len).sum();
+            assert_eq!(edits, n + 1);
+            PUSH_WORK.with(|w| w.get())
+        };
+        let counts: Vec<usize> = [1_000, 2_000, 4_000].map(work).to_vec();
+        for pair in counts.windows(2) {
+            assert!(
+                pair[1] as f64 <= 2.05 * pair[0] as f64,
+                "work for 1,000, 2,000 and 4,000 uses: {counts:?}"
+            );
+        }
     }
 }
