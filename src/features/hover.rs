@@ -329,8 +329,11 @@ pub(crate) fn describe_iri(
         out.push_str(&format!(" · {k}"));
     }
     out.push_str(&format!("  \n`<{iri}>`"));
+    // On one line: a blank line or an outer space would end the bold.
     if let Some(l) = text_label
         && l != label
+        && let l = l.split_whitespace().collect::<Vec<_>>().join(" ")
+        && !l.is_empty()
     {
         out.push_str(&format!("\n\n**{l}**"));
     }
@@ -360,15 +363,17 @@ pub(crate) fn describe_iri(
 
 /// `text` (a label or a comment) as Markdown that shows it as written: a
 /// backslash before each character that can start a construct, and before
-/// the mark that makes a line a list item or a heading's underline.
+/// the mark that makes a line a list item or a heading's underline; each
+/// line end a `\n`, and an indent at most three spaces, short of code.
 fn as_text(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(text.len() + 8);
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        let rest = line.trim_start_matches(' ');
-        out.push_str(&line[..line.len() - rest.len()]);
+        let rest = line.trim_start_matches([' ', '\t']);
+        out.push_str(&"   "[..(line.len() - rest.len()).min(3)]);
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let mark = match rest.as_bytes().get(digits) {
             Some(b'.' | b')') if digits > 0 => Some(digits),
@@ -647,6 +652,49 @@ mod tests {
                 format!("first\n{escaped}")
             );
         }
+    }
+
+    /// Neon review of PR 12, finding 2: a line that a lone `\r` starts, an
+    /// indent that would make code, and a label with outer or inner blank
+    /// space stay text.
+    #[test]
+    fn labels_and_comments_stay_text_in_any_shape() {
+        for (text, escaped) in [
+            ("first\r- x", "first\n\\- x"),
+            ("first\r\n- x", "first\n\\- x"),
+            ("first\n\n    a_b", "first\n\n   a\\_b"),
+            ("first\n\n\ta_b", "first\n\n a\\_b"),
+        ] {
+            assert_eq!(as_text(text), escaped, "{text:?}");
+        }
+        let md = |label: &str| {
+            let text = format!(
+                "<http://ex.com/x#T> <http://www.w3.org/2000/01/rdf-schema#label> \"\"\"{label}\"\"\" .\n"
+            );
+            let a = Analysis::new("file:///work/onto.ttl".into(), &text, Arc::default(), false);
+            let mut k = Knowledge::default();
+            k.set(
+                "file:///work/onto.ttl",
+                crate::knowledge::Source::Disk,
+                Arc::new(a),
+            );
+            describe_iri("http://ex.com/x#T", "T", &k, &PrefixMap::default()).unwrap()
+        };
+        assert!(
+            md("  spaced  out ").contains("\n\n**spaced out**"),
+            "{}",
+            md("  spaced  out ")
+        );
+        assert!(
+            md("one\n\ntwo").contains("\n\n**one two**"),
+            "{}",
+            md("one\n\ntwo")
+        );
+        assert!(
+            !md("   ").contains("**\n") && !md("   ").contains("****"),
+            "{}",
+            md("   ")
+        );
     }
 
     #[test]
