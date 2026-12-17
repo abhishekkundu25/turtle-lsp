@@ -325,8 +325,7 @@ pub(crate) fn complete_with(
 
 /// Whether `t` is a string with no closing quote.
 fn unterminated(t: &Token) -> bool {
-    // The lexer's two faults of a string not closed.
-    t.kind == Kind::String && t.error().is_some_and(|m| m.starts_with("Unterminated"))
+    t.kind == Kind::String && t.is_open_string()
 }
 
 /// The end of the literal whose string `s`, the `i`th of the tokens `t`,
@@ -1624,6 +1623,68 @@ pub(crate) mod tests {
         ] {
             assert_eq!(items_at(text, "foaf:na"), [], "{text:?}");
         }
+    }
+
+    /// A query being typed in a SHACL string not yet closed gets SPARQL
+    /// completion, read from the opening quotes to the cursor: with each
+    /// delimiter, at the end of the text or before more Turtle.
+    #[test]
+    fn a_query_in_a_string_not_yet_closed_gets_sparql_completion() {
+        let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+        for q in ["\"\"\"", "'''", "\"", "'"] {
+            for tail in ["", "\n<urn:T> a sh:NodeShape .\n"] {
+                let text = format!(
+                    "{head}<urn:S> sh:select {q}SELECT $this WHERE {{ $this <urn:p> ?o . FI{tail}"
+                );
+                let labels: Vec<String> = items_at(&text, " FI")
+                    .into_iter()
+                    .map(|i| i.label)
+                    .collect();
+                assert_eq!(
+                    labels.first().map(String::as_str),
+                    Some("FILTER"),
+                    "{text:?}: {labels:?}"
+                );
+                // The item completes the word and leaves the string open.
+                let done = accepted(&text, " FI", "FILTER");
+                assert_eq!(done, text.replacen(" FI", " FILTER", 1), "{text:?}");
+            }
+        }
+    }
+
+    /// What follows the cursor in a long string not yet closed is not read
+    /// as the query: it may be the rest of the document.
+    #[test]
+    fn an_open_query_is_read_only_up_to_the_cursor() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                    <urn:S> sh:select \"\"\"SELECT $this WHERE { $this <urn:p> ?seen . FILTER(?\n\
+                    <urn:T> <urn:q> ?later .\n";
+        let labels: Vec<String> = items_at(text, "FILTER(?")
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(labels.iter().any(|l| l == "?seen"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "?later"), "{labels:?}");
+    }
+
+    /// A short string ends at its line: the Turtle on the next line is
+    /// not read as the query, and gets what it gets below any other string
+    /// not closed.
+    #[test]
+    fn below_an_open_short_string_the_query_ends() {
+        let query = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                     <urn:S> sh:select \"SELECT $this WHERE { FI\n\
+                     <urn:T> a FI";
+        let label = query.replace("sh:select", "<urn:label>");
+        let labels = |text: &str| -> Vec<String> {
+            items_at(text, "a FI")
+                .into_iter()
+                .map(|i| i.label)
+                .collect()
+        };
+        let got = labels(query);
+        assert!(!got.iter().any(|l| l == "FILTER"), "{got:?}");
+        assert_eq!(got, labels(&label));
     }
 
     /// The whole local name is replaced, past a dot inside it.

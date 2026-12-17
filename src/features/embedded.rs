@@ -309,6 +309,29 @@ impl<'a> Queries<'a> {
     }
 }
 
+impl<'a> Queries<'a> {
+    /// The query of triple `i`, a literal not yet closed, up to document
+    /// offset `doc`: what follows the cursor in such a literal may be the
+    /// rest of the document, not the query. Parsed for each request.
+    fn embed_to(&mut self, i: usize, doc: u32) -> Option<Embedded<'a>> {
+        let whole = self.lit(i)?;
+        let v = whole.value_offset(doc)?;
+        let lit = Lit::new(
+            &self.a.text,
+            Span::new(whole.span.start, doc),
+            whole.value.get(..v)?,
+        );
+        let s = &self.a.parsed.triples[i].s;
+        let map: PrefixMap = self.prefixes(s, whole.span.start).into_iter().collect();
+        let q = Arc::new(SparqlAnalysis::embedded(
+            self.a.uri.clone(),
+            lit.value,
+            Arc::new(map),
+        ));
+        Some(Embedded { lit, q })
+    }
+}
+
 /// The triples whose object is a query literal, sorted by the literal's
 /// start (the parse can list a nested node's triples before its parent's).
 fn query_literals(a: &Analysis) -> &[u32] {
@@ -384,10 +407,16 @@ impl<'a> Lit<'a> {
         }
     }
 
-    /// Whether document offset `doc` is between the quotes.
+    /// Whether the literal has no closing delimiter: its value runs to the
+    /// end of its text.
+    fn open(&self) -> bool {
+        self.offset(self.value.len()) == Some(self.span.end)
+    }
+
+    /// Whether document offset `doc` is between the quotes, or after the
+    /// opening ones of a literal not yet closed (up to its end).
     fn holds(&self, doc: u32) -> bool {
         doc >= self.span.start + self.quote
-            && doc < self.span.end
             && self.offset(self.value.len()).is_some_and(|end| doc <= end)
     }
 }
@@ -460,6 +489,10 @@ impl Embedded<'_> {
         };
         query.push_str(kept_value);
         text.push_str(kept_text);
+        if self.lit.open() {
+            // Closed here only for the check: the edits leave it open.
+            text.push_str(&token[..self.lit.quote as usize]);
+        }
         lexer::tokenize(&text).first().is_some_and(|t| {
             t.kind == lexer::Kind::String
                 && t.error().is_none()
@@ -507,7 +540,7 @@ fn holding(a: &Analysis, offset: u32) -> Option<usize> {
     let tokens = a.tokens();
     let i = tokens.partition_point(|t| t.start < offset);
     let t = tokens.get(i.checked_sub(1)?)?;
-    if t.kind != lexer::Kind::String || offset >= t.end {
+    if t.kind != lexer::Kind::String || offset > t.end || (offset == t.end && !t.is_open_string()) {
         return None;
     }
     #[cfg(test)]
@@ -565,8 +598,17 @@ pub(crate) fn completion(
     enc: Encoding,
     offset: u32,
 ) -> Option<CompletionResponse> {
-    let e = at(a, k, offset)?;
+    let i = holding(a, offset)?;
+    let mut qs = Queries::new(a, k)?;
     let none = CompletionResponse::Array(vec![]);
+    let e = if qs.lit(i)?.open() {
+        match qs.embed_to(i, offset) {
+            Some(e) => e,
+            None => return Some(none),
+        }
+    } else {
+        qs.embed(i)?
+    };
     let Some(pos) = e
         .lit
         .value_offset(offset)

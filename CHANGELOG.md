@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **A SHACL query gets SPARQL completion while its string is not yet
+  closed.** In `sh:select """SELECT $this WHERE { $this ex:p ?o . FI`, with
+  no closing quotes yet, `FILTER` is offered first, as in a closed string.
+  The query is read from the opening quotes to the cursor, so the Turtle
+  after it is not taken for the query; a short string still ends at its
+  line. Before, such a string got no completion.
+
 - **The server and `check` are faster than before the fixes of this
   release.** The workspace index is ready about 20% sooner (the threads of
   a parallel parse no longer wait on one lock for the IRIs every statement
