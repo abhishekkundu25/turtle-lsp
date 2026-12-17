@@ -6,12 +6,16 @@
 //! The SHACL-SPARQL lint (`shacl_lint::sparql`) checks these queries. In
 //! Turtle and TriG, the SPARQL display and completion features also run on
 //! each query's value ([`SparqlAnalysis::embedded`]) and their positions are
-//! mapped back: semantic tokens, completion and hover inside the literal.
+//! mapped back: semantic tokens, completion and hover inside the literal. A
+//! term's references and its rename reach the queries too ([`uses`],
+//! [`term_rename`]).
 
 use crate::analysis::{Analysis, EmbeddedQuery, Encoding, SparqlAnalysis};
 use crate::features::prefixes::Scope;
 use crate::features::semantic::Raw;
 use crate::knowledge::Knowledge;
+use crate::rdfxml::rename::Effect;
+use crate::sparql::Form;
 use crate::sparql::features as sparql;
 use crate::syntax::strings::{self, Quote, StringMap};
 use crate::syntax::{Iri, Node, PrefixMap, Span, Syntax, Triple, lexer};
@@ -641,6 +645,95 @@ pub(crate) fn hover(
     Some(h)
 }
 
+/// Whether `a` is a Turtle or TriG document with query literals (found
+/// once per analysis).
+pub(crate) fn has_queries(a: &Analysis) -> bool {
+    embeds(a) && !query_literals(a).is_empty()
+}
+
+/// The spans in `a` of the uses of IRI `iri` in its query literals (Turtle
+/// and TriG), `a` left out, in text order.
+pub(crate) fn uses(a: &Analysis, k: &Knowledge, iri: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    if !embeds(a) {
+        return out;
+    }
+    let Some(mut qs) = Queries::new(a, k) else {
+        return out;
+    };
+    for n in 0..qs.triples.len() {
+        let Some(e) = qs.embed(qs.triples[n] as usize) else {
+            continue;
+        };
+        let refs = e.q.doc.structure().refs.iter();
+        let named = refs.filter(|r| r.form != Form::A && r.iri.as_deref() == Some(iri));
+        out.extend(named.map(|r| e.lit.span(r.span.start as usize, r.span.end as usize)));
+    }
+    out
+}
+
+/// Adds to `changes` the edits that rename IRI `old` to `new_iri` in the
+/// query literals of `a` (Turtle and TriG): each query's own rename
+/// ([`sparql::rdf_term_rename`]), mapped into its literal and escaped for
+/// the literal's delimiter. `Err` when a query cannot take its edits, or
+/// its literal would not read as the renamed query.
+pub(crate) fn term_rename(
+    a: &Analysis,
+    k: &Knowledge,
+    enc: Encoding,
+    old: &str,
+    new_iri: &str,
+    changes: &mut std::collections::HashMap<Uri, Vec<TextEdit>>,
+) -> Result<(), String> {
+    if !embeds(a) {
+        return Ok(());
+    }
+    let Some(mut qs) = Queries::new(a, k) else {
+        return Ok(());
+    };
+    for n in 0..qs.triples.len() {
+        let Some(e) = qs.embed(qs.triples[n] as usize) else {
+            continue;
+        };
+        let mut edit = WorkspaceEdit::default();
+        sparql::rdf_term_rename(old, new_iri, std::slice::from_ref(&e.q), enc, &mut edit)?;
+        let edits = edit
+            .changes
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, edits)| edits);
+        let cuts: Option<Vec<Cut>> = edits.map(|t| e.cut(enc, t.range, &t.new_text)).collect();
+        let edits = cuts
+            .filter(|cuts| e.keeps(a, cuts.iter().collect()))
+            .and_then(|cuts| {
+                cuts.iter()
+                    .map(|c| e.edit(a, enc, c))
+                    .collect::<Option<Vec<_>>>()
+            });
+        let Some(edits) = edits else {
+            return Err(format!(
+                "can't rename in {}: line {}: the query here would not read as the renamed query",
+                super::navigation::shown(&a.uri),
+                crate::rdfxml::rename::line(&a.text, e.lit.span.start)
+            ));
+        };
+        if !edits.is_empty() {
+            let uri = super::navigation::edited_uri(&a.uri)?;
+            changes.entry(uri).or_default().extend(edits);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `now`, the value after a rename of the query literal of triple
+/// `i` of `a`, reads as the query did with each IRI as `effect` leaves it
+/// ([`sparql::kept_query`]); the query is the one [`term_rename`] parsed.
+pub(crate) fn query_kept(a: &Analysis, i: usize, now: &str, effect: Effect) -> bool {
+    let parsed = a.embedded_queries.lock().ok();
+    let q = parsed.and_then(|m| m.get(&(i as u32)).map(|e| e.query.clone()));
+    q.is_some_and(|q| sparql::kept_query(&q, now, &q.external, effect).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,6 +762,37 @@ mod tests {
 
     fn parsed() -> usize {
         PARSED.with(|c| c.get())
+    }
+
+    /// The read-back check takes a changed query literal only when the
+    /// query reads as the renamed one: the rename's own value passes; a
+    /// value that renames another term, or none, is refused; so is a
+    /// literal that is no query the rename parsed.
+    #[test]
+    fn a_query_literal_is_kept_only_as_the_renamed_query() {
+        let text = shapes(1);
+        let a = analysis(&text);
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let (old, new) = ("http://example.com/p0", "http://example.com/q0");
+        let effect = Effect::Maps(Iri::intern(old), Iri::intern(new));
+        let mut changes = std::collections::HashMap::new();
+        term_rename(&a, &k, Encoding::Utf8, old, new, &mut changes).unwrap();
+        let i = query_literals(&a)[0] as usize;
+        let value = "SELECT $this WHERE { $this ex:p0 ?o }";
+        let kept = |now: &str| query_kept(&a, i, now, effect);
+        assert!(kept(&value.replace("ex:p0", "ex:q0")));
+        assert!(kept(&value.replace("ex:p0", "<http://example.com/q0>")));
+        assert!(!kept(value), "the old name left");
+        assert!(!kept(&value.replace("ex:p0", "ex:r0")), "another name");
+        assert!(!kept(&value.replace("?o", "?x")), "another variable");
+        // A literal of another triple, which no rename parsed.
+        assert!(!query_kept(
+            &a,
+            i + 1,
+            &value.replace("ex:p0", "ex:q0"),
+            effect
+        ));
     }
 
     /// Each feature call parsed every query it touched again (500 queries:

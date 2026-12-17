@@ -159,6 +159,25 @@ impl ContextLoader for DocContexts<'_> {
     }
 }
 
+/// [`DocContexts`] with other texts for some documents
+/// ([`Workspace::contexts_after`]).
+struct Edited<'a> {
+    edited: &'a FxHashMap<String, Arc<str>>,
+    rest: DocContexts<'a>,
+}
+
+impl ContextLoader for Edited<'_> {
+    fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
+        match self.edited.get(&file_key(url)) {
+            Some(text) if url.starts_with("file:") => Ok(RemoteDocument {
+                url: url.to_string(),
+                text: text.clone(),
+            }),
+            _ => self.rest.load(url),
+        }
+    }
+}
+
 impl Workspace {
     /// Load JSON-LD contexts with [`loader::for_platform`]: the network is
     /// used only when `network` (`imports.network`, `--network`) is on.
@@ -193,8 +212,30 @@ impl Workspace {
         }
     }
 
-    pub(super) fn contexts(&self) -> Arc<dyn ContextLoader> {
+    pub(crate) fn contexts(&self) -> Arc<dyn ContextLoader> {
         self.contexts.clone().unwrap_or_else(|| Arc::new(Bundled))
+    }
+
+    /// The loader an analysis reads its contexts with ([`DocContexts`],
+    /// over `web`, which is [`Workspace::contexts`]), as it will read them
+    /// once the documents of `edited` (by [`file_key`]) have these texts:
+    /// what a rename checks its edit of a context file with.
+    pub(crate) fn contexts_after<'a>(
+        &'a self,
+        web: &'a dyn ContextLoader,
+        edited: &'a FxHashMap<String, Arc<str>>,
+    ) -> impl ContextLoader + 'a {
+        Edited {
+            edited,
+            rest: DocContexts::new(&self.open, &self.roots, web),
+        }
+    }
+
+    /// The documents whose last analysis asked for the context file `uri`.
+    pub(crate) fn context_users_of(&self, uri: &str) -> Vec<String> {
+        let key = file_key(uri);
+        let read = read_key(&key);
+        self.context_users(|u| u == key || read.as_deref() == Some(u))
     }
 
     /// The context loader, for a workspace that parses files for this one

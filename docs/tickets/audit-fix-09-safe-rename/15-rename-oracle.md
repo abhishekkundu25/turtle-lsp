@@ -25,7 +25,7 @@ And the scaling tests the budgets name that no ticket owns: a term rename
 per edited file with N unrelated files beside them.
 
 **Blocked by:** 01-14. Owner: track X writes the workspace and the rows of
-its syntaxes; track J adds the JSON-LD targets. **Status:** todo. **Size:** tests only (about 300
+its syntaxes; track J adds the JSON-LD targets. **Status:** done. **Size:** tests only (about 300
 lines).
 
 Files: `tests/rename_oracle.rs` (the workspace case; tickets 03-10 added their own cases above it), `tests/support/rename.rs` (helpers for properties 3 to 5).

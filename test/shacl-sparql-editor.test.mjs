@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { startServer, uriOf, tempDir, positionOf } from "./lsp-client.mjs"
+import { apply } from "./query-client.mjs"
 
 const dir = tempDir("shacl-sparql-editor-")
 // The cursor goes on the indented empty line of the query.
@@ -128,6 +129,30 @@ test("hover in an embedded query uses the declared prefix", async () => {
     const shown = JSON.stringify(res?.contents ?? null)
     assert.ok(shown.includes(`<${expected}>`) && !shown.includes(not), `${expected} in ${shown}`)
   }
+})
+
+// B1/S8/B3: a term rename reaches the queries of the shapes: the property in
+// a long string and in a short one with escapes is renamed, the string still
+// reads, and the query reads with the new name.
+test("a term rename reaches the queries of a shape", async () => {
+  const text = `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.com/ns#> .
+ex:P sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.com/ns#" ] .
+ex:S sh:sparql [ sh:prefixes ex:P ; sh:select """SELECT $this WHERE { $this ex:price ?v . FILTER(?v < 0) }""" ] .
+ex:T sh:sparql [ sh:prefixes ex:P ; sh:ask "ASK { $this ex:price \\"x\\" ; <http://example.com/ns#price> ?v }" ] .
+ex:price a ex:Property .
+ex:a ex:price 1 .
+`
+  const u = uriOf(path.join(dir, "price.ttl"))
+  s.open(u, text)
+  await s.diagnosticsFor(u)
+  const edit = await s.request("textDocument/rename", {
+    textDocument: { uri: u },
+    position: positionOf(text, "ex:price a", 4),
+    newName: "cost",
+  })
+  const want = text.replaceAll("ex:price", "ex:cost").replace("ns#price>", "ns#cost>")
+  assert.equal(apply(text, edit.changes[u]), want)
 })
 
 test("a keyword of two words in the query is not written twice", async () => {

@@ -22,7 +22,7 @@
   back to the document URL, as the reader resolves, in one forward pass
   over the open elements (this also closes item 1 of issue #155).
 
-**Blocked by:** 07 (same loop of `rename_term`). **Status:** todo.
+**Blocked by:** 07 (same loop of `rename_term`). **Status:** done.
 **Size:** M.
 
 Files: **`src/features/navigation.rs`** (~:764-783, ~:936-964 and tests), `src/features/navigation/owl/owx.rs` (~:97-114, ~:183-228 and tests), `test/resolve-rename.test.mjs`, `test/owx-editor.test.mjs`.

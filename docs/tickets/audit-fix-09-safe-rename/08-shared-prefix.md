@@ -23,7 +23,7 @@
   (`ide::Session::references`, `src/ide/navigation.rs` ~:62-110, collects
   the documents).
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: **`src/features/navigation.rs`** (~:280-328, ~:387-443, ~:600-706 and tests), `src/sparql/features/navigation.rs` (~:108-125, ~:198-215), **`src/ide/navigation.rs`** (~:62-110), `test/prefix-rename.test.mjs`, `test/sparql-navigation.test.mjs`.
 

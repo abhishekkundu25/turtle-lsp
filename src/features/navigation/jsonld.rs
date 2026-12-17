@@ -6,8 +6,10 @@
 
 use crate::analysis::{Analysis, Encoding};
 use crate::jsonld::json::{self, TokenKind};
+use crate::jsonld::loader::Bundled;
 use crate::jsonld::rename;
 use crate::jsonld::source::{DefId, Definition, Origin, UseKind};
+use crate::jsonld::{ContextLoader, LoadError, RemoteDocument};
 use crate::knowledge::{Knowledge, Source};
 use crate::syntax::{Span, Syntax};
 use crate::workspace::{file_key, normalize_uri, uri_to_path};
@@ -54,12 +56,52 @@ pub(crate) fn term_at(a: &Analysis, offset: u32) -> Option<TermAt> {
 }
 
 /// The spans in `a` of the uses of definition `id`: the whole string of a
-/// term or alias, the prefix part of a compact IRI.
+/// term or alias, the prefix part of a compact IRI. Then the places the
+/// contexts of `a` write it. It is what a rename edits in `a`
+/// ([`rename::term_edits`]): a string that is the term (a definition's
+/// IRI, `@type`, `@nest`...), and, for a prefix, the prefix part of a
+/// compact IRI in a string or a key, and of each use of a term defined by
+/// such a key.
 pub(crate) fn use_spans(a: &Analysis, id: DefId) -> impl Iterator<Item = Span> + '_ {
-    a.source_index.uses_of(id).map(|u| match u.kind {
-        UseKind::Compact { prefix_len, .. } => Span::new(u.span.start, u.span.start + prefix_len),
-        _ => u.span,
-    })
+    let ix = &a.source_index;
+    let d = ix.definition(id);
+    // Asked only when a string has the term before its colon: most terms
+    // have none.
+    let is_prefix = ix.context_strings.iter().any(|c| c.prefix == Some(id))
+        && rename::term_definition(ix, d).is_some_and(|t| t.prefix);
+    let keys = match is_prefix {
+        true => rename::keys_with_prefix(ix, id),
+        false => Default::default(),
+    };
+    // To where the prefix's escapes end, in the string at `span`.
+    let prefix_part = move |span: Span| {
+        let raw = a.text.get(span.start as usize..span.end as usize)?;
+        let end = json::source_offset(raw, d.term.len())?;
+        Some(Span::new(span.start, span.start + end as u32))
+    };
+    let uses = ix.uses.iter().filter_map(move |u| match u.kind {
+        UseKind::Term { definition } | UseKind::Alias { definition } if definition == id => {
+            Some(u.span)
+        }
+        UseKind::Compact { prefix_len, prefix } if prefix == id => {
+            Some(Span::new(u.span.start, u.span.start + prefix_len))
+        }
+        UseKind::Term { definition } | UseKind::Alias { definition } if !keys.is_empty() => {
+            let term = ix.definition(definition);
+            let with_prefix = term.origin == Origin::Document && keys.contains(&term.key.start);
+            with_prefix.then(|| prefix_part(u.span)).flatten()
+        }
+        _ => None,
+    });
+    let in_contexts = ix.context_strings.iter().filter_map(move |c| {
+        if c.role.names_a_term() && c.term == Some(id) {
+            return Some(c.span);
+        }
+        (is_prefix && c.prefix == Some(id))
+            .then(|| prefix_part(c.span))
+            .flatten()
+    });
+    uses.chain(in_contexts)
 }
 
 /// Where definition `d` of `a`'s index has its key: in `a`, or in a
@@ -72,7 +114,11 @@ pub(crate) fn definition_location(
     enc: Encoding,
     d: &Definition,
 ) -> Option<Location> {
-    let spells = |text: &str| text.get(d.key.start as usize..d.key.end as usize) == Some(&d.term);
+    // As JSON reads the key: it may be written with escapes.
+    let spells = |text: &str| {
+        text.get(d.key.start as usize..d.key.end as usize)
+            .is_some_and(|key| *json::value(key) == *d.term)
+    };
     match &d.origin {
         Origin::Document => super::loc(a, enc, d.key),
         Origin::Remote(_) => None,
@@ -105,6 +151,34 @@ pub(crate) fn context_file(k: &Knowledge, url: &str) -> Option<(String, Arc<str>
     }
     let text = crate::workspace::read_text(&uri_to_path(&uri)?)?;
     Some((uri, Arc::from(text)))
+}
+
+/// A workspace context file as the document it is, by its URL: its
+/// analysis, else its text on disk, read with the contexts the knowledge
+/// and the disk have (and the bundled ones) and its URL as base.
+fn context_analysis(k: &Knowledge, url: &str) -> Option<Arc<Analysis>> {
+    /// Workspace context files by URL; the bundled contexts besides.
+    struct Files<'k>(&'k Knowledge);
+    impl ContextLoader for Files<'_> {
+        fn load(&self, url: &str) -> Result<RemoteDocument, LoadError> {
+            if !url.starts_with("file:") {
+                return Bundled.load(url);
+            }
+            let (_, text) = context_file(self.0, url).ok_or(LoadError::NotFound)?;
+            Ok(RemoteDocument {
+                url: url.to_string(),
+                text,
+            })
+        }
+    }
+    let uri = file_key(url);
+    if let Some(f) = k.get(&uri) {
+        return Some(f.clone());
+    }
+    let text = crate::workspace::read_text(&uri_to_path(&uri)?)?;
+    let (prefixes, syntax) = (Arc::default(), Syntax::JsonLd);
+    let file = Analysis::with_loader(uri, &text, prefixes, false, syntax, &Files(k));
+    Some(Arc::new(file))
 }
 
 #[cfg(test)]
@@ -195,6 +269,17 @@ impl Changes {
     }
 }
 
+/// Whether a term definition written in `a` has the IRI `old`, or an
+/// `@index` value no map uses gives it (a context file read as its own
+/// document has no data, so no reference to them), or `a` uses a
+/// definition of another text whose `@index` gives it.
+pub(crate) fn names(a: &Analysis, old: &str) -> bool {
+    let ix = &a.source_index;
+    (ix.definitions.iter()).any(|d| d.origin == Origin::Document && d.iri.as_deref() == Some(old))
+        || !rename::unused_index_values(&a.text, ix, old).is_empty()
+        || !rename::index_definitions(ix, old).is_empty()
+}
+
 /// Adds the edits renaming IRI `old` to `new` in JSON-LD document `a` (and
 /// in the workspace context files whose definitions it uses). `Err`, naming
 /// the document, when a use there cannot be rewritten.
@@ -235,8 +320,8 @@ pub(crate) fn iri_rename(
     Ok(())
 }
 
-/// `Err` when term `t` of `a` is defined by a bundled or remote context,
-/// which can't be renamed.
+/// `Err` when no new name renames term `t` of `a`: it is defined by a
+/// bundled or remote context, or its key is its IRI.
 pub(crate) fn check_term_renamable(a: &Analysis, t: TermAt) -> Result<(), String> {
     let d = a.source_index.definition(t.definition);
     match &d.origin {
@@ -244,7 +329,7 @@ pub(crate) fn check_term_renamable(a: &Analysis, t: TermAt) -> Result<(), String
             "'{}' is defined by the context {url}, which is not in the workspace; it can't be renamed",
             d.term
         )),
-        _ => Ok(()),
+        _ => rename::check_renamable(d),
     }
 }
 
@@ -267,35 +352,52 @@ pub(crate) fn term_rename(
     if *d.term == *new_name {
         return Ok(out.by_uri);
     }
-    rename::check_renamable(d)?;
     let r = rename::TermRename {
         term: &d.term,
         new: new_name,
         prefix: rename::term_definition(ix, d).is_some_and(|td| td.prefix),
     };
+    // Where the keys of the file start that are written with the renamed
+    // prefix: the terms they define are renamed in the documents too.
+    let mut file_keys = Default::default();
     // The text holding the definition; the documents using it besides.
     let (file_uri, mut docs): (String, Vec<&Analysis>) = match &d.origin {
         Origin::Remote(_) => unreachable!("refused by check_term_renamable"),
         Origin::Document => {
-            let document = |o: &Origin| *o == Origin::Document;
-            let edits = rename::term_edits(
-                &r,
-                &a.text,
-                Some(ix),
-                Some(t.definition),
-                &document,
-                Some(d.key),
-            )?;
+            let edits =
+                rename::term_edits(&r, &a.text, ix, Some(t.definition), &|_| false, Some(d.key))?;
             out.push_spans(&a.uri, &a.text, enc, edits)?;
+            // When the document is a context file, its users too.
+            if r.prefix {
+                file_keys = rename::keys_with_prefix(ix, t.definition);
+            }
             // The document's own key: a view of a file is not the file.
             (normalize_uri(&a.uri), Vec::new())
         }
+        // The file is renamed as the document it is, from its own index:
+        // its contexts may name other contexts.
         Origin::File(url) => {
-            let (file_uri, file_text) =
-                context_file(k, url).ok_or_else(|| format!("can't read the context file {url}"))?;
-            let edits = rename::term_edits(&r, &file_text, None, None, &|_| false, Some(d.key))
-                .map_err(|e| format!("{e} (in {})", super::shown(&file_uri)))?;
-            out.push_spans(&file_uri, &file_text, enc, edits)?;
+            let file = context_analysis(k, url)
+                .ok_or_else(|| format!("can't read the context file {url}"))?;
+            let file_uri = file_key(url);
+            let shown = |e: String| format!("{e} (in {})", super::shown(&file_uri));
+            let fix = &file.source_index;
+            let own = |x: &&Definition| x.origin == Origin::Document && x.key == d.key;
+            let id = (fix
+                .definitions
+                .iter()
+                .position(|x| own(&x) && x.term == d.term))
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| {
+                let e = format!("'{}' is not defined where it was", d.term);
+                shown(format!("{e} (has the file changed?)"))
+            })?;
+            let edits = rename::term_edits(&r, &file.text, fix, Some(id), &|_| false, Some(d.key))
+                .map_err(shown)?;
+            out.push_spans(&file_uri, &file.text, enc, edits)?;
+            if r.prefix {
+                file_keys = rename::keys_with_prefix(fix, id);
+            }
             (file_uri, vec![a])
         }
     };
@@ -334,8 +436,11 @@ pub(crate) fn term_rename(
         if !in_scope {
             continue;
         }
-        let in_file = |o: &Origin| matches!(o, Origin::File(u) if file_key(u) == file_uri);
-        let edits = rename::term_edits(&r, &doc.text, Some(dix), id, &in_file, None)
+        let in_file = |x: &Definition| {
+            matches!(&x.origin, Origin::File(u) if file_key(u) == file_uri)
+                && file_keys.contains(&x.key.start)
+        };
+        let edits = rename::term_edits(&r, &doc.text, dix, id, &in_file, None)
             .map_err(|e| format!("{e} (in {})", super::shown(&doc.uri)))?;
         out.push_spans(&doc.uri, &doc.text, enc, edits)?;
     }
@@ -399,6 +504,154 @@ mod tests {
         assert!(term_at(&a, escaped + 8).is_none(), "the local name");
         let spans: Vec<&str> = use_spans(&a, t.definition).map(at).collect();
         assert_eq!(spans, ["ex", "ex", "ex", r"\u0065x"]);
+    }
+
+    /// A term of a workspace context file whose key is written with an
+    /// escape (`"n\u0061me"`): definition and references from a use reach
+    /// the key, over the whole escaped key, whether the file is read from
+    /// the knowledge or from disk.
+    #[test]
+    fn an_escaped_context_key_is_found() {
+        use crate::features::navigation::{definition, references};
+        let dir = TempDir::new("escaped-key");
+        let ctx = r#"{"@context":{"n\u0061me":"urn:p"}}"#;
+        let user = r#"{"@context":"context.jsonld","@id":"urn:s","name":"Alice"}"#;
+        std::fs::write(dir.0.join("context.jsonld"), ctx).unwrap();
+        let mut ws = Workspace::new(vec![dir.0.clone()], PrefixMap::default());
+        let uri = |name: &str| path_to_uri(&dir.0.join(name)).unwrap();
+        ws.open_doc(uri("user.jsonld"), user.into(), 1);
+        let enc = Encoding::Utf16;
+        let cols = |l: &Location| (l.range.start.character, l.range.end.character);
+        let key = (14, 23);
+        assert_eq!(&ctx[14..23], r"n\u0061me");
+        let name = user.find("name").unwrap() as u32;
+        for in_knowledge in [false, true] {
+            if in_knowledge {
+                ws.open_doc(uri("context.jsonld"), ctx.into(), 1);
+            }
+            let a = ws.analysis(&uri("user.jsonld")).unwrap();
+            assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
+            let k = ws.knowledge();
+            let has = k.get(&uri("context.jsonld")).is_some();
+            assert_eq!(has, in_knowledge, "the file is in the knowledge");
+            let pos = a.position(enc, name + 1);
+            let defs = definition(&a, k, enc, pos, None);
+            let found: Vec<(&str, (u32, u32))> =
+                defs.iter().map(|l| (l.uri.as_str(), cols(l))).collect();
+            assert_eq!(
+                found,
+                [(uri("context.jsonld").as_str(), key)],
+                "definition, in the knowledge: {in_knowledge}"
+            );
+            let refs = references(&a, k, enc, pos, true);
+            let mut found: Vec<(&str, (u32, u32))> =
+                refs.iter().map(|l| (l.uri.as_str(), cols(l))).collect();
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    (uri("context.jsonld").as_str(), key),
+                    (uri("user.jsonld").as_str(), (name, name + 4)),
+                ],
+                "references, in the knowledge: {in_knowledge}"
+            );
+        }
+    }
+
+    /// References and highlights of a term list the places its contexts
+    /// write it too: the prefix part of a compact IRI in a context string
+    /// or a key, and a string that is the term as a whole (`@nest`,
+    /// `@type`). Each set is the set a rename of the term edits.
+    #[test]
+    fn references_and_highlights_of_a_prefix_include_its_context_uses() {
+        use crate::features::navigation::{highlights, references};
+        /// A document, a term of it, and the ranges of every place the
+        /// term is written, its key first.
+        type Case = (&'static str, &'static str, &'static [(u32, u32)]);
+        let cases: [Case; 7] = [
+            // A use of a term whose key is written with the prefix.
+            (
+                r#"{"@context": {"ex": "http://example.org/", "ex:nick": {"@type": "@id"}}, "@id": "http://example.org/a", "ex:nick": "http://example.org/b"}"#,
+                "ex",
+                &[(15, 17), (44, 46), (105, 107)],
+            ),
+            // The audit's document: two context strings and one `@id`.
+            (
+                r#"{"@context": {"ex": "http://example.org/", "name": "ex:name", "knows": {"@id": "ex:knows", "@type": "@id"}}, "@id": "ex:a", "name": "A"}"#,
+                "ex",
+                &[(15, 17), (52, 54), (80, 82), (117, 119)],
+            ),
+            // A key written with the prefix, and no use outside the context.
+            (
+                r#"{"@context": {"ex": "http://example.org/", "ex:nick": {"@type": "@id"}}, "@id": "http://example.org/a"}"#,
+                "ex",
+                &[(15, 17), (44, 46)],
+            ),
+            // The prefix written with an escape: the escape is its text.
+            (
+                r#"{"@context": {"ex": "http://example.org/", "name": "\u0065x:name"}, "name": "A"}"#,
+                "ex",
+                &[(15, 17), (52, 59)],
+            ),
+            // A term that is no prefix: `ex:name` is an absolute IRI, and a
+            // rename leaves it.
+            (
+                r#"{"@context": {"@version": 1.1, "ex": {"@id": "http://example.org/x"}, "name": "ex:name"}, "name": "A"}"#,
+                "ex",
+                &[(32, 34)],
+            ),
+            // A term named as a whole by `@nest`.
+            (
+                r#"{"@context": {"@version": 1.1, "ex": "http://example.org/", "box": "@nest", "name": {"@id": "ex:name", "@nest": "box"}}, "@id": "ex:a", "box": {"name": "A"}}"#,
+                "box",
+                &[(61, 64), (113, 116), (137, 140)],
+            ),
+            // A term named as a whole by `@type`.
+            (
+                r#"{"@context": {"ex": "http://example.org/", "D": "ex:D", "n": {"@id": "ex:n", "@type": "D"}}, "@id": "ex:a", "n": "1"}"#,
+                "D",
+                &[(44, 45), (87, 88)],
+            ),
+        ];
+        let enc = Encoding::Utf16;
+        let k = Knowledge::default();
+        for (text, term, want) in cases {
+            let uri = "file:///w/a.jsonld";
+            let a = Analysis::with_syntax(uri.into(), text, Arc::default(), true, Syntax::JsonLd);
+            assert!(a.parsed.errors.is_empty(), "{text}: {:?}", a.parsed.errors);
+            for (s, e) in want {
+                let written = json::value(&text[*s as usize..*e as usize]);
+                assert_eq!(written, term, "{text}: the range {s}-{e}");
+            }
+            // The first range is the term's key.
+            let at = want[0].0 + 1;
+            let pos = a.position(enc, at);
+            let sorted = |mut ranges: Vec<lsp_types::Range>| {
+                ranges.sort_by_key(|r| r.start.character);
+                let cols = ranges.iter().map(|r| {
+                    assert_eq!((r.start.line, r.end.line), (0, 0));
+                    (r.start.character, r.end.character)
+                });
+                cols.collect::<Vec<(u32, u32)>>()
+            };
+            let refs = references(&a, &k, enc, pos, true);
+            assert_eq!(
+                sorted(refs.iter().map(|l| l.range).collect()),
+                want,
+                "references in {text}"
+            );
+            let marks = highlights(&a, enc, pos);
+            assert_eq!(
+                sorted(marks.iter().map(|h| h.range).collect()),
+                want,
+                "highlights in {text}"
+            );
+            let t = term_at(&a, at).expect("the term's key");
+            let changes = term_rename(&a, &k, enc, t, "zz").unwrap();
+            let edits: Vec<lsp_types::Range> =
+                changes.values().flatten().map(|e| e.range).collect();
+            assert_eq!(sorted(edits), want, "rename edits in {text}");
+        }
     }
 
     /// A term defined under an unquoted key is not renamed there:

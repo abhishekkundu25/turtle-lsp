@@ -29,7 +29,7 @@ documents `k.docs_referencing(old)` lists.
   ~:109-121) is not reached. `rename_term` also visits the JSON-LD
   documents whose triples have a literal of datatype `old`.
 
-**Blocked by:** 01. **Status:** todo. **Size:** M.
+**Blocked by:** 01. **Status:** done. **Size:** M.
 
 Files: **`src/features/navigation.rs`** (~:852-950 and tests), **`src/features/prefixes.rs`** (~:269-296 only; PR 07 edits other functions), **`src/ide/navigation.rs`** (~:250-300), `src/sparql/features/rename.rs` (`rdf_term_rename` ~:245-298 only if its input type must widen), `test/resolve-rename.test.mjs`, `test/shacl-sparql-editor.test.mjs`.
 

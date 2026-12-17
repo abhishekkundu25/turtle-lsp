@@ -58,7 +58,7 @@ but the shape checks (mistakes in the shapes themselves) do not run on them.
 - **Diagnostics**: syntax errors with recovery (one mistake does not hide the rest of the file; past 1,000 in one file, the editor shows the first 1,000 and one error that says there are more, and `turtle-lsp check` reports them all), undeclared/unused/duplicate prefixes, unknown or deprecated terms of well-known vocabularies (matched by namespace IRI, with "did you mean"), invalid IRIs and language tags, and ill-typed literals (`"twelve"^^xsd:integer`, `"2021-02-29"^^xsd:date`: a value not valid for its XSD datatype or `rdf:JSON`). With `diagnostics.workspace` on, files that are not open are checked too, in the background, as `turtle-lsp check` checks them.
 - **Completion**: after `prefix:`, terms of that namespace from 80+ bundled vocabularies and from your workspace, ranked by position (classes after `a`, properties in predicate position). Properties a SHACL shape requires for the subject's class come first ("required by …"), then properties whose `rdfs:domain` fits; after a property, instances of its range (or `sh:class`) come first and `sh:in` values are offered. Typing a bare local name (`Pers`) finds `foaf:Person`. Completing a well-known prefix that is not declared adds its `@prefix` line. On the name of a prefix declaration it offers prefix names, then the namespace of a well-known one. Nothing is offered in a comment, an IRI or a string other than a SHACL query, or after a complete object, where only `;`, `,` or `.` can come.
 - **Hover**: label, comment, types and where a term is described.
-- **Navigation**: go to definition (where a resource is the subject), type definition (the resource's class), implementation (a class's instances and subclasses), references, rename across files, document highlight. On the prefix part of `ex:a`, these work on the prefix. A rename's new name reads the same in every file: a local name, `prefix:local`, `<IRI>`, or a bare absolute IRI (with `://`, or a scheme that is no declared prefix, as `urn:ex:a`). A rename edits the RDF/XML, OWL Functional and OWL/XML files that use the IRI too, each use in its own form, or refuses the whole rename with the file, the line and the reason (see [RDF/XML and Protégé files](#rdfxml-and-protégé-files-owl-rdf)). "N references" above each subject a file describes (code lenses; `codeLens.references` turns them off).
+- **Navigation**: go to definition (where a resource is the subject), type definition (the resource's class), implementation (a class's instances and subclasses), references, rename across files, document highlight. On the prefix part of `ex:a`, these work on the prefix. Every rename is checked before the editor gets it: each file it edits, and each file that reads a prefix or a JSON-LD context through one it edits, is read again, and it must say what it said before, with the new name in place of the old and no new syntax error. If one does not, the whole rename is refused with the file, the line and the reason, and no file changes. A rename reaches the uses in a statement that error recovery skipped, and the SPARQL queries of SHACL shapes (`sh:select`, `sh:ask`, `sh:construct`, `sh:update`). Each use keeps its form: a prefixed name keeps its prefix when that prefix covers the new IRI, and a relative IRI stays relative to the base in force where it is written. If the new IRI is not under that base, the rename is refused: write the use in full first. An IRI that a file says with no text for it (`a` for `rdf:type`, the implied datatype of a literal, `rdf:first`, `rdf:rest` and `rdf:nil` of a collection, `rdf:reifies` of a reified triple, a JSON-LD `@type` or number) cannot follow a rename, so a rename of it is refused while a file says it that way. In a query this reads tokens: any number stops a rename of `xsd:integer`, and any parenthesis a rename of `rdf:first`. A rename's new name reads the same in every file: a local name, `prefix:local`, `<IRI>`, or a bare absolute IRI (with `://`, or a scheme that no prefix binds, as `urn:ex:a`). A `prefix:local` whose prefix this file does not declare is refused when the prefix is well known or another file declares it, and so is an IRI with a `.` or `..` segment. The name that prepare rename shows, sent back unchanged, changes nothing. A prefix that `prefixes.ttl` declares is renamed in every file it serves, and is not renamed to a name that one of them already uses; its references and highlights are its uses in those files. A rename edits the RDF/XML, OWL Functional and OWL/XML files that use the IRI too, each use in its own form, or refuses the whole rename with the file, the line and the reason (see [RDF/XML and Protégé files](#rdfxml-and-protégé-files-owl-rdf)). "N references" above each subject a file describes (code lenses; `codeLens.references` turns them off).
 - **Semantic highlighting and label hints**: IRIs are coloured by what they denote (class, property, individual, datatype), also inside a quoted triple `<< … >>`, and an opaque name such as `ex:P0042` can show its label after it.
 - **Outline and search**: document symbols, workspace symbols, folding. A subject's outline entry shows its label, or else its first three types and `, … (+N)` for the others. Each run of prefix declarations folds alone. A term's kind (class, property, individual) comes from the RDF, RDFS, OWL and SKOS meta-classes of its types and from its `rdfs:subClassOf` and `rdfs:subPropertyOf` statements, the same in the outline, workspace symbols, completion, the type hierarchy and the graph.
 - **Formatting**: one consistent layout for Turtle, TriG, N-Triples and N-Quads, built from the tokens: comments and statement order are kept, the graph never changes, and formatting twice changes nothing. Files with syntax errors are left alone.
@@ -261,9 +261,19 @@ not by its extension.
   it, a prefix to its `PREFIX` line, a variable to its first occurrence in
   its scope), references (a term's uses in the workspace too), document
   highlight.
-- **Rename** of variables (within their scope, keeping `?` or `$`), prefixes,
-  and terms: renaming a term in a Turtle file also renames it in the
-  workspace's SPARQL files, and the other way round.
+- **Rename** of variables (within their scope, keeping `?` or `$`; a
+  variable private to a `SELECT *` subquery keeps its name), prefixes, and
+  terms: renaming a term in a Turtle file also renames it in the
+  workspace's SPARQL files and in the queries of SHACL shapes, and the
+  other way round. Each use keeps its form, as in Turtle: a prefixed name
+  its prefix, a relative IRI its base. A prefix rename follows the
+  declaration that binds the prefix at the cursor: with the cursor on an
+  undeclared prefix, it renames the uses where the prefix is undeclared. A
+  prefix that comes from outside the query is renamed where it is
+  declared: in the query, rename and prepare rename refuse it and name
+  that place (`prefixes.ttl`, or the `turtle.prefixes` setting). IRIs that a query
+  keeps apart (`<http://e/a/../b>` and `<http://e/b>`) are renamed apart.
+  Every rename is checked as in Turtle.
 - **Formatting** that indents groups, puts one triple pattern per line,
   aligns the `PREFIX` block and keeps comments. The formatted query must
   parse to the same algebra, or nothing changes. Queries with syntax errors
@@ -444,10 +454,21 @@ formats. Plain `.json` files are not read, even with an `@context`.
   highlights on a term list its definition, its uses and the IRI's uses in
   other files.
 - **Rename**: renaming a term or a keyword alias changes its `@context` entry
-  and every use, and nothing else. Renaming an IRI, from any file, rewrites
+  and every use, and nothing else: map keys written with an alias of
+  `@none` too, and both copies of a protected term that two identical
+  contexts define. Renaming an IRI, from any file, rewrites
   each JSON-LD use in its own form: compact, `@vocab`-relative, relative to
-  `@base`, absolute, or the term definition it comes through. A rename that
-  cannot be written safely is refused with the reason.
+  `@base`, absolute, or the term definition it comes through. It also
+  rewrites the definitions that no use goes through, the property of an
+  `@index` map at its definition, and the definitions in workspace context
+  files, also in one whose own `@context` names another context. The new
+  form is checked in the context where it is written. A prefix rename
+  edits only the terms written with that prefix of that context. No prefix
+  is renamed to `_`, which starts a blank node. A rename that cannot be
+  written safely is refused with the reason; prepare rename refuses a term
+  that no new name can rename. References and highlights list what rename
+  edits: the uses inside `@context`, a context key written with an escape,
+  and the uses in SPARQL files.
 - **Formatting**: the layout of `JSON.stringify` with the editor's indent;
   numbers, escapes and key order are kept, and the result must be the same
   JSON value. A file with JSON syntax errors is not formatted.
@@ -572,7 +593,7 @@ completion edit them.
   column of what implies it), and a new namespace with no prefix in scope
   (a rename adds no `xmlns`). A file with a syntax error, or whose DOCTYPE
   gives attributes default values (`<!ATTLIST ... "value">`, which the
-  parser does not add), refuses any rename of an IRI its text may spell
+  parser does not add; an example in a comment does not count), refuses any rename of an IRI its text may spell
   (the full IRI, or its local name), at its first error: the parser may
   not read every use in it. Where a rename could never succeed, whatever
   the new name, prepareRename says so with the same message. Namespace
@@ -590,9 +611,10 @@ completion edit them.
   `IRI` or `AbbreviatedIRI` element in OWL/XML. A `Declaration`, the
   ontology IRI and the version IRI are renamed as any other use. Each use
   keeps its form: `<…>` stays a full IRI, and so do a full `IRI` value
-  and `<IRI>` text; a value relative to an `xml:base` stays relative when
-  the new IRI starts with the same text before it (`IRI="#A"` becomes
-  `IRI="#B"`), else it is written in full; `ex:A` and
+  and `<IRI>` text; a relative value stays relative to the base in scope
+  (the `xml:base`, else the document's URL) when the new IRI starts with
+  the same text before it (`IRI="#A"` becomes `IRI="#B"`), else it is
+  written in full; `ex:A` and
   `abbreviatedIRI="ex:A"` keep their prefix, or take another declared
   prefix that covers the new IRI (the longest namespace first; in
   Functional syntax `rdf:`, `rdfs:`, `xsd:` and `owl:` count as declared,
@@ -607,9 +629,13 @@ completion edit them.
   line and the reason: a use written with an entity or character
   reference (`&#65;`, `&amp;`), and an IRI the OWL mapping implies with no
   text of its own (`owl:Class` from `Declaration(Class(ex:A))`). A file
-  with a syntax error refuses any rename of an IRI its text may spell (the
-  full IRI, or its local name), at its first error, even where no use of
-  it is read: the parser may not read every use in it. A rename that
+  with a syntax error refuses any rename of an IRI its text may spell, at
+  its first error, even where no use of it is read: the parser may not
+  read every use in it. In Functional syntax that is a full IRI or a
+  prefixed name that gives the IRI (a keyword, a comment or a string does
+  not count); in OWL/XML, a value or an element's text that may spell
+  it, read as the reader reads it, also in an axiom the reader dropped
+  and under a relative `<Prefix>`. A rename that
   starts on a prefix declaration's name (`Prefix(ex:=<…>)`, `<Prefix
   name="ex" …/>`) is refused: rename a term written with it instead. A
   prefix rename started in a Turtle file leaves these files as they are.

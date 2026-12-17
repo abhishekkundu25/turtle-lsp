@@ -22,7 +22,7 @@ Findings: `A1/A3/A3-2`, `A1/A3/A3-14`, `B1/S5/S5b-3`.
   `parsed.prefixes`.
 
 **Blocked by:** 01a (the oracle harness). It calls `rdfxml::rename::names`,
-whose signature 02 and 03 keep. **Status:** todo. **Size:** M.
+whose signature 02 and 03 keep. **Status:** done. **Size:** M.
 
 Files: `src/features/navigation/owl.rs` (~:312-359 and tests), `src/features/navigation/owl/owx.rs` (~:67-91 and tests), `test/ofn-editor.test.mjs`, `test/owx-editor.test.mjs`.
 

@@ -25,7 +25,7 @@
   The SPARQL `prepare_rename` (`src/sparql/features/rename.rs` ~:21-34)
   uses the same function for an IRI target.
 
-**Blocked by:** 01a (the oracle harness). **Status:** todo. **Size:** S.
+**Blocked by:** 01a (the oracle harness). **Status:** done. **Size:** S.
 
 Files: **`src/features/navigation.rs`** (~:505-540, ~:784-830 and the tests at ~:1030-1040), **`src/sparql/features/rename.rs`** (~:21-34, the IRI branch only; ticket 09 edits the prefix branch), `test/resolve-rename.test.mjs`, **`test/jsonld.test.mjs`**.
 
