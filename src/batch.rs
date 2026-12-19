@@ -33,7 +33,7 @@ use crate::workspace::{DocKind, Workspace};
 use lsp_types::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticSeverity, Position, Range, TextEdit, Uri,
 };
-use rustc_hash::{FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -273,8 +273,8 @@ pub struct FixOutcome {
     /// How many fixes were applied.
     pub applied: usize,
     /// How many fixes were still offered when the run stopped: those that
-    /// were applied once and did not remove their diagnostic (they are not
-    /// applied again), and those a stop at [`MAX_FIX_ROUNDS`] left.
+    /// did not remove their diagnostic when applied (they are left out),
+    /// and those a stop at [`MAX_FIX_ROUNDS`] left.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) left: usize,
     /// Whether the run stopped at [`MAX_FIX_ROUNDS`] with fixes still to
@@ -471,7 +471,10 @@ fn query_in(
 /// text it was computed on. Whole lines inserted at one offset (prefix
 /// declarations) go in together, in the order of their diagnostics. After
 /// [`MAX_FIX_ROUNDS`] rounds the run stops and [`FixOutcome::left`] counts
-/// the fixes it could still apply.
+/// the fixes it could still apply. A fix whose diagnostic is still where it
+/// was in the next round changed nothing that diagnostic reads: that round
+/// is taken again without that kind of fix (and counts), so a second run
+/// applies nothing.
 ///
 /// Files marked context are part of the workspace but are not fixed: their
 /// own problems are skipped, a fix that would edit one is not applied, and
@@ -504,33 +507,64 @@ fn fix_all_in(
 ) -> FixOutcome {
     // Any encoding works here; edits are mapped back to byte offsets.
     let enc = Encoding::Utf16;
-    let mut files = files.to_vec();
+    let start = files;
+    let mut files = start.to_vec();
     let (mut applied, mut left, mut capped) = (0, 0, false);
     let mut loaded = None;
-    // The fixes taken (or skipped as stuck) in the round before, by kind
-    // and where their diagnostic starts now, unless an edit rewrote the
-    // text there. One offered there again did not remove its diagnostic,
-    // and is not taken again.
-    let mut before: FxHashSet<(FixKind, usize)> = FxHashSet::default();
+    // The fixes taken in the round before, by their finding and where it
+    // starts now, unless an edit rewrote the text there. A finding still
+    // there was not removed by its fix.
+    let mut before = Taken::default();
+    // The kinds of fix found stuck. Such a fix changed nothing its
+    // finding reads, and a second run would apply it again: the round that
+    // took it is taken again without it, so none is written.
+    let mut stuck_kinds: FxHashSet<FixKind> = FxHashSet::default();
+    let mut undo: Option<Undo> = None;
     // One round past the cap only counts what the last one left.
-    for round in 0..=MAX_FIX_ROUNDS {
+    let mut round = 0;
+    while round <= MAX_FIX_ROUNDS {
         let mut input = Input::new(&files, settings, enc, disk, loaded.take(), true);
         loaded = input.imports.clone();
         let mut round_edits = EditTransaction::new(&files);
         let (mut taken, mut waiting, mut stuck) = (0, 0, 0);
+        let mut newly = 0;
         let lines = LineIndexes::new(&files);
         // No fix writes RDF/XML (only an editor's rename does), OWL
         // Functional syntax or OWL/XML (nothing does): such a file is neither
         // fixed nor edited by another file's fix.
         let read_only: Vec<bool> = files.iter().map(|f| input.is_read_only(&f.uri)).collect();
-        let mut offered: Vec<(FixKind, usize, usize, _)> = Vec::new();
+        let mut offered: Vec<(FixKind, Finding, u64, usize, usize, _)> = Vec::new();
         for (n, f) in files.iter().enumerate() {
             if f.context || read_only[n] {
                 continue;
             }
             let mut diags = input.diagnostics(&f.uri, &[]);
             diags.retain(|d| wanted(d));
-            for (d, fixes) in diags.iter().zip(input.fixes(&f.uri, &diags)) {
+            let codes = before.codes.get(&n).map_or(&[][..], Vec::as_slice);
+            let finding = |d: &Diagnostic| {
+                let mut h = FxHasher::default();
+                (n, &d.code, &d.message).hash(&mut h);
+                (h.finish(), lines.offset(n, enc, d.range.start))
+            };
+            // Whether it is offered a fix again or not. A diagnostic with
+            // a code no fix of the file had is not hashed; one that is keeps
+            // its finding for its fix.
+            let mut found_at = vec![None; if codes.is_empty() { 0 } else { diags.len() }];
+            for (d, slot) in diags.iter().zip(&mut found_at) {
+                if !codes.contains(&code_key(d)) {
+                    continue;
+                }
+                let (found, at) = finding(d);
+                *slot = Some((found, at));
+                if let Some(&kind) = before.at.get(&(n, at, found)) {
+                    newly += usize::from(stuck_kinds.insert(kind));
+                }
+            }
+            if newly > 0 {
+                continue;
+            }
+            let fixes = input.fixes(&f.uri, &diags);
+            for (j, (d, fixes)) in diags.iter().zip(fixes).enumerate() {
                 let Some(fix) = fixes
                     .into_iter()
                     .find(|x| x.preferred && (x.safe || include_unsafe))
@@ -546,37 +580,73 @@ fn fix_all_in(
                 {
                     continue;
                 }
+                let (found, at) = found_at
+                    .get(j)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| finding(d));
                 let mut kind = FxHasher::default();
-                (n, &d.code, &d.message).hash(&mut kind);
-                for &(i, s, e, _) in &edits {
-                    (i, files[i].text.get(s..e)).hash(&mut kind);
+                found.hash(&mut kind);
+                for (i, s, e, new) in &edits {
+                    (i, files[*i].text.get(*s..*e), new).hash(&mut kind);
                 }
-                let at = lines.offset(n, enc, d.range.start);
-                offered.push((kind.finish(), n, at, edits));
+                offered.push((kind.finish(), found, code_key(d), n, at, edits));
             }
         }
+        if newly > 0 {
+            // Back to the texts the last round started from, to take it
+            // again without the stuck kinds. The round counts.
+            // What the round taken back had still to do: its stuck fixes
+            // (in `left`), what it applied and what waited.
+            let mut pending = 0;
+            match undo.take() {
+                Some(last) => {
+                    for (i, text) in last.texts {
+                        files[i].text = text;
+                    }
+                    (before, applied) = (last.before, applied - last.applied);
+                    pending = last.applied + last.waiting;
+                }
+                None => {
+                    files = start.to_vec();
+                    (before, applied) = (Taken::default(), 0);
+                }
+            }
+            if round == MAX_FIX_ROUNDS {
+                // Fixes besides the stuck ones are a second run's.
+                (left, capped) = (left + pending, pending > newly);
+                break;
+            }
+            round += 1;
+            continue;
+        }
         let mut kept = Vec::new();
-        for (kind, n, at, edits) in offered {
-            if before.contains(&(kind, at)) {
+        for (kind, found, code, n, at, edits) in offered {
+            if stuck_kinds.contains(&kind) {
                 stuck += 1;
-                kept.push((kind, n, at));
                 continue;
             }
             match round_edits.add(edits) {
                 Added::Taken => {
                     taken += 1;
-                    kept.push((kind, n, at));
+                    kept.push((kind, found, code, n, at));
                 }
-                Added::Shared => kept.push((kind, n, at)),
+                Added::Shared => kept.push((kind, found, code, n, at)),
                 Added::Waits => waiting += 1,
                 Added::Nothing => {}
             }
         }
         let moves = round_edits.moves();
-        before = kept
-            .into_iter()
-            .filter_map(|(kind, n, at)| Some((kind, moved(&moves[n], at)?)))
-            .collect();
+        let used = std::mem::take(&mut before);
+        for (kind, found, code, n, at) in kept {
+            if let Some(at) = moved(&moves[n], at) {
+                before.at.insert((n, at, found), kind);
+                let codes = before.codes.entry(n).or_default();
+                if !codes.contains(&code) {
+                    codes.push(code);
+                }
+            }
+        }
         left = stuck;
         if round == MAX_FIX_ROUNDS {
             left += taken + waiting;
@@ -587,11 +657,19 @@ fn fix_all_in(
         }
         applied += taken;
         let texts = round_edits.commit();
-        for (f, text) in files.iter_mut().zip(texts) {
+        let mut old = Vec::new();
+        for (i, (f, text)) in files.iter_mut().zip(texts).enumerate() {
             if let Some(text) = text {
-                f.text = text;
+                old.push((i, std::mem::replace(&mut f.text, text)));
             }
         }
+        undo = Some(Undo {
+            texts: old,
+            before: used,
+            applied: taken,
+            waiting,
+        });
+        round += 1;
     }
     files.retain(|f| !f.context);
     FixOutcome {
@@ -614,10 +692,50 @@ fn moved(moves: &[(usize, usize, usize, usize)], at: usize) -> Option<usize> {
     }
 }
 
-/// A kind of fix in [`fix_all`], hashed: the index of the file it is
-/// offered in, its diagnostic's code and message, and the texts its edits
-/// replace (by file index).
+/// A kind of fix in [`fix_all`], hashed: its [`Finding`], and the texts its
+/// edits replace and write (by file index).
 type FixKind = u64;
+
+/// A finding in [`fix_all`], hashed: the index of its file, its code and
+/// its message.
+type Finding = u64;
+
+/// The fixes a round of [`fix_all`] took.
+#[derive(Default)]
+struct Taken {
+    /// Their [`FixKind`], by file, the offset where their [`Finding`]
+    /// starts in the text the round leaves, and the finding.
+    at: FxHashMap<(usize, usize, Finding), FixKind>,
+    /// The [`code_key`]s of their findings, by file.
+    codes: FxHashMap<usize, Vec<u64>>,
+}
+
+/// A key of the code of `d` that costs next to nothing: its length and
+/// first bytes. Two codes with one key are told apart by their [`Finding`].
+fn code_key(d: &Diagnostic) -> u64 {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(s)) => {
+            let mut key = [0u8; 8];
+            let n = s.len().min(7);
+            key[..n].copy_from_slice(&s.as_bytes()[..n]);
+            key[7] = s.len() as u8;
+            u64::from_le_bytes(key)
+        }
+        Some(lsp_types::NumberOrString::Number(n)) => u64::from(*n as u32),
+        None => u64::MAX,
+    }
+}
+
+/// What [`fix_all`] needs to take its last round again.
+struct Undo {
+    /// The texts the round's fixes replaced, by file index.
+    texts: Vec<(usize, String)>,
+    /// The fixes the round before it took.
+    before: Taken,
+    /// How many fixes the round applied, and how many waited.
+    applied: usize,
+    waiting: usize,
+}
 
 /// What [`EditTransaction::add`] did with a fix.
 enum Added {
@@ -1467,7 +1585,7 @@ mod tests {
         static NOTE_FIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// The fix source of [`a_fix_whose_diagnostic_stays_is_applied_once`]:
+    /// The fix source of [`a_fix_whose_diagnostic_stays_is_not_applied`]:
     /// no real fix leaves its diagnostic.
     pub(super) fn with_test_fixes(
         uri: &Uri,
@@ -1494,20 +1612,21 @@ mod tests {
         fixes
     }
 
-    /// B1/S10/S10b-1: a fix that leaves its diagnostic is applied once, and
-    /// counted as left.
+    /// B1/S10/S10b-1: a fix that leaves its diagnostic is not applied, and
+    /// is counted as left. Chaos, seed 50269738476 (JSON-LD): applied once
+    /// and kept, it was applied again by each new run.
     #[test]
-    fn a_fix_whose_diagnostic_stays_is_applied_once() {
+    fn a_fix_whose_diagnostic_stays_is_not_applied() {
         let text =
             "<http://x/a> <http://x/p> \"x\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n";
         let files = [file("a.ttl", text)];
         NOTE_FIX.set(true);
         let out = fix_all_in(&files, &Settings::default(), false, None, &|_| true);
         NOTE_FIX.set(false);
-        assert_eq!((out.applied, out.left), (1, 1));
-        assert_eq!(out.files[0].text, format!("# note\n{text}"));
-        // Two such findings make the same edit: it goes in once, and the
-        // second is not taken alone in the next round.
+        assert_eq!((out.applied, out.left), (0, 1));
+        assert_eq!(out.files[0].text, text);
+        // Two such findings make the same edit: neither is taken alone in
+        // the next round.
         let two = format!("{text}{}", text.replace("/a>", "/b>"));
         NOTE_FIX.set(true);
         let out = fix_all_in(
@@ -1520,7 +1639,7 @@ mod tests {
         NOTE_FIX.set(false);
         assert_eq!(
             (out.applied, out.left, out.files[0].text.as_str()),
-            (1, 2, format!("# note\n{two}").as_str())
+            (0, 2, two.as_str())
         );
     }
 
@@ -1561,6 +1680,51 @@ mod tests {
         assert_eq!(
             (once.applied, twice.applied, once.files[0].text.as_str()),
             (0, 0, text)
+        );
+    }
+
+    /// Chaos, seeds 50269738476 (JSON-LD iterations 103120 and 90477) and
+    /// 50026699900 (27583): the prefix fix goes where the token scan finds
+    /// the `@context`, and the reader of the broken JSON takes another one
+    /// (a `"@context"` key with no value after it, or none where the scan
+    /// sees one). The fix changes nothing; kept, it was written again by
+    /// every run. A fix that works beside it is still applied.
+    #[test]
+    fn a_prefix_fix_the_reader_does_not_see_is_not_written() {
+        let shadowed = "{\n  \"@context\"@value\"\": {\n    \"foaf\": \"http://xmlns.com/foaf/0.1/\"\n  },\n  \"@id\": \"http://example.org/me\",\n  \"foaf:knows\": {\n    \"foaf:name\": \"Dave\"\n  }\n}\n";
+        let at_end = "{\n  \"@id\": \"ex:a\", \"owl:sameAs\": {\n    \"@id\": \"ex:b\",\n    \"rdfs:label\": \"b\",\n    \"@context\": { \"ex\": \"http://example.org/\" }\n  },\n  \"@context\":";
+        for text in [shadowed, at_end] {
+            let once = fix_all(&[file("a.jsonld", text)], &Settings::default(), true);
+            let twice = fix_all(&once.files, &Settings::default(), true);
+            assert_eq!(twice.applied, 0, "{}", once.files[0].text);
+            assert_eq!(once.files[0].text, twice.files[0].text);
+        }
+        let once = fix_all(&[file("a.jsonld", shadowed)], &Settings::default(), true);
+        assert_eq!((once.applied, once.files[0].text.as_str()), (0, shadowed));
+        // `rdfs:label` is in an object whose own context the reader takes:
+        // that fix works and is applied; the one for `owl:` is not.
+        let once = fix_all(&[file("a.jsonld", at_end)], &Settings::default(), true);
+        assert_eq!(once.applied, 1);
+        assert!(
+            once.files[0].text.contains("\"rdfs\""),
+            "{}",
+            once.files[0].text
+        );
+        assert!(
+            !once.files[0].text.contains("\"owl\""),
+            "{}",
+            once.files[0].text
+        );
+        // Two findings with one message: the fix that works is kept, the
+        // one that does not is left out.
+        let same = at_end.replace("owl:sameAs", "rdfs:label");
+        let once = fix_all(&[file("a.jsonld", &same)], &Settings::default(), true);
+        let twice = fix_all(&once.files, &Settings::default(), true);
+        assert_eq!((once.applied, once.left, twice.applied), (1, 1, 0));
+        assert!(
+            once.files[0].text.contains("\"rdfs\""),
+            "{}",
+            once.files[0].text
         );
     }
 

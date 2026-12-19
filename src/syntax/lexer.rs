@@ -76,7 +76,7 @@ impl Token {
 
     /// Whether the token is a string with no closing delimiter: it runs to
     /// the end of its line (a short string) or of the text (a long one).
-    pub(crate) fn is_open_string(&self) -> bool {
+    pub fn is_open_string(&self) -> bool {
         self.error == Fault::UnterminatedString as u8
             || self.error == Fault::UnterminatedLongString as u8
     }

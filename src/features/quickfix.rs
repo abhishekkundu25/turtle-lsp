@@ -15,7 +15,7 @@ use crate::features::refactor::{keeps_kind, text_edits_in};
 use crate::jsonld;
 use crate::jsonld::context_edit::Tokens;
 use crate::knowledge::Knowledge;
-use crate::syntax::lexer::{Kind, Token};
+use crate::syntax::lexer::{After, Kind, Token};
 use crate::syntax::names::newline;
 use crate::syntax::{Family, Iri, Node, Severity, Span, Syntax, lines};
 use crate::vocab::VOCABS;
@@ -225,6 +225,57 @@ pub(crate) fn removal(text: &str, span: Span) -> Span {
     } else {
         span
     }
+}
+
+/// Whether the next text from `at`, past white space and comments, is an
+/// `@` word or a string: the tokens whose reading depends on the tokens
+/// before them (a string after `VERSION` takes no language tag).
+fn at_word_next(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    let mut i = at;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'#' => i = lines::line_end(text, i),
+            c if c.is_ascii_whitespace() => i += 1,
+            c => return matches!(c, b'@' | b'"' | b'\''),
+        }
+    }
+    false
+}
+
+/// Whether the last token before `at` is surely neither a string nor
+/// `VERSION`, from its line alone: a line with no quote, no `#` outside
+/// `<…>` (so not in a comment) and no word `version`. Short of that, ask
+/// the tokens.
+fn no_string_before(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    let line = &before[lines::line_start(before, before.len())..];
+    if line.to_ascii_lowercase().contains("version") {
+        return false;
+    }
+    let mut iri = false;
+    for c in line.bytes() {
+        match c {
+            b'"' | b'\'' => return false,
+            b'#' if !iri => return false,
+            b'<' => iri = true,
+            b'>' => iri = false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether the text after `span` reads as it did once `span` is removed:
+/// what comes before it and what it ends with leave the lexer in one state.
+/// After a string (a statement with no dot), `@prefix` is its language tag:
+/// a directive between them is all that keeps the next one a directive.
+fn reads_alike(toks: &[Token], span: Span) -> bool {
+    let (before, to) = (
+        toks.partition_point(|t| t.end <= span.start),
+        toks.partition_point(|t| t.start < span.end),
+    );
+    After::default().after(toks[..before].iter()) == After::default().after(toks[..to].iter())
 }
 
 /// The quick fixes of one RDF document. What it works out about the document
@@ -572,6 +623,12 @@ impl<'a> Fixer<'a> {
                     return Vec::new();
                 };
                 let span = removal(&a.text, span);
+                if at_word_next(&a.text, span.end as usize)
+                    && !no_string_before(&a.text, span.start as usize)
+                    && !reads_alike(self.tokens.get_or_init(|| a.tokens_or_lexed()), span)
+                {
+                    return Vec::new();
+                }
                 let edits = self.text_edits(vec![(span, String::new())]);
                 Vec::from_iter(self.quick(title.to_string(), d, edits, true))
             }
@@ -1309,6 +1366,32 @@ mod tests {
             let want = format!("@prefix ex: <http://e/> .{end}ex:s ex:p ex:o .{end}");
             assert_eq!(out, want, "{end:?}");
         }
+    }
+
+    /// Chaos, seed 1101 (Turtle iteration 48985): a statement that ends in
+    /// a string with no dot, then a `PREFIX` line, then `@prefix`. Without
+    /// the `PREFIX` line, that `@prefix` is the string's language tag: the
+    /// unused prefix is not removed. With the dot, it is.
+    #[test]
+    fn a_prefix_that_keeps_the_next_one_a_directive_stays() {
+        let text = "@prefix ex: <http://e/> .\nex:s ex:p \"1.2\" # no dot\nPREFIX u: <http://u/>\n@prefix sh: <http://www.w3.org/ns/shacl#> .\nex:s sh:p ex:o .\n";
+        let (_, actions) = fixes("file:///t/doc.ttl", text);
+        let titles: Vec<_> = actions.iter().map(|c| c.title.as_str()).collect();
+        assert!(!titles.contains(&"Remove unused prefix"), "{titles:?}");
+        let ends = |t: &str| no_string_before(t, t.len());
+        assert!(ends("@prefix o: <http://o#> .\n"));
+        assert!(!ends("ex:s ex:p \"1.2\" # no dot\n"));
+        assert!(!ends("ex:s ex:p \"a\"\n"));
+        assert!(!ends("VERSION\n"));
+        // Review: after `VERSION`, a string takes no tag; without the
+        // `PREFIX` line between, `@prefix` would read otherwise.
+        let version = "VERSION\nPREFIX u: <http://u/>\n\"1.2\"\n@prefix ex: <http://e/> .\n";
+        let (_, actions) = fixes("file:///t/doc.ttl", version);
+        let titles: Vec<_> = actions.iter().map(|c| c.title.as_str()).collect();
+        assert!(!titles.contains(&"Remove unused prefix"), "{titles:?}");
+        let dot = text.replace("\"1.2\" ", "\"1.2\" . ");
+        let (a, actions) = fixes("file:///t/doc.ttl", &dot);
+        assert!(!applied(&a, &actions, "Remove unused prefix").contains("PREFIX u:"));
     }
 
     /// Removing a directive between two names keeps them apart.

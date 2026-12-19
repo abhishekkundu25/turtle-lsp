@@ -517,6 +517,17 @@
 
 ### Fixed
 
+- **`check --fix` writes no fix that leaves its problem.** In broken
+  JSON-LD, a prefix fix could add a `@context` the parser does not read
+  (a second `"@context"` key wins), so the warning stayed and each new run
+  of `check --fix` added the same member again. A fix whose problem is
+  still there after it is now left out, and the problem is counted as
+  left.
+- **Removing an unused prefix no longer turns the next `@prefix` into a
+  language tag.** After a statement that ends in a string with no dot, a
+  `PREFIX` line was all that kept the next `@prefix` a directive; removing
+  it made that `@prefix` the string's language tag. That removal is no
+  longer offered.
 - **The VS Code graph drops an error mark when its file is clean.** The
   extension left out the files with no problems, and the view kept their
   last marks.
