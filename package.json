@@ -20,7 +20,7 @@
     "monaco-editor": "0.56.0",
     "monaco-vim": "0.4.4",
     "n3": "2.13.12",
-    "playwright-core": "1.65.1",
+    "playwright-core": "1.65.2",
     "rdfxml-streaming-parser": "3.3.0",
     "vscode-jsonrpc": "10.0.2"
   },
