@@ -337,6 +337,15 @@ struct Lexed<'t> {
 type Spliced = (Vec<(usize, usize, String)>, bool);
 
 impl<'t> Lexed<'t> {
+    /// Whether the string token `t` has no closing delimiter, as the
+    /// product's lexer reads it (a Turtle or TriG text only).
+    fn open_string(&self, t: &Tok) -> bool {
+        matches!(self.lex, Lexer::Turtle | Lexer::TriG)
+            && turtle_lsp::syntax::lexer::tokenize(&self.text[t.1..t.2])
+                .first()
+                .is_some_and(|t| t.is_open_string())
+    }
+
     fn new(text: &'t str, lex: Lexer) -> Lexed<'t> {
         Lexed {
             text,
@@ -661,9 +670,10 @@ fn imports_keep_the_tokens(
     let Some(at) = offset(at) else { return };
     let at = at as usize;
     let toks = &lexed.toks;
+    // A string not yet closed holds its end too.
     let string = toks
-        .get(toks.partition_point(|t| t.2 <= at))
-        .filter(|t| t.1 < at && lexed.lex.string(t.0));
+        .get(toks.partition_point(|t| t.2 < at))
+        .filter(|t| t.1 < at && lexed.lex.string(t.0) && (at < t.2 || lexed.open_string(t)));
     let mut seen: Vec<&Vec<TextEdit>> = Vec::new();
     for item in items {
         let Some(edits) = &item.additional_text_edits else {
@@ -893,6 +903,17 @@ fn xml_completions_keep_the_parse(
         checked(usize::from(name));
         let parsed = read(&after);
         let now = errors(&parsed);
+        // Where the tag is cut is the check's own guess, from a scan that
+        // can read a quote otherwise than the reader does (chaos, seed
+        // 50269738476, RDF/XML iteration 164410: the `/>` went inside an
+        // open value). The item's own edits adding no error to the text
+        // as it is are enough.
+        if now.len() > was.len() && close.is_some() {
+            let own = applied(a, text, enc, &edits[..edits.len() - 1]).unwrap();
+            if errors(&read(&own)).len() <= before.len() {
+                continue;
+            }
+        }
         if now.len() > was.len() {
             // The difference: the lists are long.
             let mut gone = was.clone();
@@ -1153,6 +1174,17 @@ fn the_xml_check_refuses_triple_that_breaks_an_outer_triple() {
 fn the_xml_check_allows_errors_that_mending_an_axiom_uncovers() {
     let text = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n    <Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n    <Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n    <AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>\n    <AbbreviatedIRI> |x=\"y\":Pu</AbbreviatedIRI>\n    <Literal nodeID=\"n\" IRI=\"i\">s</Literal></AnnotationAssertion>\n</Ontology>\n";
     xml_check(Syntax::OwlXml, text, "rdfs:label");
+}
+
+/// Chaos, seed 50269738476 (RDF/XML iteration 164410): the check closed
+/// the start tag at the `<` inside its `xmlns:rdf` value, so its `/>` went
+/// into the value and changed what `rdf:` names. `rdf:about` adds no error
+/// to the text as it is. (Seed 2202, iteration 126088: a quote that opens
+/// before the cursor; seed 3303, iteration 6219.)
+#[test]
+fn the_xml_check_reads_an_attribute_on_the_text_as_it_is() {
+    let text = "<!DOCTYPE Ontology [\n    <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#<\" >\n    <!ENTITY rdf \"http://www.w3.or&e40;g/1999/02/22-rdf-syntax-ns#\" >\n]>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"\n  |   xml:base=\"http://example.org/onto/owlxml\"\n     xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#<ex:q rdf:resource=\"http://example.org/o\"/>\"\n";
+    xml_check(Syntax::RdfXml, text, "rdf:about");
 }
 
 /// Whether the start tag whose name is `text[start..end]` already has a
@@ -6462,6 +6494,28 @@ fn a_declaration_goes_only_between_document_level_statements() {
     let end = a.position(Encoding::Utf8, text.len() as u32 - 1);
     let offset = |p| a.offset(Encoding::Utf8, p);
     imports_keep_the_tokens(&Lexed::new(text, Lexer::Turtle), &[item], offset, end);
+    // Chaos, seed 50269738476 (Turtle iterations 7468, 53622, 100008 and
+    // 152489): at the end of a text that ends in an open string, the
+    // completion is still inside the string. A closed string's end is not.
+    let text = "ex:s ex:p \"\"\"SELECT * WHERE { ex";
+    let a = Analysis::new("file:///t/a.ttl".into(), text, Arc::default(), true);
+    let item = CompletionItem {
+        additional_text_edits: Some(vec![TextEdit::new(Range::new(at, at), decl.into())]),
+        ..CompletionItem::default()
+    };
+    let end = a.position(Encoding::Utf8, text.len() as u32);
+    let offset = |p| a.offset(Encoding::Utf8, p);
+    let lexed = Lexed::new(text, Lexer::Turtle);
+    imports_keep_the_tokens(&lexed, std::slice::from_ref(&item), offset, end);
+    let closed = format!("{text}\"\"\"");
+    let a = Analysis::new("file:///t/a.ttl".into(), &closed, Arc::default(), true);
+    let end = a.position(Encoding::Utf8, closed.len() as u32);
+    let offset = |p| a.offset(Encoding::Utf8, p);
+    let lexed = Lexed::new(&closed, Lexer::Turtle);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imports_keep_the_tokens(&lexed, std::slice::from_ref(&item), offset, end)
+    }));
+    assert!(caught.is_err());
 }
 
 #[test]
