@@ -873,7 +873,12 @@ fn xml_completions_keep_the_parse(
             .map(|e| {
                 let cut = text[e..].find('<').map_or(text.len(), |i| e + i);
                 let at = a.position(enc, cut as u32);
-                TextEdit::new(lsp_types::Range::new(at, at), "/>".into())
+                // A `<` in a quoted value ends the value too, as the reader
+                // takes it: the quote is closed first, or the `/>` would be
+                // part of the value.
+                let tag = text[..e].rfind('<').unwrap_or(0);
+                let close = format!("{}/>", open_quote(&text[tag..cut]).unwrap_or_default());
+                TextEdit::new(lsp_types::Range::new(at, at), close)
             });
         let mut edits = vec![main.clone()];
         edits.extend(added.into_iter().flatten().cloned());
@@ -978,6 +983,24 @@ fn xml_completions_keep_the_parse(
             );
         }
     }
+}
+
+/// The quote of the attribute value the start tag `tag`, cut short, ends
+/// in, if it ends in one. A quote opens a value only after an `=`, as the
+/// reader takes it; a stray one is a character it skips.
+fn open_quote(tag: &str) -> Option<String> {
+    let (mut quote, mut equals) = (None, false);
+    for c in tag.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if equals && (c == '"' || c == '\'') => quote = Some(c),
+            None if c == '=' => equals = true,
+            None if c.is_ascii_whitespace() => {}
+            None => equals = false,
+        }
+    }
+    quote.map(String::from)
 }
 
 /// `written`, an attribute-name item's `attr=""`, with a value the
@@ -1188,6 +1211,16 @@ fn the_xml_check_allows_errors_that_mending_an_axiom_uncovers() {
 /// into the value and changed what `rdf:` names. `rdf:about` adds no error
 /// to the text as it is. (Seed 2202, iteration 126088: a quote that opens
 /// before the cursor; seed 3303, iteration 6219.)
+#[test]
+fn the_xml_check_closes_a_value_a_cut_ends() {
+    assert_eq!(open_quote("<a b=\"x\" c='y"), Some("'".into()));
+    assert_eq!(open_quote("<a xmlns:rdf=\"http://x#"), Some("\"".into()));
+    assert_eq!(open_quote("<a b=\"it's\" "), None);
+    // Chaos, seed 2202 (RDF/XML iteration 163448): a stray quote opens
+    // nothing.
+    assert_eq!(open_quote("<a x\"\n b = \"#C"), Some("\"".into()));
+}
+
 #[test]
 fn the_xml_check_reads_an_attribute_on_the_text_as_it_is() {
     let text = "<!DOCTYPE Ontology [\n    <!ENTITY xsd \"http://www.w3.org/2001/XMLSchema#<\" >\n    <!ENTITY rdf \"http://www.w3.or&e40;g/1999/02/22-rdf-syntax-ns#\" >\n]>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\"\n  |   xml:base=\"http://example.org/onto/owlxml\"\n     xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#<ex:q rdf:resource=\"http://example.org/o\"/>\"\n";
