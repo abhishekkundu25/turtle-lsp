@@ -227,6 +227,41 @@ pub(crate) fn removal(text: &str, span: Span) -> Span {
     }
 }
 
+/// Whether the next text from `at`, past white space and comments, is an
+/// `@` word: the one token whose reading depends on the tokens before it.
+fn at_word_next(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    let mut i = at;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'#' => i = lines::line_end(text, i),
+            c if c.is_ascii_whitespace() => i += 1,
+            c => return c == b'@',
+        }
+    }
+    false
+}
+
+/// Whether the last token before `at` is surely not a string, from its
+/// line alone: the text before `at` ends in a character that is not a
+/// quote, on a line with no quote and no `#` outside `<…>` (so not in a
+/// comment). Short of that, ask the tokens.
+fn no_string_before(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end();
+    let line = &before[lines::line_start(before, before.len())..];
+    let mut iri = false;
+    for c in line.bytes() {
+        match c {
+            b'"' | b'\'' => return false,
+            b'#' if !iri => return false,
+            b'<' => iri = true,
+            b'>' => iri = false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Whether the text after `span` reads as it did once `span` is removed:
 /// what comes before it and what it ends with leave the lexer in one state.
 /// After a string (a statement with no dot), `@prefix` is its language tag:
@@ -584,7 +619,10 @@ impl<'a> Fixer<'a> {
                     return Vec::new();
                 };
                 let span = removal(&a.text, span);
-                if !reads_alike(self.tokens.get_or_init(|| a.tokens_or_lexed()), span) {
+                if at_word_next(&a.text, span.end as usize)
+                    && !no_string_before(&a.text, span.start as usize)
+                    && !reads_alike(self.tokens.get_or_init(|| a.tokens_or_lexed()), span)
+                {
                     return Vec::new();
                 }
                 let edits = self.text_edits(vec![(span, String::new())]);
@@ -1336,6 +1374,10 @@ mod tests {
         let (_, actions) = fixes("file:///t/doc.ttl", text);
         let titles: Vec<_> = actions.iter().map(|c| c.title.as_str()).collect();
         assert!(!titles.contains(&"Remove unused prefix"), "{titles:?}");
+        let ends = |t: &str| no_string_before(t, t.len());
+        assert!(ends("@prefix o: <http://o#> .\n"));
+        assert!(!ends("ex:s ex:p \"1.2\" # no dot\n"));
+        assert!(!ends("ex:s ex:p \"a\"\n"));
         let dot = text.replace("\"1.2\" ", "\"1.2\" . ");
         let (a, actions) = fixes("file:///t/doc.ttl", &dot);
         assert!(!applied(&a, &actions, "Remove unused prefix").contains("PREFIX u:"));

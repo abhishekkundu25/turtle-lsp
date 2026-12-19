@@ -514,7 +514,7 @@ fn fix_all_in(
     // The fixes taken in the round before, by their finding and where it
     // starts now, unless an edit rewrote the text there. A finding still
     // there was not removed by its fix.
-    let mut before: Taken = FxHashMap::default();
+    let mut before = Taken::default();
     // The kinds of fix found stuck. Such a fix changed nothing its
     // finding reads, and a second run would apply it again: the round that
     // took it is taken again without it, so none is written.
@@ -533,28 +533,38 @@ fn fix_all_in(
         // Functional syntax or OWL/XML (nothing does): such a file is neither
         // fixed nor edited by another file's fix.
         let read_only: Vec<bool> = files.iter().map(|f| input.is_read_only(&f.uri)).collect();
-        let mut offered: Vec<(FixKind, Finding, usize, usize, _)> = Vec::new();
+        let mut offered: Vec<(FixKind, Finding, u64, usize, usize, _)> = Vec::new();
         for (n, f) in files.iter().enumerate() {
             if f.context || read_only[n] {
                 continue;
             }
             let mut diags = input.diagnostics(&f.uri, &[]);
             diags.retain(|d| wanted(d));
+            let codes = before.codes.get(&n).map_or(&[][..], Vec::as_slice);
             let finding = |d: &Diagnostic| {
                 let mut h = FxHasher::default();
                 (n, &d.code, &d.message).hash(&mut h);
                 (h.finish(), lines.offset(n, enc, d.range.start))
             };
-            // Whether it is offered a fix again or not.
-            for d in diags.iter().filter(|_| !before.is_empty()) {
-                if let Some(&kind) = before.get(&finding(d)) {
+            // Whether it is offered a fix again or not. A diagnostic with
+            // a code no fix of the file had is not hashed; one that is keeps
+            // its finding for its fix.
+            let mut found_at = vec![None; if codes.is_empty() { 0 } else { diags.len() }];
+            for (d, slot) in diags.iter().zip(&mut found_at) {
+                if !codes.contains(&code_key(d)) {
+                    continue;
+                }
+                let (found, at) = finding(d);
+                *slot = Some((found, at));
+                if let Some(&kind) = before.at.get(&(n, at, found)) {
                     restart |= stuck_kinds.insert(kind);
                 }
             }
             if restart {
                 continue;
             }
-            for (d, fixes) in diags.iter().zip(input.fixes(&f.uri, &diags)) {
+            let fixes = input.fixes(&f.uri, &diags);
+            for (j, (d, fixes)) in diags.iter().zip(fixes).enumerate() {
                 let Some(fix) = fixes
                     .into_iter()
                     .find(|x| x.preferred && (x.safe || include_unsafe))
@@ -570,13 +580,17 @@ fn fix_all_in(
                 {
                     continue;
                 }
-                let (found, at) = finding(d);
+                let (found, at) = found_at
+                    .get(j)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| finding(d));
                 let mut kind = FxHasher::default();
                 found.hash(&mut kind);
                 for (i, s, e, new) in &edits {
                     (i, files[*i].text.get(*s..*e), new).hash(&mut kind);
                 }
-                offered.push((kind.finish(), found, n, at, edits));
+                offered.push((kind.finish(), found, code_key(d), n, at, edits));
             }
         }
         if restart {
@@ -591,7 +605,7 @@ fn fix_all_in(
                 }
                 None => {
                     files = start.to_vec();
-                    (before, applied) = (FxHashMap::default(), 0);
+                    (before, applied) = (Taken::default(), 0);
                 }
             }
             if round == MAX_FIX_ROUNDS {
@@ -602,7 +616,7 @@ fn fix_all_in(
             continue;
         }
         let mut kept = Vec::new();
-        for (kind, found, n, at, edits) in offered {
+        for (kind, found, code, n, at, edits) in offered {
             if stuck_kinds.contains(&kind) {
                 stuck += 1;
                 continue;
@@ -610,19 +624,24 @@ fn fix_all_in(
             match round_edits.add(edits) {
                 Added::Taken => {
                     taken += 1;
-                    kept.push((kind, found, n, at));
+                    kept.push((kind, found, code, n, at));
                 }
-                Added::Shared => kept.push((kind, found, n, at)),
+                Added::Shared => kept.push((kind, found, code, n, at)),
                 Added::Waits => waiting += 1,
                 Added::Nothing => {}
             }
         }
         let moves = round_edits.moves();
         let used = std::mem::take(&mut before);
-        before = kept
-            .into_iter()
-            .filter_map(|(kind, found, n, at)| Some(((found, moved(&moves[n], at)?), kind)))
-            .collect();
+        for (kind, found, code, n, at) in kept {
+            if let Some(at) = moved(&moves[n], at) {
+                before.at.insert((n, at, found), kind);
+                let codes = before.codes.entry(n).or_default();
+                if !codes.contains(&code) {
+                    codes.push(code);
+                }
+            }
+        }
         left = stuck;
         if round == MAX_FIX_ROUNDS {
             left += taken + waiting;
@@ -675,9 +694,31 @@ type FixKind = u64;
 /// its message.
 type Finding = u64;
 
-/// The fixes a round of [`fix_all`] took, by their [`Finding`] and where it
-/// starts in the text the round leaves.
-type Taken = FxHashMap<(Finding, usize), FixKind>;
+/// The fixes a round of [`fix_all`] took.
+#[derive(Default)]
+struct Taken {
+    /// Their [`FixKind`], by file, the offset where their [`Finding`]
+    /// starts in the text the round leaves, and the finding.
+    at: FxHashMap<(usize, usize, Finding), FixKind>,
+    /// The [`code_key`]s of their findings, by file.
+    codes: FxHashMap<usize, Vec<u64>>,
+}
+
+/// A key of the code of `d` that costs next to nothing: its length and
+/// first bytes. Two codes with one key are told apart by their [`Finding`].
+fn code_key(d: &Diagnostic) -> u64 {
+    match &d.code {
+        Some(lsp_types::NumberOrString::String(s)) => {
+            let mut key = [0u8; 8];
+            let n = s.len().min(7);
+            key[..n].copy_from_slice(&s.as_bytes()[..n]);
+            key[7] = s.len() as u8;
+            u64::from_le_bytes(key)
+        }
+        Some(lsp_types::NumberOrString::Number(n)) => u64::from(*n as u32),
+        None => u64::MAX,
+    }
+}
 
 /// What [`fix_all`] needs to take its last round again.
 struct Undo {
