@@ -906,11 +906,18 @@ fn xml_completions_keep_the_parse(
         // Where the tag is cut is the check's own guess, from a scan that
         // can read a quote otherwise than the reader does (chaos, seed
         // 50269738476, RDF/XML iteration 164410: the `/>` went inside an
-        // open value). The item's own edits adding no error to the text
-        // as it is are enough.
+        // open value). The item's own edits giving the text as it is no
+        // error it did not have are enough.
         if now.len() > was.len() && close.is_some() {
             let own = applied(a, text, enc, &edits[..edits.len() - 1]).unwrap();
-            if errors(&read(&own)).len() <= before.len() {
+            let mut had = before.clone();
+            let no_new = errors(&read(&own)).iter().all(|e| {
+                had.iter()
+                    .position(|h| h == e)
+                    .map(|i| had.swap_remove(i))
+                    .is_some()
+            });
+            if no_new {
                 continue;
             }
         }

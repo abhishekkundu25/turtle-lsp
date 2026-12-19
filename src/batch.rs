@@ -472,8 +472,9 @@ fn query_in(
 /// declarations) go in together, in the order of their diagnostics. After
 /// [`MAX_FIX_ROUNDS`] rounds the run stops and [`FixOutcome::left`] counts
 /// the fixes it could still apply. A fix whose diagnostic is still where it
-/// was in the next round changed nothing that diagnostic reads: the run
-/// starts over without that kind of fix, so a second run applies nothing.
+/// was in the next round changed nothing that diagnostic reads: that round
+/// is taken again without that kind of fix (and counts), so a second run
+/// applies nothing.
 ///
 /// Files marked context are part of the workspace but are not fixed: their
 /// own problems are skipped, a fix that would edit one is not applied, and
@@ -513,11 +514,12 @@ fn fix_all_in(
     // The fixes taken in the round before, by their finding and where it
     // starts now, unless an edit rewrote the text there. A finding still
     // there was not removed by its fix.
-    let mut before: FxHashMap<(Finding, usize), FixKind> = FxHashMap::default();
+    let mut before: Taken = FxHashMap::default();
     // The kinds of fix found stuck. Such a fix changed nothing its
-    // finding reads, and a second run would apply it again: the run starts
-    // over from the given texts without them, so none is written.
+    // finding reads, and a second run would apply it again: the round that
+    // took it is taken again without it, so none is written.
     let mut stuck_kinds: FxHashSet<FixKind> = FxHashSet::default();
+    let mut undo: Option<Undo> = None;
     // One round past the cap only counts what the last one left.
     let mut round = 0;
     while round <= MAX_FIX_ROUNDS {
@@ -549,6 +551,9 @@ fn fix_all_in(
                     restart |= stuck_kinds.insert(kind);
                 }
             }
+            if restart {
+                continue;
+            }
             for (d, fixes) in diags.iter().zip(input.fixes(&f.uri, &diags)) {
                 let Some(fix) = fixes
                     .into_iter()
@@ -568,16 +573,32 @@ fn fix_all_in(
                 let (found, at) = finding(d);
                 let mut kind = FxHasher::default();
                 found.hash(&mut kind);
-                for &(i, s, e, _) in &edits {
-                    (i, files[i].text.get(s..e)).hash(&mut kind);
+                for (i, s, e, new) in &edits {
+                    (i, files[*i].text.get(*s..*e), new).hash(&mut kind);
                 }
                 offered.push((kind.finish(), found, n, at, edits));
             }
         }
         if restart {
-            files = start.to_vec();
-            (applied, round) = (0, 0);
-            before.clear();
+            // Back to the texts the last round started from, to take it
+            // again without the stuck kinds. The round counts.
+            match undo.take() {
+                Some(last) => {
+                    for (i, text) in last.texts {
+                        files[i].text = text;
+                    }
+                    (before, applied) = (last.before, applied - last.applied);
+                }
+                None => {
+                    files = start.to_vec();
+                    (before, applied) = (FxHashMap::default(), 0);
+                }
+            }
+            if round == MAX_FIX_ROUNDS {
+                (left, capped) = (left.max(1), true);
+                break;
+            }
+            round += 1;
             continue;
         }
         let mut kept = Vec::new();
@@ -597,6 +618,7 @@ fn fix_all_in(
             }
         }
         let moves = round_edits.moves();
+        let used = std::mem::take(&mut before);
         before = kept
             .into_iter()
             .filter_map(|(kind, found, n, at)| Some(((found, moved(&moves[n], at)?), kind)))
@@ -611,11 +633,17 @@ fn fix_all_in(
         }
         applied += taken;
         let texts = round_edits.commit();
-        for (f, text) in files.iter_mut().zip(texts) {
+        let mut old = Vec::new();
+        for (i, (f, text)) in files.iter_mut().zip(texts).enumerate() {
             if let Some(text) = text {
-                f.text = text;
+                old.push((i, std::mem::replace(&mut f.text, text)));
             }
         }
+        undo = Some(Undo {
+            texts: old,
+            before: used,
+            applied: taken,
+        });
         round += 1;
     }
     files.retain(|f| !f.context);
@@ -639,13 +667,27 @@ fn moved(moves: &[(usize, usize, usize, usize)], at: usize) -> Option<usize> {
     }
 }
 
-/// A kind of fix in [`fix_all`], hashed: its [`Finding`] and the texts its
-/// edits replace (by file index).
+/// A kind of fix in [`fix_all`], hashed: its [`Finding`], and the texts its
+/// edits replace and write (by file index).
 type FixKind = u64;
 
 /// A finding in [`fix_all`], hashed: the index of its file, its code and
 /// its message.
 type Finding = u64;
+
+/// The fixes a round of [`fix_all`] took, by their [`Finding`] and where it
+/// starts in the text the round leaves.
+type Taken = FxHashMap<(Finding, usize), FixKind>;
+
+/// What [`fix_all`] needs to take its last round again.
+struct Undo {
+    /// The texts the round's fixes replaced, by file index.
+    texts: Vec<(usize, String)>,
+    /// The fixes the round before it took.
+    before: Taken,
+    /// How many fixes the round applied.
+    applied: usize,
+}
 
 /// What [`EditTransaction::add`] did with a fix.
 enum Added {
@@ -1622,6 +1664,17 @@ mod tests {
         );
         assert!(
             !once.files[0].text.contains("\"owl\""),
+            "{}",
+            once.files[0].text
+        );
+        // Two findings with one message: the fix that works is kept, the
+        // one that does not is left out.
+        let same = at_end.replace("owl:sameAs", "rdfs:label");
+        let once = fix_all(&[file("a.jsonld", &same)], &Settings::default(), true);
+        let twice = fix_all(&once.files, &Settings::default(), true);
+        assert_eq!((once.applied, once.left, twice.applied), (1, 1, 0));
+        assert!(
+            once.files[0].text.contains("\"rdfs\""),
             "{}",
             once.files[0].text
         );
