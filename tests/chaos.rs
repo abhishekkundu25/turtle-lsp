@@ -994,7 +994,7 @@ fn open_quote(tag: &str) -> Option<String> {
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => {}
-            None if equals && (c == '"' || c == '\'') => quote = Some(c),
+            None if equals && (c == '"' || c == '\'') => (quote, equals) = (Some(c), false),
             None if c == '=' => equals = true,
             None if c.is_ascii_whitespace() => {}
             None => equals = false,
@@ -1219,6 +1219,9 @@ fn the_xml_check_closes_a_value_a_cut_ends() {
     // Chaos, seed 2202 (RDF/XML iteration 163448): a stray quote opens
     // nothing.
     assert_eq!(open_quote("<a x\"\n b = \"#C"), Some("\"".into()));
+    // A quote after a closed value is stray too.
+    assert_eq!(open_quote("<a b=\"x\" \""), None);
+    assert_eq!(open_quote("<a b=\"x\" \" c=\"y"), Some("\"".into()));
 }
 
 #[test]

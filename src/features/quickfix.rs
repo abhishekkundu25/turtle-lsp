@@ -228,7 +228,8 @@ pub(crate) fn removal(text: &str, span: Span) -> Span {
 }
 
 /// Whether the next text from `at`, past white space and comments, is an
-/// `@` word: the one token whose reading depends on the tokens before it.
+/// `@` word or a string: the tokens whose reading depends on the tokens
+/// before them (a string after `VERSION` takes no language tag).
 fn at_word_next(text: &str, at: usize) -> bool {
     let b = text.as_bytes();
     let mut i = at;
@@ -236,19 +237,22 @@ fn at_word_next(text: &str, at: usize) -> bool {
         match c {
             b'#' => i = lines::line_end(text, i),
             c if c.is_ascii_whitespace() => i += 1,
-            c => return c == b'@',
+            c => return matches!(c, b'@' | b'"' | b'\''),
         }
     }
     false
 }
 
-/// Whether the last token before `at` is surely not a string, from its
-/// line alone: the text before `at` ends in a character that is not a
-/// quote, on a line with no quote and no `#` outside `<…>` (so not in a
-/// comment). Short of that, ask the tokens.
+/// Whether the last token before `at` is surely neither a string nor
+/// `VERSION`, from its line alone: a line with no quote, no `#` outside
+/// `<…>` (so not in a comment) and no word `version`. Short of that, ask
+/// the tokens.
 fn no_string_before(text: &str, at: usize) -> bool {
     let before = text[..at].trim_end();
     let line = &before[lines::line_start(before, before.len())..];
+    if line.to_ascii_lowercase().contains("version") {
+        return false;
+    }
     let mut iri = false;
     for c in line.bytes() {
         match c {
@@ -1378,6 +1382,13 @@ mod tests {
         assert!(ends("@prefix o: <http://o#> .\n"));
         assert!(!ends("ex:s ex:p \"1.2\" # no dot\n"));
         assert!(!ends("ex:s ex:p \"a\"\n"));
+        assert!(!ends("VERSION\n"));
+        // Review: after `VERSION`, a string takes no tag; without the
+        // `PREFIX` line between, `@prefix` would read otherwise.
+        let version = "VERSION\nPREFIX u: <http://u/>\n\"1.2\"\n@prefix ex: <http://e/> .\n";
+        let (_, actions) = fixes("file:///t/doc.ttl", version);
+        let titles: Vec<_> = actions.iter().map(|c| c.title.as_str()).collect();
+        assert!(!titles.contains(&"Remove unused prefix"), "{titles:?}");
         let dot = text.replace("\"1.2\" ", "\"1.2\" . ");
         let (a, actions) = fixes("file:///t/doc.ttl", &dot);
         assert!(!applied(&a, &actions, "Remove unused prefix").contains("PREFIX u:"));

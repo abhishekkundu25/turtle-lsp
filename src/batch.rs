@@ -527,7 +527,7 @@ fn fix_all_in(
         loaded = input.imports.clone();
         let mut round_edits = EditTransaction::new(&files);
         let (mut taken, mut waiting, mut stuck) = (0, 0, 0);
-        let mut restart = false;
+        let mut newly = 0;
         let lines = LineIndexes::new(&files);
         // No fix writes RDF/XML (only an editor's rename does), OWL
         // Functional syntax or OWL/XML (nothing does): such a file is neither
@@ -557,10 +557,10 @@ fn fix_all_in(
                 let (found, at) = finding(d);
                 *slot = Some((found, at));
                 if let Some(&kind) = before.at.get(&(n, at, found)) {
-                    restart |= stuck_kinds.insert(kind);
+                    newly += usize::from(stuck_kinds.insert(kind));
                 }
             }
-            if restart {
+            if newly > 0 {
                 continue;
             }
             let fixes = input.fixes(&f.uri, &diags);
@@ -593,15 +593,19 @@ fn fix_all_in(
                 offered.push((kind.finish(), found, code_key(d), n, at, edits));
             }
         }
-        if restart {
+        if newly > 0 {
             // Back to the texts the last round started from, to take it
             // again without the stuck kinds. The round counts.
+            // What the round taken back had still to do: its stuck fixes
+            // (in `left`), what it applied and what waited.
+            let mut pending = 0;
             match undo.take() {
                 Some(last) => {
                     for (i, text) in last.texts {
                         files[i].text = text;
                     }
                     (before, applied) = (last.before, applied - last.applied);
+                    pending = last.applied + last.waiting;
                 }
                 None => {
                     files = start.to_vec();
@@ -609,7 +613,8 @@ fn fix_all_in(
                 }
             }
             if round == MAX_FIX_ROUNDS {
-                (left, capped) = (left.max(1), true);
+                // Fixes besides the stuck ones are a second run's.
+                (left, capped) = (left + pending, pending > newly);
                 break;
             }
             round += 1;
@@ -662,6 +667,7 @@ fn fix_all_in(
             texts: old,
             before: used,
             applied: taken,
+            waiting,
         });
         round += 1;
     }
@@ -726,8 +732,9 @@ struct Undo {
     texts: Vec<(usize, String)>,
     /// The fixes the round before it took.
     before: Taken,
-    /// How many fixes the round applied.
+    /// How many fixes the round applied, and how many waited.
     applied: usize,
+    waiting: usize,
 }
 
 /// What [`EditTransaction::add`] did with a fix.
