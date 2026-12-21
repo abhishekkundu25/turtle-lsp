@@ -341,6 +341,38 @@ for (const [how, imported, catalog] of [
   })
 }
 
+// A catalog's import IRI is the base of the file's relative IRIs: the import's
+// `#Thing` is `ex:Thing`, which the workspace's reading of the file never names.
+test("a workspace file that names its terms by relative IRIs describes them to its importer, open or closed", async () => {
+  const root = tempDir("own-file-relative")
+  const ws = path.join(root, "ws")
+  const core = `@prefix : <#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n<> a owl:Ontology .\n:Thing a owl:Class ; rdfs:label "Relative thing" .\n`
+  const app = `@prefix ex: <http://example.org/core#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://example.org/app> a owl:Ontology ; owl:imports <http://example.org/core> .\n<http://example.org/app#x> a ex:Thing .\n`
+  fs.mkdirSync(ws)
+  fs.writeFileSync(path.join(ws, "core.ttl"), core)
+  fs.writeFileSync(path.join(ws, "app.ttl"), app)
+  fs.writeFileSync(path.join(ws, "catalog-v001.xml"), '<?xml version="1.0"?>\n<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="http://example.org/core" uri="core.ttl"/></catalog>\n')
+  const s = await start(ws, path.join(root, "cache"))
+  try {
+    const uri = uriOf(path.join(ws, "app.ttl"))
+    const position = positionOf(app, "a ex:Thing", 6)
+    const known = async () => {
+      await hoverUntil(s, uri, position, "Relative thing")
+      const def = await s.request("textDocument/definition", { textDocument: { uri }, position })
+      assert.deepEqual(def.map((l) => [path.basename(l.uri), l.range.start.line]), [["core.ttl", 4]], JSON.stringify(def))
+    }
+    s.open(uri, app)
+    await known()
+    const own = uriOf(path.join(ws, "core.ttl"))
+    s.open(own, core)
+    await known()
+    s.change(own, `${core}:New a owl:Class .\n`)
+    await known()
+  } finally {
+    await s.stop()
+  }
+})
+
 test("an unresolved import gets an information diagnostic, and nothing is fetched with the setting off", async () => {
   const before = hits.length
   const w = remoteWorkspace("off", `${base}/onto.ttl`)

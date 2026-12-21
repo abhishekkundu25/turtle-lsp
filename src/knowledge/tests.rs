@@ -391,6 +391,72 @@ fn one_file_is_one_source_whatever_the_order_it_was_registered_in() {
     }
 }
 
+/// A catalog reads a file against the import IRI, the workspace against the
+/// file's own URL: a relative IRI in it is two names, and other files use
+/// the import's. Both sources are read then, in every order they come in.
+/// With a base of its own the file has one name for each term, and an
+/// import of the file's URL has the workspace's names: one source is read.
+#[test]
+fn an_import_that_names_its_terms_by_the_import_iri_is_read_beside_its_file() {
+    let none = Arc::new(PrefixMap::default());
+    let (uri, key, onto) = ("file:///w/b.ttl", "import:x", "http://example.org/onto");
+    let import = |base: &str, text: &str| {
+        let mut a = Analysis::new(base.into(), text, none.clone(), false);
+        a.uri = uri.into();
+        Arc::new(a)
+    };
+    let relative = "<#Pump> a <urn:Class> .\n";
+    let absolute = format!("@base <{onto}> . {relative}");
+    // Of the buffer: the import has the names of the saved text.
+    let edited = format!("{relative}<#New> a <urn:Class> .\n");
+    let edited_absolute = format!("{absolute}<#New> a <urn:Class> .\n");
+    let plain = "<urn:a> a <urn:Class> .\n";
+    let edited_plain = format!("{plain}<#New> a <urn:Class> .\n");
+    for (saved, open, base, both) in [
+        (relative, relative, onto, true),
+        (relative, &edited, onto, true),
+        (relative, "", onto, false),
+        (&absolute, &absolute, onto, false),
+        (&absolute, &edited_absolute, onto, false),
+        (relative, relative, uri, false),
+        (relative, &edited, uri, false),
+        (plain, &edited_plain, onto, false),
+    ] {
+        let import = import(base, saved);
+        let open = analysis(uri, open, &none);
+        let other = analysis(uri, "<urn:other> a <urn:Class> .\n", &none);
+        for order in 0..3 {
+            let mut k = Knowledge::default();
+            if order == 0 {
+                k.add_external(key, import.clone());
+            }
+            if order == 1 {
+                // A version with other names, then this one.
+                k.set(uri, Source::Disk, other.clone());
+                k.add_external(key, import.clone());
+                assert_eq!(k.docs().count(), 1);
+            }
+            k.set(uri, Source::Open, open.clone());
+            if order == 2 {
+                k.add_external(key, import.clone());
+            }
+            let case = format!("{saved:?} at {base}, open {:?}, order {order}", open.text);
+            assert_eq!(k.docs().count(), 1 + usize::from(both), "{case}");
+            assert!(k.has_external(key, &import), "{case}");
+            if both {
+                assert!(k.is_described("http://example.org/onto#Pump"), "{case}");
+            }
+            k.set(uri, Source::Open, other.clone());
+            assert_eq!(k.docs().count(), 1, "{case}");
+            k.remove(uri);
+            assert_eq!(k.docs().count(), 1, "{case}");
+            k.remove_external(key);
+            assert!(k.snapshot().is_empty(), "{case}");
+            assert!(!k.has_external(key, &import), "{case}");
+        }
+    }
+}
+
 #[test]
 fn ontologies_describing_a_namespace_include_external_sources() {
     let mut k = Knowledge::default();
