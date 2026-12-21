@@ -800,7 +800,8 @@ const TRIPLE_HOLDS_ONE: &str = "rdf:parseType=\"Triple\" holds exactly one tripl
 /// ([`xml_declares`]). Two kinds of new errors are allowed: the one of
 /// `Triple` on an `rdf:parseType` with no node yet, and errors after the
 /// edit when it removes an error in the text it replaces, because the
-/// reader stops an element at its first error.
+/// reader stops an element at its first error. Errors that the declaration
+/// uncovers are the declaration's, not the item's.
 ///
 /// An element name accepted without snippets (the public `complete` takes
 /// none) on an incomplete or bare `<` start tag leaves the start tag open
@@ -923,6 +924,17 @@ fn xml_completions_keep_the_parse(
                     .is_some()
             });
             if no_new {
+                continue;
+            }
+        }
+        // What the declaration alone uncovers is checked above
+        // ([`xml_declares`]): the item adds no error to those.
+        if now.len() > was.len()
+            && original
+            && let Some(edits) = added
+        {
+            let declared = applied(a, text, enc, edits).unwrap();
+            if now.len() <= errors(&read(&declared)).len() {
                 continue;
             }
         }
@@ -1206,6 +1218,59 @@ fn the_xml_check_allows_errors_that_mending_an_axiom_uncovers() {
     xml_check(Syntax::OwlXml, text, "rdfs:label");
 }
 
+/// An OWL/XML ontology that declares no `xsd:`, holding `axioms`.
+fn owl_xml(axioms: &str) -> String {
+    format!(
+        "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n    <Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n{axioms}\n</Ontology>\n"
+    )
+}
+
+/// Chaos, seed 50783995867 (OWL/XML iteration 133504): the reader stops an
+/// axiom at its undeclared `xsd:`, and declaring it uncovers the two wrong
+/// attributes after it. One error becomes two, with the declaration alone
+/// and with the value.
+#[test]
+fn the_xml_check_allows_errors_that_a_declaration_uncovers() {
+    let some = "<DataSomeValuesFrom><DataProperty abbreviatedIRI=\":d\"/><Datatype abbreviatedIRI=\"xsd:str|ing\"/></DataSomeValuesFrom>";
+    let wrong = "<DataMinCardinality cardinality=\"1\"><DataProperty a=\"1\" b=\"2\" abbreviatedIRI=\":d\"/></DataMinCardinality>";
+    let axiom = format!("    <EquivalentClasses>{some}{wrong}</EquivalentClasses>");
+    xml_check(Syntax::OwlXml, &owl_xml(&axiom), "xsd:string");
+    // An axiom before it, one operand short: its error, uncovered too, is
+    // at the name of `DataIntersectionOf`, before the first `xsd:`.
+    let short = "    <DataPropertyRange><DataProperty abbreviatedIRI=\":d\"/><DataIntersectionOf><Datatype abbreviatedIRI=\"xsd:int\"/></DataIntersectionOf></DataPropertyRange>\n";
+    xml_check(
+        Syntax::OwlXml,
+        &owl_xml(&format!("{short}{axiom}")),
+        "xsd:string",
+    );
+}
+
+/// An error in the declaration itself, or in a document that used no such
+/// prefix undeclared, is no error uncovered.
+#[test]
+fn the_xml_check_refuses_errors_that_a_declaration_adds() {
+    let read = |t: &str| {
+        let uri = doc_uri(Syntax::OwlXml).into();
+        Analysis::with_syntax(uri, t, Arc::default(), false, Syntax::OwlXml).parsed
+    };
+    let used = owl_xml(
+        "    <DatatypeDefinition><Datatype abbreviatedIRI=\"xsd:int\"/></DatatypeDefinition>",
+    );
+    let unused = used.replace("xsd:int", ":int");
+    let at = used.find("\n    <Datatype").unwrap();
+    let check = |text: &str, line: &str| {
+        let after = format!("{}{line}{}", &text[..at], &text[at..]);
+        uncovered(&read(text), &read(&after), "xsd", at, line.len())
+    };
+    let good = "\n    <Prefix name=\"xsd\" IRI=\"http://www.w3.org/2001/XMLSchema#\"/>";
+    assert!(check(&used, good));
+    assert!(!check(&unused, good));
+    assert!(!check(&used, &good.replace("/>", " x=\"y\"/>")));
+    assert!(!check(&used, &good.replace("xsd", "xs")));
+    let twice = "<Prefix name=\"\" IRI=\"http://example.org/x#\"/>";
+    assert!(!check(&used, &format!("{good}{twice}")));
+}
+
 /// Chaos, seed 50269738476 (RDF/XML iteration 164410): the check closed
 /// the start tag at the `<` inside its `xmlns:rdf` value, so its `/>` went
 /// into the value and changed what `rdf:` names. `rdf:about` adds no error
@@ -1255,7 +1320,8 @@ fn complete_start_tag(text: &str, start: usize, end: usize) -> bool {
 /// declaration, on one line (in RDF/XML an attribute,
 /// `xmlns:name="namespace"`; in OWL/XML an element, `<Prefix name="name"
 /// IRI="namespace"/>`, qualified as the root is), after which the document
-/// has no more errors and warnings than before.
+/// has no more errors and warnings than before, but those the declaration
+/// uncovers ([`uncovered`]).
 fn xml_declares(
     syntax: Syntax,
     text: &str,
@@ -1294,9 +1360,9 @@ fn xml_declares(
             .and_then(|(_, r)| r.strip_suffix("\"/>"))
             .and_then(|r| r.split_once("\" IRI=\""))
     };
-    if declared.is_none() || added.contains(['\r', '\n']) {
+    let Some((name, _)) = declared.filter(|_| !added.contains(['\r', '\n'])) else {
         panic!("completion '{label}' adds {:?}", e.new_text);
-    }
+    };
     let at = at as usize;
     let after = format!("{}{}{}", &text[..at], e.new_text, &text[at..]);
     let re = Analysis::with_syntax(
@@ -1306,7 +1372,9 @@ fn xml_declares(
         false,
         syntax,
     );
-    if re.parsed.errors.len() > a.parsed.errors.len() {
+    if re.parsed.errors.len() > a.parsed.errors.len()
+        && !uncovered(&a.parsed, &re.parsed, name, at, e.new_text.len())
+    {
         let messages = |p: &Parsed| {
             p.errors
                 .iter()
@@ -1320,6 +1388,39 @@ fn xml_declares(
             messages(&re.parsed)
         );
     }
+}
+
+/// Whether every error of `now` that `was` does not have is one that
+/// declaring the prefix `name`, `len` bytes inserted at `at`, uncovers. The
+/// reader stops an OWL/XML axiom at an abbreviated IRI whose prefix is not
+/// declared, so what is wrong in the rest of it is reported only once the
+/// prefix is declared. The document used `name` undeclared and does no more,
+/// and each new error is past the last declaration or axiom read whole before
+/// the first such use, and not in the declaration added. (RDF/XML reads on
+/// after an undeclared prefix: there, no error is uncovered.)
+fn uncovered(was: &Parsed, now: &Parsed, name: &str, at: usize, len: usize) -> bool {
+    let undeclared = format!("Undeclared prefix '{name}:'");
+    let uses = |p: &Parsed| {
+        let errors = p.errors.iter();
+        let of_name = errors.filter(|e| e.message().starts_with(&undeclared));
+        of_name.map(|e| e.span.start as usize).min()
+    };
+    let (Some(first), None) = (uses(was), uses(now)) else {
+        return false;
+    };
+    let declared = was.prefixes.iter().map(|p| p.span);
+    let whole = declared.chain(was.statements.iter().map(|s| s.span));
+    let ends = whole.map(|s| s.end as usize).filter(|&e| e <= first);
+    let from = ends.max().unwrap_or(0);
+    now.errors.iter().all(|e| {
+        let start = e.span.start as usize;
+        if (at..at + len).contains(&start) {
+            return false;
+        }
+        let start = if start < at { start } else { start - len };
+        let mut had = was.errors.iter();
+        start >= from || had.any(|w| w.span.start as usize == start && w.message() == e.message())
+    })
 }
 
 fn completion_items(r: Option<CompletionResponse>) -> Vec<CompletionItem> {
