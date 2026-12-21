@@ -800,7 +800,8 @@ const TRIPLE_HOLDS_ONE: &str = "rdf:parseType=\"Triple\" holds exactly one tripl
 /// ([`xml_declares`]). Two kinds of new errors are allowed: the one of
 /// `Triple` on an `rdf:parseType` with no node yet, and errors after the
 /// edit when it removes an error in the text it replaces, because the
-/// reader stops an element at its first error.
+/// reader stops an element at its first error. Errors that the declaration
+/// uncovers are the declaration's, not the item's.
 ///
 /// An element name accepted without snippets (the public `complete` takes
 /// none) on an incomplete or bare `<` start tag leaves the start tag open
@@ -915,18 +916,23 @@ fn xml_completions_keep_the_parse(
         // error it did not have are enough.
         if now.len() > was.len() && close.is_some() {
             let own = applied(a, text, enc, &edits[..edits.len() - 1]).unwrap();
-            let mut had = before.clone();
-            let no_new = errors(&read(&own)).iter().all(|e| {
-                had.iter()
-                    .position(|h| h == e)
-                    .map(|i| had.swap_remove(i))
-                    .is_some()
-            });
-            if no_new {
+            if none_new(&before, &errors(&read(&own))) {
                 continue;
             }
         }
-        if now.len() > was.len() {
+        // What the declaration alone uncovers is checked above
+        // ([`xml_declares`]): the item's own edit is held against the
+        // document with that declaration, error by error.
+        let mut worse = now.len() > was.len();
+        let mut was = was;
+        if worse
+            && original
+            && let Some(edits) = added
+        {
+            was = errors(&read(&applied(a, text, enc, edits).unwrap()));
+            worse = !none_new(&was, &now);
+        }
+        if worse {
             // The difference: the lists are long.
             let mut gone = was.clone();
             let mut new = Vec::new();
@@ -983,6 +989,15 @@ fn xml_completions_keep_the_parse(
             );
         }
     }
+}
+
+/// Whether each error of `now` is one of `was`, one for one.
+fn none_new(was: &[String], now: &[String]) -> bool {
+    let mut had = was.to_vec();
+    now.iter().all(|e| {
+        let i = had.iter().position(|h| h == e);
+        i.map(|i| had.swap_remove(i)).is_some()
+    })
 }
 
 /// The quote of the attribute value the start tag `tag`, cut short, ends
@@ -1155,6 +1170,11 @@ fn directive_words_after_strings_and_a_failed_directive_in_a_block_match_a_fresh
 /// [`xml_completions_keep_the_parse`] on `text`, completing at its `|`,
 /// with the item `label` alone.
 fn xml_check(syntax: Syntax, text: &str, label: &str) {
+    xml_check_with(syntax, text, label, |_| {});
+}
+
+/// [`xml_check`], the item changed by `change` first, as a fault would.
+fn xml_check_with(syntax: Syntax, text: &str, label: &str, change: fn(&mut CompletionItem)) {
     let at = text.find('|').expect("a cursor");
     let text = text.replacen('|', "", 1);
     let a = Analysis::with_syntax(
@@ -1167,11 +1187,12 @@ fn xml_check(syntax: Syntax, text: &str, label: &str) {
     let k = Knowledge::default();
     let enc = Encoding::Utf8;
     let pos = a.position(enc, at as u32);
-    let items: Vec<_> = completion_items(Some(completion::complete(&a, &k, enc, pos)))
+    let mut items: Vec<_> = completion_items(Some(completion::complete(&a, &k, enc, pos)))
         .into_iter()
         .filter(|i| i.label == label)
         .collect();
     assert_eq!(items.len(), 1, "no item {label}");
+    change(&mut items[0]);
     xml_completions_keep_the_parse(syntax, &text, &a, &items, enc);
 }
 
@@ -1204,6 +1225,87 @@ fn the_xml_check_refuses_triple_that_breaks_an_outer_triple() {
 fn the_xml_check_allows_errors_that_mending_an_axiom_uncovers() {
     let text = "<?xml version=\"1.0\"?>\n<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n    <Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n    <Prefix name=\"rdfs\" IRI=\"http://www.w3.org/2000/01/rdf-schema#\"/>\n    <AnnotationAssertion><AnnotationProperty abbreviatedIRI=\"rdfs:label\"/>\n    <AbbreviatedIRI> |x=\"y\":Pu</AbbreviatedIRI>\n    <Literal nodeID=\"n\" IRI=\"i\">s</Literal></AnnotationAssertion>\n</Ontology>\n";
     xml_check(Syntax::OwlXml, text, "rdfs:label");
+}
+
+/// An OWL/XML ontology that declares no `xsd:`, holding `axioms`.
+fn owl_xml(axioms: &str) -> String {
+    format!(
+        "<Ontology xmlns=\"http://www.w3.org/2002/07/owl#\" ontologyIRI=\"http://example.org/o\">\n    <Prefix name=\"\" IRI=\"http://example.org/o#\"/>\n{axioms}\n</Ontology>\n"
+    )
+}
+
+/// An axiom that uses `value`, then has two wrong attributes.
+fn two_wrong(value: &str) -> String {
+    format!(
+        "    <EquivalentClasses><DataSomeValuesFrom><DataProperty abbreviatedIRI=\":d\"/><Datatype abbreviatedIRI=\"{value}\"/></DataSomeValuesFrom><DataMinCardinality cardinality=\"1\"><DataProperty a=\"1\" b=\"2\" abbreviatedIRI=\":d\"/></DataMinCardinality></EquivalentClasses>\n"
+    )
+}
+
+/// Chaos, seed 50783995867 (OWL/XML iteration 133504): the reader stops an
+/// axiom at its undeclared `xsd:`, and declaring it uncovers the two wrong
+/// attributes after it: one error becomes two.
+#[test]
+fn the_xml_check_allows_errors_that_a_declaration_uncovers() {
+    let check = |axioms: &str| {
+        let declares = |i: &mut CompletionItem| assert!(i.additional_text_edits.is_some());
+        xml_check_with(Syntax::OwlXml, &owl_xml(axioms), "xsd:string", declares);
+    };
+    let axiom = two_wrong("xsd:str|ing");
+    check(&axiom);
+    // An axiom before it, one operand short: its error, uncovered too, is
+    // at the name of `DataIntersectionOf`, before the first `xsd:`.
+    let short = "    <DataPropertyRange><DataProperty abbreviatedIRI=\":d\"/><DataIntersectionOf><Datatype abbreviatedIRI=\"xsd:int\"/></DataIntersectionOf></DataPropertyRange>\n";
+    check(&format!("{short}{axiom}"));
+    // The declaration uncovers two errors before the edit, and the value,
+    // mended, two after it.
+    check(&(two_wrong("xsd:int") + &two_wrong("xsd:str|ing x")));
+}
+
+/// A bad value stops its axiom again and hides the errors there: fewer
+/// errors than with the declaration alone, but one of them new.
+#[test]
+#[should_panic(expected = "is no abbreviated IRI")]
+fn the_xml_check_refuses_a_bad_value_behind_uncovered_errors() {
+    let text = owl_xml(&(two_wrong("xsd:int") + &two_wrong("xsd:str|ing")));
+    xml_check_with(Syntax::OwlXml, &text, "xsd:string", |i| {
+        let Some(lsp_types::CompletionTextEdit::Edit(e)) = &mut i.text_edit else {
+            panic!("no plain edit: {i:?}");
+        };
+        e.new_text.push('!');
+    });
+}
+
+/// What declaring a prefix does not uncover: an error in the declaration, a
+/// second declaration, an expansion it breaks, an error in what was read
+/// whole, and any error in a document that did not use it undeclared.
+#[test]
+fn the_xml_check_refuses_errors_that_a_declaration_adds() {
+    let read = |t: &str| {
+        let uri = doc_uri(Syntax::OwlXml).into();
+        Analysis::with_syntax(uri, t, Arc::default(), false, Syntax::OwlXml).parsed
+    };
+    // `line` added before `mark`.
+    let check = |text: &str, mark: &str, line: &str| {
+        let at = text.find(mark).unwrap();
+        let after = format!("{}{line}{}", &text[..at], &text[at..]);
+        uncovered(&read(text), &read(&after), "xsd", at, line.len())
+    };
+    let used = owl_xml(&two_wrong("xsd:int"));
+    let axioms = "    <Equivalent";
+    let good = "<Prefix name=\"xsd\" IRI=\"http://www.w3.org/2001/XMLSchema#\"/>";
+    assert!(check(&used, axioms, good));
+    assert!(!check(&used.replace("xsd:int", ":int"), axioms, good));
+    assert!(!check(&used, axioms, &good.replace("/>", " x=\"y\"/>")));
+    assert!(!check(&used, axioms, &good.replace("xsd", "xs")));
+    // `http://e:80int`: the port is no number.
+    let port = "<Prefix name=\"xsd\" IRI=\"http://e:80\"/>";
+    assert!(!check(&used, axioms, port));
+    // Misplaced declarations after the axiom, now second ones.
+    let late = used.replace("</Ontology>", &format!("{good}{good}</Ontology>"));
+    assert!(!check(&late, axioms, good));
+    // `:` declared before its own declaration, which was read whole.
+    let empty = "<Prefix name=\"\" IRI=\"http://example.org/o#\"/>";
+    assert!(!check(&used, empty, &format!("{good}{empty}")));
 }
 
 /// Chaos, seed 50269738476 (RDF/XML iteration 164410): the check closed
@@ -1255,7 +1357,8 @@ fn complete_start_tag(text: &str, start: usize, end: usize) -> bool {
 /// declaration, on one line (in RDF/XML an attribute,
 /// `xmlns:name="namespace"`; in OWL/XML an element, `<Prefix name="name"
 /// IRI="namespace"/>`, qualified as the root is), after which the document
-/// has no more errors and warnings than before.
+/// has no more errors and warnings than before, but those the declaration
+/// uncovers ([`uncovered`]).
 fn xml_declares(
     syntax: Syntax,
     text: &str,
@@ -1294,9 +1397,9 @@ fn xml_declares(
             .and_then(|(_, r)| r.strip_suffix("\"/>"))
             .and_then(|r| r.split_once("\" IRI=\""))
     };
-    if declared.is_none() || added.contains(['\r', '\n']) {
+    let Some((name, _)) = declared.filter(|_| !added.contains(['\r', '\n'])) else {
         panic!("completion '{label}' adds {:?}", e.new_text);
-    }
+    };
     let at = at as usize;
     let after = format!("{}{}{}", &text[..at], e.new_text, &text[at..]);
     let re = Analysis::with_syntax(
@@ -1306,7 +1409,9 @@ fn xml_declares(
         false,
         syntax,
     );
-    if re.parsed.errors.len() > a.parsed.errors.len() {
+    if re.parsed.errors.len() > a.parsed.errors.len()
+        && !uncovered(&a.parsed, &re.parsed, name, at, e.new_text.len())
+    {
         let messages = |p: &Parsed| {
             p.errors
                 .iter()
@@ -1320,6 +1425,46 @@ fn xml_declares(
             messages(&re.parsed)
         );
     }
+}
+
+/// Whether every error of `now` that `was` does not have is one that
+/// declaring the prefix `name`, `len` bytes inserted at `at`, uncovers. The
+/// reader stops an OWL/XML axiom at an abbreviated IRI whose prefix is not
+/// declared, so what is wrong in the rest of it is reported only once the
+/// prefix is declared. So the document used `name` undeclared and does no
+/// more, and each new error is past the last declaration or axiom read whole
+/// before the first such use, and is not in the declaration added, a second
+/// declaration of `name`, or at such a use, whose IRI the declaration gives.
+/// (RDF/XML reads on after an undeclared prefix.)
+fn uncovered(was: &Parsed, now: &Parsed, name: &str, at: usize, len: usize) -> bool {
+    let undeclared = format!("Undeclared prefix '{name}:'");
+    let twice = format!("The prefix '{name}:' is declared twice");
+    let uses = |p: &Parsed| -> Vec<usize> {
+        let errors = p.errors.iter();
+        let of_name = errors.filter(|e| e.message().starts_with(&undeclared));
+        of_name.map(|e| e.span.start as usize).collect()
+    };
+    let used = uses(was);
+    let Some(&first) = used.iter().min() else {
+        return false;
+    };
+    if !uses(now).is_empty() {
+        return false;
+    }
+    let declared = was.prefixes.iter().map(|p| p.span);
+    let whole = declared.chain(was.statements.iter().map(|s| s.span));
+    let ends = whole.map(|s| s.end as usize).filter(|&e| e <= first);
+    let from = ends.max().unwrap_or(0);
+    now.errors.iter().all(|e| {
+        let start = e.span.start as usize;
+        if (at..at + len).contains(&start) {
+            return false;
+        }
+        let start = if start < at { start } else { start - len };
+        let mut had = was.errors.iter();
+        had.any(|w| w.span.start as usize == start && w.message() == e.message())
+            || start >= from && !used.contains(&start) && !e.message().starts_with(&twice)
+    })
 }
 
 fn completion_items(r: Option<CompletionResponse>) -> Vec<CompletionItem> {
