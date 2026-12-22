@@ -655,9 +655,10 @@
   contradictions between the two versions of one file.
   <!-- A1/A5/A5-10 -->
 - **An import that is a workspace file is listed once.** Go-to-definition
-  gave the same place twice, and hover named the file twice. A file whose
-  relative IRIs a catalog's import IRI resolves to other names is read
-  under both: the importing file uses the import's.
+  gave the same place twice, and hover named the file twice. The exception
+  is a file that a catalog maps and that names its terms by relative IRIs
+  (`<#Pump>`) with no base of its own: the importing file uses the names
+  under the import IRI, so both are read, the import as last saved.
   <!-- A1/S9/S9-1 -->
 - **SHACL gives the same violations whether a data file is open or
   closed.** With `shacl.maxTriples` set, which files fitted in the limit

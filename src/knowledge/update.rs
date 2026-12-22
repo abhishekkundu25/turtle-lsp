@@ -17,19 +17,28 @@ use std::sync::Arc;
 /// Whether the import `a` and the workspace source `own` of one file name its
 /// terms differently. A catalog reads the file against the import IRI, the
 /// workspace against the file's URL, so a relative IRI in a file with no base
-/// of its own is two names, and other files use the import's. Then each
-/// source has an IRI of its base's scheme that the other lacks. Both are
-/// asked: an edit of the buffer alone gives only `own` a new name.
+/// of its own is two names, and other files use the import's. It is one if
+/// `own` has it below its base and `a` below its own: a `<#x>` that is named,
+/// or a `<x>` that is described (a link to another file is not). `<>` alone
+/// does not count: read twice, the terms with one name would count twice.
 fn two_names(a: &Analysis, own: &Analysis) -> bool {
-    let alone = |x: &Analysis, y: &Analysis| {
-        let base = x.parsed.document_base.as_deref();
-        let Some(scheme) = base.and_then(|b| b.split_inclusive(':').next()) else {
-            return false;
-        };
-        let mut iris = x.refs_by_iri.keys();
-        iris.any(|i| i.starts_with(scheme) && !y.refs_by_iri.contains_key(i))
-    };
-    a.parsed.document_base != own.parsed.document_base && alone(own, a) && alone(a, own)
+    let base = |x: &Analysis| x.parsed.document_base.clone().unwrap_or_default();
+    let (from, to) = (base(own), base(a));
+    if from == to {
+        return false;
+    }
+    let document = |b: &str| b.split('#').next().unwrap_or(b).to_string();
+    let folder = |b: &str| b[..b.rfind('/').map_or(0, |i| i + 1)].to_string();
+    let (from, to) = (document(&from), document(&to));
+    let (from_folder, to_folder) = (folder(&from), folder(&to));
+    own.refs_by_iri.keys().any(|i| {
+        if let Some(name) = i.strip_prefix(&*from) {
+            return name.len() > 1 && a.refs_by_iri.contains_key(&*format!("{to}{name}"));
+        }
+        i.strip_prefix(&*from_folder).is_some_and(|name| {
+            own.defs.contains_key(i) && a.defs.contains_key(&*format!("{to_folder}{name}"))
+        })
+    })
 }
 
 impl Knowledge {

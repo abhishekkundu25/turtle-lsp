@@ -1410,6 +1410,18 @@ ex:v1 a ${type} .
   })
 }
 
+test("check: a workspace file imported through a catalog, relative only in its header, is counted once", (t) => {
+  const ws = workspace(t, {
+    "catalog-v001.xml": '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="http://example.org/core" uri="core.ttl"/></catalog>',
+    "prefixes.ttl": `${PREFIXES}@prefix owl: <http://www.w3.org/2002/07/owl#> .\n`,
+    "core.ttl": "<> a owl:Ontology .\nex:plant ex:has [ ex:serial 1 ] .\n",
+    "app.ttl": "ex:app a owl:Ontology ; owl:imports <http://example.org/core> .\nex:S a sh:NodeShape ; sh:targetNode ex:plant ; sh:property [ sh:path ex:has ; sh:maxCount 1 ] .\n",
+  })
+  const r = run(ws, ["check"])
+  assert.doesNotMatch(r.out, /shacl-violation|undeclared/, r.out)
+  assert.equal(r.code, 0, r.out + r.err)
+})
+
 test("check: a Functional ontology that a workspace file imports is read: the import resolves through a catalog or a file: IRI, its terms are described, and a broken one loads in part", (t) => {
   const catalog = `<?xml version="1.0"?>
 <catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">

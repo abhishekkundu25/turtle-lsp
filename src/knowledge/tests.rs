@@ -396,6 +396,8 @@ fn one_file_is_one_source_whatever_the_order_it_was_registered_in() {
 /// the import's. Both sources are read then, in every order they come in.
 /// With a base of its own the file has one name for each term, and an
 /// import of the file's URL has the workspace's names: one source is read.
+/// So it is when only the document, or a file it links to, is relative:
+/// its terms would be read twice, and a blank node counted twice.
 #[test]
 fn an_import_that_names_its_terms_by_the_import_iri_is_read_beside_its_file() {
     let none = Arc::new(PrefixMap::default());
@@ -412,6 +414,12 @@ fn an_import_that_names_its_terms_by_the_import_iri_is_read_beside_its_file() {
     let edited_absolute = format!("{absolute}<#New> a <urn:Class> .\n");
     let plain = "<urn:a> a <urn:Class> .\n";
     let edited_plain = format!("{plain}<#New> a <urn:Class> .\n");
+    // Terms of the import's namespace, written in full.
+    let full = "<http://example.org/onto#A> a <urn:Class> .\n";
+    let header = format!("<> a <urn:Ontology> ; <urn:see> <notes.md> .\n<#> a <urn:X> .\n{full}");
+    let both_forms = "<#Pump> a <urn:Class> ; <urn:by> <http://example.org/onto#Pump> .\n";
+    let used = "<urn:a> a <#Pump> .\n";
+    let beside = "<Pump> a <urn:Class> .\n";
     for (saved, open, base, both) in [
         (relative, relative, onto, true),
         (relative, &edited, onto, true),
@@ -421,6 +429,20 @@ fn an_import_that_names_its_terms_by_the_import_iri_is_read_beside_its_file() {
         (relative, relative, uri, false),
         (relative, &edited, uri, false),
         (plain, &edited_plain, onto, false),
+        (&header, &header, onto, false),
+        (&header, &header, "http://example.org/b.ttl", false),
+        // One name goes from the buffer, and `<` is typed (closed as `<>`)
+        // or a relative name comes.
+        (
+            full,
+            "<http://example.org/onto#B> a <urn:Class> .\n<>",
+            onto,
+            false,
+        ),
+        (full, "<#New> a <urn:Class> .\n", onto, false),
+        (both_forms, both_forms, onto, true),
+        (used, used, onto, true),
+        (beside, beside, onto, true),
     ] {
         let import = import(base, saved);
         let open = analysis(uri, open, &none);
@@ -443,9 +465,12 @@ fn an_import_that_names_its_terms_by_the_import_iri_is_read_beside_its_file() {
             let case = format!("{saved:?} at {base}, open {:?}, order {order}", open.text);
             assert_eq!(k.docs().count(), 1 + usize::from(both), "{case}");
             assert!(k.has_external(key, &import), "{case}");
-            if both {
-                assert!(k.is_described("http://example.org/onto#Pump"), "{case}");
-            }
+            // The names of the import are known.
+            let mut names = import.refs_by_iri.keys();
+            assert!(
+                !both || names.all(|i| k.docs().any(|(_, _, a)| a.refs_by_iri.contains_key(i))),
+                "{case}"
+            );
             k.set(uri, Source::Open, other.clone());
             assert_eq!(k.docs().count(), 1, "{case}");
             k.remove(uri);
