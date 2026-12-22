@@ -1364,6 +1364,64 @@ test("check: an unsupported-syntax .owl that a workspace file imports is an erro
   assert.equal(run(ws, ["check", "--ignore", "unsupported-syntax", "other.owl", "vendor/manchester.owl"]).code, 0)
 })
 
+// The catalog's import IRI is the base of the file's relative IRIs, so the
+// importing file's `o:Pump` is the import's `#Pump`, not the workspace copy's.
+// No file states the import IRI: one that does resolves the import itself,
+// before the catalog.
+const RELATIVE_ONTOLOGIES = {
+  "onto.owl": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+<owl:Ontology rdf:about=""/><owl:Class rdf:ID="Pump"/><owl:Class rdf:ID="Valve"><rdfs:subClassOf rdf:resource="#Pump"/></owl:Class></rdf:RDF>
+`,
+  "onto.owx": `<Ontology xmlns="http://www.w3.org/2002/07/owl#">
+<Declaration><Class IRI="#Pump"/></Declaration><Declaration><Class IRI="#Valve"/></Declaration>
+<SubClassOf><Class IRI="#Valve"/><Class IRI="#Pump"/></SubClassOf></Ontology>
+`,
+  "onto.ttl": `@prefix : <#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<> a owl:Ontology .
+:Pump a owl:Class .
+:Valve a owl:Class ; rdfs:subClassOf :Pump .
+`,
+}
+for (const [name, onto] of Object.entries(RELATIVE_ONTOLOGIES)) {
+  test(`check: a workspace file imported through a catalog is read with its relative IRIs at the import IRI (${name})`, (t) => {
+    const catalog = `<?xml version="1.0"?>
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="http://example.org/onto" uri="${name}"/></catalog>
+`
+    const app = (type) => `@prefix ex: <http://example.org/> .
+@prefix o: <http://example.org/onto#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+ex:app a owl:Ontology ; owl:imports <http://example.org/onto> .
+ex:PlantShape a sh:NodeShape ; sh:targetNode ex:plant ; sh:property [ sh:path ex:has ; sh:class o:Pump ] .
+ex:plant ex:has ex:v1 .
+ex:v1 a ${type} .
+`
+    const ws = workspace(t, { "catalog-v001.xml": catalog, "app.ttl": app("o:Valve"), [name]: onto })
+    const clean = run(ws, ["check", "app.ttl"])
+    assert.equal(clean.code, 0, clean.out + clean.err)
+    assert.doesNotMatch(clean.out, /shacl-violation/)
+    // The shape is checked: a value of another class is still an error.
+    fs.writeFileSync(path.join(ws, "app.ttl"), app("ex:Tank"))
+    const wrong = run(ws, ["check", "app.ttl"])
+    assert.equal(wrong.code, 1, wrong.out + wrong.err)
+    assert.match(wrong.out, /shacl-violation.*is not an instance of o:Pump/)
+  })
+}
+
+test("check: a workspace file imported through a catalog, relative only in its header, is counted once", (t) => {
+  const ws = workspace(t, {
+    "catalog-v001.xml": '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"><uri name="http://example.org/core" uri="core.ttl"/></catalog>',
+    "prefixes.ttl": `${PREFIXES}@prefix owl: <http://www.w3.org/2002/07/owl#> .\n`,
+    "core.ttl": "<> a owl:Ontology .\nex:plant ex:has [ ex:serial 1 ] .\n",
+    "app.ttl": "ex:app a owl:Ontology ; owl:imports <http://example.org/core> .\nex:S a sh:NodeShape ; sh:targetNode ex:plant ; sh:property [ sh:path ex:has ; sh:maxCount 1 ] .\n",
+  })
+  const r = run(ws, ["check"])
+  assert.doesNotMatch(r.out, /shacl-violation|undeclared/, r.out)
+  assert.equal(r.code, 0, r.out + r.err)
+})
+
 test("check: a Functional ontology that a workspace file imports is read: the import resolves through a catalog or a file: IRI, its terms are described, and a broken one loads in part", (t) => {
   const catalog = `<?xml version="1.0"?>
 <catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">

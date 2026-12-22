@@ -6,6 +6,9 @@
 //! analysis has the URI of a workspace source (an import that the resolver
 //! read from a file of the workspace) is held, not read, while that source
 //! is registered: the open buffer wins, else the disk copy, else the import.
+//! The exception is an import that names the file's terms differently (its
+//! relative IRIs, read against the import IRI a catalog maps to the file):
+//! both are read.
 //!
 //! Each source's contribution ([`DocFacts`]) is computed once from its
 //! analysis and kept, so replacing or removing a source subtracts exactly what
@@ -293,7 +296,7 @@ pub struct Knowledge {
     /// analysis.
     externals: FxHashMap<String, Vec<String>>,
     /// The external sources that are not read, by key: a workspace source
-    /// has the URI of each one's analysis.
+    /// has the URI of each one's analysis, and its names.
     held: FxHashMap<String, (Arc<Analysis>, DocFacts)>,
 }
 

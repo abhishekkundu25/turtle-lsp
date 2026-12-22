@@ -14,6 +14,33 @@ use crate::vocab::VOCABS;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
+/// Whether the import `a` and the workspace source `own` of one file name its
+/// terms differently. A catalog reads the file against the import IRI, the
+/// workspace against the file's URL, so a relative IRI in a file with no base
+/// of its own is two names, and other files use the import's. It is one if
+/// `own` has it below its base and `a` below its own: a `<#x>` that is named,
+/// or a `<x>` that is described (a link to another file is not). `<>` alone
+/// does not count: read twice, the terms with one name would count twice.
+fn two_names(a: &Analysis, own: &Analysis) -> bool {
+    let base = |x: &Analysis| x.parsed.document_base.clone().unwrap_or_default();
+    let (from, to) = (base(own), base(a));
+    if from == to {
+        return false;
+    }
+    let document = |b: &str| b.split('#').next().unwrap_or(b).to_string();
+    let folder = |b: &str| b[..b.rfind('/').map_or(0, |i| i + 1)].to_string();
+    let (from, to) = (document(&from), document(&to));
+    let (from_folder, to_folder) = (folder(&from), folder(&to));
+    own.refs_by_iri.keys().any(|i| {
+        if let Some(name) = i.strip_prefix(&*from) {
+            return name.len() > 1 && a.refs_by_iri.contains_key(&*format!("{to}{name}"));
+        }
+        i.strip_prefix(&*from_folder).is_some_and(|name| {
+            own.defs.contains_key(i) && a.defs.contains_key(&*format!("{to_folder}{name}"))
+        })
+    })
+}
+
 impl Knowledge {
     /// Bumped on every change; lets callers tell whether cached results are stale.
     pub(crate) fn generation(&self) -> u64 {
@@ -230,16 +257,29 @@ impl Knowledge {
         facts: DocFacts,
     ) {
         debug_assert!(source != Source::External, "use add_external");
-        if !self.put(Key::Workspace(uri.to_string()), uri, source, a, facts) {
-            return;
-        }
-        // The first source of this file from the workspace: an external
-        // source of the same file is held from now on.
+        self.put(Key::Workspace(uri.to_string()), uri, source, a, facts);
+        // An external source of the same file is held from now on, or read
+        // again when this version has other names than it ([`two_names`]).
         for key in self.externals.get(uri).cloned().unwrap_or_default() {
-            if let Some(s) = self.take(&Key::External(key.clone())) {
-                self.held.insert(key, (s.analysis, s.facts));
+            let k = Key::External(key.clone());
+            if let Some(&id) = self.by_key.get(&k) {
+                if self.holds(&self.slot(id).analysis)
+                    && let Some(s) = self.take(&k)
+                {
+                    self.held.insert(key, (s.analysis, s.facts));
+                }
+            } else if self.held.get(&key).is_some_and(|(a, _)| !self.holds(a))
+                && let Some((a, facts)) = self.held.remove(&key)
+            {
+                self.put(k, &key, Source::External, a, facts);
             }
         }
+    }
+
+    /// Whether the external source `a` is held, not read: a workspace source
+    /// has its URI, and the same names for what the file says.
+    fn holds(&self, a: &Analysis) -> bool {
+        self.get(&a.uri).is_some_and(|own| !two_names(a, own))
     }
 
     pub fn remove(&mut self, uri: &str) {
@@ -257,7 +297,8 @@ impl Knowledge {
     /// Add or replace a read-only source (e.g. an imported ontology) under
     /// `key`. Its facts count; it is never diagnosed, renamed or listed as a
     /// workspace symbol. While a workspace source has the URI of its
-    /// analysis, it is held and not read.
+    /// analysis, it is held and not read, unless the two name the file's
+    /// terms differently ([`two_names`]).
     pub(crate) fn add_external(&mut self, key: &str, a: Arc<Analysis>) {
         if !self.has_external(key, &a) {
             let facts = DocFacts::new(&a);
@@ -275,7 +316,7 @@ impl Knowledge {
         let listed = self.externals.entry(a.uri.clone()).or_default();
         listed.push(key.to_string());
         let k = Key::External(key.to_string());
-        if self.by_key.contains_key(&Key::Workspace(a.uri.clone())) {
+        if self.holds(&a) {
             self.take(&k);
             self.held.insert(key.to_string(), (a, facts));
         } else {
@@ -346,15 +387,8 @@ impl Knowledge {
         })
     }
 
-    /// Register `a` under `key`. Whether the key is new.
-    fn put(
-        &mut self,
-        key: Key,
-        uri: &str,
-        source: Source,
-        a: Arc<Analysis>,
-        mut facts: DocFacts,
-    ) -> bool {
+    /// Register `a` under `key`.
+    fn put(&mut self, key: Key, uri: &str, source: Source, a: Arc<Analysis>, mut facts: DocFacts) {
         if source == Source::External {
             facts.drop_curation();
         }
@@ -366,19 +400,18 @@ impl Knowledge {
         };
         // A new version keeps its source's id, so that what both versions
         // give (nearly all of it, on a keystroke) is left as it is.
-        let (id, new) = match self.by_key.get(&key) {
-            Some(&id) => (id, false),
+        let id = match self.by_key.get(&key) {
+            Some(&id) => id,
             None => {
                 let id = self.free.pop().unwrap_or_else(|| {
                     self.slots.push(None);
                     (self.slots.len() - 1) as DocId
                 });
                 self.by_key.insert(key, id);
-                (id, true)
+                id
             }
         };
         self.change(id, Some(slot));
-        new
     }
 
     /// Remove the source under `key`: what it was.

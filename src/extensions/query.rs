@@ -111,9 +111,8 @@ impl From<Rules> for Reasoning {
 
 /// The documents a query reads: the workspace documents (the knowledge
 /// index's sources that are not external) that `keep` accepts, and with
-/// `rules` on, the external imports. The index reads an import that is a
-/// workspace document once, as that document: the editor's text, not the
-/// file's.
+/// `rules` on, the external imports. An import that is a workspace document
+/// is read once, as that document: the editor's text, not the file's.
 pub(super) fn sources(
     k: &crate::knowledge::Knowledge,
     rules: Reasoning,
@@ -121,7 +120,8 @@ pub(super) fn sources(
 ) -> Vec<Arc<Analysis>> {
     k.sources()
         .filter(|&(_, source, a)| match source {
-            Source::External => rules != Reasoning::Off,
+            // The index holds one only while it uses the document's names.
+            Source::External => rules != Reasoning::Off && k.get(&a.uri).is_none(),
             Source::Open | Source::Disk => keep(a),
         })
         .map(|(_, _, a)| a.clone())
