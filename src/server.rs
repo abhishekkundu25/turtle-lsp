@@ -365,7 +365,7 @@ impl Server {
         let contexts = use_network(&mut ws, settings.imports_network, spawn);
 
         let code_actions = caps.code_action_literals;
-        let result = wire::encode(&Initialized::new(capabilities(
+        let result = serde_json::to_string(&Initialized::new(capabilities(
             enc,
             pull,
             dynamic,
@@ -606,7 +606,7 @@ pub(crate) fn cancelled(id: RequestId) -> Response {
 }
 
 pub(crate) fn json(result: &impl serde::Serialize) -> Result<String, (ErrorCode, String)> {
-    wire::encode(result).map_err(|e| (ErrorCode::InternalError, e.to_string()))
+    serde_json::to_string(result).map_err(|e| (ErrorCode::InternalError, e.to_string()))
 }
 
 /// The `initialize` result: lsp-types 0.97 has no field for

@@ -8,14 +8,14 @@
 //! a body that is still no message is answered with an error
 //! ([`Out::Rejected`]).
 //!
-//! A request's result goes out as JSON text ([`encode`]), never as a
-//! `serde_json::Value`: a large answer (25,000 document symbols are 5.5 MB
-//! of JSON) would otherwise exist three times at once, as the Rust values,
-//! the `Value` tree and the text, and the allocator keeps the pages of the
-//! largest answer seen. The bytes are the ones lsp-server's
-//! `Message::write` writes for the same `Response`: [`encode`] orders
-//! object members as `serde_json::Map` does, and [`Out::write`] frames the
-//! text as `Message::write` does.
+//! A request's result goes out as the JSON text serde_json writes for it,
+//! never as a `serde_json::Value`: a large answer (25,000 document symbols
+//! are 5.5 MB of JSON) would otherwise exist three times at once, as the
+//! Rust values, the `Value` tree and the text, and the allocator keeps the
+//! pages of the largest answer seen. [`Out::write`] frames the text as
+//! lsp-server's `Message::write` frames a `Response`. An object's members
+//! come in the order its type gives them, and those of a hash map (the files
+//! of a rename) in any order.
 //!
 //! What the server sends goes through one channel to one writer thread, in
 //! the order sent, so a response never passes a notification sent before
@@ -25,10 +25,8 @@
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lsp_server::{ErrorCode, Message, RequestId, Response};
-use serde::Serialize;
-use serde::ser::{self, Serializer};
-use serde_json::{Result, Value};
-use std::borrow::Cow;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, BufRead, Read as _, Write};
 
@@ -36,7 +34,7 @@ use std::io::{self, BufRead, Read as _, Write};
 #[derive(Debug)]
 pub(crate) enum Out {
     Message(Message),
-    /// The answer to request `id`: its result, as JSON text ([`encode`]).
+    /// The answer to request `id`: its result, as JSON text.
     Result {
         id: RequestId,
         json: String,
@@ -73,7 +71,7 @@ impl Out {
     }
 
     /// Write this as one LSP frame, byte for byte as `Message::write` writes
-    /// the same message: `{"jsonrpc":"2.0","id":…,"result":…}`.
+    /// a message with the same body: `{"jsonrpc":"2.0","id":…,"result":…}`.
     #[cfg(not(target_arch = "wasm32"))]
     fn write(&self, w: &mut impl Write) -> io::Result<()> {
         match self {
@@ -171,7 +169,7 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 /// message. A lone surrogate escape is repaired first, and only after the
 /// body failed to decode, so a good body is read once.
 #[cfg(not(target_arch = "wasm32"))]
-fn decode(mut body: Vec<u8>) -> std::result::Result<Message, Out> {
+fn decode(mut body: Vec<u8>) -> Result<Message, Out> {
     let mut failed = match serde_json::from_slice(&body) {
         Ok(msg) => return Ok(msg),
         Err(e) => e,
@@ -309,7 +307,7 @@ fn disconnected() -> Error {
 pub(super) fn initialize_start(
     out: &Sender<Out>,
     inbox: &Receiver<Message>,
-) -> std::result::Result<(RequestId, Value), Error> {
+) -> Result<(RequestId, Value), Error> {
     loop {
         match inbox.recv().map_err(|_| disconnected())? {
             Message::Request(req) if req.method == "initialize" => return Ok((req.id, req.params)),
@@ -326,7 +324,7 @@ fn not_initialized(
     out: &Sender<Out>,
     req: &lsp_server::Request,
     expected: &str,
-) -> std::result::Result<(), Error> {
+) -> Result<(), Error> {
     let resp = Response::new_err(
         req.id.clone(),
         ErrorCode::ServerNotInitialized as i32,
@@ -346,7 +344,7 @@ pub(super) fn initialize_finish(
     inbox: &Receiver<Message>,
     id: RequestId,
     result: String,
-) -> std::result::Result<(), Error> {
+) -> Result<(), Error> {
     out.send(Out::Result { id, json: result })?;
     loop {
         match inbox.recv().map_err(|_| disconnected())? {
@@ -358,385 +356,13 @@ pub(super) fn initialize_finish(
     }
 }
 
-/// `value` as JSON text: the text `serde_json::to_string` writes for
-/// `serde_json::to_value(value)`, without building the `Value`. serde_json
-/// is built without `preserve_order`, so a `Value` object is a `BTreeMap`:
-/// its members come out sorted by key, and of a key given twice the last
-/// value is kept. Here only an object's members wait, as text, to be
-/// sorted; arrays are written as they come. Numbers whose `Value` writes
-/// differently from the number itself (`f32`, `i128`, `u128`) go through
-/// their `Value`.
-pub(super) fn encode<T: ?Sized + Serialize>(value: &T) -> Result<String> {
-    let mut out = Vec::new();
-    value.serialize(Canonical(&mut out))?;
-    // serde_json writes UTF-8 only.
-    String::from_utf8(out).map_err(ser::Error::custom)
-}
-
-/// Writes one value as its `Value` would be written.
-struct Canonical<'a>(&'a mut Vec<u8>);
-
-impl<'a> Canonical<'a> {
-    /// As serde_json writes `v`, which is how its `Value` writes too.
-    fn plain<T: ?Sized + Serialize>(self, v: &T) -> Result<()> {
-        serde_json::to_writer(&mut *self.0, v)
-    }
-
-    /// Through `v`'s `Value`.
-    fn via_value<T: Serialize>(self, v: T) -> Result<()> {
-        serde_json::to_writer(&mut *self.0, &serde_json::to_value(v)?)
-    }
-
-    /// `{"variant":`, the start of an externally tagged variant.
-    fn variant(self, variant: &str) -> Result<&'a mut Vec<u8>> {
-        self.0.push(b'{');
-        serde_json::to_writer(&mut *self.0, variant)?;
-        self.0.push(b':');
-        Ok(self.0)
-    }
-}
-
-impl<'a> Serializer for Canonical<'a> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    type SerializeSeq = Array<'a>;
-    type SerializeTuple = Array<'a>;
-    type SerializeTupleStruct = Array<'a>;
-    type SerializeTupleVariant = Array<'a>;
-    type SerializeMap = Object<'a>;
-    type SerializeStruct = Object<'a>;
-    type SerializeStructVariant = Object<'a>;
-
-    fn serialize_bool(self, v: bool) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_i8(self, v: i8) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_i16(self, v: i16) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_i32(self, v: i32) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_i64(self, v: i64) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_i128(self, v: i128) -> Result<()> {
-        self.via_value(v)
-    }
-    fn serialize_u8(self, v: u8) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_u16(self, v: u16) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_u32(self, v: u32) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_u64(self, v: u64) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_u128(self, v: u128) -> Result<()> {
-        self.via_value(v)
-    }
-    // Its `Value` holds it as an f64.
-    fn serialize_f32(self, v: f32) -> Result<()> {
-        self.via_value(v)
-    }
-    fn serialize_f64(self, v: f64) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_char(self, v: char) -> Result<()> {
-        self.plain(&v)
-    }
-    fn serialize_str(self, v: &str) -> Result<()> {
-        self.plain(v)
-    }
-    fn serialize_bytes(self, v: &[u8]) -> Result<()> {
-        self.plain(v)
-    }
-    fn serialize_none(self) -> Result<()> {
-        self.serialize_unit()
-    }
-    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<()> {
-        value.serialize(self)
-    }
-    fn serialize_unit(self) -> Result<()> {
-        self.0.extend_from_slice(b"null");
-        Ok(())
-    }
-    fn serialize_unit_struct(self, _name: &'static str) -> Result<()> {
-        self.serialize_unit()
-    }
-    fn serialize_unit_variant(
-        self,
-        _name: &'static str,
-        _index: u32,
-        variant: &'static str,
-    ) -> Result<()> {
-        self.plain(variant)
-    }
-    fn serialize_newtype_struct<T: ?Sized + Serialize>(
-        self,
-        _name: &'static str,
-        value: &T,
-    ) -> Result<()> {
-        value.serialize(self)
-    }
-    fn serialize_newtype_variant<T: ?Sized + Serialize>(
-        self,
-        _name: &'static str,
-        _index: u32,
-        variant: &'static str,
-        value: &T,
-    ) -> Result<()> {
-        let out = self.variant(variant)?;
-        value.serialize(Canonical(&mut *out))?;
-        out.push(b'}');
-        Ok(())
-    }
-    fn serialize_seq(self, _len: Option<usize>) -> Result<Array<'a>> {
-        Ok(Array::new(self.0, "]"))
-    }
-    fn serialize_tuple(self, len: usize) -> Result<Array<'a>> {
-        self.serialize_seq(Some(len))
-    }
-    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<Array<'a>> {
-        self.serialize_seq(Some(len))
-    }
-    fn serialize_tuple_variant(
-        self,
-        _name: &'static str,
-        _index: u32,
-        variant: &'static str,
-        _len: usize,
-    ) -> Result<Array<'a>> {
-        Ok(Array::new(self.variant(variant)?, "]}"))
-    }
-    fn serialize_map(self, _len: Option<usize>) -> Result<Object<'a>> {
-        Ok(Object::new(self.0, "}"))
-    }
-    fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Object<'a>> {
-        self.serialize_map(Some(len))
-    }
-    fn serialize_struct_variant(
-        self,
-        _name: &'static str,
-        _index: u32,
-        variant: &'static str,
-        _len: usize,
-    ) -> Result<Object<'a>> {
-        Ok(Object::new(self.variant(variant)?, "}}"))
-    }
-}
-
-/// An array, written element by element.
-struct Array<'a> {
-    out: &'a mut Vec<u8>,
-    empty: bool,
-    close: &'static str,
-}
-
-impl<'a> Array<'a> {
-    fn new(out: &'a mut Vec<u8>, close: &'static str) -> Array<'a> {
-        out.push(b'[');
-        Array {
-            out,
-            empty: true,
-            close,
-        }
-    }
-
-    fn element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        if !std::mem::take(&mut self.empty) {
-            self.out.push(b',');
-        }
-        value.serialize(Canonical(&mut *self.out))
-    }
-
-    fn close(self) -> Result<()> {
-        self.out.extend_from_slice(self.close.as_bytes());
-        Ok(())
-    }
-}
-
-impl ser::SerializeSeq for Array<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        self.element(value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-impl ser::SerializeTuple for Array<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        self.element(value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-impl ser::SerializeTupleStruct for Array<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        self.element(value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-impl ser::SerializeTupleVariant for Array<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        self.element(value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-/// An object: its members are kept as text until it ends, then written
-/// sorted by key.
-struct Object<'a> {
-    out: &'a mut Vec<u8>,
-    /// Each member's key, and where its value is in `values`.
-    members: Vec<(Cow<'static, str>, std::ops::Range<usize>)>,
-    values: Vec<u8>,
-    /// The key given to `serialize_key`, for the next `serialize_value`.
-    key: Option<String>,
-    close: &'static str,
-}
-
-impl<'a> Object<'a> {
-    fn new(out: &'a mut Vec<u8>, close: &'static str) -> Object<'a> {
-        out.push(b'{');
-        Object {
-            out,
-            members: Vec::new(),
-            values: Vec::new(),
-            key: None,
-            close,
-        }
-    }
-
-    fn member<T: ?Sized + Serialize>(&mut self, key: Cow<'static, str>, value: &T) -> Result<()> {
-        let start = self.values.len();
-        value.serialize(Canonical(&mut self.values))?;
-        self.members.push((key, start..self.values.len()));
-        Ok(())
-    }
-
-    fn close(mut self) -> Result<()> {
-        // Stable: of a key given twice, the later value sorts after.
-        self.members.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut empty = true;
-        for (i, (key, value)) in self.members.iter().enumerate() {
-            if self.members.get(i + 1).is_some_and(|next| next.0 == *key) {
-                // A later value replaces it, as in a map.
-                continue;
-            }
-            if !std::mem::take(&mut empty) {
-                self.out.push(b',');
-            }
-            serde_json::to_writer(&mut *self.out, key.as_ref())?;
-            self.out.push(b':');
-            self.out.extend_from_slice(&self.values[value.clone()]);
-        }
-        self.out.extend_from_slice(self.close.as_bytes());
-        Ok(())
-    }
-}
-
-/// The text `key` takes as an object key: what serde_json's `Value` makes
-/// of it (a string as itself, a number or a bool as its text, anything
-/// else an error).
-fn map_key<K: ?Sized + Serialize>(key: &K) -> Result<String> {
-    struct OneKey<'k, K: ?Sized>(&'k K);
-    impl<K: ?Sized + Serialize> Serialize for OneKey<'_, K> {
-        fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-            use ser::SerializeMap as _;
-            let mut map = s.serialize_map(Some(1))?;
-            map.serialize_entry(self.0, &())?;
-            map.end()
-        }
-    }
-    match serde_json::to_value(OneKey(key))? {
-        Value::Object(map) => map
-            .into_iter()
-            .next()
-            .map(|(k, _)| k)
-            .ok_or_else(|| ser::Error::custom("no key")),
-        _ => Err(ser::Error::custom("no key")),
-    }
-}
-
-impl ser::SerializeMap for Object<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<()> {
-        self.key = Some(map_key(key)?);
-        Ok(())
-    }
-    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<()> {
-        // A bug in the caller, as serde_json's own map says.
-        let key = self
-            .key
-            .take()
-            .expect("serialize_value called before serialize_key");
-        self.member(Cow::Owned(key), value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-impl ser::SerializeStruct for Object<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_field<T: ?Sized + Serialize>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<()> {
-        self.member(Cow::Borrowed(key), value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
-impl ser::SerializeStructVariant for Object<'_> {
-    type Ok = ();
-    type Error = serde_json::Error;
-    fn serialize_field<T: ?Sized + Serialize>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<()> {
-        self.member(Cow::Borrowed(key), value)
-    }
-    fn end(self) -> Result<()> {
-        self.close()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use lsp_server::{Notification, Request};
-    use lsp_types::*;
+    use lsp_types::Hover;
+    use serde::Serialize;
     use serde_json::json;
-    use std::collections::{BTreeMap, HashMap};
 
     /// The frame lsp-server writes for the response to `id` with `result`.
     fn lsp_server_frame(id: &RequestId, result: &impl Serialize) -> Vec<u8> {
@@ -751,7 +377,7 @@ mod tests {
         let mut w = Vec::new();
         Out::Result {
             id: id.clone(),
-            json: encode(result).unwrap(),
+            json: serde_json::to_string(result).unwrap(),
         }
         .write(&mut w)
         .unwrap();
@@ -771,31 +397,6 @@ mod tests {
         }
     }
 
-    fn pos(line: u32, character: u32) -> Position {
-        Position { line, character }
-    }
-
-    fn range(a: u32, b: u32) -> Range {
-        Range {
-            start: pos(a, 1),
-            end: pos(b, 2),
-        }
-    }
-
-    #[allow(deprecated)]
-    fn symbol(name: &str, children: Option<Vec<DocumentSymbol>>) -> DocumentSymbol {
-        DocumentSymbol {
-            name: name.into(),
-            detail: Some("ex:Thing \u{2014} \"quoted\"\n\ttab \\ \u{1}".into()),
-            kind: SymbolKind::CLASS,
-            tags: None,
-            deprecated: None,
-            range: range(1, 4),
-            selection_range: range(1, 1),
-            children,
-        }
-    }
-
     #[test]
     fn a_result_frame_is_the_bytes_lsp_server_writes() {
         same_frame(&Value::Null);
@@ -803,104 +404,6 @@ mod tests {
         same_frame(&Option::<Hover>::None);
         same_frame(&"cancelled: a newer run replaced it");
         same_frame(&json!({"b": [1, -2, 2.5, 1e300, true, null], "a": {"z": "", "y": {}}, "": []}));
-        let nested = vec![
-            symbol(
-                "ex:A",
-                Some(vec![symbol("ex:p", None), symbol("ex:q", Some(vec![]))]),
-            ),
-            symbol("ex:B", None),
-        ];
-        same_frame(&Some(DocumentSymbolResponse::Nested(nested)));
-        let edits = vec![TextEdit {
-            range: range(0, 9),
-            new_text: "@prefix ex: <http://e.org/> .\n".into(),
-        }];
-        let mut changes = HashMap::new();
-        for u in ["file:///w/b.ttl", "file:///w/a.ttl", "file:///w/%C3%A9.ttl"] {
-            changes.insert(u.parse::<Uri>().unwrap(), edits.clone());
-        }
-        same_frame(&WorkspaceEdit {
-            changes: Some(changes),
-            ..Default::default()
-        });
-        let report: DocumentDiagnosticReportResult =
-            DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
-                related_documents: None,
-                full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                    result_id: Some("3:1:0".into()),
-                    items: vec![Diagnostic {
-                        range: range(2, 2),
-                        severity: Some(DiagnosticSeverity::WARNING),
-                        code: Some(NumberOrString::String("undeclared-prefix".into())),
-                        source: Some("turtle".into()),
-                        message: "Prefix `ex:` is not declared".into(),
-                        data: Some(json!({"prefix": "ex", "iri": "http://e.org/"})),
-                        ..Default::default()
-                    }],
-                },
-            })
-            .into();
-        same_frame(&report);
-        same_frame(&CompletionResponse::List(CompletionList {
-            is_incomplete: true,
-            items: vec![CompletionItem {
-                label: "ex:Thing".into(),
-                kind: Some(CompletionItemKind::CLASS),
-                sort_text: Some("0001".into()),
-                data: Some(json!({"uri": "file:///w/a.ttl", "n": 3})),
-                ..Default::default()
-            }],
-        }));
-        same_frame(&SemanticTokensResult::Tokens(SemanticTokens {
-            result_id: None,
-            data: vec![SemanticToken {
-                delta_line: 1,
-                delta_start: 2,
-                length: 3,
-                token_type: 4,
-                token_modifiers_bitset: 5,
-            }],
-        }));
-        // Numbers a `Value` holds otherwise, keys that are not strings, and
-        // the shapes of enum variants.
-        #[derive(Serialize)]
-        enum E {
-            Unit,
-            New(u8),
-            Tuple(i8, f32),
-            Struct { z: u8, a: u8 },
-        }
-        let mut keys = BTreeMap::new();
-        keys.insert(10, "ten");
-        keys.insert(9, "nine");
-        same_frame(&(
-            0.1f32,
-            f32::NAN,
-            f64::INFINITY,
-            -0.0f64,
-            u64::MAX,
-            i64::MIN,
-            7i128,
-            'é',
-            keys,
-            [
-                E::Unit,
-                E::New(1),
-                E::Tuple(-1, 0.5),
-                E::Struct { z: 1, a: 2 },
-            ],
-        ));
-        // A key given twice keeps its last value, as a `Value` map does.
-        #[derive(Serialize)]
-        struct Twice {
-            b: u8,
-            #[serde(flatten)]
-            more: BTreeMap<&'static str, u8>,
-        }
-        same_frame(&Twice {
-            b: 1,
-            more: [("b", 2), ("a", 3)].into_iter().collect(),
-        });
     }
 
     #[test]
@@ -909,7 +412,7 @@ mod tests {
         let result = json!({"b": 1, "a": [1.5, "x"]});
         let back = Out::Result {
             id: id.clone(),
-            json: encode(&result).unwrap(),
+            json: serde_json::to_string(&result).unwrap(),
         }
         .into_message();
         match back {
