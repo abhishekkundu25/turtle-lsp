@@ -951,12 +951,16 @@ fn every_described_or_typed_subject_counts_as_a_subject() {
     // The subjects are read from the curation summaries, which cover
     // these: a lookup by subject must find each.
     let none = Arc::new(PrefixMap::default());
-    for (i, text) in fixtures().iter().enumerate() {
-        let a = analysis(&format!("file:///f{i}.ttl"), text, &none);
+    // ex:b, of which a nested node gives a definition only, is described.
+    let nested = r#"{"@id": "http://ex.org/a", "http://ex.org/p": {"@id": "http://ex.org/b",
+          "http://www.w3.org/2004/02/skos/core#definition": "A thing."}}"#;
+    let turtle = (fixtures().into_iter().enumerate()).map(|(i, t)| (format!("f{i}.ttl"), t));
+    for (i, text) in turtle.chain([("nested.jsonld".into(), nested.into())]) {
+        let a = analysis(&format!("file:///{i}"), &text, &none);
         let f = DocFacts::new(&a);
         let has = |iri: &Iri| {
             f.subjects
-                .binary_search_by_key(&iri.id(), |c| c.0.id())
+                .binary_search_by_key(&iri.id(), |c| c.id())
                 .is_ok()
         };
         for iri in a.defs.keys().chain(a.types.keys()).chain(a.supers.keys()) {
@@ -987,21 +991,13 @@ type IriRead = (bool, bool, bool, bool, TermState);
 fn items(fs: &[&DocFacts]) -> Changes {
     let (mut iris, mut texts, mut names) = (Vec::new(), Vec::new(), Vec::new());
     for f in fs {
-        let counted = [
-            &f.subjects,
-            &f.objects,
-            &f.refs,
-            &f.defs,
-            &f.terms,
-            &f.defined,
-        ];
-        iris.extend(counted.into_iter().flatten().map(|c| c.0));
-        iris.extend(f.deprecated.iter().map(|d| d.0));
+        let lists = [&f.subjects, &f.objects, &f.refs, &f.defs];
+        iris.extend(lists.into_iter().flatten().copied());
         iris.extend(f.curated.iter().map(|c| c.0));
         for index in Index::ALL {
             texts.extend(index.of(f).iter().map(|k| (index.text(), k.key)));
         }
-        names.extend(f.bindings.iter().map(|b| b.0.0));
+        names.extend(f.bindings.iter().map(|b| b.0));
     }
     let mut namespaces: Vec<Iri> = iris
         .iter()
@@ -1168,6 +1164,98 @@ fn labelled_folds_case_and_trims_and_keeps_languages_apart() {
         names(k.labelled("Pump", Some("en"))),
         ["ex:A", "ex:B", "ex:E"]
     );
+}
+
+#[test]
+fn a_subject_without_a_statement_is_no_description() {
+    // Of ex:defined and ex:gone the document says one curation fact each,
+    // as of the names of two statements: they are the subject of a triple,
+    // and of no top-level statement, type or link.
+    let body = "ex:a ex:p ex:o ~ ex:defined {| skos:definition \"A thing.\" |} ,\n\
+         ex:q ~ ex:gone {| owl:deprecated true |} .\n";
+    let mut k = Knowledge::default();
+    put_ttl(&mut k, "a", body);
+    let mut external = Knowledge::default();
+    let a = k.get("file:///a.ttl").unwrap().clone();
+    assert!(a.parsed.errors.is_empty(), "{:?}", a.parsed.errors);
+    external.add_external("import:a", a);
+    for (k, workspace) in [(&k, true), (&external, false)] {
+        for (iri, comment) in [
+            ("http://ex.org/defined", Some("A thing.")),
+            ("http://ex.org/gone", None),
+        ] {
+            assert!(k.descriptions(iri).is_empty(), "{iri}");
+            assert!(!k.is_described(iri) && !k.is_term(iri), "{iri}");
+            for found in [
+                k.types(iri),
+                k.supers(iri),
+                k.super_properties(iri),
+                k.domains(iri),
+                k.ranges(iri),
+            ] {
+                assert!(found.is_empty(), "{iri}: {found:?}");
+            }
+            assert!(!k.in_property_hierarchy(iri) && !k.in_class_hierarchy(iri));
+            assert_eq!((k.label(iri), k.comment(iri)), (None, comment), "{iri}");
+            assert_eq!(k.term_kind(iri), 0, "{iri}");
+            assert_eq!(k.term_state(Iri::intern(iri)), TermState::default());
+            let gone = workspace && iri.ends_with("gone");
+            assert_eq!(k.deprecated_here(iri), gone, "{iri}");
+        }
+        assert!(k.described_terms().eq([Iri::intern("http://ex.org/a")]));
+    }
+    // Of the two, only the deprecation is a change for other documents.
+    let iris = |k: &Knowledge| names(k.changes().iris.clone());
+    assert_eq!(iris(&k), ["ex:a", "ex:gone"]);
+    k.remove("file:///a.ttl");
+    assert_eq!(iris(&k), ["ex:a", "ex:gone"]);
+    assert!(k.snapshot().is_empty(), "{:?}", k.snapshot());
+}
+
+/// Every step of one IRI's curation facts in one source, beside every set
+/// of them in another: the change set names the IRI exactly when an answer
+/// about it moved, and the totals follow.
+#[test]
+fn each_step_of_the_curation_facts_is_named_when_an_answer_moves() {
+    const FACTS: [&str; 5] = [
+        "a owl:Class",
+        "skos:definition \"A thing.\"",
+        "owl:deprecated true",
+        "owl:deprecated false",
+        "a owl:Ontology",
+    ];
+    let none = Arc::new(PrefixMap::default());
+    let document = |name: &str, set: usize| {
+        let facts = FACTS.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1);
+        // Always described, so that only the facts move.
+        let body = facts.fold(String::from("ex:I ex:p ex:o"), |b, (_, f)| b + " ; " + f);
+        let text = format!("{CURATION_HEADER}{body} .\n");
+        analysis(&format!("file:///{name}.ttl"), &text, &none)
+    };
+    let versions = |name: &str| (0..32).map(|s| document(name, s)).collect::<Vec<_>>();
+    let (own, others) = (versions("a"), versions("b"));
+    let iri = Iri::intern("http://ex.org/I");
+    let item = Changes {
+        iris: vec![iri],
+        ..Changes::default()
+    };
+    for (o, other) in others.iter().enumerate() {
+        let mut k = Knowledge::default();
+        k.set("file:///b.ttl", Source::Disk, other.clone());
+        for (was, now) in (0..32).flat_map(|w| (0..32).map(move |n| (w, n))) {
+            if was == now {
+                continue;
+            }
+            k.set("file:///a.ttl", Source::Disk, own[was].clone());
+            let before = read(&k, &item);
+            k.set("file:///a.ttl", Source::Disk, own[now].clone());
+            let after = read(&k, &item);
+            let at = format!("{was:05b} to {now:05b} beside {o:05b}");
+            assert_eq!(k.changes().iris, moved(&before.iris, &after.iris), "{at}");
+            assert_eq!(k.terms, u32::from(k.is_term(&iri)), "{at}");
+            assert_eq!(k.deprecations, u32::from(k.deprecated_here(&iri)), "{at}");
+        }
+    }
 }
 
 #[test]
