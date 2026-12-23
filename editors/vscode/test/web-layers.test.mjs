@@ -58,8 +58,8 @@ test("an edit goes through as the client sent it, under the server's next versio
   editorOpen(l, DISK, 7)
   const changes = [{ range: { start: { line: 1, character: 13 }, end: { line: 1, character: 14 } }, text: "c" }]
   assert.deepEqual(l.didChange(A, 8, changes), [{ method: "textDocument/didChange", params: { textDocument: { uri: A, version: 3 }, contentChanges: changes } }])
-  // The edit is kept: closing puts the disk text back, so the server's text was EDITED.
-  assert.deepEqual(l.didClose(A), [whole(A, 4, DISK)])
+  // The server's text is EDITED now: closing puts the disk text back.
+  assert.deepEqual(l.didClose(A, EDITED), [whole(A, 4, DISK)])
 })
 
 test("a change to a document the editor does not have is ignored", () => {
@@ -70,21 +70,28 @@ test("closing a file with disk text changes it back to the disk text instead of 
   const l = new Layers()
   l.diskChanged(A, DISK)
   editorOpen(l)
-  assert.deepEqual(l.didClose(A), [whole(A, 3, DISK)])
+  assert.deepEqual(l.didClose(A, EDITED), [whole(A, 3, DISK)])
 })
 
 test("closing a file whose text is the disk text sends nothing", () => {
   const l = new Layers()
   l.diskChanged(A, DISK)
   editorOpen(l, DISK)
-  assert.deepEqual(l.didClose(A), [])
+  assert.deepEqual(l.didClose(A, DISK), [])
+})
+
+test("closing a file the server has no text for (a crash dropped it) sends its disk text", () => {
+  const l = new Layers()
+  l.diskChanged(A, DISK)
+  editorOpen(l)
+  assert.deepEqual(l.didClose(A, undefined), [whole(A, 3, DISK)])
 })
 
 test("closing a document with no disk text closes it", () => {
   const l = new Layers()
   editorOpen(l)
-  assert.deepEqual(l.didClose(A), [closed(A)])
-  assert.deepEqual(l.didClose(A), [], "a second close sends nothing")
+  assert.deepEqual(l.didClose(A, EDITED), [closed(A)])
+  assert.deepEqual(l.didClose(A, undefined), [], "a second close sends nothing")
 })
 
 test("a disk change while the editor has the file changes nothing until it closes", () => {
@@ -92,7 +99,7 @@ test("a disk change while the editor has the file changes nothing until it close
   l.diskChanged(A, DISK)
   editorOpen(l)
   assert.deepEqual(l.diskChanged(A, "# saved elsewhere\n"), [])
-  assert.deepEqual(l.didClose(A), [whole(A, 3, "# saved elsewhere\n")])
+  assert.deepEqual(l.didClose(A, EDITED), [whole(A, 3, "# saved elsewhere\n")])
 })
 
 test("a disk change to a closed file is a full-text change; the same text again is nothing", () => {
@@ -107,7 +114,7 @@ test("a file deleted while the editor has it stays; closing it later closes it",
   l.diskChanged(A, DISK)
   editorOpen(l)
   assert.deepEqual(l.diskDeleted(A), [])
-  assert.deepEqual(l.didClose(A), [closed(A)])
+  assert.deepEqual(l.didClose(A, EDITED), [closed(A)])
 })
 
 test("a file deleted while closed is closed; deleting it again sends nothing", () => {
@@ -120,39 +127,31 @@ test("a file deleted while closed is closed; deleting it again sends nothing", (
 test("versions rise per URI across closes and reopens", () => {
   const l = new Layers()
   assert.deepEqual(editorOpen(l), [opened(A, 1, EDITED, "turtle")])
-  l.didClose(A)
+  l.didClose(A, EDITED)
   assert.deepEqual(editorOpen(l), [opened(A, 2, EDITED, "turtle")])
   assert.deepEqual(l.diskChanged("vscode-test-web://mount/b.ttl", DISK), [opened("vscode-test-web://mount/b.ttl", 1, DISK)])
 })
 
-test("a restart replays the union, the editor's text winning", () => {
+test("a new client session forgets the editor's documents: the replay is the disk", () => {
   const l = new Layers()
   const B = "vscode-test-web://mount/b.ttl"
-  const U = "untitled:Untitled-1"
   l.diskChanged(A, DISK)
   l.diskChanged(B, DISK)
   editorOpen(l)
-  l.didOpen({ uri: U, languageId: "turtle", version: 1, text: "ex:u ex:p ex:o ." })
-  assert.deepEqual(l.replay(), [opened(A, 3, EDITED, "turtle"), opened(B, 2, DISK), opened(U, 2, "ex:u ex:p ex:o .", "turtle")])
+  l.didOpen({ uri: "untitled:Untitled-1", languageId: "turtle", version: 1, text: "ex:u ex:p ex:o ." })
+  l.forgetEditor()
+  assert.deepEqual(l.replay(), [opened(A, 3, DISK), opened(B, 2, DISK)])
   // Replaying again converges on the same documents.
-  assert.deepEqual(
-    l.replay().map((m) => [m.params.textDocument.uri, m.params.textDocument.text]),
-    [
-      [A, EDITED],
-      [B, DISK],
-      [U, "ex:u ex:p ex:o ."],
-    ],
-  )
+  assert.deepEqual(l.replay(), [opened(A, 4, DISK), opened(B, 3, DISK)])
+  // The client opens it again: over disk, a change.
+  assert.deepEqual(editorOpen(l), [whole(A, 5, EDITED)])
 })
 
-test("a new client session forgets the editor's documents: the replay is the disk", () => {
-  const l = new Layers()
-  l.diskChanged(A, DISK)
-  editorOpen(l)
-  l.forgetEditor()
-  assert.deepEqual(l.replay(), [opened(A, 3, DISK)])
-  // The client opens it again: over disk, a change.
-  assert.deepEqual(editorOpen(l), [whole(A, 4, EDITED)])
+test("an answer's list of numbers (semantic tokens) is passed on as it is", () => {
+  const answer = { resultId: "1", data: [0, 0, 7, 2, 0] }
+  const out = new Layers().forClient(answer)
+  assert.deepEqual(out, answer)
+  assert.equal(out.data, answer.data)
 })
 
 test("an edit computed by the server carries the client's version for the server version it was computed for", () => {
@@ -186,7 +185,7 @@ test("an edit computed for an older text, or for a file that changed or went sin
   l.diskDeleted(B)
   assert.throws(() => l.forClient(edit(B, 2)), stale) // the file is gone
   // The client closes A: the texts are equal, so nothing is sent and the server's v3 is the disk text.
-  l.didClose(A)
+  l.didClose(A, DISK)
   assert.deepEqual(l.forClient(edit(A, 3)), edit(A, null))
   assert.throws(() => l.forClient(edit(A, 4)), stale)
 })

@@ -326,6 +326,57 @@ test("a definition in a file only on disk, and closing a file keeps it found", {
   assert.ok(!JSON.stringify(gone.result ?? null).includes(DEFS), JSON.stringify(gone))
 })
 
+for (const queued of [false, true]) {
+  test(`closing a file edited in the editor goes back to its disk text, and sends nothing when an edit made it that, ${queued ? "all in one batch" : "message by message"}`, { skip }, async () => {
+    const real = await createEngine(bytes)
+    const sent = []
+    const engine = {
+      call(op, payload) {
+        if (op === "lsp") sent.push(...payload.messages)
+        return real.call(op, payload)
+      },
+    }
+    const c = await client({ engine })
+    await initialize(c)
+    c.notify("turtle/web/files", { changed: [{ uri: DEFS, text: DEFS_TEXT }], deleted: [] })
+    c.open(A, A_TEXT)
+    const definitions = async () => [(await c.request("textDocument/definition", c.at(A, A_TEXT, "Thing ."))).result ?? []].flat().map((l) => l.uri ?? l.targetUri)
+    assert.deepEqual(await definitions(), [DEFS])
+    // `from`, the word at line 3, column 3 of the file, becomes `to`, as typing sends it.
+    const edit = async (version, from, to) => {
+      const contentChanges = [{ range: { start: { line: 3, character: 3 }, end: { line: 3, character: 3 + from.length } }, text: to }]
+      c.notify("textDocument/didChange", { textDocument: { uri: DEFS, version }, contentChanges })
+      if (!queued) await c.handler.idle()
+    }
+    const close = () => c.notify("textDocument/didClose", { textDocument: { uri: DEFS } })
+    c.open(DEFS, DEFS_TEXT)
+    await edit(2, "Thing", "Other")
+    if (!queued) assert.deepEqual(await definitions(), [])
+    close()
+    assert.deepEqual(await definitions(), [DEFS])
+    // Opened with changes not on disk, and edited back to the disk text: the
+    // last the server is told is that edit.
+    c.open(DEFS, DEFS_TEXT.replace("Thing", "Other"))
+    await edit(2, "Other", "Thing")
+    close()
+    assert.deepEqual(await definitions(), [DEFS])
+    const last = sent.filter((m) => m.method === "textDocument/didChange").at(-1).params.contentChanges.at(-1)
+    assert.equal(last.text, "Thing", JSON.stringify(last))
+  })
+}
+
+test("a file opened, edited and closed while there is no server is its disk text to the next one", { skip }, async () => {
+  const c = await client()
+  c.notify("turtle/web/files", { workspaceFolders: [ROOT], changed: [{ uri: DEFS, text: DEFS_TEXT }], deleted: [] })
+  c.open(DEFS, DEFS_TEXT)
+  c.notify("textDocument/didChange", { textDocument: { uri: DEFS, version: 2 }, contentChanges: [{ text: "" }] })
+  c.notify("textDocument/didClose", { textDocument: { uri: DEFS } })
+  await initialize(c)
+  c.open(A, A_TEXT)
+  const def = await c.request("textDocument/definition", c.at(A, A_TEXT, "Thing ."))
+  assert.deepEqual([def.result].flat().map((l) => l.uri ?? l.targetUri), [DEFS], JSON.stringify(def))
+})
+
 test("a rename that edits a file open in the editor and a file only on disk: the open one gets the client's version, the closed one none", { skip }, async () => {
   const c = await client()
   const ONTO = `${ROOT}/onto.owl`

@@ -139,6 +139,10 @@ function folderList() {
   return all
 }
 
+// The file as the language server opens it. The text is the model's: Monaco
+// may have normalised the line endings of what it was made from.
+const textDocument = ({ path, model }) => ({ uri: model.uri.toString(), languageId: languageOf(path), version: model.getVersionId(), text: model.getValue() })
+
 // `disk`: the text on disk, for a file in a folder opened in place.
 function addFile(path, text, { disk, refresh = false } = {}) {
   const existing = W.files.get(path)
@@ -173,9 +177,7 @@ function addFile(path, text, { disk, refresh = false } = {}) {
     }
     changed({ tabs: true })
   })
-  // The model's text, which the server's copy must equal: Monaco may have
-  // normalised the line endings of `text`.
-  client.notify("textDocument/didOpen", { textDocument: { uri: key, languageId: languageOf(path), version: model.getVersionId(), text: model.getValue() } })
+  client.notify("textDocument/didOpen", { textDocument: textDocument(f) })
   touch(path)
   return "add"
 }
@@ -1627,7 +1629,7 @@ function lostNotice() {
 // downloads and compiles meanwhile. Messages wait in its queue in the order
 // sent: initialize, the settings, then each file's didOpen.
 function startServer() {
-  client = new LspClient(new URL("lsp-worker.js", import.meta.url))
+  client = new LspClient(new URL("lsp-worker.js", import.meta.url), () => [...W.files.values()].map(textDocument))
   client.on("busy", (busy) => {
     document.body.dataset.busy = String(busy)
     $("status-busy").hidden = !busy

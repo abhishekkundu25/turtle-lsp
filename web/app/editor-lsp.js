@@ -4,7 +4,6 @@
 // 0, Monaco from 1.
 
 import { kindOf } from "./files.js"
-import { track } from "./lsp-host.js"
 
 export const LANGUAGES = ["turtle", "trig", "ntriples", "nquads", "sparql"]
 
@@ -61,17 +60,19 @@ export const currentSettings = () => lastSettings
 const canceled = () => Object.assign(new Error("Canceled"), { name: "Canceled" })
 
 export class LspClient {
-  constructor(url) {
+  // `documents()`: the open documents as they are now, [{ uri, languageId,
+  // version, text }], each as the notifications so far describe it.
+  constructor(url, documents) {
     this.url = url
+    this.documents = documents
     this.nextId = 0
     this.pending = new Map()
     this.inflight = 0
     this.timers = false
     this.handlers = { diagnostics() {}, serverRequest() {}, crash() {}, busy() {} }
-    // What a new worker needs to take over from a dead one.
+    // What a new worker needs, beside the documents, to take over from a dead one.
     this.initParams = null
     this.config = null
-    this.open = new Map() // uri -> { languageId, version, text }
     this.crashes = [] // when the worker died, the last minute
     this.worker = null
     this.start()
@@ -105,7 +106,7 @@ export class LspClient {
     this.crashes = [...this.crashes.filter((t) => now - t < 60_000), now]
     if (!this.initParams || this.crashes.length >= 3) {
       startup?.reject(new Error(message))
-      this.handlers.crash(message, { state: "off", dropped: [...this.open.keys()] })
+      this.handlers.crash(message, { state: "off", dropped: this.documents().map((d) => d.uri) })
       return
     }
     this.start()
@@ -113,7 +114,7 @@ export class LspClient {
     if (startup) startup.resolve(retry)
     else retry.catch(() => {})
     if (this.config) this.send("workspace/didChangeConfiguration", this.config)
-    for (const [uri, d] of this.open) this.send("textDocument/didOpen", { textDocument: { uri, ...d } })
+    for (const textDocument of this.documents()) this.send("textDocument/didOpen", { textDocument })
     this.handlers.crash(message, { state: "restarted", dropped: [] })
   }
 
@@ -143,8 +144,10 @@ export class LspClient {
   }
 
   notify(method, params) {
-    track(this, method, params)
-    if (method === "workspace/didChangeConfiguration") lastSettings = params?.settings ?? {}
+    if (method === "workspace/didChangeConfiguration") {
+      this.config = params
+      lastSettings = params?.settings ?? {}
+    }
     this.send(method, params)
   }
 

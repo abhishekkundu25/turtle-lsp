@@ -60,7 +60,8 @@ function swapAll(pairs: Pair[], s: string): string {
 // `v` with its URIs mapped; `prose` (outward only) maps inside prose strings.
 function walk(pairs: Pair[], v: unknown, prose: boolean): unknown {
   if (typeof v === "string") return swap(pairs, v)
-  if (Array.isArray(v)) return v.map((x) => walk(pairs, x, prose))
+  // A list of numbers (semantic tokens, a graph's positions) holds no URI.
+  if (Array.isArray(v)) return typeof v[0] === "number" ? v : v.map((x) => walk(pairs, x, prose))
   if (v === null || typeof v !== "object") return v
   const o = v as Record<string, unknown>
   // A literal's or blank node's value is data; a literal's datatype is an IRI.

@@ -126,6 +126,13 @@ test("document text is not mapped, even when it starts with a folder's URI", () 
   assert.deepEqual(map.toClient(edits), edits)
 })
 
+test("a list of numbers (semantic tokens, a graph's positions) is passed on as it is; one beside it is mapped", () => {
+  const answer = { data: [0, 0, 7, 2, 0], uris: [`${S}/a.ttl`] }
+  const out = map.toClient(answer)
+  assert.deepEqual(out, { data: [0, 0, 7, 2, 0], uris: [`${REPO}/a.ttl`] })
+  assert.equal(out.data, answer.data)
+})
+
 test("the message given is not changed", () => {
   const m = { uri: `${REPO}/a.ttl` }
   map.toServer(m)
