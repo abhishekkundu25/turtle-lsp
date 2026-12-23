@@ -15,18 +15,12 @@
 //! same graph, over the 78 W3C Functional texts and one text with every
 //! construct of the schema.
 
+use crate::ofn::STANDARD;
 use crate::ofn::signature::{Cat, Entity, Rep, signature};
 use crate::ofn::tree::{Document, Keyword, NodeKind};
 use crate::syntax::Span;
 use rustc_hash::FxHashMap;
 use std::fmt::Write as _;
-
-const STANDARD: [(&str, &str); 4] = [
-    ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
-    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
-    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
-    ("owl", "http://www.w3.org/2002/07/owl#"),
-];
 
 /// `doc`, the grammar's tree of the Functional text `text`, as OWL/XML.
 pub(super) fn print(text: &str, doc: &Document) -> String {

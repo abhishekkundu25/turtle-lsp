@@ -36,7 +36,7 @@
 use super::lexer::{Kind, Lexer, Token};
 use super::signature::{Cat, Rep, is_axiom, keyword_in, signature};
 use super::tree::{Document, Keyword, Node, NodeKind};
-use super::{Errors, STANDARD, shown};
+use super::{Errors, STANDARD, context, shown};
 use crate::syntax::{Iri, PrefixDecl, Span, has_scheme};
 use rustc_hash::FxHashMap;
 
@@ -964,43 +964,6 @@ impl<'a> Parser<'a> {
                 );
             }
         }
-    }
-}
-
-/// A short IRI that ends in the same part of an IRI as `ns`, a valid
-/// IRI: `ns` followed by a local name is an IRI if and only if the context
-/// followed by it is one, and with the same error. A local name (SPARQL's
-/// `PN_LOCAL`) holds none of `/ ? # @ [ ]` and its `%` starts a whole
-/// `%XX`, and a valid `ns` ends in no part of one, so the local name
-/// extends the last part of `ns` and starts no other. Each part is checked
-/// one character at a time, so the characters of `ns`, all valid, change
-/// nothing, but for the authority's structure: its first `:` after any `@`
-/// starts the port (checked before the host), and a `]` ends an IP
-/// literal. The contexts keep those apart: host, port, after an IP
-/// literal, path, query and fragment.
-fn context(ns: &str) -> &'static str {
-    let Ok(iri) = oxiri::Iri::parse(ns) else {
-        return "a:";
-    };
-    if iri.fragment().is_some() {
-        return "a:#";
-    }
-    if iri.query().is_some() {
-        return "a:?";
-    }
-    match iri.authority() {
-        Some(authority) if iri.path().is_empty() => {
-            let host = authority
-                .split_once('@')
-                .map_or(authority, |(_, host)| host);
-            match host.rsplit_once(']') {
-                Some((_, "")) => "a://[::]",
-                Some(_) => "a://h:",
-                None if host.contains(':') => "a://h:",
-                None => "a://h",
-            }
-        }
-        _ => "a:",
     }
 }
 

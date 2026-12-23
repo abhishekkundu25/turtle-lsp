@@ -348,16 +348,26 @@ pub(crate) fn map(text: &str, doc: Document, base: Option<&str>) -> Parsed {
 /// is the document's URL.
 pub(crate) fn map_with<'a, S: Source<'a>>(source: &S, doc: Document, base: Option<&str>) -> Parsed {
     let mut m = Mapper::new(source, &doc);
-    m.declarations();
     m.document();
     let Mapper {
         triples,
-        refs,
-        statements,
+        mut refs,
+        mut statements,
         limit,
         invalid,
+        declared,
+        guesses,
         ..
     } = m;
+    // An axiom before its IRI's declaration only says something about it.
+    // By index: references read from one XML entity share a span.
+    for (statement, reference) in guesses {
+        let subject = &mut statements[statement as usize].subject;
+        if subject.is_some_and(|(iri, _)| declared.contains(&iri)) {
+            *subject = None;
+            refs[reference as usize].role = Role::About;
+        }
+    }
     // The errors and the warnings have a cap each.
     let (mut invalid, mut warnings): (Vec<_>, Vec<_>) = invalid
         .into_iter()
@@ -656,10 +666,14 @@ struct Mapper<'d, 'a, S> {
     /// The last language tag of a source literal and its interned
     /// lowercase form: an inherited `xml:lang` is one slice of the text.
     last_lang: Option<(&'a str, Iri)>,
-    /// The IRIs some mapped `Declaration` names.
+    /// The IRIs mapped `Declaration`s name, so far.
     declared: FxHashSet<Iri>,
-    /// The IRIs defined so far that no `Declaration` names.
+    /// The IRIs an axiom defined when no `Declaration` had named them.
     defined: FxHashSet<Iri>,
+    /// Where each of those is defined: the indexes of its statement and of
+    /// its reference. A later declaration takes the definition
+    /// ([`map_with`]).
+    guesses: Vec<(u32, u32)>,
     /// The SWRL variables typed so far.
     variables: FxHashSet<Iri>,
 }
@@ -691,6 +705,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             last_lang: None,
             declared: FxHashSet::default(),
             defined: FxHashSet::default(),
+            guesses: Vec::new(),
             variables: FxHashSet::default(),
         }
     }
@@ -1284,7 +1299,6 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             .collect()
     }
 
-    /// The first pass: the IRIs that mapped `Declaration`s name.
     /// Empty [`Mapper::roles`] for the next item. Clearing a map costs its
     /// capacity: after one huge item, a new map, so that the items after
     /// it do not each pay for it.
@@ -1297,37 +1311,6 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             crate::owx::timing::work::unit(self.roles.capacity());
             self.roles.clear();
         }
-    }
-
-    fn declarations(&mut self) {
-        for i in self.items() {
-            if self.keyword_of(i) != Some(K::Declaration) {
-                continue;
-            }
-            // An annotation of the declaration may make it give nothing.
-            match self.plain_literals(i) {
-                Ok(Ok(_)) => {}
-                Ok(Err(_)) => continue,
-                Err(Over) => break,
-            }
-            let entity = *self.children(i).last().unwrap();
-            let iri_node = entity + 1;
-            match self.iri(iri_node) {
-                Ok(iri) => {
-                    self.declared.insert(iri);
-                }
-                Err(Over) => break,
-            }
-        }
-        // The mapping charges its IRIs in source order, from nothing: the
-        // pass may have met a limit the mapping meets elsewhere. The IRIs
-        // the pass interned stay interned, so a parse may intern up to two
-        // times the budget, still in proportion to the text.
-        self.limit = None;
-        self.iri_bytes = 0;
-        self.made.clear();
-        self.memo.clear();
-        self.by_node.fill(None);
     }
 
     fn document(&mut self) {
@@ -1388,13 +1371,14 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
             };
             match r {
                 Ok(defines) => {
+                    let mut guess = false;
                     if let Some((node, iri, declaration)) = defines {
                         let defines = if declaration {
+                            self.declared.insert(iri);
                             true
-                        } else if self.declared.contains(&iri) {
-                            false
                         } else {
-                            self.defined.insert(iri)
+                            guess = !self.declared.contains(&iri) && self.defined.insert(iri);
+                            guess
                         };
                         if defines {
                             self.roles.insert(node as u32, Role::Subject);
@@ -1404,7 +1388,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                             self.roles.insert(node as u32, Role::About);
                         }
                     }
-                    self.references(i);
+                    let subject = self.references(i).filter(|_| guess);
+                    let statement = self.statements.len() as u32 - 1;
+                    self.guesses.extend(subject.map(|r| (statement, r)));
                 }
                 Err(Over) => {
                     self.triples.truncate(triples);
@@ -1463,8 +1449,10 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
     }
 
     /// The references of the IRIs written in node `i` and below, in text
-    /// order, with the roles the mapping gave them.
-    fn references(&mut self, i: usize) {
+    /// order, with the roles the mapping gave them; the index of the one
+    /// that is a [`Role::Subject`].
+    fn references(&mut self, i: usize) -> Option<u32> {
+        let mut subject = None;
         let end = self.doc.nodes[i].next as usize;
         for j in i..end {
             let n = self.doc.nodes[j];
@@ -1475,6 +1463,9 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                 continue;
             };
             let role = self.roles.get(&(j as u32)).copied().unwrap_or(Role::Object);
+            if role == Role::Subject {
+                subject = Some(self.refs.len() as u32);
+            }
             let form = self.source.form(self.doc, j);
             self.refs.push(Ref {
                 span: n.span,
@@ -1483,6 +1474,7 @@ impl<'d, 'a, S: Source<'a>> Mapper<'d, 'a, S> {
                 form,
             });
         }
+        subject
     }
 
     /// Axiom `k` at node `i`: its triples (Table 1 and section 2.3), and
