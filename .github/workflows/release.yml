@@ -379,7 +379,7 @@ jobs:
         working-directory: editors/jetbrains
         env:
           SERVER: ${{ github.workspace }}/server
-        run: ./gradlew --no-daemon test buildPlugin -PserverDir="$SERVER" -PtestServer="$SERVER/linux-x64/turtle-lsp"
+        run: ./gradlew --no-daemon test verifyPluginStructure buildPlugin -PserverDir="$SERVER" -PtestServer="$SERVER/linux-x64/turtle-lsp"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jetbrains

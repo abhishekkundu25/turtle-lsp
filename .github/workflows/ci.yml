@@ -325,8 +325,9 @@ jobs:
           artifact: turtle-lsp-linux
 
   # The JetBrains plugin in the IDE platform, with LSP4IJ, starting the server
-  # built above (editors/jetbrains). The Gradle and IDE downloads are cached
-  # until a build file changes.
+  # built above (editors/jetbrains). verifyPluginStructure applies the
+  # Marketplace's rules for plugin.xml, such as the length of the change notes.
+  # The Gradle and IDE downloads are cached until a build file changes.
   jetbrains:
     name: JetBrains plugin (ubuntu-latest)
     needs: build-linux
@@ -355,7 +356,7 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.key.outputs.key }}
       - working-directory: editors/jetbrains
-        run: ./gradlew --no-daemon test
+        run: ./gradlew --no-daemon test verifyPluginStructure
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
