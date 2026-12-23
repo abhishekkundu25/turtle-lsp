@@ -9,7 +9,7 @@ Nothing was run then, so this work measures every claim.
 
 ## Problem Statement
 
-In six places the server or a client finds or keeps the same fact twice, on
+In seven places the server or a client finds or keeps the same fact twice, on
 paths that run per answer, per keystroke, per opened file or per `check`:
 
 1. **Each answer is written by a JSON serializer of our own** (B15-1). It
