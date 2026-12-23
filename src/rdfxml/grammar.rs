@@ -508,7 +508,8 @@ struct Grammar<'a> {
     /// oxrdfxml drop it, and the error says why.
     invalid: FxHashSet<Iri>,
     langs: FxHashSet<Iri>,
-    /// The IRIs this parse made, and their bytes: at most `iri_budget`.
+    /// The IRIs this parse made, and the bytes of them and of the `xml:base`s
+    /// it resolved: at most `iri_budget`.
     made: FxHashSet<Iri>,
     iri_bytes: usize,
     iri_budget: usize,
@@ -585,6 +586,11 @@ impl Vocab {
 /// not a recursion, so a long list of nested `rdf:rest` elements (two per
 /// item) is read; the other XML readers keep [`xml::MAX_DEPTH`].
 pub(crate) const MAX_ELEMENT_DEPTH: usize = 1 << 14;
+
+/// The base under an `xml:base` past the IRI budget. No document names an
+/// IRI in it, and none is made past the budget, so what resolves against it
+/// gives no triple; an absolute IRI is read as under any base.
+const REFUSED_BASE: &str = "x-turtle-lsp-refused-base:/";
 
 /// `rdf:parseType="Triple"` nests at most this deep: a triple term holds
 /// the one inside it.
@@ -921,8 +927,18 @@ impl<'a> Grammar<'a> {
         if let Some(iri) = Iri::get(s).filter(|i| self.made.contains(i)) {
             return Some(iri);
         }
-        if self.iri_bytes <= self.iri_budget {
-            // Reported once.
+        self.spend_iri_budget(span);
+        None
+    }
+
+    /// Whether the IRI budget is spent: then no new IRI is made.
+    fn iris_spent(&self) -> bool {
+        self.iri_bytes > self.iri_budget
+    }
+
+    /// An IRI at `span` is past the budget: reported once.
+    fn spend_iri_budget(&mut self, span: Span) {
+        if !self.iris_spent() {
             self.iri_bytes = self.iri_budget + 1;
             self.error(
                 span,
@@ -931,7 +947,6 @@ impl<'a> Grammar<'a> {
                 ),
             );
         }
-        None
     }
 
     /// `s` interned as an IRI that is not one: its triples are dropped.
@@ -1105,21 +1120,48 @@ impl<'a> Grammar<'a> {
         a
     }
 
+    /// The base that the `xml:base` attribute `attr` puts in scope, resolved
+    /// against the one around it, which stays when `attr` is no IRI. Each
+    /// open element keeps its base, so a base is charged to the IRI budget.
+    /// Past it the base is [`REFUSED_BASE`], and a relative IRI gives no
+    /// triple: against the base around it, it would name something else.
+    fn base_of(&mut self, outer: Base, attr: &Attr<'_>) -> Base {
+        let refused = || {
+            oxiri::Iri::parse(REFUSED_BASE.to_string())
+                .ok()
+                .map(Rc::new)
+        };
+        if self.iris_spent() {
+            return refused();
+        }
+        let raw: &str = &attr.value.text;
+        let resolved = match &outer {
+            Some(b) => resolve(b, raw).map_err(|e| e.to_string()),
+            None => oxiri::Iri::parse(raw.to_string()).map_err(|e| e.to_string()),
+        };
+        match resolved {
+            Ok(b) if self.iri_bytes + b.as_str().len() > self.iri_budget => {
+                self.spend_iri_budget(attr.value.span);
+                refused()
+            }
+            Ok(b) => {
+                self.iri_bytes += b.as_str().len();
+                Some(Rc::new(b))
+            }
+            Err(e) => {
+                self.error(attr.value.span, format!("xml:base is not an IRI: {e}"));
+                outer
+            }
+        }
+    }
+
     /// The environment of an element with these attributes.
     fn env_of(&mut self, a: &Attrs<'_, '_>) -> Env {
         let mut env = self.env().clone();
         // A reference left as written (reported) is no part of a base: the
         // one around stays.
         if let Some(attr) = a.base.filter(|a| a.value.refs != Refs::Unexpanded) {
-            let raw: &str = &attr.value.text;
-            let resolved = match &env.base {
-                Some(b) => resolve(b, raw).map_err(|e| e.to_string()),
-                None => oxiri::Iri::parse(raw.to_string()).map_err(|e| e.to_string()),
-            };
-            match resolved {
-                Ok(b) => env.base = Some(Rc::new(b)),
-                Err(e) => self.error(attr.value.span, format!("xml:base is not an IRI: {e}")),
-            }
+            env.base = self.base_of(env.base, attr);
         }
         if let Some(attr) = a.lang {
             let tag = attr.value.text.to_ascii_lowercase();

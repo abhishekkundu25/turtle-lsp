@@ -367,6 +367,10 @@
   `rdf:rest` elements with more than 126 items is read whole. Elements past
   256 levels were skipped with an error. `rdf:parseType="Triple"` nests at
   most 128 levels; one deeper is an error. OWL/XML keeps the limit of 256.
+  The `xml:base`s now count against the budget for IRIs (16 bytes per byte
+  of text plus 1 MiB), as in OWL/XML, so nested ones cannot fill the memory:
+  past it there is one error, and what needs a new IRI, or a base from a
+  later `xml:base`, gives no triple.
   <!-- B1/S4/S4b-1 -->
 - **An RDF/XML value with an entity reference left as written gives no
   IRI.** An undeclared, external or refused reference (`&ex;`) made an IRI
@@ -1611,7 +1615,9 @@
   `xml:base`.** A `<cat:uri>` entry in the OASIS catalog namespace was
   ignored, an entity of the DOCTYPE was not expanded, and an `xml:base`
   on `catalog`, `group` or `uri` did not apply. The catalog is now read
-  by the same XML scanner as RDF/XML and OWL/XML.
+  by the same XML scanner as RDF/XML and OWL/XML. The URLs that relative
+  entries resolve to have the same budget as a document's IRIs: past it, a
+  relative entry maps nothing.
   <!-- B2/T7/b2-T7-1, B1/S9/B1-S9-4 -->
 - **Two quick Fetch commands both fetch.** The second one replaced the
   first, so only one import was tried again. When the last import of the

@@ -1589,6 +1589,115 @@ fn an_unexpanded_value_takes_no_other_element_s_iri() {
     );
 }
 
+/// `depth` nested property elements, each with a relative `xml:base` that
+/// the one inside resolves against, and each starting with `each`; `inner`
+/// is in the innermost, and [`Q`] before and after them all.
+fn nested_bases(depth: usize, segment: &str, each: &str, inner: &str) -> String {
+    format!(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" xml:base="http://example.org/"><rdf:Description rdf:about="s">{Q}{}{inner}{}{Q}</rdf:Description></rdf:RDF>"#,
+        format!(r#"<ex:p rdf:parseType="Resource" xml:base="{segment}">{each}"#).repeat(depth),
+        "</ex:p>".repeat(depth),
+    )
+}
+
+/// A property whose object is a relative IRI.
+const Q: &str = r#"<ex:q rdf:resource="x"/>"#;
+
+/// The objects of `ex:q`, in document order.
+fn q_objects(p: &Parsed) -> Vec<&str> {
+    (p.triples.iter())
+        .filter(|t| t.p.as_str() == "http://example.org/q")
+        .map(|t| match &t.o {
+            Node::Iri(i) => i.as_str(),
+            o => panic!("not an IRI: {o:?}"),
+        })
+        .collect()
+}
+
+/// Each open element keeps its base, so nested relative `xml:base`s are
+/// charged to the IRI budget: past it, one error at the `xml:base`; the
+/// `rdf:ID`s, `xml:base`s and relative IRIs inside add none and give no
+/// triple. What follows the nested elements is read under its own base.
+#[test]
+fn nested_xml_bases_are_charged_to_the_iri_budget() {
+    let segment = format!("{}/", "a".repeat(39));
+    let inner = format!(
+        r#"{Q}<ex:r rdf:ID="i"/><ex:r xml:base="part/"><rdf:Description rdf:ID="j">{Q}</rdf:Description></ex:r>"#
+    );
+    let text = nested_bases(4_000, &segment, "", &inner);
+    let p = parse(&text, None);
+    assert_eq!(errors_at(&text, &p), [("rdfxml-syntax", segment.as_str())]);
+    assert_eq!(
+        p.errors[0].message(),
+        "the IRIs are over 16 bytes per byte of text: the triples of the rest are dropped"
+    );
+    assert_eq!(q_objects(&p), ["http://example.org/x"; 2]);
+}
+
+/// Where a base is refused, a relative IRI does not resolve against the base
+/// around it, which would name another resource. The lengths make the budget
+/// end at an `xml:base` for some and at an `rdf:resource` for others.
+#[test]
+fn a_relative_iri_under_a_refused_base_names_nothing() {
+    for length in 30..50 {
+        let segment = format!("{}/", "a".repeat(length));
+        let depth = 1_500;
+        let p = parse(&nested_bases(depth, &segment, Q, ""), None);
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors.first());
+        let mut objects = q_objects(&p);
+        assert_eq!(objects.pop(), Some("http://example.org/x"));
+        assert!((100..depth).contains(&objects.len()), "{}", objects.len());
+        for (level, object) in objects.iter().enumerate() {
+            let want = format!("http://example.org/{}x", segment.repeat(level));
+            assert!(*object == want, "level {level} of {}", objects.len());
+        }
+    }
+}
+
+/// Nor is it read as written: the text may be that of an IRI the document
+/// made another way, from a namespace that is relative or has a `.` segment.
+/// An absolute IRI reads as under any base.
+#[test]
+fn an_iri_under_a_refused_base_is_not_read_as_written() {
+    let segment = format!("{}/", "a".repeat(39));
+    let inner =
+        r#"<ex:q rdf:resource="http://example.org/./x"/><ex:q rdf:resource="ab"/>"#.repeat(3);
+    let text = nested_bases(4_000, &segment, "", &inner);
+    let own = r#"<d:x xmlns:d="http://example.org/./">v</d:x><e:b xmlns:e="a">v</e:b>"#;
+    let text = text.replacen(Q, &format!("{Q}{own}"), 1);
+    let p = parse(&text, None);
+    assert_eq!(
+        errors_at(&text, &p),
+        [("rdfxml-syntax", "e:b"), ("rdfxml-syntax", &segment)]
+    );
+    // Before the nested elements, three times inside, and after them.
+    assert_eq!(q_objects(&p), ["http://example.org/x"; 5]);
+}
+
+/// Files with many `xml:base`s that are not crafted are inside the budget:
+/// nested past the 256 levels the other XML readers keep, and one on each of
+/// many node elements, absolute or relative.
+#[test]
+fn many_xml_bases_are_inside_the_iri_budget() {
+    let p = parse(&nested_bases(300, "a/", Q, ""), None);
+    assert_eq!(p.errors, []);
+    assert_eq!(q_objects(&p).len(), 302);
+    let n = 30_000;
+    let base = "http://example.org/a/long/enough/path/to/an/ontology/of/the/usual/kind/";
+    for own in [base, "part/"] {
+        let text = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/" xml:base="{base}">{}</rdf:RDF>"#,
+            (0..n).fold(String::new(), |mut s, i| {
+                write!(s, r##"<ex:C xml:base="{own}" rdf:about="#t{i}"/>"##).unwrap();
+                s
+            })
+        );
+        let p = parse(&text, None);
+        assert_eq!(p.errors, [], "{own}");
+        assert_eq!(p.triples.len(), n, "{own}");
+    }
+}
+
 /// Review 11/6: end tags that close nothing, inside an entity used deep in
 /// the document, find so without a walk of the elements the entity opened,
 /// also when an element of that name is open outside the entity. K opened

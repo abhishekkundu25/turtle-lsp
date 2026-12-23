@@ -2,6 +2,7 @@
 
 use super::load::names_host;
 use super::*;
+use crate::syntax::{IRI_BYTES_PER_BYTE, MIN_IRI_BYTES};
 
 // ---- catalogs ----
 
@@ -77,9 +78,32 @@ fn base_bytes(base: &Option<url::Url>) {
     BASE_BYTES.with(|c| c.set(c.get() + base.as_ref().map_or(0, |b| b.as_str().len())));
 }
 
+/// The bytes that the URLs a catalog's text makes may still take, `None` when
+/// they are spent.
+struct Room {
+    left: Option<usize>,
+    /// The length of the folder's URL: no part of the text, so a long path
+    /// takes nothing from an ordinary catalog.
+    dir: usize,
+}
+
+impl Room {
+    /// `reference` resolved against `base`; `None` when it does not resolve,
+    /// or when the bytes are spent.
+    fn join(&mut self, base: &url::Url, reference: &str) -> Option<url::Url> {
+        let left = self.left?;
+        let url = base.join(reference).ok()?;
+        self.left = left.checked_sub(url.as_str().len().saturating_sub(self.dir));
+        self.left.map(|_| url)
+    }
+}
+
 /// The `<uri name="..." uri="..."/>` entries of an XML catalog (in the OASIS
 /// catalog namespace or in none), with targets resolved against `dir` and
-/// the `xml:base` in scope. Anything else is ignored.
+/// the `xml:base` in scope. Anything else is ignored. The URLs resolved have
+/// the budget of a parse's IRIs ([`IRI_BYTES_PER_BYTE`]), as a long
+/// `xml:base` would be copied into every entry: past it, a relative entry
+/// maps nothing.
 pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
     use crate::rdfxml::xml::{Event, Ns, Prolog, Scanner, XML_NS};
     const CATALOG_NS: &str = "urn:oasis:names:tc:entity:xmlns:xml:catalog";
@@ -89,6 +113,10 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
     // The base of each open element, innermost last, shared: only an
     // `xml:base` makes a new one.
     let mut bases = vec![crate::workspace::file_url_of(dir, true).map(std::rc::Rc::new)];
+    let mut room = Room {
+        left: Some(text.len().saturating_mul(IRI_BYTES_PER_BYTE) + MIN_IRI_BYTES),
+        dir: bases[0].as_ref().map_or(0, |b| b.as_str().len()),
+    };
     loop {
         let tag = match scanner.next() {
             Event::Eof => break,
@@ -109,7 +137,7 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
         let base = match attr(Some(XML_NS), "base") {
             Some(b) => {
                 let made = match outer {
-                    Some(o) => o.join(&b).ok(),
+                    Some(o) => room.join(&o, &b),
                     None => url::Url::parse(&b).ok(),
                 };
                 #[cfg(test)]
@@ -133,7 +161,8 @@ pub fn parse_catalog(text: &str, dir: &Path) -> Vec<(String, Target)> {
             // A one-letter scheme is a Windows drive.
             Ok(u) if u.scheme().len() == 1 => Some(Target::File(dir.join(&uri))),
             Ok(_) => Some(Target::Url(uri)),
-            _ => match base.and_then(|b| b.join(&uri).ok()) {
+            _ => match base.and_then(|b| room.join(&b, &uri)) {
+                _ if room.left.is_none() => None,
                 // `//server/share/x.ttl` is a reference to a host; an
                 // `xml:base` may be a web address.
                 Some(u) if u.scheme() != "file" || names_host(&u).is_some() => {
@@ -283,6 +312,70 @@ mod tests {
         };
         let (small, big) = (work(2_000), work(4_000));
         assert!(big as f64 <= 2.05 * small as f64, "{small} then {big}");
+    }
+
+    /// A long `xml:base` is part of every relative entry's target: together
+    /// they are bounded by the text, on the catalog, on each entry and
+    /// nested. An entry past the bound maps nothing, not another file; an
+    /// absolute one needs no base and is kept.
+    #[test]
+    fn the_targets_under_a_long_xml_base_are_bounded() {
+        let long = format!("https://mirror.example.com/{}/", "a".repeat(100_000));
+        let entries = |own: &str| -> String {
+            (0..2_000)
+                .map(|i| format!(r#"<uri{own} name="http://ex.com/{i}" uri="{i}.ttl"/>"#))
+                .collect()
+        };
+        let absolute = r#"<uri name="http://ex.com/abs" uri="https://ex.com/abs.ttl"/>"#;
+        let nested = format!(
+            "{}{}{}",
+            r#"<group xml:base="b/">"#.repeat(200),
+            entries(""),
+            "</group>".repeat(200)
+        );
+        for (body, bases) in [
+            (entries(""), 0),
+            (entries(r#" xml:base="b/""#), 1),
+            (nested, 200),
+        ] {
+            let xml = format!(r#"<catalog xml:base="{long}">{body}{absolute}</catalog>"#);
+            let mut got = parse_catalog(&xml, dir());
+            let want = Target::Url("https://ex.com/abs.ttl".into());
+            assert_eq!(got.pop(), Some(("http://ex.com/abs".into(), want)));
+            let mut bytes = 0;
+            for (i, (name, target)) in got.iter().enumerate() {
+                assert_eq!(*name, format!("http://ex.com/{i}"));
+                let url = format!("{long}{}{i}.ttl", "b/".repeat(bases));
+                assert!(*target == Target::Url(url.clone()), "entry {i}, {bases}");
+                bytes += url.len();
+            }
+            assert!(got.len() < 2_000, "{bases}");
+            // And the folder's URL for each, which the bound leaves out.
+            let limit = 16 * xml.len() + (1 << 20) + 32 * got.len();
+            assert!(bytes <= limit, "{bases}: {bytes}");
+            assert_eq!(got.is_empty(), bases == 200, "{bases}");
+        }
+    }
+
+    /// An ordinary catalog, however long, is inside that bound, also in a
+    /// folder with a long path (at 9 bytes a letter in its URL).
+    #[test]
+    fn a_catalog_of_many_entries_is_read_whole() {
+        let base = "https://mirror.example.com/a/long/enough/path/to/the/ontologies/";
+        let entries: String = (0..20_000)
+            .map(|i| format!(r#"<uri name="http://ex.com/{i}" uri="{i}.ttl"/>"#))
+            .collect();
+        for open in [
+            "<catalog>".to_string(),
+            format!(r#"<catalog xml:base="{base}">"#),
+        ] {
+            let got = parse_catalog(&format!("{open}{entries}</catalog>"), dir());
+            assert_eq!(got.len(), 20_000, "{open}");
+        }
+        let deep = dir().join(vec!["\u{6587}".repeat(80); 4].join("/"));
+        let got = parse_catalog(&format!("<catalog>{entries}</catalog>"), &deep);
+        assert_eq!(got.len(), 20_000);
+        assert_eq!(got[19_999].1, Target::File(deep.join("19999.ttl")));
     }
 
     #[test]
