@@ -4,6 +4,7 @@
 use super::catalog::Catalog;
 use super::load::{Budget, Inputs, fetchable, load};
 use super::*;
+use std::cell::LazyCell;
 
 // ---- background thread ----
 
@@ -123,7 +124,9 @@ pub(super) fn resolve(job: &Job, memo: &mut Memo, superseded: &dyn Fn() -> bool)
     for iri in &job.refetch {
         memo.failed.remove(norm(iri));
     }
-    let catalog = Catalog::scan(&req.roots);
+    // Only an import that is not in the workspace needs the catalogs: the
+    // walk of every folder waits for the first one.
+    let catalog = LazyCell::new(|| Catalog::scan(&req.roots));
     // One context loader for the pass: the request's cache, network and
     // address policy.
     #[cfg(not(target_arch = "wasm32"))]
@@ -309,7 +312,7 @@ fn below_roots(
 mod tests {
     use super::*;
     use crate::fetch::hash_name;
-    use crate::imports::catalog::Target;
+    use crate::imports::catalog::{SCANS, Target};
     use crate::imports::testing::*;
     use std::fs;
 
@@ -641,6 +644,56 @@ mod tests {
         // A newer job supersedes this one.
         assert!(resolve(&j, &mut memo, &|| true).is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The folders are walked for catalogs once in a pass that has an import
+    /// from outside the workspace, however many it has, and in no other pass.
+    #[test]
+    fn the_folders_are_walked_for_catalogs_only_for_an_import_not_in_the_workspace() {
+        let root = tmp("walks");
+        for name in ["a", "b"] {
+            fs::write(
+                root.join(format!("{name}.ttl")),
+                format!("<http://example.org/{name}> a <http://example.org/C> .\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join(CATALOG_FILE),
+            r#"<catalog><uri name="http://example.org/a" uri="a.ttl"/><uri name="http://example.org/b" uri="b.ttl"/></catalog>"#,
+        )
+        .unwrap();
+        let local = ["http://example.org/l", "http://example.org/m"];
+        let pass = |imports: &[&str], superseded: bool| {
+            let j = job(imports, &local, vec![root.clone()], None);
+            let before = SCANS.with(|c| c.get());
+            let done = resolve(&j, &mut Memo::default(), &|| superseded);
+            (done, SCANS.with(|c| c.get()) - before)
+        };
+
+        let (done, walks) = pass(&local, false);
+        let st = statuses(&done.unwrap());
+        assert!(st.values().all(|s| *s == Status::Local), "{st:?}");
+        assert_eq!((st.len(), walks), (2, 0));
+
+        // The local import first; the last import is in no catalog.
+        let (a, b, web) = (
+            "http://example.org/a",
+            "http://example.org/b",
+            "http://example.org/web",
+        );
+        let (done, walks) = pass(&[local[0], a, b, web], false);
+        let st = statuses(&done.unwrap());
+        assert_eq!(st[local[0]], Status::Local);
+        assert!(matches!(st[a], Status::Loaded(_)), "{st:?}");
+        assert!(matches!(st[b], Status::Loaded(_)), "{st:?}");
+        unresolved_with(&st, web, "no catalog-v001.xml entry");
+        assert_eq!(walks, 1);
+
+        let (done, walks) = pass(&[a], true);
+        assert!(done.is_none());
+        assert_eq!(walks, 0, "a superseded pass");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

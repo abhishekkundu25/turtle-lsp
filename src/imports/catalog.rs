@@ -19,8 +19,16 @@ pub(crate) struct Catalog {
     map: FxHashMap<String, (Target, PathBuf)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread walked the folders ([`Catalog::scan`]).
+    pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Catalog {
     pub(crate) fn scan(roots: &[PathBuf]) -> Catalog {
+        #[cfg(test)]
+        SCANS.with(|c| c.set(c.get() + 1));
         let mut files = Vec::new();
         let mut stack: Vec<PathBuf> = roots.to_vec();
         let mut seen = 0usize;
