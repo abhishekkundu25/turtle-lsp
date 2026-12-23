@@ -2,7 +2,7 @@
   "name": "turtle-language-server",
   "displayName": "Turtle RDF, SPARQL & JSON-LD Language Server (TTL, OWL, SHACL)",
   "description": "Language server for Turtle (.ttl), TriG, N-Triples, N-Quads, JSON-LD, SPARQL and OWL files, written in Rust: error checking, SHACL validation, OWL 2 RL reasoning, completion for 80+ vocabularies, rename, formatting and quick fixes.",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "publisher": "abhishekkundu25",
   "license": "MIT",
   "repository": {

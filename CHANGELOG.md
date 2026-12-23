@@ -1,6 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.27.0 — 2026-12-23
+
+Fixes from a second audit of the whole code: rename, `check --fix`, SHACL,
+completion, imports and the editor plugins. `check` of a workspace with
+shapes takes about 15% less time.
+
+### Upgrade notes
+
+These changes can alter the result of a CI run or a script that worked with
+0.26.0. The details are under Changed.
+
+- **`check` and `format` exit with 2 when a file you name is not RDF or
+  SPARQL** (`check notes.txt`). They exited with 0. If a hook passes every
+  changed file, pass only the RDF and SPARQL files. A folder scan still
+  skips other files.
+- **With `reasoning.diagnostics` on, `check` reports the contradictions the
+  editor shows** and exits with 1. To leave them out, turn the setting off or
+  give `--ignore` their `turbowl/` codes.
+- **`check --fix` no longer adds a prefix to a JSON-LD `@context`.** Add
+  `--unsafe-fixes` for that. `--select`, `--ignore` and `--min-severity` now
+  limit the fixes too.
+- **Some files that passed now get an error or a warning**: a SHACL
+  parameter or path that cannot be read (`shacl-failure`,
+  `shacl-invalid-path`), attributes on `rdf:RDF`, and
+  `rdf:Description` as an attribute.
+- **`shacl.maxTriples: 0` and `reasoning.maxTriples: 0` mean no limit.** They
+  skipped the run. Use `shacl.enabled` or `reasoning.rules` to turn it off.
+- **VS Code: 13 server settings are per window, not per folder.** The value
+  of one folder in a multi-root workspace had no effect. Set them in the
+  user or workspace settings.
+- **Only a file named exactly `prefixes.ttl` supplies prefixes**, also on
+  macOS and Windows.
+- **A cached JSON-LD import is fetched again.** Offline, it is unresolved
+  until then.
+- **`turtle/graph` gives blank nodes and literals other ids.** A client that
+  stores the ids has to read them again.
+- **The Rust crate no longer exports `cli::USAGE` and
+  `features::refactor::apply`.**
 
 ### Changed
 
