@@ -41,13 +41,18 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = provider {
-            // The section of CHANGELOG.md for this version, as plain paragraphs.
+            // The section of CHANGELOG.md for this version, as plain paragraphs, and
+            // a link to all of it. The Marketplace refuses notes of more than 65,535
+            // characters: only the first whole paragraphs and list items, 10,000 in all.
             val v = providers.gradleProperty("pluginVersion").get()
             val lines = rootDir.resolve("../../CHANGELOG.md").readLines()
             val start = lines.indexOfFirst { it.startsWith("## $v ") }
+            var length = 0
             if (start < 0) "" else lines.drop(start + 1).takeWhile { !it.startsWith("## ") }
-                .joinToString("\n").trim()
-                .let { "<pre>" + it.replace("&", "&amp;").replace("<", "&lt;") + "</pre>" }
+                .joinToString("\n").trim().split(Regex("\n(?=- |\n)"))
+                .takeWhile { length += it.length + 1; length <= 10_000 }.joinToString("\n")
+                .let { "<pre>" + it.replace("&", "&amp;").replace("<", "&lt;") + "</pre>" } +
+                "<p><a href=\"https://github.com/abhishekkundu25/turtle-lsp/releases/tag/v$v\">All changes in $v</a></p>"
         }
     }
     pluginVerification {
