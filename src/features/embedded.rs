@@ -659,7 +659,7 @@ pub(crate) fn completion(
         None => return Some(none),
     };
     // One proof for the literal: each item's edits then keep it.
-    if !e.sound(a) {
+    if !items.items.is_empty() && !e.sound(a) {
         items.items.clear();
     }
     let mapped = items.items.into_iter();

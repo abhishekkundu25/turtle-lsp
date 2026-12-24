@@ -86,8 +86,10 @@ adds two lines and saves a walk.
   the standard-prefix rule beside the standard prefixes, and keeps one buffer
   for expansions.
 - **Embedded completion:** one proof for each request that the literal is one
-  sound token, then a plain mapping of each edit. An edit to empty text is
-  refused, since it could join raw quotes; so are two edits that overlap.
+  sound token, then a plain mapping of each edit. A completion item that
+  deletes is refused (none does), and so are two edits that overlap. A rename
+  may delete (`ex:prices` to `ex:price`), but not between two quote
+  characters, which it could join.
 - **Browser page:** the LSP client asks the page for its open documents when
   it starts a new worker. It keeps the last settings only.
 - **VS Code for the Web:** the layer over the disk keeps which documents are

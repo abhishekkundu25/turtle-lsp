@@ -80,7 +80,7 @@ test("closing a file whose text is the disk text sends nothing", () => {
   assert.deepEqual(l.didClose(A, DISK), [])
 })
 
-test("closing a file the server has no text for (a crash dropped it) sends its disk text", () => {
+test("closing a file whose text the caller does not have sends its disk text", () => {
   const l = new Layers()
   l.diskChanged(A, DISK)
   editorOpen(l)

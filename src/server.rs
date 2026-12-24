@@ -42,7 +42,7 @@
 //!
 //! The connection is `wire`'s: a request's result goes out as JSON text,
 //! never as a `serde_json::Value`, through one ordered channel to a writer
-//! thread, with the bytes lsp-server would write. Embedded, the host gets
+//! thread. Embedded, the host gets
 //! `lsp_server::Message`s as before.
 
 use crate::analysis::Encoding;
