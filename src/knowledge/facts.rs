@@ -4,8 +4,8 @@
 //! label and definition entries by text key, the curation summaries per IRI
 //! ([`Curated`]), and the term kinds and states they feed.
 
-use super::counts::{ByIri, Counts, Ided, counted, summed};
-use super::{Index, Keyed, Slot};
+use super::counts::{ByIri, sorted};
+use super::{Index, Keyed, Marks, Slot};
 use crate::analysis::Analysis;
 use crate::shacl::{SH, vocab};
 use crate::syntax::{self, BlankId, Iri, IriMap, Node, PrefixUse, RDF, Recent, Role, Span, Syntax};
@@ -77,31 +77,27 @@ pub(crate) struct DocFacts {
     pub(super) shapes: Vec<Shape>,
     /// Target class -> indexes into `shapes`.
     pub(super) shapes_by_target: IriMap<Vec<u32>>,
-    /// What this source contributes to each IRI's index entry, by role: per
-    /// IRI, how many of its facts give it that role, sorted by [`Iri::id`]
-    /// (see [`Counts`]). Replacing a source changes the index only where an
-    /// IRI's count moves between zero and non-zero.
+    /// What this source contributes to each IRI's index entry, by role: the
+    /// IRIs with that role here, each once, sorted by [`Iri::id`]
+    /// ([`sorted`]). Replacing a source changes the index only where an IRI
+    /// is in the list of one version and not of the other.
     ///
     /// The subject of a [`Curated`] summary (which every subject of a
     /// top-level statement, type or super link has) or of a domain or range
-    /// link: one per summary and link.
-    pub(super) subjects: Counts<Iri>,
-    /// The object of a type, super or target link: one per link.
-    pub(super) objects: Counts<Iri>,
-    /// Used in predicate position: one per use.
-    pub(super) predicates: Counts<Iri>,
-    /// Mentioned anywhere: one per reference.
-    pub(super) refs: Counts<Iri>,
+    /// link.
+    pub(super) subjects: Vec<Iri>,
+    /// The object of a type, super or target link.
+    pub(super) objects: Vec<Iri>,
+    /// Used in predicate position.
+    pub(super) predicates: Vec<Iri>,
+    /// Mentioned anywhere.
+    pub(super) refs: Vec<Iri>,
     /// The subject of a top-level statement, or the name of a TriG graph
-    /// block: one per statement or block.
-    pub(super) defs: Counts<Iri>,
-    /// (prefix name, namespace) in effect and used or declared here: one per
-    /// declaration, and one for a namespace supplied from outside and used.
-    pub(super) bindings: Counts<(Iri, Iri)>,
-    /// IRIs this source makes terms, one per triple: see [`Knowledge::is_term`].
-    ///
-    /// [`Knowledge::is_term`]: super::Knowledge::is_term
-    pub(super) terms: Counts<Iri>,
+    /// block.
+    pub(super) defs: Vec<Iri>,
+    /// (prefix name, namespace) in effect here: declared, or supplied from
+    /// outside and used.
+    pub(super) bindings: Vec<(Iri, Iri)>,
     /// The first triple of each statement, so that [`Keyed`] positions
     /// can be relative to their statement: kept only when there are
     /// labels, definitions or comments.
@@ -118,10 +114,6 @@ pub(crate) struct DocFacts {
     by_key: [OnceLock<Box<[u32]>>; 3],
     /// Lookups by key that scanned instead ([`DocFacts::under_key`]).
     scans: AtomicU32,
-    /// Subjects of `definitions`, one per definition.
-    pub(super) defined: Counts<Iri>,
-    /// `owl:deprecated` with a boolean value (unique, by [`Iri::id`]).
-    pub(super) deprecated: Vec<(Iri, bool)>,
     /// What this source says about each IRI subject that the curation
     /// checks read, sorted by [`Iri::id`]; IRIs it says none of it about are
     /// left out.
@@ -129,11 +121,13 @@ pub(crate) struct DocFacts {
 }
 
 /// What one workspace source says about an IRI that the curation checks of
-/// other documents read ([`Knowledge::term_kind`], [`TermState`]).
+/// other documents read ([`Marks`], [`Knowledge::term_kind`], [`TermState`]).
 ///
 /// [`Knowledge::term_kind`]: super::Knowledge::term_kind
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Curated {
+    /// [`Marks::TERM`] and the other bits there.
+    pub(super) marks: u8,
     /// [`TERM_CLASS`], [`TERM_PROPERTY`] and [`TERM_CONCEPT`] bits.
     pub(super) kind: u8,
     /// Gives it a type or an IRI super class or property
@@ -141,8 +135,6 @@ pub(super) struct Curated {
     pub(super) declares: bool,
     /// The subject of a top-level statement ([`Analysis::defs`]).
     pub(super) describes: bool,
-    /// Types it `owl:Ontology`.
-    pub(super) ontology: bool,
     /// Gives it a label ([`Analysis::label`]), a comment
     /// ([`Analysis::comment_en`]).
     pub(super) labelled: bool,
@@ -155,13 +147,20 @@ pub(super) struct Curated {
     pub(super) links: u32,
 }
 
+/// Each source keeps one for each IRI it describes.
+const _: () = assert!(size_of::<Curated>() <= 12);
+
 impl Curated {
+    pub(super) fn is_ontology(&self) -> bool {
+        self.marks & Marks::ONTOLOGY != 0
+    }
+
     /// What `other`, read from other triples about the same IRI, adds.
     fn add(&mut self, other: Curated) {
+        self.marks |= other.marks;
         self.kind |= other.kind;
         self.declares |= other.declares;
         self.describes |= other.describes;
-        self.ontology |= other.ontology;
         self.labelled |= other.labelled;
         self.commented |= other.commented;
         self.header |= other.header;
@@ -529,7 +528,7 @@ impl DocFacts {
                 // the analysis and the graph; its subject's run stays.
                 let pred = if t.unresolved { None } else { k.read.get(&t.p) };
                 if let Some(&p) = pred {
-                    f.curation(i - first, *s, t, p, k);
+                    f.curation(i - first, *s, t, p);
                 }
                 let c = match curated.last_mut() {
                     Some((r, c)) if r == s => c,
@@ -539,7 +538,7 @@ impl DocFacts {
                     }
                 };
                 if let Some(&p) = pred {
-                    curate(c, t, p);
+                    curate(c, t, p, k);
                 } else if t.unresolved && k.linking.contains(&t.p) {
                     // Other documents' lints read a path or a SKOS link
                     // from the triples as written: a change for them.
@@ -576,53 +575,31 @@ impl DocFacts {
         if !shape_nodes.is_empty() {
             f.shapes(a, shape_nodes);
         }
-        f.terms = counted(std::mem::take(&mut f.terms));
-        f.defined = counted(std::mem::take(&mut f.defined));
-        f.deprecated.sort_unstable_by_key(|d| d.ided());
-        f.deprecated.dedup();
         if f.labels.len() + f.definitions.len() + f.comments.len() > 0 {
             f.firsts = firsts.into();
         }
 
         f.curated = summaries(curated, a);
 
-        f.defs = counted(a.defs.iter().map(|(&s, v)| (s, v.len() as u32)).collect());
-        let summarised: Counts<Iri> = f.curated.iter().map(|c| (c.0, 1)).collect();
-        let linked = summed(&f.domain.counts(), &f.range.counts());
-        f.subjects = summed(&summarised, &linked);
-        let mut objects = summed(&f.instances.counts(), &f.subs.counts());
-        if !f.shapes_by_target.is_empty() {
-            let targets = f.shapes_by_target.iter().map(|(&o, v)| (o, v.len() as u32));
-            objects = summed(&objects, &counted(targets.collect()));
-        }
-        f.objects = objects;
-        // Counted by hash: a document uses a few predicates many times.
-        let mut predicates: FxHashMap<Iri, u32> = FxHashMap::default();
-        for r in a
-            .parsed
-            .refs
-            .iter()
+        f.defs = sorted(a.defs.keys().copied());
+        let summarised = f.curated.iter().map(|c| c.0);
+        f.subjects = sorted(summarised.chain(f.domain.keys()).chain(f.range.keys()));
+        let targets = f.shapes_by_target.keys().copied();
+        f.objects = sorted(f.instances.keys().chain(f.subs.keys()).chain(targets));
+        // A set first: a document uses a few predicates many times.
+        let predicates: FxHashSet<Iri> = (a.parsed.refs.iter())
             .filter(|r| r.role == Role::Predicate && !a.is_end_tag(r))
-        {
-            *predicates.entry(r.iri).or_default() += 1;
-        }
-        f.predicates = counted(predicates.into_iter().collect());
-        f.refs = counted(
-            a.refs_by_iri
-                .iter()
-                .map(|(&i, v)| (i, v.len() as u32))
-                .collect(),
-        );
+            .map(|r| r.iri)
+            .collect();
+        f.predicates = sorted(predicates);
+        f.refs = sorted(a.refs_by_iri.keys().copied());
 
         // Prefix bindings: declared here, or supplied from outside and used.
-        let mut bindings: Vec<((Iri, Iri), u32)> = a
-            .parsed
-            .prefixes
-            .iter()
-            .map(|d| ((Iri::intern(&d.name), d.iri), 1))
+        let mut bindings: Vec<(Iri, Iri)> = (a.parsed.prefixes.iter())
+            .map(|d| (Iri::intern(&d.name), d.iri))
             .collect();
         // By interned name: a document uses a few names thousands of times.
-        let declared: FxHashSet<Iri> = bindings.iter().map(|b| b.0.0).collect();
+        let declared: FxHashSet<Iri> = bindings.iter().map(|b| b.0).collect();
         let mut used: FxHashSet<Iri> = FxHashSet::default();
         // The prefix of an RDF/XML qualified name is an XML namespace's, not
         // the project prefix of that name. An OWL Functional or OWL/XML
@@ -644,10 +621,10 @@ impl DocFacts {
                 && used.insert(u.name)
                 && let Some(ns) = a.external.get(u.name.as_str())
             {
-                bindings.push(((u.name, Iri::intern(ns)), 1));
+                bindings.push((u.name, Iri::intern(ns)));
             }
         }
-        f.bindings = counted(bindings);
+        f.bindings = sorted(bindings);
         f
     }
 
@@ -681,66 +658,39 @@ impl DocFacts {
             .chain(found.into_iter().flatten())
     }
 
-    /// The curation facts of triple `t`, the `offset`th after the first of
-    /// its statement, whose subject is the IRI `s` and whose predicate is
-    /// `p` of `c`.
-    fn curation(&mut self, offset: u32, s: Iri, t: &syntax::Triple, p: Pred, c: &Curation) {
-        match &t.o {
-            Node::Iri(o) if p.verb == Verb::Type && c.term_types.contains(o) => {
-                self.terms.push((s, 1))
-            }
-            _ if matches!(p.verb, Verb::SubClass | Verb::SubProperty) => self.terms.push((s, 1)),
-            Node::Literal {
-                value,
-                lang,
-                datatype,
-                ..
-            } => {
-                let into = match p.text {
-                    Some(Text::Label) => &mut self.labels,
-                    Some(Text::Definition) => {
-                        self.defined.push((s, 1));
-                        &mut self.definitions
-                    }
-                    Some(Text::Comment) => &mut self.comments,
-                    Some(Text::Deprecated) => {
-                        if *datatype == vocab::get().xsd_boolean {
-                            match value.trim() {
-                                "true" | "1" => self.deprecated.push((s, true)),
-                                "false" | "0" => self.deprecated.push((s, false)),
-                                _ => {}
-                            }
-                        }
-                        return;
-                    }
-                    None => return,
-                };
-                into.push(Keyed {
-                    key: text_key(value, lang.as_ref().map(|l| l.as_str())),
-                    subject: s,
-                    // No other document shows a comment as it is written.
-                    exact: if p.text == Some(Text::Comment) {
-                        0
-                    } else {
-                        exact(value)
-                    },
-                    statement: t.statement,
-                    offset,
-                });
-            }
-            _ => {}
-        }
+    /// The entry of `labels`, `definitions` or `comments` that triple `t`
+    /// gives, the `offset`th after the first of its statement, whose subject
+    /// is the IRI `s` and whose predicate is `p`.
+    fn curation(&mut self, offset: u32, s: Iri, t: &syntax::Triple, p: Pred) {
+        let Node::Literal { value, lang, .. } = &t.o else {
+            return;
+        };
+        let into = match p.text {
+            Some(Text::Label) => &mut self.labels,
+            Some(Text::Definition) => &mut self.definitions,
+            Some(Text::Comment) => &mut self.comments,
+            Some(Text::Deprecated) | None => return,
+        };
+        into.push(Keyed {
+            key: text_key(value, lang.as_ref().map(|l| l.as_str())),
+            subject: s,
+            // No other document shows a comment as it is written.
+            exact: if p.text == Some(Text::Comment) {
+                0
+            } else {
+                exact(value)
+            },
+            statement: t.statement,
+            offset,
+        });
     }
 
     /// Forget the curation facts, which only workspace sources give.
     pub(super) fn drop_curation(&mut self) {
-        self.terms = Vec::new();
         self.labels = Vec::new();
         self.definitions = Vec::new();
         self.comments = Vec::new();
         self.firsts = Box::default();
-        self.defined = Vec::new();
-        self.deprecated = Vec::new();
         self.curated = Vec::new();
     }
 
@@ -974,10 +924,10 @@ fn summaries(mut runs: Vec<(Iri, Curated)>, a: &Analysis) -> Vec<(Iri, Curated)>
 }
 
 /// Add triple `t`, about the IRI subject `c` is for, whose predicate is
-/// `p`, to its [`Curated`] summary: all of it but `describes`. What it says
-/// of the indexes of the analysis is what they hold
+/// `p` of `k`, to its [`Curated`] summary: all of it but `describes`. What
+/// it says of the indexes of the analysis is what they hold
 /// ([`crate::analysis::feeds`]).
-fn curate(c: &mut Curated, t: &syntax::Triple, p: Pred) {
+fn curate(c: &mut Curated, t: &syntax::Triple, p: Pred, k: &Curation) {
     use crate::analysis::Index as Feeds;
     match (p.feeds, &t.o) {
         (Some(Feeds::Type | Feeds::Super), Node::Iri(_)) => c.declares = true,
@@ -991,14 +941,41 @@ fn curate(c: &mut Curated, t: &syntax::Triple, p: Pred) {
             if let Node::Iri(o) = &t.o {
                 let bits = type_kind(*o);
                 c.kind |= bits & (TERM_CLASS | TERM_PROPERTY | TERM_CONCEPT);
-                c.ontology |= bits & TERM_ONTOLOGY != 0;
+                if bits & TERM_ONTOLOGY != 0 {
+                    c.marks |= Marks::ONTOLOGY;
+                }
+                if k.term_types.contains(o) {
+                    c.marks |= Marks::TERM;
+                }
             }
         }
-        Verb::SubClass => c.kind |= TERM_CLASS,
-        Verb::SubProperty => c.kind |= TERM_PROPERTY,
+        Verb::SubClass => {
+            c.kind |= TERM_CLASS;
+            c.marks |= Marks::TERM;
+        }
+        Verb::SubProperty => {
+            c.kind |= TERM_PROPERTY;
+            c.marks |= Marks::TERM;
+        }
         Verb::Link => {}
         // A label or a comment, most often: no link.
-        Verb::Other => return,
+        Verb::Other => {
+            c.marks |= match (p.text, &t.o) {
+                (Some(Text::Definition), Node::Literal { .. }) => Marks::DEFINED,
+                (
+                    Some(Text::Deprecated),
+                    Node::Literal {
+                        value, datatype, ..
+                    },
+                ) if *datatype == vocab::get().xsd_boolean => match value.trim() {
+                    "true" | "1" => Marks::DEPRECATED,
+                    "false" | "0" => Marks::UNDEPRECATED,
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            return;
+        }
     }
     c.links = c.links.wrapping_add(link_hash(t));
 }

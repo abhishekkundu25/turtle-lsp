@@ -1534,6 +1534,28 @@ scenario("check-cli", "the check command over the shared workspace, SHACL includ
   expect(r.status === 0, `check over the workspace: expected exit 0, got ${r.status}`)
 })
 
+// `check` where every `owl:imports` is an ontology of the workspace, in a tree
+// of many folders and few files: the time is that of walking the folders. One
+// walk finds the files; a second one, for catalogs, has nothing to find.
+scenario("check-imports", "the check command over many folders, every import an ontology of the workspace", async () => {
+  const folders = scaled(5000)
+  await withDir("turtle-bench-check-imports-", async (ws) => {
+    // 50 folders in each folder of the root.
+    for (let i = 0; i < folders; i++) fs.mkdirSync(path.join(ws, `d${Math.floor(i / 50)}`, `e${i % 50}`), { recursive: true })
+    const iri = (n) => `<http://example.org/onto${n}>`
+    const imports = [[1, 2], [2], []]
+    imports.forEach((of, n) => {
+      const lines = [`${iri(n)} a owl:Ontology .`, ...of.map((m) => `${iri(n)} owl:imports ${iri(m)} .`)]
+      fs.writeFileSync(path.join(ws, `onto${n}.ttl`), `@prefix owl: <http://www.w3.org/2002/07/owl#> .\n${lines.join("\n")}\n`)
+    })
+    const r = runCheck(ws, [], 20)
+    record("check-imports", `check: ${folders} folders, ${imports.length} ontologies, ${imports.flat().length} imports between them`, r.samples, {
+      notes: `exit ${r.status}, ${r.outBytes} bytes of report`,
+    })
+    expect(r.status === 0, `check-imports: expected exit 0, got ${r.status}`)
+  })
+})
+
 // `format` rewriting every file of a tree, against `format --check` on the
 // same tree. A write is one open, write and rename a file, with no sync
 // (the rename is atomic; a power loss just after the run can lose the new

@@ -24,8 +24,8 @@ impl Client {
         self.sender.send(Out::Message(msg.into()))
     }
 
-    /// Answer request `id` with `json`, its result as JSON text
-    /// (`wire::encode`); Err when the connection is gone.
+    /// Answer request `id` with `json`, its result as JSON text;
+    /// Err when the connection is gone.
     pub(crate) fn respond(&self, id: RequestId, json: String) -> Result<(), SendError<Out>> {
         self.sender.send(Out::Result { id, json })
     }

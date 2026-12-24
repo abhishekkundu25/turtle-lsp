@@ -1393,6 +1393,48 @@ fn an_element_from_an_entity_is_read_at_the_reference() {
     assert_eq!(at(text, p.triples[1].p_span), "&a;");
 }
 
+/// A declaration takes the definition from the axioms before it, also
+/// where they are read from one entity and all their references have its
+/// span: the reference that defined the IRI is the one that changes.
+#[test]
+fn a_declaration_after_its_uses_defines_the_iri() {
+    let used = "<SubClassOf><Class abbreviatedIRI=':B'/><Class abbreviatedIRI=':A'/></SubClassOf><SubClassOf><Class abbreviatedIRI=':A'/><Class abbreviatedIRI=':C'/></SubClassOf>";
+    let declared = "<Declaration><Class abbreviatedIRI=':A'/></Declaration>";
+    let functional = |uses: &str| {
+        functional(&ofn(&format!(
+            "{uses}Declaration(Class(:A))\nSubClassOf(:A :B)"
+        )))
+    };
+    let once = "SubClassOf(:B :A)\nSubClassOf(:A :C)\n";
+    let after = "<SubClassOf><Class abbreviatedIRI=':A'/><Class abbreviatedIRI=':B'/></SubClassOf>";
+    for uses in [1, 2] {
+        let written = owx(&format!("{}{declared}{after}", used.repeat(uses)));
+        let entity = format!(
+            "<!DOCTYPE Ontology [<!ENTITY u \"{used}\">]>\n{}",
+            owx(&format!("{}{declared}{after}", "&u;".repeat(uses)))
+                .trim_start_matches("<?xml version=\"1.0\"?>\n")
+        );
+        let theirs = functional(&once.repeat(uses));
+        same_mapping(&clean(&written), &theirs);
+        let p = clean(&entity);
+        same_mapping(&p, &theirs);
+        assert_eq!(
+            refs(&entity, &p)[1..5],
+            [
+                ("&u;", "http://example.org/o#B", Subject, ANCHOR),
+                ("&u;", "http://example.org/o#A", Object, ANCHOR),
+                ("&u;", "http://example.org/o#A", About, ANCHOR),
+                ("&u;", "http://example.org/o#C", Object, ANCHOR),
+            ]
+        );
+        assert_eq!(p.statements[2].subject, None);
+        assert_eq!(
+            statements(&entity, &p)[1 + 2 * uses],
+            (declared, Some(":A"))
+        );
+    }
+}
+
 /// An `xml:base` in error is reported at its value and breaks its element's
 /// item; under it, a relative IRI is not known (no second error) and an
 /// absolute one is.

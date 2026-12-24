@@ -626,10 +626,11 @@ class FakeWorker {
     this.terminated = true
   }
 }
-async function fakeClient() {
+// `documents`: what the page has open, as LspClient asks for it.
+async function fakeClient(documents = []) {
   FakeWorker.all = []
   globalThis.Worker = FakeWorker
-  const client = new LspClient("worker.js")
+  const client = new LspClient("worker.js", () => documents)
   const events = { crash: [], busy: [] }
   client.on("crash", (message, info) => events.crash.push({ message, ...info }))
   client.on("busy", (b) => events.busy.push(b))
@@ -639,13 +640,16 @@ const settled = (p) => p.then(() => "resolved", (e) => e)
 const die = (w, message = "boom") => w.onerror({ message, preventDefault() {} })
 
 test("a worker that dies fails what waits on it, and a new one takes over with the documents as edited", async () => {
-  const { client, events, worker } = await fakeClient()
+  const doc = { uri: URI, languageId: "turtle", version: 1, text: "a\r\nb\n" }
+  const { client, events, worker } = await fakeClient([doc])
   const first = worker()
   const init = client.initialize({ processId: null, capabilities: {} })
   first.onmessage({ data: { type: "response", id: 1, result: { capabilities: {} } } })
   await init
   client.notify("workspace/didChangeConfiguration", { settings: { turtle: { prefixes: { zz: "https://e.org/" } } } })
-  client.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: "a\r\nb\n" } })
+  client.notify("textDocument/didOpen", { textDocument: { ...doc } })
+  // An edit changes the page's document, then is sent.
+  Object.assign(doc, { version: 2, text: "a\r\nB\n" })
   client.notify("textDocument/didChange", {
     textDocument: { uri: URI, version: 2 },
     contentChanges: [{ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, text: "B" }],
@@ -670,7 +674,7 @@ test("a worker that dies fails what waits on it, and a new one takes over with t
     ["notify", "textDocument/didOpen"],
   ])
   assert.deepEqual(second.sent[0].params, { processId: null, capabilities: {} })
-  // The document as edited, and nothing the page keeps beside it.
+  // The document as edited.
   assert.deepEqual(second.sent[2].params.textDocument, { uri: URI, languageId: "turtle", version: 2, text: "a\r\nB\n" })
   // Late words from the dead worker are not heard; the new one is.
   first.onmessage({ data: { type: "idle", busy: false, ack: 9 } })
@@ -683,14 +687,17 @@ test("a worker that dies fails what waits on it, and a new one takes over with t
 })
 
 test("a message the worker cannot read is a death too, and the third in a minute leaves the language server off", async () => {
-  const { client, events, worker } = await fakeClient()
+  const doc = { uri: URI, languageId: "turtle", version: 1, text: "x" }
+  const documents = []
+  const { client, events, worker } = await fakeClient(documents)
   const startup = client.initialize({ processId: null })
   worker().onmessageerror({ preventDefault() {} })
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted"])
   die(worker())
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted", "restarted"])
   const count = FakeWorker.all.length
-  client.notify("textDocument/didOpen", { textDocument: { uri: URI, languageId: "turtle", version: 1, text: "x" } })
+  documents.push(doc)
+  client.notify("textDocument/didOpen", { textDocument: doc })
   die(worker())
   assert.deepEqual(events.crash.map((c) => c.state), ["restarted", "restarted", "off"])
   assert.deepEqual(events.crash[2].dropped, [URI])

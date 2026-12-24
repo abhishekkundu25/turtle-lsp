@@ -2225,8 +2225,72 @@ fn an_embedded_settings_file_reads_as_the_file_on_disk_does() {
     }
 }
 
-/// Each answer is the text of the `Value` the same result makes (what
-/// lsp-server wrote): the result itself, not wrapped or reordered.
+/// JSON text, read only to find an object that holds one key twice: a parsed
+/// `Value` keeps the last of the two and hides the other.
+struct UniqueKeys;
+
+impl<'de> serde::Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<UniqueKeys, D::Error> {
+        d.deserialize_any(UniqueKeys)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = UniqueKeys;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+        let mut keys = FxHashSet::default();
+        while let Some((key, UniqueKeys)) = map.next_entry::<String, _>()? {
+            if !keys.insert(key.clone()) {
+                return Err(serde::de::Error::custom(format!("{key:?} twice")));
+            }
+        }
+        Ok(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueKeys, A::Error> {
+        while let Some(UniqueKeys) = seq.next_element()? {}
+        Ok(self)
+    }
+    fn visit_unit<E>(self) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<UniqueKeys, E> {
+        Ok(self)
+    }
+}
+
+/// The value of the JSON `text`, in which no object holds one key twice.
+#[track_caller]
+fn unique_keys(text: &str) -> Value {
+    if let Err(e) = serde_json::from_str::<UniqueKeys>(text) {
+        panic!("{e}: {text}");
+    }
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_key_written_twice_in_one_object_is_found() {
+    let twice = |text: &str| serde_json::from_str::<UniqueKeys>(text).is_err();
+    assert!(twice(r#"[1, {"a": {"b": -1, "c": "x", "b": null}}]"#));
+    assert!(!twice(r#"[{"a": {"a": 1.5}, "b": [true]}, {"a": 2}]"#));
+}
+
+/// Each answer holds the members and values of its result: the result
+/// itself, not wrapped, and no key twice.
 #[test]
 fn an_answer_is_the_text_of_its_result_as_a_value() {
     let mut e = embedded();
@@ -2234,6 +2298,8 @@ fn an_answer_is_the_text_of_its_result_as_a_value() {
     let text =
         "@prefix ex: <http://e.org/> .\nex:A a ex:B ;\n  ex:p \"x\u{e9}\" .\nex:B ex:q ex:A .\n";
     open(&mut e, uri, text);
+    let other = "@prefix ex: <http://e.org/> .\nex:C ex:q ex:A .\n";
+    open(&mut e, "file:///w/b.ttl", other);
     let doc = json!({"textDocument": {"uri": uri}});
     let pos = Position::new(1, 1);
     let at = json!({"textDocument": {"uri": uri}, "position": pos});
@@ -2247,9 +2313,25 @@ fn an_answer_is_the_text_of_its_result_as_a_value() {
         json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 4}}),
     )
     .unwrap();
-    let value = |v: serde_json::Result<Value>| v.unwrap().to_string();
+    let value = |v: serde_json::Result<Value>| v.unwrap();
+    let pull = serde_json::from_value(doc.clone()).unwrap();
+    let pulled = e.server.pull_diagnostics(pull);
     let mut s = e.server.session();
+    let name = Position::new(1, 3);
+    let renamed = s.rename(uri, name, "ex:Z").unwrap();
+    let files = renamed.as_ref().and_then(|r| r.changes.as_ref());
+    assert_eq!(files.map(|c| c.len()), Some(2));
     let cases = [
+        (
+            "textDocument/diagnostic",
+            doc.clone(),
+            value(serde_json::to_value(pulled)),
+        ),
+        (
+            "textDocument/rename",
+            json!({"textDocument": {"uri": uri}, "position": name, "newName": "ex:Z"}),
+            value(serde_json::to_value(renamed)),
+        ),
         (
             "textDocument/documentSymbol",
             doc.clone(),
@@ -2305,7 +2387,7 @@ fn an_answer_is_the_text_of_its_result_as_a_value() {
     for (method, params, expected) in cases {
         let req = Request::new(1.into(), method.into(), params);
         let got = e.server.request(req).unwrap().unwrap();
-        assert_eq!(got, expected, "{method}");
+        assert_eq!(unique_keys(&got), expected, "{method}");
     }
 }
 
@@ -2353,10 +2435,11 @@ fn run_query_commands_take_a_uri_and_options() {
     );
 }
 
-/// The `initialize` result is the text the `Value` it was built as
-/// gave: lsp-types' result with `typeHierarchyProvider` set in it.
+/// The `initialize` result is lsp-types' result with
+/// `typeHierarchyProvider` set in it, and no key twice: when lsp-types has a
+/// field for it, ours has to go.
 #[test]
-fn the_initialize_result_is_the_text_its_value_gave() {
+fn the_initialize_result_adds_type_hierarchy_and_no_key_twice() {
     let all = registrations::Dynamic {
         formatting: true,
         rename: true,
@@ -2379,8 +2462,9 @@ fn the_initialize_result_is_the_text_its_value_gave() {
             let mut value = serde_json::to_value(result).unwrap();
             value["capabilities"]["typeHierarchyProvider"] = Value::Bool(true);
             let ours =
-                wire::encode(&Initialized::new(capabilities(enc, pull, dynamic, true))).unwrap();
-            assert_eq!(ours, value.to_string());
+                serde_json::to_string(&Initialized::new(capabilities(enc, pull, dynamic, true)))
+                    .unwrap();
+            assert_eq!(unique_keys(&ours), value);
         }
     }
 }

@@ -43,8 +43,9 @@
 use super::CODE;
 use crate::ofn::signature::{Cat, Entity, Rep, Slot, is_axiom, keyword_in, signature};
 use crate::ofn::tree::{Document, Keyword, Node, NodeKind};
-use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, more_errors, more_warnings, shown};
+use crate::ofn::{MAX_ERRORS, MAX_WARNINGS, STANDARD, context, more_errors, more_warnings, shown};
 use crate::rdfxml::xml::{self, Attr, End, Event, Ns, Prolog, Refs, Scanner, Tag};
+use crate::syntax::names::{is_pn_local, is_pn_prefix};
 use crate::syntax::{
     Form, IRI_BYTES_PER_BYTE, Iri, MIN_IRI_BYTES, PrefixDecl, Severity, Span, SyntaxError,
     has_scheme,
@@ -58,15 +59,6 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 /// XML's white space (XML 1.0, 2.3).
 const WHITE: &[char] = &[' ', '\t', '\n', '\r'];
-
-/// The prefix names of Table 2 of the structural specification: an OWL/XML
-/// document declares them too, and an error says how.
-const STANDARD: [(&str, &str); 4] = [
-    ("rdf", RDF),
-    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
-    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
-    ("owl", OWL),
-];
 
 /// A string the reader keeps: the span of the text that spells it, or a
 /// range of [`Terms::arena`].
@@ -516,6 +508,8 @@ struct Reader<'a> {
     /// The base outside every `xml:base`: the document's URL.
     outer: Base,
     prefixes: FxHashMap<Box<PrefixKey>, Prefix>,
+    /// The expansion being checked ([`Reader::abbreviated`]).
+    buf: String,
     errors: Vec<SyntaxError>,
     /// Every error reported, those past [`MAX_ERRORS`] too.
     reported: usize,
@@ -565,6 +559,7 @@ impl<'a> Reader<'a> {
             scopes: Vec::new(),
             outer,
             prefixes: FxHashMap::default(),
+            buf: String::new(),
             errors: Vec::new(),
             reported: 0,
             dropped: None,
@@ -1189,7 +1184,7 @@ impl<'a> Reader<'a> {
             return self.stop(w.span, message);
         };
         let (name, local) = (&value[..colon], &value[colon + 1..]);
-        if !(name.is_empty() || is_pn_prefix(name)) || !(local.is_empty() || is_pn_local(local)) {
+        if !is_pn_prefix(name) || !is_pn_local(local) {
             let message = format!(
                 "'{}' is no abbreviated IRI: a prefix name, ':' and a local name",
                 shown(value)
@@ -1205,7 +1200,10 @@ impl<'a> Reader<'a> {
             return self.stop(w.span, message);
         };
         let (index, context) = (p.index, p.context);
-        if let Err(e) = oxiri::Iri::parse(format!("{context}{local}")) {
+        self.buf.clear();
+        self.buf.push_str(context);
+        self.buf.push_str(local);
+        if let Some(e) = oxiri::Iri::parse(self.buf.as_str()).err() {
             let prefix = self
                 .terms
                 .str(self.text, self.terms.prefixes[index as usize]);
@@ -1937,7 +1935,7 @@ impl<'a> Reader<'a> {
             return None;
         };
         let written: &str = &name.value.text;
-        if !(written.is_empty() || is_pn_prefix(written)) {
+        if !is_pn_prefix(written) {
             self.error(
                 name.value.span,
                 format!("'{}' is no prefix name (PN_PREFIX)", shown(written)),
@@ -2008,100 +2006,6 @@ struct Declared {
     span: Span,
     name_span: Span,
     iri_span: Span,
-}
-
-fn is_pn_chars_base(c: char) -> bool {
-    matches!(c,
-        'A'..='Z' | 'a'..='z'
-        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
-        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
-        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
-        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
-}
-
-fn is_pn_chars_u(c: char) -> bool {
-    is_pn_chars_base(c) || c == '_'
-}
-
-fn is_pn_chars(c: char) -> bool {
-    is_pn_chars_u(c)
-        || matches!(c, '-' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
-}
-
-/// SPARQL's `PN_PREFIX`, the schema's pattern of a prefix name.
-fn is_pn_prefix(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars.next().is_some_and(is_pn_chars_base)
-        && !s.ends_with('.')
-        && chars.all(|c| is_pn_chars(c) || c == '.')
-}
-
-/// SPARQL 1.1's `PN_LOCAL` without backslash escapes (`:` and `%XX`
-/// inside), as the Functional frontend reads a local name: a superset of
-/// the SPARQL 1.0 one the schema cites.
-fn is_pn_local(s: &str) -> bool {
-    let b = s.as_bytes();
-    let mut i = 0;
-    let mut first = true;
-    let mut last_dot = false;
-    while i < s.len() {
-        let c = s[i..].chars().next().unwrap_or('\0');
-        let ok = match c {
-            '%' => {
-                let hex = b
-                    .get(i + 1..i + 3)
-                    .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
-                if !hex {
-                    return false;
-                }
-                i += 3;
-                first = false;
-                last_dot = false;
-                continue;
-            }
-            '.' => !first,
-            ':' => true,
-            c if first => is_pn_chars_u(c) || c.is_ascii_digit(),
-            c => is_pn_chars(c),
-        };
-        if !ok {
-            return false;
-        }
-        last_dot = c == '.';
-        first = false;
-        i += c.len_utf8();
-    }
-    !last_dot
-}
-
-/// A short IRI that ends in the same part of an IRI as `ns`, a valid IRI,
-/// as the Functional grammar's: `ns` followed by a local name is an IRI if
-/// and only if the context followed by it is one, so the time to check an
-/// expansion is that of its local name, however long the prefix IRI.
-fn context(ns: &str) -> &'static str {
-    let Ok(iri) = oxiri::Iri::parse(ns) else {
-        return "a:";
-    };
-    if iri.fragment().is_some() {
-        return "a:#";
-    }
-    if iri.query().is_some() {
-        return "a:?";
-    }
-    match iri.authority() {
-        Some(authority) if iri.path().is_empty() => {
-            let host = authority
-                .split_once('@')
-                .map_or(authority, |(_, host)| host);
-            match host.rsplit_once(']') {
-                Some((_, "")) => "a://[::]",
-                Some(_) => "a://h:",
-                None if host.contains(':') => "a://h:",
-                None => "a://h",
-            }
-        }
-        _ => "a:",
-    }
 }
 
 #[cfg(test)]

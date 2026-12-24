@@ -1,7 +1,6 @@
 // Benchmark of the browser's document tracking: `track` of web/app/lsp-host.js,
-// which the page (editor-lsp.js) and the engine's worker each run on every
-// didChange to keep a copy of the open documents. No server and no browser:
-// the pure function in Node.
+// which the engine's worker runs on every didChange to keep a copy of the open
+// documents. No server and no browser: the pure function in Node.
 //
 //   node bench/web-track.mjs [--host PATH] [--runs N] [--lines N] [--edits N] [--changes N]
 //

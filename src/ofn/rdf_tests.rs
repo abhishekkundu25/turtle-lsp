@@ -735,6 +735,46 @@ fn references_are_exact_with_their_roles_and_definitions() {
     assert_eq!(p, parse(&text, Some("file:///w/o.ofn")));
 }
 
+/// A declaration takes the definition from the axioms before it, wherever
+/// it stands: they are about the IRI, once or twice, and so are those after
+/// it; a second declaration defines too. One that gives nothing (here, for
+/// its annotation's literal) takes nothing.
+#[test]
+fn a_declaration_after_its_uses_defines_the_iri() {
+    use Role::*;
+    let roles = |body: &str| -> (Vec<Role>, Vec<usize>) {
+        let p = parse(&in_ontology(body), None);
+        let a = Iri::intern("http://example.org/o#A");
+        let roles = p.refs.iter().filter(|r| r.iri == a).map(|r| r.role);
+        let at = (0..p.statements.len())
+            .filter(|&i| p.statements[i].subject.is_some_and(|(iri, _)| iri == a));
+        (roles.collect(), at.collect())
+    };
+    let (used, declared) = ("SubClassOf(:A :B)\n", "Declaration(Class(:A))\n");
+    for (body, expected, at) in [
+        (format!("{used}{declared}"), vec![About, Subject], vec![2]),
+        (
+            format!("{used}ClassAssertion(:A :x)\n{used}{declared}{used}"),
+            vec![About, Object, About, Subject, About],
+            vec![4],
+        ),
+        (
+            format!("{used}{declared}{declared}"),
+            vec![About, Subject, Subject],
+            vec![2, 3],
+        ),
+        (
+            format!(
+                "{used}{used}Declaration(Annotation(rdfs:label \"a@ x\"^^rdf:PlainLiteral) Class(:A))"
+            ),
+            vec![Subject, About],
+            vec![1],
+        ),
+    ] {
+        assert_eq!(roles(&body), (expected, at), "{body}");
+    }
+}
+
 /// An item with an error gives nothing: no triple, reference or
 /// statement; the items around it are mapped, and so is one right before
 /// an error the lexer meets after its `)`.
@@ -858,11 +898,11 @@ fn a_prefix_binds_where_it_is_declared() {
     );
 }
 
-/// The declarations pass and the mapping each read a prefix as bound where
-/// the IRI is written: the IRIs before a later binding keep the one before,
-/// in both passes.
+/// A declaration names the IRI its prefix is bound to where it is written:
+/// it defines that one, not the IRI the same text meant before a later
+/// binding.
 #[test]
-fn a_prefix_binds_where_it_is_declared_in_both_passes() {
+fn a_declaration_names_the_iri_its_prefix_binds_there() {
     let text = format!(
         "{HEAD}Ontology(<http://example.org/o>\nClassAssertion(owl:Thing :a)\nPrefix(owl:=<http://example.org/owl#>)\nDeclaration(Class(owl:Thing))\n)"
     );
@@ -896,8 +936,6 @@ fn a_prefix_binds_where_it_is_declared_in_both_passes() {
 /// The limits: IRIs of many bytes for few bytes of text, and the triples
 /// of an annotated n-ary axiom, which repeat its annotations per pair.
 /// Past one, one error says so and the items from there on give nothing.
-/// The declarations are mapped once before the items and charged again
-/// with them, so a parse interns at most two times the IRI budget.
 #[test]
 fn the_mapping_stays_in_proportion_to_the_text() {
     let long = "x".repeat(60_000);
@@ -1356,10 +1394,9 @@ fn a_source_s_iris_are_charged_to_the_iri_budget() {
     assert!(p.triples.iter().all(|t| (t.statement as usize) < mapped));
 }
 
-/// A1/A3/A3-5: the declarations are read first, for the roles, and what
-/// that pass charged to the IRI budget is given back: the mapping charges
-/// in source order, so an axiom before many declarations is mapped and the
-/// limit falls at a later declaration.
+/// A1/A3/A3-5: the mapping charges the IRI budget in source order, so an
+/// axiom before many declarations is mapped and the limit falls at a later
+/// declaration.
 #[test]
 fn declarations_do_not_spend_an_earlier_axiom_s_budget() {
     let ns = format!("http://example.org/{}#", "n".repeat(19_985));
@@ -1382,6 +1419,29 @@ fn declarations_do_not_spend_an_earlier_axiom_s_budget() {
         mapped.contains(&"SubClassOf(l:First <urn:Super>)"),
         "{mapped:?}"
     );
+}
+
+/// A declaration past a limit gives nothing, so it takes no definition
+/// either: the first axiom about the IRI stays it, whether declarations or
+/// other axioms spend the budget.
+#[test]
+fn a_declaration_past_a_limit_does_not_take_the_definition() {
+    let ns = format!("http://example.org/{}#", "n".repeat(19_985));
+    for (from, to) in [("Declaration(Class(", "))"), ("SubClassOf(", " <urn:B>)")] {
+        let fill: String = (0..80).map(|k| format!("{from}l:C{k}{to}\n")).collect();
+        let text = format!(
+            "Prefix(l:=<{ns}>)\nOntology(<http://example.org/o>\nSubClassOf(<urn:A> <urn:B>)\nSubClassOf(<urn:A> <urn:C>)\n{fill}Declaration(Class(<urn:A>))\n)"
+        );
+        let p = parse(&text, None);
+        assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+        let a = Iri::intern("urn:A");
+        let roles: Vec<_> = (p.refs.iter().filter(|r| r.iri == a))
+            .map(|r| r.role)
+            .collect();
+        assert_eq!(roles, [Role::Subject, Role::About], "{from}");
+        assert_eq!(p.statements[1].subject.map(|s| s.0), Some(a));
+        assert!(p.statements[2].subject.is_none());
+    }
 }
 
 /// A reference resolves in the mapper against the base its source gives:

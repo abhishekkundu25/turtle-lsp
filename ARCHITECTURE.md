@@ -92,7 +92,7 @@ Inside the larger modules, these files hold one part each:
 | `src/features/kept.rs` | `Kept`: the findings an open document keeps between edits, for the checks that keep them, and what each update checks again |
 | `src/oracle.rs` | The incremental oracle: a document edited through the workspace must give what a fresh workspace opened on the final text gives (public, hidden from the docs, for the tests) |
 | `src/workspace/{uri,contexts,sparql_files,prefixes,disk,document}.rs` | The workspace in parts: `file:` URIs and the paths they name; the JSON-LD contexts each document asked for and the documents a context change reaches; the SPARQL files under the roots; the prefixes a document gets from the settings and the nearest `prefixes.ttl`; the disk index (the scan of the roots and the files that change on disk); an open document and its analysis through the statement splice |
-| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder, and `type_kind`, the one table of the kinds a type gives its subject (class, property, concept, shape, ontology), which `Knowledge::term_kind` and every feature that shows a kind read; the per-item counts and the sorted walks that diff them; the sources and their update, which records the change set (`Changes`) and moves the described and display generations; the read side, what the index says about an IRI, and the terms of one namespace or of several in one pass (`terms_in`, `terms_by_namespace`) |
+| `src/knowledge/{facts,counts,update,read}.rs` | The knowledge index in parts: what one source contributes (`DocFacts`) and its builder, and `type_kind`, the one table of the kinds a type gives its subject (class, property, concept, shape, ontology), which `Knowledge::term_kind` and every feature that shows a kind read; the sorted lists of each source and the walks that diff them; the sources and their update, which records the change set (`Changes`) and moves the described and display generations; the read side, what the index says about an IRI, and the terms of one namespace or of several in one pass (`terms_in`, `terms_by_namespace`) |
 | `src/knowledge/mirror.rs` | `Mirror`: the one way to copy the index for a thread. The main loop hands over the sources, whose analyses are shared, not copied; the workspace-diagnostics worker keeps one mirror and sets only the sources that changed since it last looked, and the graph request syncs a new one |
 | `src/imports/ntriples.rs` | A fetched RDF/XML, OWL Functional or OWL/XML import as N-Triples text, for the import cache |
 | `src/workspace/kinds.rs` | The file-kind table (`ROWS`): which extensions and file names are RDF (`.ofn` among them, OWL Functional syntax, and `.owx`, OWL/XML), RDF whose syntax its content gives (`.owl`, `.rdf`), SPARQL, catalogs or JSON, and in which letter case |
@@ -643,8 +643,7 @@ answered; it never reaches a later request that reuses the ID. It
 reads each frame by its `Content-Length`, so one bad body fails one message and
 not the session. The other writes stdout, in the order the server sent. A
 request's result goes out as JSON text, never as a `serde_json::Value`
-tree, with the bytes lsp-server would write. Embedded, the host gets
-`lsp_server::Message` values instead. On Unix, when
+tree. Embedded, the host gets `lsp_server::Message` values instead. On Unix, when
 `initialize` names the client's process, the main loop asks every three
 seconds whether it is still there (`server::client_process`, on a tick, with
 no thread of its own) and ends the session when it is not.

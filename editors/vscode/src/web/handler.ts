@@ -205,7 +205,7 @@ export function createHandler(engine: Engine | Promise<Engine>, post: (message: 
         if (doc && Array.isArray((params as Json).contentChanges)) send(layers.didChange(doc.uri, Number(doc.version), (params as { contentChanges: ContentChange[] }).contentChanges))
         return
       case "textDocument/didClose":
-        if (doc) send(layers.didClose(doc.uri))
+        if (doc) send(layers.didClose(doc.uri, server?.open.get(uris.toServer(doc.uri))?.text))
         return
       case "initialized": // the host sent it with initialize
       case "workspace/didChangeWatchedFiles": // the files come in turtle/web/files

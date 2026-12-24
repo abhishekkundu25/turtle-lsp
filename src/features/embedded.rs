@@ -465,75 +465,71 @@ impl Embedded<'_> {
         Some(Range::new(at(r.start)?, at(r.end)?))
     }
 
-    /// An edit of the query, in value bytes.
-    fn cut(&self, enc: Encoding, r: Range, text: &str) -> Option<Cut> {
-        Some(Cut {
-            from: self.q.offset(enc, r.start)? as usize,
-            to: self.q.offset(enc, r.end)? as usize,
-            text: text.to_owned(),
-        })
+    /// Whether the literal is one string token with no fault, so that the
+    /// edits [`Self::edit`] maps into it leave one. An open one is closed
+    /// here after a space: a quote before the cursor is no part of the end.
+    fn sound(&self, a: &Analysis) -> bool {
+        let token = &a.text[self.lit.span.start as usize..self.lit.span.end as usize];
+        let closed;
+        let text = if self.open {
+            closed = format!("{token} {}", &token[..self.lit.quote as usize]);
+            &closed
+        } else {
+            token
+        };
+        lexer::tokenize(text)
+            .first()
+            .is_some_and(|t| t.kind == lexer::Kind::String && t.error().is_none())
     }
 
-    /// The document edit that makes `c`: its range mapped, its text
-    /// escaped for the literal's delimiter.
-    fn edit(&self, a: &Analysis, enc: Encoding, c: &Cut) -> Option<TextEdit> {
-        let at = |v: usize| Some(a.position(enc, self.lit.offset(v)?));
+    /// The document edit that makes edit `t` of the query: its range mapped,
+    /// its text escaped for the literal's delimiter. A [`Self::sound`]
+    /// literal stays one string, and its value is the query with `t` made:
+    /// the range cuts no escape, and an escaped text neither starts nor ends
+    /// with a raw quote. An empty text could join the quotes on its two
+    /// sides, and three end a long string: `None` there.
+    fn edit(&self, a: &Analysis, enc: Encoding, t: &TextEdit) -> Option<TextEdit> {
+        let at = |p| self.lit.offset(self.q.offset(enc, p)? as usize);
+        let span = Span::new(at(t.range.start)?, at(t.range.end)?);
+        let text = a.text.as_bytes();
+        let quote = text.get(self.lit.span.start as usize);
+        let sides = [span.start as usize - 1, span.end as usize];
+        if t.new_text.is_empty() && sides.iter().all(|&i| text.get(i) == quote) {
+            return None;
+        }
         Some(TextEdit {
-            range: Range::new(at(c.from)?, at(c.to)?),
-            new_text: strings::escape(&c.text, self.lit.delimiter),
+            range: a.range(enc, span),
+            new_text: strings::escape(&t.new_text, self.lit.delimiter),
         })
     }
 
-    /// Whether the document edits of `cuts` leave a string token whose
-    /// value is the query with `cuts` made.
-    fn keeps(&self, a: &Analysis, mut cuts: Vec<&Cut>) -> bool {
-        if cuts.is_empty() {
-            return true;
-        }
-        cuts.sort_by_key(|c| (c.from, c.to));
-        let span = self.lit.span;
-        let Some(token) = a.text.get(span.start as usize..span.end as usize) else {
-            return false;
+    /// Completion item `item` of the query with its edits mapped into the
+    /// document. `None` when one cannot be, when two overlap, or when one
+    /// deletes: none does, and of two deletions side by side [`Self::edit`]
+    /// would not see the quotes they join.
+    fn item(
+        &self,
+        a: &Analysis,
+        enc: Encoding,
+        mut item: CompletionItem,
+    ) -> Option<CompletionItem> {
+        // Every item has an edit: a bare label would go in unescaped.
+        let Some(CompletionTextEdit::Edit(main)) = &mut item.text_edit else {
+            return None;
         };
-        let (value, mut query, mut text) = (self.lit.value, String::new(), String::new());
-        let (mut v, mut r) = (0, 0);
-        for c in cuts {
-            let (Some(from), Some(to)) = (self.lit.offset(c.from), self.lit.offset(c.to)) else {
-                return false;
-            };
-            let (from, to) = ((from - span.start) as usize, (to - span.start) as usize);
-            let (Some(kept_value), Some(kept_text)) = (value.get(v..c.from), token.get(r..from))
-            else {
-                return false;
-            };
-            query.push_str(kept_value);
-            query.push_str(&c.text);
-            text.push_str(kept_text);
-            text.push_str(&strings::escape(&c.text, self.lit.delimiter));
-            (v, r) = (c.to, to);
-        }
-        let (Some(kept_value), Some(kept_text)) = (value.get(v..), token.get(r..)) else {
-            return false;
+        let edit = |t: &TextEdit| match t.new_text.as_str() {
+            "" => None,
+            _ => self.edit(a, enc, t),
         };
-        query.push_str(kept_value);
-        text.push_str(kept_text);
-        if self.open {
-            // Closed here only for the check: the edits leave it open.
-            text.push_str(&token[..self.lit.quote as usize]);
+        *main = edit(main)?;
+        for t in item.additional_text_edits.iter_mut().flatten() {
+            *t = edit(t)?;
+            if t.range.start < main.range.end && main.range.start < t.range.end {
+                return None;
+            }
         }
-        lexer::tokenize(&text).first().is_some_and(|t| {
-            t.kind == lexer::Kind::String
-                && t.error().is_none()
-                && strings::value(t.text(&text)) == query
-        })
+        Some(item)
     }
-}
-
-/// An edit of a query: its value bytes `from..to` and its text.
-struct Cut {
-    from: usize,
-    to: usize,
-    text: String,
 }
 
 /// Whether the document can embed queries the editor features map: Turtle
@@ -654,7 +650,7 @@ pub(crate) fn completion(
     else {
         return Some(none);
     };
-    let items = match sparql::completion_at(&e.q, k, enc, pos) {
+    let mut items = match sparql::completion_at(&e.q, k, enc, pos) {
         Some(CompletionResponse::List(l)) => l,
         Some(CompletionResponse::Array(items)) => CompletionList {
             is_incomplete: false,
@@ -662,48 +658,13 @@ pub(crate) fn completion(
         },
         None => return Some(none),
     };
-    let mapped = items
-        .items
-        .into_iter()
-        .filter_map(|mut item| {
-            let extra = item
-                .additional_text_edits
-                .iter()
-                .flatten()
-                .map(|t| e.cut(enc, t.range, &t.new_text))
-                .collect::<Option<Vec<_>>>()?;
-            let keeps = |main: Option<&Cut>| {
-                let mut all: Vec<&Cut> = extra.iter().collect();
-                all.extend(main);
-                e.keeps(a, all)
-            };
-            match &mut item.text_edit {
-                Some(CompletionTextEdit::Edit(t)) => {
-                    let c = e.cut(enc, t.range, &t.new_text)?;
-                    keeps(Some(&c)).then_some(())?;
-                    *t = e.edit(a, enc, &c)?;
-                }
-                Some(CompletionTextEdit::InsertAndReplace(t)) => {
-                    let insert = e.cut(enc, t.insert, &t.new_text)?;
-                    let replace = e.cut(enc, t.replace, &t.new_text)?;
-                    (keeps(Some(&insert)) && keeps(Some(&replace))).then_some(())?;
-                    let (insert, replace) = (e.edit(a, enc, &insert)?, e.edit(a, enc, &replace)?);
-                    t.insert = insert.range;
-                    t.replace = replace.range;
-                    t.new_text = insert.new_text;
-                }
-                None => keeps(None).then_some(())?,
-            }
-            for (t, c) in item.additional_text_edits.iter_mut().flatten().zip(&extra) {
-                *t = e.edit(a, enc, c)?;
-            }
-            Some(item)
-        })
-        .collect();
-    Some(CompletionResponse::List(CompletionList {
-        is_incomplete: items.is_incomplete,
-        items: mapped,
-    }))
+    // One proof for the literal: each item's edits then keep it.
+    if !items.items.is_empty() && !e.sound(a) {
+        items.items.clear();
+    }
+    let mapped = items.items.into_iter();
+    items.items = mapped.filter_map(|item| e.item(a, enc, item)).collect();
+    Some(CompletionResponse::List(items))
 }
 
 /// Hover at document offset `offset`, when it is inside a query literal:
@@ -782,14 +743,15 @@ pub(crate) fn term_rename(
             .into_iter()
             .flatten()
             .flat_map(|(_, edits)| edits);
-        let cuts: Option<Vec<Cut>> = edits.map(|t| e.cut(enc, t.range, &t.new_text)).collect();
-        let edits = cuts
-            .filter(|cuts| e.keeps(a, cuts.iter().collect()))
-            .and_then(|cuts| {
-                cuts.iter()
-                    .map(|c| e.edit(a, enc, c))
-                    .collect::<Option<Vec<_>>>()
-            });
+        let edits: Vec<TextEdit> = edits.collect();
+        if edits.is_empty() {
+            continue;
+        }
+        let edits: Option<Vec<TextEdit>> = edits.iter().map(|t| e.edit(a, enc, t)).collect();
+        // They come in text order. Each is inside a token of its own, so no
+        // two touch: what [`Embedded::edit`] says of one holds for all.
+        let apart = |w: &[TextEdit]| w[0].range.end < w[1].range.start;
+        let edits = edits.filter(|edits| edits.windows(2).all(apart) && e.sound(a));
         let Some(edits) = edits else {
             return Err(format!(
                 "can't rename in {}: line {}: the query here would not read as the renamed query",
@@ -797,10 +759,8 @@ pub(crate) fn term_rename(
                 crate::rdfxml::rename::line(&a.text, e.lit.span.start)
             ));
         };
-        if !edits.is_empty() {
-            let uri = super::navigation::edited_uri(&a.uri)?;
-            changes.entry(uri).or_default().extend(edits);
-        }
+        let uri = super::navigation::edited_uri(&a.uri)?;
+        changes.entry(uri).or_default().extend(edits);
     }
     Ok(())
 }
@@ -864,6 +824,326 @@ mod tests {
             &mut changes,
         );
         assert!(r.is_err() && changes.is_empty(), "{r:?} {changes:?}");
+    }
+
+    /// `text` with `edits` (byte ranges, in order) made.
+    fn edited(text: &str, edits: &[(usize, usize, String)]) -> String {
+        let (mut out, mut at) = (String::new(), 0);
+        for (from, to, new) in edits {
+            out.push_str(&text[at..*from]);
+            out.push_str(new);
+            at = *to;
+        }
+        out + &text[at..]
+    }
+
+    /// A completion item that makes `main` and `extra` in a query.
+    fn item(main: TextEdit, extra: Option<TextEdit>) -> CompletionItem {
+        CompletionItem {
+            text_edit: Some(CompletionTextEdit::Edit(main)),
+            additional_text_edits: extra.map(|t| vec![t]),
+            ..Default::default()
+        }
+    }
+
+    /// An edit of a query mapped into its literal, compared with a full
+    /// lexing of the edited document: the literal is one string token, its
+    /// value is the query with the edit made, and no other token changes. An
+    /// open literal stays open, and reads so up to the cursor. For each
+    /// delimiter (`~` is its quote), at each place of the query. A literal
+    /// with a fault takes no edit.
+    #[test]
+    fn an_accepted_edit_of_a_query_leaves_one_string_with_its_value() {
+        let closed = [
+            ("", true),
+            ("ab", true),
+            ("a\\~b\\~", true),
+            ("é\\n\\u00e9\\\\c", true),
+            ("a\\qb", false),
+            ("a\\uD800b", false),
+        ];
+        let closed_long = [
+            "a~~b", "~a~b", "~~\\~~~b", "a\\~~~b", "a~\\\\~b", "a\nb", "~\r\n~b",
+        ];
+        let open = [
+            ("", true),
+            ("ab", true),
+            ("a\\~", true),
+            ("é\\\\\\n", true),
+            ("a\\qb", false),
+        ];
+        let open_long = ["~", "~~", "a~", "a~~", "~~b~", "a\\~~~", "a\nb~", "~\r\n~~"];
+        let texts = [
+            "", "x", " ", "~", "~~~", "x~", "'\"", "\\", "\\~", "~\\", "\n", "~\r\n~", "\t\u{1}",
+            "é\\u",
+        ];
+        let line = "PREFIX x: <http://example.org/~>\n";
+        let (mut made, mut deleted) = (0, 0);
+        for delimiter in ["\"", "'", "\"\"\"", "'''"] {
+            let long = delimiter.len() == 3;
+            // (the text to the cursor or the closing quotes, whether it has
+            // no fault, whether it is closed, what follows)
+            let mut rows: Vec<(&str, bool, bool, &str)> = Vec::new();
+            rows.extend(closed.map(|(b, ok)| (b, ok, true, " ; ex:p ex:o .\n")));
+            for rest in [" ex:p ex:o .\n", "\nb~ ; ex:p ex:o .\n"] {
+                rows.extend(open.map(|(b, ok)| (b, ok, false, rest)));
+                rows.extend(
+                    open_long
+                        .iter()
+                        .filter(|_| long)
+                        .map(|b| (*b, true, false, rest)),
+                );
+            }
+            rows.extend(
+                closed_long
+                    .iter()
+                    .filter(|_| long)
+                    .map(|b| (*b, true, true, " .\n")),
+            );
+            for (body, ok, is_closed, rest) in rows {
+                let quoted = |s: &str| s.replace('~', &delimiter[..1]);
+                let head = format!("{HEAD}ex:S sh:select ");
+                let start = head.len();
+                let end = if is_closed { delimiter } else { "" };
+                let before = format!("{head}{delimiter}{}{end}", quoted(body));
+                let cursor = before.len();
+                let text = before + &quoted(rest);
+                let a = analysis(&text);
+                let k = Knowledge::default();
+                let i = query_literals(&a)[0] as usize;
+                let mut qs = Queries::new(&a, &k).unwrap();
+                let value;
+                let e = if is_closed {
+                    qs.embed(i).unwrap()
+                } else {
+                    value = open_value(&text, start as u32, cursor as u32).unwrap();
+                    qs.embed_to(i, cursor as u32, &value)
+                };
+                let query = e.lit.value;
+                let old = lexer::tokenize(&text);
+                let token = old.iter().position(|t| t.start as usize == start).unwrap();
+                for enc in [Encoding::Utf8, Encoding::Utf16] {
+                    let at = |v: usize| e.q.position(enc, v as u32);
+                    let places: Vec<usize> = (0..=query.len())
+                        .filter(|&v| query.is_char_boundary(v))
+                        // Not between `\r` and `\n`: it has no position.
+                        .filter(|&v| e.q.offset(enc, at(v)) == Some(v as u32))
+                        .collect();
+                    // The document with the edits, checked; false when refused.
+                    let make = |main: (usize, usize, String), extra: Option<(usize, String)>| {
+                        let main_edit =
+                            TextEdit::new(Range::new(at(main.0), at(main.1)), main.2.clone());
+                        let extra_edit = (extra.as_ref())
+                            .map(|(v, t)| TextEdit::new(Range::new(at(*v), at(*v)), t.clone()));
+                        let got = match e.sound(&a) {
+                            false => None,
+                            // A rename deletes, a completion item does not.
+                            true if main.2.is_empty() => {
+                                e.edit(&a, enc, &main_edit).map(|t| item(t, None))
+                            }
+                            true => e.item(&a, enc, item(main_edit, extra_edit)),
+                        };
+                        let Some(got) = got else {
+                            return false;
+                        };
+                        let Some(CompletionTextEdit::Edit(got_main)) = got.text_edit else {
+                            panic!("{got:?}");
+                        };
+                        let mut cuts: Vec<_> = extra.into_iter().map(|(v, t)| (v, v, t)).collect();
+                        cuts.push(main);
+                        cuts.sort_by_key(|c| (c.0, c.1));
+                        let want = edited(query, &cuts);
+                        let offset = |p| a.offset(enc, p).unwrap() as usize;
+                        let mut edits: Vec<_> = got
+                            .additional_text_edits
+                            .into_iter()
+                            .flatten()
+                            .chain([got_main])
+                            .map(|t| (offset(t.range.start), offset(t.range.end), t.new_text))
+                            .collect();
+                        edits.sort_by_key(|c| (c.0, c.1));
+                        let now = edited(&text, &edits);
+                        let why = format!("{text:?} with {edits:?}: {now:?}");
+                        let new = lexer::tokenize(&now);
+                        assert_eq!(new.len(), old.len(), "{why}");
+                        for (n, (o, w)) in old.iter().zip(&new).enumerate() {
+                            assert_eq!(o.kind, w.kind, "{why}");
+                            if n != token {
+                                let read = (o.error(), o.text(&text));
+                                assert_eq!(read, (w.error(), w.text(&now)), "{why}");
+                            }
+                        }
+                        let t = &new[token];
+                        assert_eq!(t.start as usize, start, "{why}");
+                        if is_closed {
+                            assert!(t.error().is_none(), "{why}");
+                            assert_eq!(strings::value(t.text(&now)), want, "{why}");
+                        } else {
+                            assert!(t.is_open_string(), "{why}");
+                            let cursor = cursor + now.len() - text.len();
+                            let got = open_value(&now, start as u32, cursor as u32);
+                            assert_eq!(got.as_deref(), Some(&*want), "{why}");
+                        }
+                        true
+                    };
+                    for (n, &from) in places.iter().enumerate() {
+                        for &to in &places[n..] {
+                            // The word typed in an open literal ends at the cursor.
+                            if !is_closed && to < query.len() {
+                                continue;
+                            }
+                            for new in texts.map(quoted) {
+                                if new.is_empty() {
+                                    // Refused when it could join raw quotes.
+                                    deleted += usize::from(make((from, to, new), None));
+                                    continue;
+                                }
+                                let why = format!("{new:?} at {from}..{to} of {text:?}");
+                                assert_eq!(make((from, to, new), None), ok, "{why}");
+                                made += usize::from(ok);
+                            }
+                            for &v in &places {
+                                let taken = make((from, to, "x".into()), Some((v, quoted(line))));
+                                let inside = from < v && v < to;
+                                assert_eq!(
+                                    taken,
+                                    ok && !inside,
+                                    "a line at {v} in {from}..{to} of {text:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(made > 10_000 && deleted > 500, "{made} {deleted}");
+    }
+
+    /// Two edits of one item that overlap are refused: a client may drop
+    /// them, or make them in either order. Two that only touch are not.
+    #[test]
+    fn an_item_with_overlapping_edits_is_refused() {
+        let a = analysis(&shapes(1));
+        let k = Knowledge::default();
+        let e = Queries::new(&a, &k)
+            .unwrap()
+            .embed(query_literals(&a)[0] as usize)
+            .unwrap();
+        let edit = |from, to| {
+            TextEdit::new(
+                Range::new(Position::new(0, from), Position::new(0, to)),
+                "x".into(),
+            )
+        };
+        let taken = |main, extra| {
+            e.item(&a, Encoding::Utf8, item(main, Some(extra)))
+                .is_some()
+        };
+        for ((from, to), ok) in [
+            ((0, 2), true),
+            ((2, 4), true),
+            ((4, 4), true),
+            ((6, 6), true),
+            ((6, 8), true),
+            ((3, 5), false),
+            ((4, 6), false),
+            ((5, 5), false),
+            ((5, 7), false),
+            ((3, 8), false),
+        ] {
+            assert_eq!(taken(edit(4, 6), edit(from, to)), ok, "{from}..{to}");
+        }
+    }
+
+    /// An edit to empty text that would join raw quotes of a long string is
+    /// refused: three of them end it. A completion item never deletes.
+    #[test]
+    fn a_deletion_that_would_join_raw_quotes_is_refused() {
+        for (query, from, to, ok) in [
+            ("a~x~~b", 2, 3, false),
+            ("a~~x~b", 3, 4, false),
+            // Next to the closing quotes.
+            ("a~x", 2, 3, false),
+            ("a~xy~~b", 2, 3, true),
+            ("a~~xb", 3, 4, true),
+        ] {
+            for q in ["\"", "'"] {
+                let text = format!("{HEAD}ex:S sh:select ~~~{query}~~~ .\n").replace('~', q);
+                let a = analysis(&text);
+                let k = Knowledge::default();
+                let e = Queries::new(&a, &k)
+                    .unwrap()
+                    .embed(query_literals(&a)[0] as usize)
+                    .unwrap();
+                let range = Range::new(Position::new(0, from), Position::new(0, to));
+                let deletion = TextEdit::new(range, String::new());
+                let got = e.edit(&a, Encoding::Utf8, &deletion);
+                assert_eq!(got.is_some(), ok, "{text}");
+                assert_eq!(e.item(&a, Encoding::Utf8, item(deletion, None)), None);
+            }
+        }
+    }
+
+    /// A rename to a shorter name deletes characters. It is made, but in a
+    /// long string where it would join raw quotes: there it is refused.
+    #[test]
+    fn a_rename_to_a_shorter_name_reaches_the_query() {
+        let rename = |query: &str, old: &str, new: &str| {
+            let text = format!("{HEAD}ex:S sh:prefixes ex:P ; sh:select {query} .\n");
+            let a = analysis(&text);
+            let mut k = Knowledge::default();
+            k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+            let mut changes = std::collections::HashMap::new();
+            term_rename(&a, &k, Encoding::Utf8, old, new, &mut changes)?;
+            let offset = |p| a.offset(Encoding::Utf8, p).unwrap() as usize;
+            let edits: Vec<_> = (changes.into_values().flatten())
+                .map(|t| (offset(t.range.start), offset(t.range.end), t.new_text))
+                .collect();
+            let now = edited(&text, &edits);
+            Ok::<_, String>(now[now.find("sh:select ").unwrap() + 10..now.len() - 3].to_owned())
+        };
+        let ns = "http://example.com/";
+        for q in ["\"", "'", "\"\"\"", "'''"] {
+            let query = |name: &str| {
+                format!("{q}SELECT * WHERE {{ ?s ex:{name} ?o ; <{ns}{name}> ?p }}{q}")
+            };
+            assert_eq!(
+                rename(
+                    &query("prices"),
+                    &format!("{ns}prices"),
+                    &format!("{ns}price")
+                ),
+                Ok(query("price"))
+            );
+        }
+        // An IRI may hold `'`.
+        let ask = "'''ASK { ?s <http://example.com/'x''> ?o }'''";
+        let r = rename(ask, "http://example.com/'x''", "http://example.com/'''");
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    /// Completion lexed the whole literal for each item, up to 200 times for
+    /// one keystroke in a long query. It is lexed once.
+    #[test]
+    fn completion_lexes_the_query_literal_once() {
+        let terms: String = (0..100).map(|i| format!("ex:q{i} a ex:C .\n")).collect();
+        let body = "?s ex:p ?o . ".repeat(1_000);
+        let text = format!(
+            "{HEAD}{terms}ex:S sh:prefixes ex:P ; sh:select \"SELECT * WHERE {{ {body}?s ex:q ?o }}\" .\n"
+        );
+        let a = analysis(&text);
+        let mut k = Knowledge::default();
+        k.set("file:///w/shapes.ttl", Source::Open, a.clone());
+        let at = (text.find("?s ex:q ?o").unwrap() + "?s ex:q".len()) as u32;
+        a.tokens();
+        lexer::LEXED.with(|c| c.set(0));
+        let got = completion(&a, &k, Encoding::Utf16, at);
+        let lexed = lexer::LEXED.with(|c| c.get());
+        let Some(CompletionResponse::List(l)) = got else {
+            panic!("{got:?}");
+        };
+        assert!(l.items.len() >= 100, "{}", l.items.len());
+        assert!(lexed < 2 * body.len(), "{lexed} bytes lexed");
     }
 
     /// The read-back check takes a changed query literal only when the

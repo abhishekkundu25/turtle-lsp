@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`check` and a save no longer walk every folder for XML catalogs when all
+  imports are ontologies of the workspace.** `check` of 5,000 folders with
+  such imports takes about half the time (176 to 94 ms).
+- **Completion in a SHACL query takes the same time however long the query
+  is**: 0.3 ms for 200 items in a 12 KB `sh:select`, from 1.3 ms. The string
+  literal is checked once, not once for each item. A literal with a bad escape
+  takes no edit now, also one that would replace the escape.
+- **Opening and editing an OWL Functional or OWL/XML document does less
+  work**: the axioms are read in one pass, and an OWL/XML edit makes about a
+  fifth fewer allocations. A `Declaration` past a size limit no longer takes
+  the definition from an axiom before it.
+- **The index holds each fact of a file once**, in less memory.
+- **Answers are written in the order of their types, not sorted by key.** The
+  files of a rename can come in another order each time; neither JSON nor LSP
+  gives them one.
+- **The browser clients update one copy of a text less for each keystroke.** A
+  page that uses `LspClient` of `web/app/editor-lsp.js` now passes a function
+  that gives its open documents.
+
 ## 0.27.1 — 2026-12-24
 
 The server is the same as in 0.27.0. This release brings it to JetBrains

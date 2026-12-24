@@ -83,13 +83,51 @@ pub(crate) use crate::syntax::shown;
 use crate::syntax::{Parsed, Severity, Span, SyntaxError};
 use std::borrow::Cow;
 
-/// The prefix names of Table 2, which every document has.
+/// The prefix names of Table 2, which every Functional document has (an
+/// OWL/XML document declares them too).
 pub(crate) const STANDARD: [(&str, &str); 4] = [
     ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
     ("owl", "http://www.w3.org/2002/07/owl#"),
 ];
+
+/// A short IRI that ends in the same part of an IRI as `ns`, a valid
+/// IRI: `ns` followed by a local name is an IRI if and only if the context
+/// followed by it is one, and with the same error. A local name (SPARQL's
+/// `PN_LOCAL`) holds none of `/ ? # @ [ ]` and its `%` starts a whole
+/// `%XX`, and a valid `ns` ends in no part of one, so the local name
+/// extends the last part of `ns` and starts no other. Each part is checked
+/// one character at a time, so the characters of `ns`, all valid, change
+/// nothing, but for the authority's structure: its first `:` after any `@`
+/// starts the port (checked before the host), and a `]` ends an IP
+/// literal. The contexts keep those apart: host, port, after an IP
+/// literal, path, query and fragment.
+pub(crate) fn context(ns: &str) -> &'static str {
+    let Ok(iri) = oxiri::Iri::parse(ns) else {
+        return "a:";
+    };
+    if iri.fragment().is_some() {
+        return "a:#";
+    }
+    if iri.query().is_some() {
+        return "a:?";
+    }
+    match iri.authority() {
+        Some(authority) if iri.path().is_empty() => {
+            let host = authority
+                .split_once('@')
+                .map_or(authority, |(_, host)| host);
+            match host.rsplit_once(']') {
+                Some((_, "")) => "a://[::]",
+                Some(_) => "a://h:",
+                None if host.contains(':') => "a://h:",
+                None => "a://h",
+            }
+        }
+        _ => "a:",
+    }
+}
 
 /// The diagnostic code of every error in a Functional document.
 pub(crate) const CODE: &str = "ofn-syntax";

@@ -6,7 +6,7 @@
 use super::counts::{diff, differing, entry, merge, ns_step, repost, step, toggle};
 use super::facts::{Curated, DocFacts, TermState};
 use super::{
-    Changes, Collisions, DocId, Index, Key, Keyed, Knowledge, Marks, Namespace, Slot, Source, Text,
+    Changes, Collisions, DocId, Index, Key, Keyed, Knowledge, Namespace, Slot, Source, Text,
 };
 use crate::analysis::Analysis;
 use crate::syntax::Iri;
@@ -103,8 +103,8 @@ impl Knowledge {
                 if x.map_or(0, |c| c.links) != y.map_or(0, |c| c.links) {
                     links.push(iri);
                 }
-                let read = x.is_some_and(|c| c.ontology)
-                    || y.is_some_and(|c| c.ontology)
+                let read = x.is_some_and(Curated::is_ontology)
+                    || y.is_some_and(Curated::is_ontology)
                     || self
                         .marks
                         .get(&iri)
@@ -219,7 +219,7 @@ impl Knowledge {
                 if c.declares {
                     first(&mut declarer, uri);
                 }
-                if c.ontology {
+                if c.is_ontology() {
                     first(&mut ontology, uri);
                 }
             }
@@ -611,79 +611,32 @@ impl Knowledge {
     /// noting each term that appears or goes, gains its first definition or
     /// loses its last, and each own deprecation that appears or goes.
     fn apply_curation(&mut self, old: &DocFacts, new: &DocFacts) {
-        let marks = &mut self.marks;
-        let changed = &mut self.changes.iris;
-        let (mut terms, mut deprecations) = (self.terms, self.deprecations);
-        // Step one count of `iri`'s marks; the marks before and after.
-        let mut mark = |iri: Iri, add: bool, count: fn(&mut Marks) -> &mut u32| {
-            let m = marks.entry(iri).or_default();
-            let (was_term, was_deprecated) = (m.term > 0, m.deprecated());
-            let crossed = step(count(m), add);
-            let (is_term, is_deprecated) = (m.term > 0, m.deprecated());
-            if m.is_empty() {
-                marks.remove(&iri);
-            }
-            (crossed, was_term, is_term, was_deprecated, is_deprecated)
-        };
-        diff(&old.terms, &new.terms, |iri, add| {
-            let (_, was, now, _, _) = mark(iri, add, |m| &mut m.term);
-            if was != now {
-                changed.push(iri);
-                if was {
-                    terms -= 1;
-                } else {
-                    terms += 1;
-                }
-            }
-        });
-        diff(&old.defined, &new.defined, |iri, add| {
-            let (crossed, _, term, _, _) = mark(iri, add, |m| &mut m.defined);
-            if crossed && term {
-                changed.push(iri);
-            }
-        });
-        merge(
-            &old.deprecated,
-            &new.deprecated,
-            |d| *d,
-            |x, y| {
-                let (&(iri, value), add) = match (x, y) {
-                    (Some(d), None) => (d, false),
-                    (None, Some(d)) => (d, true),
-                    _ => return,
-                };
-                let count: fn(&mut Marks) -> &mut u32 = if value {
-                    |m| &mut m.deprecated
-                } else {
-                    |m| &mut m.undeprecated
-                };
-                let (_, _, _, was, now) = mark(iri, add, count);
-                if was != now {
-                    changed.push(iri);
-                    if was {
-                        deprecations -= 1;
-                    } else {
-                        deprecations += 1;
-                    }
-                }
-            },
-        );
+        let bits = |c: Option<&(Iri, Curated)>| c.map_or(0, |c| c.1.marks);
         merge(
             &old.curated,
             &new.curated,
             |c| c.0,
             |x, y| {
-                let (before, after) = (
-                    x.is_some_and(|c| c.1.ontology),
-                    y.is_some_and(|c| c.1.ontology),
-                );
-                if before != after {
-                    let iri = x.or(y).expect("one of them").0;
-                    mark(iri, after, |m| &mut m.ontology);
+                let (was, now) = (bits(x), bits(y));
+                if was == now {
+                    return;
                 }
+                let iri = x.or(y).expect("one of them").0;
+                let m = self.marks.entry(iri).or_default();
+                let before = m.state();
+                m.change(was, now);
+                let after = m.state();
+                if m.is_empty() {
+                    self.marks.remove(&iri);
+                }
+                if before != after {
+                    self.changes.iris.push(iri);
+                }
+                let moved = |n: u32, was: bool, now: bool| n + u32::from(now) - u32::from(was);
+                self.terms = moved(self.terms, before.0, after.0);
+                self.deprecations = moved(self.deprecations, before.2, after.2);
             },
         );
-        (self.terms, self.deprecations) = (terms, deprecations);
     }
 
     /// Change the text postings of source `id` from `old` to `new`. Whether

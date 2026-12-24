@@ -601,6 +601,70 @@ test("edits travel as ranges and the server keeps the same text", async () => {
   }
 })
 
+test("a language server worker that dies is started again with every file of the workspace as it is now", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  // The language server's worker, and the documents it was opened with.
+  await context.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m?.kind === "initialize") window.__lsp = { worker: this, opened: [] }
+      if (m?.method === "textDocument/didOpen") window.__lsp.opened.push(m.params.textDocument)
+      return post.call(this, m, ...rest)
+    }
+  })
+  const { page, close } = await open({ context })
+  try {
+    // A file typed in, with an undo; one made, renamed and given \r\n lines; one deleted.
+    await openFile(page, "data/people.ttl")
+    await at(page, "id:bob", 0)
+    await page.keyboard.type("id:x ex:name . ")
+    await at(page, "id:x", 0, "undo")
+    await at(page, "id:bob", 0)
+    await page.keyboard.type("id:y ex:name . ")
+    await page.getByRole("button", { name: "New File" }).click()
+    const name = page.locator(".tree-input")
+    await name.fill("extra.ttl")
+    await name.press("Enter")
+    await item(page, "data/extra.ttl").click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Rename" }).click()
+    await name.fill("renamed.ttl")
+    await name.press("Enter")
+    await item(page, "data/renamed.ttl").waitFor()
+    const uri = "file:///work/data/renamed.ttl"
+    await page.evaluate((uri) => window.monaco.editor.getModel(window.monaco.Uri.parse(uri)).setValue("@prefix ex: <http://example.org/> .\r\nex:a ex:b ex:c .\r\n"), uri)
+    await item(page, "data/hr.nq").click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Delete" }).click()
+    await page.waitForFunction(() => !document.querySelector('[data-path="data/hr.nq"]'))
+    await settled(page)
+
+    await page.evaluate(() => {
+      const { worker } = window.__lsp
+      worker.onerror({ message: "boom", preventDefault() {} })
+      if (window.__lsp.worker === worker) throw new Error("no new worker")
+    })
+    await page.getByText("restarted with your files").waitFor()
+    await settled(page)
+    const [opened, files] = await page.evaluate(() => [
+      window.__lsp.opened,
+      window.monaco.editor.getModels().filter((m) => m.uri.scheme === "file").map((m) => ({ uri: m.uri.toString(), languageId: m.getLanguageId(), version: m.getVersionId(), text: m.getValue() })),
+    ])
+    const byUri = (a, b) => (a.uri < b.uri ? -1 : 1)
+    assert.deepEqual(opened.sort(byUri), files.sort(byUri))
+    const uris = opened.map((d) => d.uri)
+    assert.ok(uris.includes(uri) && !uris.includes("file:///work/data/extra.ttl") && !uris.includes("file:///work/data/hr.nq"), uris.join(" "))
+    assert.match(opened.find((d) => d.uri === uri).text, /\r\n/)
+    assert.match(opened.find((d) => d.uri === "file:///work/data/people.ttl").text, /id:y ex:name \. /)
+    // The new worker takes the next edit: its error is where it was made.
+    await page.evaluate((uri) => {
+      const m = window.monaco.editor.getModel(window.monaco.Uri.parse(uri))
+      m.pushEditOperations([], [{ range: new window.monaco.Range(3, 1, 3, 1), text: "ex:x ex:y ." }], () => null)
+    }, uri)
+    await page.waitForFunction((uri) => window.monaco.editor.getModelMarkers({ resource: window.monaco.Uri.parse(uri) }).some((m) => m.severity === 8 && m.startLineNumber === 3), uri)
+  } finally {
+    await close()
+  }
+})
+
 test("dragging a file onto a folder moves it, with its tab and text", async () => {
   const { page, close } = await open()
   try {

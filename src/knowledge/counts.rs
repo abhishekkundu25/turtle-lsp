@@ -1,5 +1,5 @@
-//! The per-item counts each source contributes and the sorted walks that
-//! diff them ([`Counts`], [`merge`], [`diff`]), the text-key postings
+//! The sorted lists each source contributes and the walks that diff them
+//! ([`sorted`], [`merge`], [`diff`]), the text-key postings
 //! ([`Posting`], [`repost`]), and the namespace counters ([`ns_step`]): how
 //! a change of a source becomes a change of the index.
 
@@ -9,9 +9,6 @@ use super::{
 };
 use crate::syntax::{Iri, IriMap};
 use rustc_hash::FxHashMap;
-
-/// Per item, a count above zero, sorted by the item's id ([`Ided`]).
-pub(super) type Counts<T> = Vec<(T, u32)>;
 
 /// IRIs grouped under IRIs: per key IRI, sorted by [`Iri::id`], its values
 /// in text order. Two allocations, where a map of vectors makes one per key
@@ -54,36 +51,12 @@ impl ByIri {
         Some(&self.values[start as usize..self.keys[at].1 as usize])
     }
 
-    /// Each key with how many values it has.
-    pub(super) fn counts(&self) -> Counts<Iri> {
-        let mut start = 0;
-        self.keys
-            .iter()
-            .map(|&(k, end)| {
-                let n = end - start;
-                start = end;
-                (k, n)
-            })
-            .collect()
+    pub(super) fn keys(&self) -> impl Iterator<Item = Iri> + '_ {
+        self.keys.iter().map(|k| k.0)
     }
 }
 
-/// The two [`Counts`] in one, summing the counts of an item both have.
-pub(super) fn summed<T: Ided>(xs: &[(T, u32)], ys: &[(T, u32)]) -> Counts<T> {
-    let mut out = Vec::with_capacity(xs.len().max(ys.len()));
-    merge(
-        xs,
-        ys,
-        |c| c.0,
-        |x, y| {
-            let item = x.or(y).expect("one of them").0;
-            out.push((item, x.map_or(0, |c| c.1) + y.map_or(0, |c| c.1)));
-        },
-    );
-    out
-}
-
-/// What [`Counts`] and [`merge`] order items by.
+/// What [`sorted`] and [`merge`] order items by.
 pub(super) trait Ided: Copy + PartialEq {
     fn ided(self) -> u64;
 }
@@ -100,24 +73,13 @@ impl Ided for (Iri, Iri) {
     }
 }
 
-impl Ided for (Iri, bool) {
-    fn ided(self) -> u64 {
-        u64::from(self.0.id()) << 1 | u64::from(self.1)
-    }
-}
-
-/// `v` as [`Counts`]: sorted, one per item with the sum of its counts. The
-/// sort is stable, so items that come in the order they were first interned
-/// in (text order, mostly) are found in one pass.
-pub(super) fn counted<T: Ided>(mut v: Vec<(T, u32)>) -> Counts<T> {
-    v.sort_by_key(|x| x.0.ided());
-    v.dedup_by(|later, kept| {
-        let same = later.0 == kept.0;
-        if same {
-            kept.1 += later.1;
-        }
-        same
-    });
+/// `items` sorted by id, each once. The stable sort finds items that come
+/// in the order they were first interned in (text order, mostly), and the
+/// sorted lists of a chain, as runs.
+pub(super) fn sorted<T: Ided>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut v: Vec<T> = items.into_iter().collect();
+    v.sort_by_key(|x| x.ided());
+    v.dedup();
     v
 }
 
@@ -158,20 +120,19 @@ pub(super) fn merge<'a, T, I: Ided>(
     }
 }
 
-/// `f(item, true)` for each item `ys` counts and `xs` does not, `f(item,
-/// false)` for each `xs` counts and `ys` does not: where a count moves
-/// between zero and non-zero.
-pub(super) fn diff<T: Ided>(xs: &[(T, u32)], ys: &[(T, u32)], mut f: impl FnMut(T, bool)) {
-    if xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.0 == y.0) {
+/// `f(item, true)` for each item `ys` has and `xs` has not, `f(item,
+/// false)` for each `xs` has and `ys` has not; both are [`sorted`].
+pub(super) fn diff<T: Ided>(xs: &[T], ys: &[T], mut f: impl FnMut(T, bool)) {
+    if xs == ys {
         return;
     }
     merge(
         xs,
         ys,
-        |c| c.0,
+        |x| *x,
         |x, y| match (x, y) {
-            (Some(x), None) => f(x.0, false),
-            (None, Some(y)) => f(y.0, true),
+            (Some(x), None) => f(*x, false),
+            (None, Some(y)) => f(*y, true),
             _ => {}
         },
     );

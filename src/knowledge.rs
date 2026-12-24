@@ -25,10 +25,10 @@
 //! their own `owl:deprecated`) come from workspace sources only. Labels and
 //! definitions are indexed by a hash of their folded text: per key the index
 //! keeps the sources that use it, and each source keeps its own entries.
-//! What the curation checks read of other documents about a term or an
-//! ontology (its kind, whether it has a label, a comment or each header
-//! property, which documents declare it) each source keeps as a [`Curated`](facts::Curated)
-//! summary per IRI.
+//! The rest of what the curation checks read of other documents about a term
+//! or an ontology (whether it is one, is defined or deprecated, its kind,
+//! whether it has a label, a comment or each header property, which documents
+//! declare it) each source keeps as a [`Curated`](facts::Curated) summary per IRI.
 
 use crate::analysis::Analysis;
 use crate::syntax::{Iri, IriMap};
@@ -152,20 +152,53 @@ impl Entry {
 }
 
 /// The workspace sources that say of an IRI what only the curation checks
-/// read: kept apart from its [`Entry`], as few IRIs have any.
+/// read: kept apart from its [`Entry`], as few IRIs have any. Each is the
+/// number of sources whose [`Curated::marks`](facts::Curated::marks) have
+/// the bit of that name.
 #[derive(Default, Debug)]
 struct Marks {
-    /// Sources that make the IRI a term, give it a `skos:definition`, say
-    /// `owl:deprecated true`, say it `false`.
     term: u32,
     defined: u32,
     deprecated: u32,
     undeprecated: u32,
-    /// Sources whose [`Curated`](facts::Curated) summary types it `owl:Ontology`.
     ontology: u32,
 }
 
 impl Marks {
+    /// Makes the IRI a term ([`Knowledge::is_term`]).
+    const TERM: u8 = 1;
+    /// Gives it a `skos:definition`.
+    const DEFINED: u8 = 2;
+    /// Says `owl:deprecated true` of it.
+    const DEPRECATED: u8 = 4;
+    /// Says `owl:deprecated false` of it; a source may say both.
+    const UNDEPRECATED: u8 = 8;
+    /// Types it `owl:Ontology`.
+    const ONTOLOGY: u8 = 16;
+
+    /// One source's marks go from the bits `was` to `now`.
+    fn change(&mut self, was: u8, now: u8) {
+        for (bit, count) in [
+            (Marks::TERM, &mut self.term),
+            (Marks::DEFINED, &mut self.defined),
+            (Marks::DEPRECATED, &mut self.deprecated),
+            (Marks::UNDEPRECATED, &mut self.undeprecated),
+            (Marks::ONTOLOGY, &mut self.ontology),
+        ] {
+            if (was ^ now) & bit != 0 {
+                counts::step(count, now & bit != 0);
+            }
+        }
+    }
+
+    /// What other documents' checks read of the marks: whether the IRI is a
+    /// term, a term with a definition, deprecated. [`Changes::iris`] names
+    /// it when one of these moves.
+    fn state(&self) -> (bool, bool, bool) {
+        let term = self.term > 0;
+        (term, term && self.defined > 0, self.deprecated())
+    }
+
     fn is_empty(&self) -> bool {
         self.term == 0
             && self.defined == 0
