@@ -1,6 +1,6 @@
 # Less repeated work: smaller code that does less
 
-Status: in progress. Tickets:
+Status: done. Tickets:
 [../tickets/less-repeated-work/](../tickets/less-repeated-work/README.md).
 One phase, one PR. The findings come from a static audit of 0.27.1
 (23 December 2026) for complexity and duplication; the ids (B15-1, …) are the
