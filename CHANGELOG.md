@@ -23,6 +23,21 @@
   page that uses `LspClient` of `web/app/editor-lsp.js` now passes a function
   that gives its open documents.
 
+## 0.27.1 — 2026-12-24
+
+The server is the same as in 0.27.0. This release brings it to JetBrains
+Marketplace, which refused the 0.27.0 plugin. If you update from 0.26.0, read
+the upgrade notes of 0.27.0 first:
+https://github.com/abhishekkundu25/turtle-lsp/releases/tag/v0.27.0
+
+### Fixed
+
+- **The JetBrains plugin can be published again.** Its change notes held the
+  whole changelog section of the version, 97,491 characters for 0.27.0, and
+  the Marketplace accepts 65,535. They now hold the first 10,000 and a link
+  to the release. CI checks the plugin against the Marketplace's rules on
+  every pull request.
+
 ## 0.27.0 — 2026-12-23
 
 Fixes from a second audit of the whole code: rename, `check --fix`, SHACL,
