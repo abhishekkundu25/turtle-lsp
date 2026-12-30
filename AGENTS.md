@@ -102,7 +102,7 @@ node web/build.mjs && timeout 120 node --test --test-timeout=60000 web/test/engi
   `editors/vscode/test/lifecycle-orders.test.mjs` runs every order in which
   the completions of a flow can come; a new flow goes there too.
 - The Neovim tests (`test/nvim.test.mjs`, `test/nvim-plugin.test.mjs`) run
-  the `nvim` on `PATH`; CI runs them on Neovim 0.13.0, and on Linux also on
+  the `nvim` on `PATH`; CI runs them on Neovim 0.12.6, and on Linux also on
   0.11.7. The JetBrains tests (`editors/jetbrains`, `./gradlew test`, JDK
   21) download an IDE, so they are CI's: the `jetbrains` job on Linux and
   `jetbrains-windows` on Windows.
