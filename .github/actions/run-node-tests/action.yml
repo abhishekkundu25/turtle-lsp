@@ -14,7 +14,7 @@ runs:
     - if: runner.os != 'Windows'
       shell: bash
       run: chmod +x target/release/turtle-lsp
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 24
         cache: npm
@@ -51,9 +51,9 @@ runs:
       shell: pwsh
       run: |
         $zip = Join-Path $env:RUNNER_TEMP nvim-win64.zip
-        $url = 'https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip'
+        $url = 'https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-win64.zip'
         Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 1 -RetryIntervalSec 2
-        $sha256 = '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed'
+        $sha256 = '9d740f043722c2c400d36d8ca3fd2e56b8b4438c2dc52e4070111a91194537b8'
         if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha256) {
           throw "Neovim checksum mismatch for $url"
         }
@@ -70,7 +70,7 @@ runs:
         TMPDIR: ${{ runner.temp }}
       with:
         neovim: true
-        version: v0.12.6
+        version: v0.13.0
     - name: Install Neovim (second attempt)
       if: steps.nvim.outcome == 'failure'
       uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
@@ -78,7 +78,7 @@ runs:
         TMPDIR: ${{ runner.temp }}
       with:
         neovim: true
-        version: v0.12.6
+        version: v0.13.0
     - shell: bash
       run: npm ci
     # The command line's memory budget: mimalloc's peak commit, the same
