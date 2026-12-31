@@ -70,7 +70,7 @@ runs:
         TMPDIR: ${{ runner.temp }}
       with:
         neovim: true
-        version: v0.12.6
+        version: v0.13.0
     - name: Install Neovim (second attempt)
       if: steps.nvim.outcome == 'failure'
       uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
@@ -78,7 +78,7 @@ runs:
         TMPDIR: ${{ runner.temp }}
       with:
         neovim: true
-        version: v0.12.6
+        version: v0.13.0
     - shell: bash
       run: npm ci
     # The command line's memory budget: mimalloc's peak commit, the same
