@@ -30,7 +30,7 @@ platform only: `windows-*` on Windows, and `r-efi`, `wasi`, `wasip2` and
 `wit-bindgen` on none of the release platforms. "browser" is the engine of
 the browser site. `spareval`
 is vendored with a patch (`vendor/spareval/PATCH.md`). `turbowl` (TurbOWL)
-is a git dependency pinned to its `v0.2.2` tag, built without its `io` feature: the code it ports
+is a git dependency pinned to its `v0.2.4` tag, built without its `io` feature: the code it ports
 from oxttl (its own third-party notices) is not in the build. Its engine, which is
 always built, adapts code from datafrog 2.0.1 (`gallop` and the leaper interface),
 which TurbOWL uses under the MIT licence; its copyright is in the row below.
@@ -71,7 +71,7 @@ which TurbOWL uses under the MIT licence; its copyright is in the row below.
 | [idna_adapter](https://github.com/hsivonen/idna_adapter) | 1.2.2 | Apache-2.0 OR MIT | Copyright (c) The rust-url developers | binary, browser |
 | [itoa](https://github.com/dtolnay/itoa) | 1.0.18 | MIT OR Apache-2.0 | David Tolnay | binary, browser |
 | [json-event-parser](https://github.com/oxigraph/json-event-parser) | 0.2.3 | MIT OR Apache-2.0 | Copyright (c) 2018 Oxigraph developers | binary, browser |
-| [libc](https://github.com/rust-lang/libc) | 0.2.190 | MIT OR Apache-2.0 | Copyright (c) The Rust Project Developers | binary |
+| [libc](https://github.com/rust-lang/libc) | 0.2.191 | MIT OR Apache-2.0 | Copyright (c) The Rust Project Developers | binary |
 | [libmimalloc-sys](https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys) | 0.1.49 | MIT | Copyright 2019 Octavian Oncescu | binary |
 | [line-index](https://github.com/rust-lang/rust-analyzer/tree/master/lib/line-index) | 0.1.2 | MIT OR Apache-2.0 | the line-index authors | binary, browser |
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. | binary, browser |
@@ -104,7 +104,7 @@ which TurbOWL uses under the MIT licence; its copyright is in the row below.
 | [regex-automata](https://github.com/rust-lang/regex) | 0.4.18 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers | binary, browser |
 | [regex-syntax](https://github.com/rust-lang/regex) | 0.8.11 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers | binary, browser |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC | Copyright 2015-2025 Brian Smith. | binary |
-| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.3 | Apache-2.0 OR MIT | The Rust Project Developers | binary, browser |
+| [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.4 | Apache-2.0 OR MIT | The Rust Project Developers | binary, browser |
 | [rustls](https://github.com/rustls/rustls) | 0.23.46 | Apache-2.0 OR ISC OR MIT | Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com> | binary |
 | [rustls-pki-types](https://github.com/rustls/pki-types) | 1.15.1 | MIT OR Apache-2.0 | Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>; Copyright 2023 Dirkjan Ochtman | binary |
 | [rustls-webpki](https://github.com/rustls/webpki) | 0.103.16 | ISC | Copyright 2015 Brian Smith. | binary |
@@ -123,7 +123,7 @@ which TurbOWL uses under the MIT licence; its copyright is in the row below.
 | [text-size](https://github.com/rust-analyzer/text-size) | 1.1.1 | MIT OR Apache-2.0 | Aleksey Kladov, Christopher Durham (CAD97) | binary, browser |
 | [thiserror](https://github.com/dtolnay/thiserror) | 2.0.21 | MIT OR Apache-2.0 | David Tolnay | binary, browser |
 | [tinystr](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc. | binary, browser |
-| [turbowl](https://github.com/abhishekkundu25/turbowl) | 0.2.2 | MIT | Abhishek Kundu; datafrog: Frank McSherry, The Rust Project Developers and the Datafrog Developers | binary, browser |
+| [turbowl](https://github.com/abhishekkundu25/turbowl) | 0.2.4 | MIT | Abhishek Kundu; datafrog: Frank McSherry, The Rust Project Developers and the Datafrog Developers | binary, browser |
 | [typenum](https://github.com/paholg/typenum) | 1.20.1 | MIT OR Apache-2.0 | Copyright (c) 2014 Paho Lurie-Gregg | binary, browser |
 | [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC | Brian Smith | binary |
 | [ureq](https://github.com/algesten/ureq) | 3.5.2 | MIT OR Apache-2.0 | Copyright (c) 2019 Martin Algesten | binary |
@@ -292,9 +292,9 @@ Bundled into `out/extension.js` by esbuild (`npm ls --omit=dev --all` in
 | vscode-languageserver-types | 3.18.4 | MIT | Copyright (c) Microsoft Corporation |
 | vscode-languageserver-textdocument | 1.0.15 | MIT | Copyright (c) Microsoft Corporation |
 | vscode-jsonrpc | 9.0.3 | MIT | Copyright (c) Microsoft Corporation |
-| minimatch | 11.0.4 | BlueOak-1.0.0 | Isaac Z. Schlueter and contributors |
-| @isaacs/nonrecursive-glob-match | 1.0.3 | BlueOak-1.0.0 | Isaac Z. Schlueter |
-| brace-expansion | 5.0.12 | MIT | Copyright Julian Gruber |
+| minimatch | 11.0.25 | BlueOak-1.0.0 | Isaac Z. Schlueter and contributors |
+| @isaacs/nonrecursive-glob-match | 1.1.13 | BlueOak-1.0.0 | Isaac Z. Schlueter |
+| brace-expansion | 5.1.6 | MIT | Copyright Julian Gruber |
 | balanced-match | 4.0.4 | MIT | Original code Copyright Julian Gruber; port to TypeScript Copyright Isaac Z. Schlueter |
 | semver | 7.8.5 | ISC | Copyright (c) Isaac Z. Schlueter and Contributors |
 

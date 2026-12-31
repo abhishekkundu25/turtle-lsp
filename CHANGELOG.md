@@ -22,6 +22,16 @@
 - **The browser clients update one copy of a text less for each keystroke.** A
   page that uses `LspClient` of `web/app/editor-lsp.js` now passes a function
   that gives its open documents.
+- **TurbOWL 0.2.4.** The reasoner is TurbOWL 0.2.4 (was 0.2.3). 0.2.4
+  repairs a closure after a removal instead of reasoning again, for an
+  embedder that keeps a reasoner between runs; the editor makes a new one
+  for each run, so its results and speed are unchanged.
+
+### Fixed
+
+- **The VS Code extension bundles minimatch 11.0.25**, which fixes the
+  denial-of-service advisory GHSA-p9q2-3w37-w9wr (slow compile of some
+  patterns) in minimatch before 11.0.25.
 
 ## 0.27.1 — 2026-12-24
 
